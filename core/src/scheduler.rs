@@ -6,12 +6,11 @@ use core::ptr::{null_mut, with_exposed_provenance_mut};
 
 use adkos_kernel::Work;
 
-use crate::arch::{self, MAX_CPUS};
+use crate::arch::{self, MAX_CPUS, PAGE};
 use crate::sync::SpinLock;
 
 const STACKS_START: u64 = 0xffff_e000_0000_0000;
 const STACKS_END: u64 = 0xffff_f000_0000_0000;
-const PAGE: u64 = 4096;
 const STACK_PAGES: u64 = 16;
 const TABLE_RESERVE: u64 = 3;
 

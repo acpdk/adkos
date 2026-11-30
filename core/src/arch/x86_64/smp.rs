@@ -6,11 +6,10 @@ use adkos_bootinfo::{MemoryKind, MemoryRegion};
 
 pub use super::gdt::MAX_CPUS;
 use super::{
-    CPU_INDEX, EFER, NO_EXECUTE_ENABLE, apic, gdt, interrupts, read_msr, root_table, unmap_page,
-    wait_for_interrupt, write_msr,
+    CPU_INDEX, EFER, NO_EXECUTE_ENABLE, PAGE, apic, gdt, interrupts, read_msr, root_table,
+    unmap_page, wait_for_interrupt, write_msr,
 };
 
-const PAGE: u64 = 4096;
 const LOW_MEMORY: u64 = 0x10_0000;
 const PAGES: u64 = 4;
 const PARAMETERS: u64 = 0xf00;
