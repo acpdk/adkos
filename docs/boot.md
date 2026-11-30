@@ -85,6 +85,8 @@ stops its timer and halts. The kernel reports `cpus=` (enabled in the MADT)
 and `online=` (CPUs that reported ready). Up to 64 CPUs are started; xAPIC
 mode cannot address APIC IDs above 255.
 
-Known limits: the stacks of the other CPUs have no guard page yet, and they
-halt until the scheduler exists.
+Each of those stacks sits above an unmapped guard page, so an overflow raises a
+double fault on that CPU's own fault stack. If a CPU does not arrive, no
+further CPUs are started, so a late arrival can never share a stack. The other
+CPUs halt until the scheduler exists.
 

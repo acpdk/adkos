@@ -15,6 +15,8 @@ pub use smp::{MAX_CPUS, start_processors};
 
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 const LOWER_HALF_ENTRIES: usize = 256;
+const PRESENT: u64 = 1;
+const HUGE: u64 = 1 << 7;
 
 const GS_BASE: u32 = 0xc000_0101;
 
@@ -57,6 +59,26 @@ fn root_table() -> u64 {
     let root: u64;
     unsafe { asm!("mov {}, cr3", out(reg) root, options(nomem, nostack, preserves_flags)) };
     root & ADDRESS
+}
+
+fn unmap_page(physical_offset: u64, virtual_address: u64) -> bool {
+    let table = |physical: u64| {
+        core::ptr::with_exposed_provenance_mut::<[u64; 512]>((physical_offset + physical) as usize)
+    };
+    let slot = |level: u32| ((virtual_address >> (12 + 9 * level)) & 511) as usize;
+    let mut physical = root_table();
+    for level in (1..4).rev() {
+        let entry = unsafe { (*table(physical))[slot(level)] };
+        if entry & (PRESENT | HUGE) != PRESENT {
+            return false;
+        }
+        physical = entry & ADDRESS;
+    }
+    unsafe {
+        (*table(physical))[slot(0)] = 0;
+        asm!("invlpg [{}]", in(reg) virtual_address, options(nostack, preserves_flags));
+    }
+    true
 }
 
 fn fault_address() -> u64 {
