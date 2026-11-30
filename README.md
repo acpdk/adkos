@@ -89,7 +89,8 @@ xtask/          build, run in QEMU, test, lint
 
 ## License
 
-The 8x8 font in `libs/console` comes from the public domain IBM VGA font via the
-`font8x8` crate (MIT, see `libs/console/FONT-LICENSE`).
+The 8x8 glyphs in `libs/console` are the public domain IBM VGA font, as
+published in the public domain `font8x8` tables; they are kept as our own data,
+with no external dependency.
 
 [MIT](LICENSE)
