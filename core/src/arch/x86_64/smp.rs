@@ -6,7 +6,7 @@ use adkos_bootinfo::{MemoryKind, MemoryRegion};
 
 pub use super::gdt::MAX_CPUS;
 use super::{
-    EFER, GS_BASE, NO_EXECUTE_ENABLE, apic, gdt, interrupts, read_msr, root_table, unmap_page,
+    CPU_INDEX, EFER, NO_EXECUTE_ENABLE, apic, gdt, interrupts, read_msr, root_table, unmap_page,
     wait_for_interrupt, write_msr,
 };
 
@@ -284,7 +284,8 @@ fn wait(ticks: u64, done: impl Fn() -> bool) -> bool {
 extern "sysv64" fn processor_main(cpu: usize) -> ! {
     gdt::load(cpu);
     interrupts::install();
-    write_msr(GS_BASE, cpu as u64);
+    write_msr(CPU_INDEX, cpu as u64);
+    super::protect();
     apic::start_local_timer();
     ARRIVED.store(cpu, Ordering::Release);
     let start = apic::cpu_ticks(cpu);

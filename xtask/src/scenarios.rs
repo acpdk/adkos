@@ -10,7 +10,7 @@ use crate::qemu::{Machine, Session};
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 13] = [
+const SCENARIOS: [(&str, Check); 14] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -37,6 +37,15 @@ const SCENARIOS: [(&str, Check); 13] = [
                 .cpus(2)
                 .option("-cpu", "qemu64,-nx"),
             "cpus=2 online=2 io-apics=1 apic=xapic clock=acpi-pm",
+        )
+    }),
+    ("isolates_user_mode_with_smep_smap_and_umip", |esp| {
+        boots_with(
+            Machine::new(esp.to_path_buf())
+                .cpus(2)
+                .option("-cpu", "qemu64,+smep,+smap,+umip,+rdrand"),
+            "cpus=2 online=2 io-apics=1 apic=xapic clock=acpi-pm",
+            "adkos: protections nx=on smep=on smap=on umip=on",
         )
     }),
     ("boots_with_memory_above_4_gib", |esp| {
@@ -169,11 +178,16 @@ fn boot(esp: &Path, memory_mib: u32) -> Result<Session> {
 }
 
 fn boots(machine: Machine, hardware: &str) -> Result {
+    boots_with(machine, hardware, "adkos: protections nx=")
+}
+
+fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     let memory_mib = machine.memory_mib();
     let mut session = machine.boot()?;
     session.expect("adkos-boot: loading \\adkos\\kernel")?;
     session.expect("adkos-boot: kernel at 0x")?;
     session.expect("adkos-boot: starting kernel")?;
+    session.expect(protections)?;
     session.expect("adkos: hello from the kernel")?;
     if let Some(warning) = session.saw("doesn't support requested feature") {
         return Err(Box::new(Skipped(warning.clone())));
@@ -192,6 +206,19 @@ fn boots(machine: Machine, hardware: &str) -> Result {
         .and_then(|rest| rest.split_whitespace().next())
         .unwrap_or_default();
     session.expect(&format!("adkos: threads ok count=16 cpus={online}"))?;
+    for line in [
+        "adkos: process 1 says hello from user mode",
+        "adkos: audit process 1 denied duplicate on handle 1",
+        "adkos: audit process 1 denied widening handle 2",
+        "adkos: audit process 1 used bad handle 1 to write",
+        "exited code=0",
+        "killed page-fault code=0x5 address=0xffffffff80000000",
+        "killed general-protection code=0x0",
+        "killed page-fault code=0x7",
+        "adkos: user mode ok processes=4 aslr=yes",
+    ] {
+        session.expect(line)?;
+    }
     let slept = asleep.elapsed();
     if !SLEEP_RANGE.contains(&slept) {
         return Err(format!("a 1 s sleep took {slept:?}").into());

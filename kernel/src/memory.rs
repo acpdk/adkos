@@ -102,6 +102,10 @@ impl<'a> FrameAllocator<'a> {
         self.release(frame.0);
     }
 
+    pub fn free_address(&mut self, address: u64) {
+        self.release(address);
+    }
+
     fn release_range(&mut self, range: &Range<u64>) {
         let (mut frame, last) = (range.start / PAGE_SIZE, range.end / PAGE_SIZE);
         while frame < last {

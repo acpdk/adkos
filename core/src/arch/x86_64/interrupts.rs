@@ -9,6 +9,8 @@ const STUB_SIZE: u64 = 16;
 const DOUBLE_FAULT: usize = 8;
 const PAGE_FAULT: u64 = 14;
 const INTERRUPT_GATE: u64 = 0x8e;
+const USER_GATE: u64 = 0xee;
+const SYSCALL_VECTOR: usize = 0x80;
 
 const NAMES: [&str; EXCEPTIONS] = [
     "divide-error",
@@ -105,7 +107,9 @@ global_asm!(
     "adkos_timer_stub:",
     "push rax", "push rcx", "push rdx", "push rsi", "push rdi",
     "push r8", "push r9", "push r10", "push r11",
-    "cld",
+    "pushfq",
+    "and qword ptr [rsp], -0x40401",
+    "popfq",
     "call {tick}",
     "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rax",
@@ -127,12 +131,12 @@ pub const SPURIOUS_VECTOR: u8 = 255;
 
 static mut TABLE: [[u64; 2]; 256] = [[0; 2]; 256];
 
-const fn gate(handler: u64, stack: u8) -> [u64; 2] {
+const fn gate(handler: u64, stack: u8, kind: u64) -> [u64; 2] {
     [
         (handler & 0xffff)
             | (KERNEL_CODE as u64) << 16
             | (stack as u64) << 32
-            | INTERRUPT_GATE << 40
+            | kind << 40
             | ((handler >> 16) & 0xffff) << 48,
         handler >> 32,
     ]
@@ -150,11 +154,23 @@ pub fn load() {
             } else {
                 0
             };
-            *entry = gate(stubs + vector as u64 * STUB_SIZE, stack);
+            *entry = gate(stubs + vector as u64 * STUB_SIZE, stack, INTERRUPT_GATE);
         }
-        entries[usize::from(TIMER_VECTOR)] = gate((&raw const adkos_timer_stub).addr() as u64, 0);
-        entries[usize::from(SPURIOUS_VECTOR)] =
-            gate((&raw const adkos_spurious_stub).addr() as u64, 0);
+        entries[usize::from(TIMER_VECTOR)] = gate(
+            (&raw const adkos_timer_stub).addr() as u64,
+            0,
+            INTERRUPT_GATE,
+        );
+        entries[usize::from(SPURIOUS_VECTOR)] = gate(
+            (&raw const adkos_spurious_stub).addr() as u64,
+            0,
+            INTERRUPT_GATE,
+        );
+        entries[SYSCALL_VECTOR] = gate(
+            (&raw const super::user::adkos_syscall_stub).addr() as u64,
+            0,
+            USER_GATE,
+        );
     }
     install();
 }
@@ -175,14 +191,18 @@ extern "sysv64" fn report(frame: &Frame) -> ! {
         .ok()
         .and_then(|vector| NAMES.get(vector))
         .unwrap_or(&"unknown");
+    let address = (frame.vector == PAGE_FAULT).then(super::fault_address);
+    if frame.code_segment & 3 == 3 {
+        crate::user::kill(name, frame.error_code, address);
+    }
     let mut serial = Serial::com1();
     let _ = write!(
         serial,
         "adkos: exception {name} code={:#x} rip={:#x} rsp={:#x}",
         frame.error_code, frame.instruction, frame.stack
     );
-    if frame.vector == PAGE_FAULT {
-        let _ = write!(serial, " address={:#x}", super::fault_address());
+    if let Some(address) = address {
+        let _ = write!(serial, " address={address:#x}");
     }
     let _ = writeln!(serial);
     halt()
