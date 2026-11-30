@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write as _};
-use std::net::UdpSocket;
+use std::net::{TcpListener, UdpSocket};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -110,7 +110,7 @@ impl Machine {
     }
 
     pub fn boot(self) -> Result<Session> {
-        let (mut command, echo_port) = self.command("stdio")?;
+        let (mut command, [echo_port, stream_port]) = self.command("stdio")?;
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -131,11 +131,13 @@ impl Machine {
             transcript: Vec::new(),
             deadline: Instant::now() + BOOT_TIMEOUT,
             echo_port,
+            stream_port,
         })
     }
 
-    fn command(&self, serial: &str) -> Result<(Command, u16)> {
+    fn command(&self, serial: &str) -> Result<(Command, [u16; 2])> {
         let echo_port = UdpSocket::bind("127.0.0.1:0")?.local_addr()?.port();
+        let stream_port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
         let firmware = Firmware::locate()?;
         let variables = sibling(&self.esp, "ovmf-vars.fd");
         fs::write(&variables, fs::read(&firmware.variables)?)?;
@@ -196,12 +198,14 @@ impl Machine {
             ])
             .args([
                 "-netdev",
-                &format!("user,id=net,hostfwd=udp:127.0.0.1:{echo_port}-:7"),
+                &format!(
+                    "user,id=net,hostfwd=udp:127.0.0.1:{echo_port}-:7,hostfwd=tcp:127.0.0.1:{stream_port}-:7"
+                ),
                 "-device",
                 "virtio-net-pci,netdev=net,disable-legacy=off,romfile=",
             ])
             .args(&self.options);
-        Ok((command, echo_port))
+        Ok((command, [echo_port, stream_port]))
     }
 }
 
@@ -298,6 +302,7 @@ pub struct Session {
     transcript: Vec<String>,
     deadline: Instant,
     pub echo_port: u16,
+    pub stream_port: u16,
 }
 
 impl Session {

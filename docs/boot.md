@@ -284,14 +284,24 @@ checksum before it trusts a byte, and drops IPv4 fragments.
 - **ARP.** Answers requests for the leased address and resolves the router.
 - **ICMP.** Answers echo requests.
 - **UDP.** Port 7 echoes every datagram back to its sender.
+- **TCP.** Port 7 also echoes over TCP, with up to four connections. A
+  connection walks through SYN received, established and last ACK: it
+  acknowledges in-order data, answers out-of-order or duplicate segments with
+  the expected sequence number, advertises the room left in its 2 KiB buffer,
+  and answers a FIN with its own once everything is sent. Unacknowledged data,
+  SYN and FIN are sent again after a timeout, up to eight times, and then the
+  connection is dropped. Segments for unknown connections get a reset.
 
 `net` reports `net ok mac=... ip=... mask=... router=...` and then the
-router's MAC. The boot scenarios attach a QEMU user network that forwards a
-host UDP port to port 7, and expect the lease, the router and an echoed
-datagram sent from the host.
+router's MAC, and logs every TCP connection it accepts and closes. The boot
+scenarios attach a QEMU user network that forwards a host UDP and a host TCP
+port to port 7. They expect the lease, the router, an echoed datagram, and
+10 000 bytes sent over TCP to come back intact before the connection closes.
 
-Not done yet: TCP, interrupts instead of polling, lease renewal, a socket
-service for other processes, and other network cards.
+Not done yet: a real clock for timeouts (they count polling rounds),
+interrupts instead of polling, unpredictable initial sequence numbers (there
+is no entropy source yet), the peer's receive window, outgoing connections,
+lease renewal, a socket service for other processes, and other network cards.
 
 ## Shell
 

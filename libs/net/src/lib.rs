@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub const FRAME: usize = 1514;
+pub use tcp::RETRANSMIT;
 pub const ECHO_PORT: u16 = 7;
 pub const BROADCAST: Mac = [0xff; 6];
 
@@ -43,6 +44,8 @@ pub struct Lease {
 pub enum Event {
     Bound(Lease),
     Resolved(Address, Mac),
+    Accepted(Address, u16),
+    Closed(Address, u16, usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +60,9 @@ pub struct Stack {
     mac: Mac,
     id: u32,
     phase: Phase,
+    connections: [tcp::Connection; tcp::CONNECTIONS],
+    now: u64,
+    seed: u32,
 }
 
 fn be16(data: &[u8], at: usize) -> Option<u16> {
@@ -179,6 +185,9 @@ impl Stack {
             mac,
             id,
             phase: Phase::Discovering,
+            connections: [tcp::Connection::FREE; tcp::CONNECTIONS],
+            now: 0,
+            seed: id | 1,
         }
     }
 
@@ -264,6 +273,7 @@ impl Stack {
         let for_us = Some(packet.target) == own;
         match packet.protocol {
             ICMP if for_us => (self.on_echo(source, packet, out), None),
+            tcp::PROTOCOL if for_us => self.on_tcp(source, packet, out),
             UDP_PROTOCOL => {
                 let Some((ports, data)) = parse_udp(packet) else {
                     return (0, None);
@@ -392,6 +402,8 @@ fn parse_udp<'a>(packet: &Ipv4<'a>) -> Option<((u16, u16), &'a [u8])> {
         )
     })
 }
+
+mod tcp;
 
 #[cfg(test)]
 mod tests;

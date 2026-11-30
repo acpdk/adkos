@@ -39,7 +39,7 @@ printing on the serial port and as text on the screen. The kernel lists PCI
 devices, a virtio block driver in user space reads and writes disks through
 DMA memory, and a `files` service keeps our own file system on them, used from
 the shell under `/file`. A virtio network driver runs our own Ethernet, ARP,
-IPv4, ICMP, UDP and DHCP stack. See [docs/boot.md](docs/boot.md).
+IPv4, ICMP, UDP, TCP and DHCP stack. See [docs/boot.md](docs/boot.md).
 
 ## Build and run
 
@@ -67,7 +67,7 @@ the initrd at once (one exits cleanly after exercising every handle rule, three
 are killed for touching the kernel, running a privileged instruction and writing
 their own code, and two trade messages and a handle over a channel) and sleep
 one real second on timer interrupts, then answer shell commands typed on the
-PS/2 keyboard and the serial line and show them on the screen, and create, write, read and remove files on a scratch disk, and get a DHCP lease and echo UDP from the host, also on a CPU without no-execute pages,
+PS/2 keyboard and the serial line and show them on the screen, and create, write, read and remove files on a scratch disk, and get a DHCP lease and echo UDP and TCP from the host, also on a CPU without no-execute pages,
 with SMEP, SMAP and UMIP on, on a machine without ACPI (PIT fallback) and in
 x2APIC mode (skipped when the local QEMU cannot emulate it); the loader must
 refuse a missing, foreign or truncated kernel; and a null dereference, a write
