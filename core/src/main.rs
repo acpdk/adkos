@@ -57,7 +57,10 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         physical_offset: info.physical_offset,
     };
     let memory = slice::<MemoryRegion>(info.memory_map);
-    let command_line = core::str::from_utf8(slice::<u8>(info.command_line)).unwrap_or("");
+    let command_line = core::str::from_utf8(slice::<u8>(info.command_line)).unwrap_or_else(|_| {
+        let _ = writeln!(machine, "adkos: boot options are not UTF-8, ignoring them");
+        ""
+    });
     let Some(storage) = FrameAllocator::storage(memory) else {
         let _ = writeln!(machine, "adkos: no memory for the frame allocator");
         halt()

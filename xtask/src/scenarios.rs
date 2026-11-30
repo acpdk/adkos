@@ -173,7 +173,7 @@ fn rejects_truncated_kernel(esp: &Path) -> Result {
 fn faults(esp: &Path, fault: &str, details: &[&str]) -> Result {
     fs::write(esp.join(COMMAND_LINE_PATH), format!("fault={fault}\n"))?;
     let mut session = boot(esp, 128)?;
-    session.expect(&format!("adkos: injecting fault fault={fault}"))?;
+    session.expect(&format!("adkos: injecting fault={fault}"))?;
     let report = session.expect("adkos: exception")?;
     match details.iter().find(|detail| !report.contains(*detail)) {
         Some(missing) => Err(format!("exception report {report:?} lacks {missing:?}").into()),
