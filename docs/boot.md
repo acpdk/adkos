@@ -62,9 +62,9 @@ Space separated. Unknown options are reported and ignored.
 
 ## Current limits
 
-- Only `x86_64` is supported, on one CPU.
-- Exceptions are reported on the serial port and stop the CPU; nothing recovers yet.
-- The local APIC is used in xAPIC mode and must sit below 4 GiB; other CPUs are counted but not started.
+- Only `x86_64` is supported.
+- An exception in the kernel is reported on the serial port and stops that CPU;
+  only exceptions in user processes are recovered from.
 
 ## Starting the other CPUs
 
@@ -125,3 +125,40 @@ The kernel checks it at boot: it starts 16 threads that each record their CPU
 and then spin until all 16 have started. They never yield, so the check only
 finishes if the timer preempts them, and it reports how many CPUs ran them.
 
+
+## User mode
+
+Processes run in ring 3, each in its own address space. A process root table
+starts empty in the lower half and shares the kernel half with every other
+root: all 256 kernel entries are created at boot, so a later kernel mapping is
+visible everywhere without copying. The scheduler loads the root and the TSS
+kernel stack of the next thread on every switch.
+
+- **Layout.** Code (read and execute) and a 16 KiB stack (read, write, never
+  execute) are placed at random pages (ASLR), from `RDRAND` when the CPU has a
+  working one and from a mixed TSC otherwise. Nothing else is mapped, so a stack
+  overflow or a stray pointer faults.
+- **Protections.** SMEP, SMAP and UMIP are turned on when the CPU reports them,
+  and boot prints which ones are active (`adkos: protections ...`). The kernel
+  never reads user memory through user addresses: it checks each page in the
+  process tables and copies it through the physical window.
+- **Syscalls.** `int 0x80` (the only gate user code may raise) takes the call
+  number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and
+  returns in `rax`; negative values are errors. Calls act on handles that
+  carry rights: `exit`, `write`, `duplicate` (rights can only shrink),
+  `close` and `version`. Denied calls and bad handles are written to the
+  audit log. Every entry clears the alignment and direction flags, and every
+  register is cleared before the first jump to user mode.
+- **Faults.** An exception raised in ring 3 kills only that process, and its
+  pages and tables are freed. The CPU index lives in `IA32_KERNEL_GS_BASE`,
+  which user code cannot change.
+
+The kernel checks it at boot with four processes: one exercises every
+syscall and handle rule and must exit with 0, and the others read kernel
+memory, run a privileged instruction and write their own code, and must each
+be killed with the right fault. All four must free as many frames as they used
+and get different code and stack addresses.
+
+Not done yet: user processes do not save FPU or SSE state (nothing uses it
+yet), a process that never exits keeps its thread, and the kernel image is not
+randomised (KASLR needs a relocatable kernel).

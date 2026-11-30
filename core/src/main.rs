@@ -11,13 +11,17 @@ mod arch;
 mod heap;
 mod scheduler;
 mod sync;
+mod user;
 
 use core::fmt::{self, Write};
 use core::ptr::with_exposed_provenance_mut;
 
 use adkos_acpi::{PhysicalMemory, Topology};
 use adkos_bootinfo::{BootInfo, MemoryRegion, Span};
-use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform, Work};
+use adkos_kernel::process::Process;
+use adkos_kernel::{
+    Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform, Program, UserRun, Work,
+};
 use arch::{Serial, halt};
 
 #[global_allocator]
@@ -27,6 +31,12 @@ static FRAMES: sync::SpinLock<Option<FrameAllocator<'static>>> = sync::SpinLock:
 
 fn allocate_frame() -> Option<u64> {
     Some(FRAMES.lock().as_mut()?.allocate()?.address())
+}
+
+fn free_frame(address: u64) {
+    if let Some(frames) = FRAMES.lock().as_mut() {
+        frames.free_address(address);
+    }
 }
 
 fn free_frames() -> usize {
@@ -93,6 +103,10 @@ impl Platform for Machine {
 
     fn wait_for_interrupt(&mut self) {
         arch::wait_for_interrupt();
+    }
+
+    fn run_user(&mut self, program: Program, process: &mut Process) -> UserRun {
+        user::run(&mut self.serial, program, process)
     }
 }
 
@@ -193,6 +207,15 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
     // SAFETY: the storage range was reserved for the free map and is mapped through the physical window.
     let free_map = unsafe { core::slice::from_raw_parts_mut(pointer, words) };
     *FRAMES.lock() = Some(FrameAllocator::new(memory, free_map, &storage));
+    if !arch::share_kernel_half(allocate_frame) {
+        let _ = writeln!(machine, "adkos: no memory for the kernel page tables");
+        halt()
+    }
+    let _ = write!(machine, "adkos: protections");
+    for (name, enabled) in arch::protections() {
+        let _ = write!(machine, " {name}={}", if enabled { "on" } else { "off" });
+    }
+    let _ = writeln!(machine);
     let hardware = discover(&mut machine, memory, info.acpi_rsdp);
     let _ = adkos_kernel::start(
         &mut machine,

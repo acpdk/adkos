@@ -15,10 +15,18 @@ const PAGE: u64 = 4096;
 const STACK_PAGES: u64 = 16;
 const TABLE_RESERVE: u64 = 3;
 
+#[derive(Clone, Copy)]
+pub struct UserThread {
+    pub root: u64,
+    pub kernel_stack: u64,
+    pub session: *mut (),
+}
+
 pub struct Thread {
     rsp: u64,
     stack: u64,
     work: Option<Work>,
+    user: Option<UserThread>,
 }
 
 impl Drop for Thread {
@@ -72,6 +80,7 @@ static CPUS: Cpus = Cpus(
                 rsp: 0,
                 stack: 0,
                 work: None,
+                user: None,
             },
             current: null_mut(),
             previous: null_mut(),
@@ -92,6 +101,7 @@ pub fn spawn(work: Work) -> bool {
         rsp: 0,
         stack,
         work: Some(work),
+        user: None,
     }));
     let (frame, rsp) = arch::initial_frame(stack, thread.expose_provenance() as u64);
     // SAFETY: the stack was just mapped for this thread and nothing else uses it yet.
@@ -136,14 +146,30 @@ pub fn preempt() {
     schedule(After::Requeue);
 }
 
-fn schedule(after: After) {
-    let cpu = this_cpu();
+fn running(cpu: *mut Cpu) -> (*mut Thread, *mut Thread) {
     // SAFETY: interrupts are disabled and only this CPU touches its entry.
-    let (current, home) = unsafe {
+    unsafe {
         let home = &raw mut (*cpu).home;
         let current = (*cpu).current;
         (if current.is_null() { home } else { current }, home)
-    };
+    }
+}
+
+pub fn set_user(user: Option<UserThread>) {
+    let (current, _) = running(this_cpu());
+    // SAFETY: interrupts are disabled and the running thread is only touched by this CPU.
+    unsafe { (*current).user = user };
+}
+
+pub fn user() -> Option<*mut UserThread> {
+    let (current, _) = running(this_cpu());
+    // SAFETY: interrupts are disabled and the running thread is only touched by this CPU.
+    unsafe { (*current).user.as_mut().map(core::ptr::from_mut) }
+}
+
+fn schedule(after: After) {
+    let cpu = this_cpu();
+    let (current, home) = running(cpu);
     let next = match QUEUE.lock().0.pop_front() {
         Some(next) => next,
         None if after == After::Exit => home,
@@ -154,6 +180,11 @@ fn schedule(after: After) {
         (*cpu).previous = current;
         (*cpu).after = if current == home { After::Keep } else { after };
         (*cpu).current = next;
+        let user = (*next).user;
+        arch::set_root(user.map_or(0, |user| user.root));
+        if let Some(user) = user {
+            arch::set_kernel_stack(arch::cpu(), user.kernel_stack);
+        }
         arch::switch(&raw mut (*current).rsp, (*next).rsp);
     }
     finish();

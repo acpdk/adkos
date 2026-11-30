@@ -5,6 +5,9 @@ use super::entry::Stack;
 pub const KERNEL_CODE: u16 = 0x08;
 const KERNEL_DATA: u16 = 0x10;
 const TASK_STATE: u16 = 0x18;
+pub const USER_DATA: u64 = 0x28 | 3;
+pub const USER_CODE: u64 = 0x30 | 3;
+const ENTRIES: usize = 7;
 pub const DOUBLE_FAULT_STACK: u8 = 1;
 const FAULT_STACK_SIZE: usize = 16 * 1024;
 pub const MAX_CPUS: usize = 64;
@@ -27,14 +30,22 @@ pub struct Pointer {
 }
 
 struct Cpu {
-    table: [u64; 5],
+    table: [u64; ENTRIES],
     task_state: TaskState,
     fault_stack: Stack<FAULT_STACK_SIZE>,
 }
 
 static mut CPUS: [Cpu; MAX_CPUS] = [const {
     Cpu {
-        table: [0, 0x00af_9a00_0000_ffff, 0x00cf_9200_0000_ffff, 0, 0],
+        table: [
+            0,
+            0x00af_9a00_0000_ffff,
+            0x00cf_9200_0000_ffff,
+            0,
+            0,
+            0x00cf_f200_0000_ffff,
+            0x00af_fa00_0000_ffff,
+        ],
         task_state: TaskState {
             reserved_0: 0,
             privilege_stacks: [0; 3],
@@ -66,7 +77,7 @@ pub fn load(cpu: usize) {
         cpu.table[3] = low;
         cpu.table[4] = task_state >> 32;
         let pointer = Pointer {
-            limit: (size_of::<[u64; 5]>() - 1) as u16,
+            limit: (size_of::<[u64; ENTRIES]>() - 1) as u16,
             base: (&raw const cpu.table).addr() as u64,
         };
         asm!(
@@ -79,12 +90,20 @@ pub fn load(cpu: usize) {
             "mov ds, {data:x}",
             "mov es, {data:x}",
             "mov ss, {data:x}",
+            "mov fs, {null:x}",
+            "mov gs, {null:x}",
             "ltr {task:x}",
             pointer = in(reg) &raw const pointer,
             code = const KERNEL_CODE as u64,
             data = in(reg) u64::from(KERNEL_DATA),
             task = in(reg) u64::from(TASK_STATE),
+            null = in(reg) 0_u64,
             scratch = out(reg) _,
         );
     }
+}
+
+pub fn kernel_stack_slot(cpu: usize) -> *mut u64 {
+    // SAFETY: `cpu` is below `MAX_CPUS`, so the field address is in bounds of the static array.
+    unsafe { (&raw mut CPUS[cpu].task_state.privilege_stacks).cast() }
 }

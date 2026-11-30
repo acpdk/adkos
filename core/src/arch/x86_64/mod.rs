@@ -6,36 +6,127 @@ mod interrupts;
 mod port;
 mod serial;
 mod smp;
+mod user;
 
 use core::arch::asm;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::arch::x86_64::{__cpuid, __cpuid_count};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_kernel::Fault;
 pub use apic::{start_timer, ticks, wait_for_interrupt};
 pub use context::{enable_interrupts, initial_frame, switch};
 pub use serial::Serial;
 pub use smp::{MAX_CPUS, start_processors};
+pub use user::{AddressSpace, PAGE, enter_user, image, leave_user, set_kernel_stack, set_root};
 
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 const LOWER_HALF_ENTRIES: usize = 256;
 const PRESENT: u64 = 1;
 const HUGE: u64 = 1 << 7;
 const WRITABLE: u64 = 1 << 1;
+const USER: u64 = 1 << 2;
 const NO_EXECUTE: u64 = 1 << 63;
 const EFER: u32 = 0xc000_0080;
 const NO_EXECUTE_ENABLE: u64 = 1 << 11;
 const INTERRUPT_FLAG: u64 = 1 << 9;
 
-const GS_BASE: u32 = 0xc000_0101;
+const CPU_INDEX: u32 = 0xc000_0102;
+
+const CR4_UMIP: u64 = 1 << 11;
+const CR4_SMEP: u64 = 1 << 20;
+const CR4_SMAP: u64 = 1 << 21;
+const RDRAND: u32 = 1 << 30;
 
 static PHYSICAL_OFFSET: AtomicU64 = AtomicU64::new(0);
+static KERNEL_ROOT: AtomicU64 = AtomicU64::new(0);
+static NO_EXECUTE_FLAG: AtomicU64 = AtomicU64::new(0);
+static HAS_RDRAND: AtomicBool = AtomicBool::new(false);
 
 pub fn init(physical_offset: u64) {
     PHYSICAL_OFFSET.store(physical_offset, Ordering::Relaxed);
     gdt::load(0);
-    write_msr(GS_BASE, 0);
+    write_msr(CPU_INDEX, 0);
     interrupts::load();
     unmap_lower_half(physical_offset);
+    KERNEL_ROOT.store(root_table(), Ordering::Relaxed);
+    if read_msr(EFER) & NO_EXECUTE_ENABLE != 0 {
+        NO_EXECUTE_FLAG.store(NO_EXECUTE, Ordering::Relaxed);
+    }
+    HAS_RDRAND.store(__cpuid(1).ecx & RDRAND != 0, Ordering::Relaxed);
+    protect();
+}
+
+fn protect() {
+    let features = (__cpuid(0).eax >= 7).then(|| __cpuid_count(7, 0));
+    let wanted = features.map_or(0, |leaf| {
+        [
+            (leaf.ebx, 1 << 7, CR4_SMEP),
+            (leaf.ebx, 1 << 20, CR4_SMAP),
+            (leaf.ecx, 1 << 2, CR4_UMIP),
+        ]
+        .iter()
+        .filter(|(register, bit, _)| register & bit != 0)
+        .fold(0, |flags, (_, _, flag)| flags | flag)
+    });
+    // SAFETY: only protections that the CPU reports are enabled, and the kernel never touches user pages through user addresses.
+    unsafe {
+        asm!("mov {scratch}, cr4", "or {scratch}, {wanted}", "mov cr4, {scratch}", wanted = in(reg) wanted, scratch = out(reg) _, options(nomem, nostack, preserves_flags));
+    }
+}
+
+pub fn protections() -> [(&'static str, bool); 4] {
+    let cr4: u64;
+    // SAFETY: reading CR4 has no side effects.
+    unsafe { asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags)) };
+    [
+        ("nx", no_execute() != 0),
+        ("smep", cr4 & CR4_SMEP != 0),
+        ("smap", cr4 & CR4_SMAP != 0),
+        ("umip", cr4 & CR4_UMIP != 0),
+    ]
+}
+
+pub fn share_kernel_half(mut allocate: impl FnMut() -> Option<u64>) -> bool {
+    let root = table(KERNEL_ROOT.load(Ordering::Relaxed));
+    // SAFETY: the kernel root is mapped through the physical window and is only changed here, before any process exists.
+    let entries = unsafe { &mut (&mut *root)[LOWER_HALF_ENTRIES..] };
+    entries
+        .iter_mut()
+        .filter(|entry| **entry & PRESENT == 0)
+        .all(|entry| {
+            allocate().is_some_and(|child| {
+                // SAFETY: `child` is a fresh frame mapped through the physical window.
+                unsafe { *table(child) = [0; 512] };
+                *entry = child | PRESENT | WRITABLE;
+                true
+            })
+        })
+}
+
+pub fn random() -> u64 {
+    if HAS_RDRAND.load(Ordering::Relaxed) {
+        for _ in 0..16 {
+            let (value, ok): (u64, u8);
+            // SAFETY: RDRAND is reported by CPUID and only writes its output registers.
+            unsafe {
+                asm!("rdrand {}", "setc {}", out(reg) value, out(reg_byte) ok, options(nomem, nostack));
+            }
+            if ok != 0 && value != 0 && value != u64::MAX {
+                return value;
+            }
+        }
+    }
+    // SAFETY: RDTSC exists on every x86_64 CPU and has no side effects.
+    let mut value = unsafe { core::arch::x86_64::_rdtsc() };
+    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    value ^ (value >> 31)
+}
+
+fn table(physical: u64) -> *mut [u64; 512] {
+    core::ptr::with_exposed_provenance_mut(
+        (PHYSICAL_OFFSET.load(Ordering::Relaxed) + physical) as usize,
+    )
 }
 
 fn unmap_lower_half(physical_offset: u64) {
@@ -50,7 +141,7 @@ fn unmap_lower_half(physical_offset: u64) {
 }
 
 pub fn cpu() -> usize {
-    read_msr(GS_BASE) as usize
+    read_msr(CPU_INDEX) as usize
 }
 
 fn read_msr(msr: u32) -> u64 {
@@ -76,13 +167,13 @@ fn root_table() -> u64 {
     root & ADDRESS
 }
 
-fn leaf(virtual_address: u64, mut allocate: impl FnMut() -> Option<u64>) -> Option<*mut u64> {
-    let physical_offset = PHYSICAL_OFFSET.load(Ordering::Relaxed);
-    let table = |physical: u64| {
-        core::ptr::with_exposed_provenance_mut::<[u64; 512]>((physical_offset + physical) as usize)
-    };
+fn leaf(
+    mut physical: u64,
+    virtual_address: u64,
+    user: bool,
+    mut allocate: impl FnMut() -> Option<u64>,
+) -> Option<*mut u64> {
     let slot = |level: u32| ((virtual_address >> (12 + 9 * level)) & 511) as usize;
-    let mut physical = root_table();
     for level in (1..4).rev() {
         // SAFETY: page tables are mapped through the physical window and only changed under the heap or stack locks.
         let entry = unsafe { &mut (*table(physical))[slot(level)] };
@@ -90,7 +181,7 @@ fn leaf(virtual_address: u64, mut allocate: impl FnMut() -> Option<u64>) -> Opti
             let child = allocate()?;
             // SAFETY: `child` is a fresh frame owned by the caller and mapped through the physical window.
             unsafe { *table(child) = [0; 512] };
-            *entry = child | PRESENT | WRITABLE;
+            *entry = child | PRESENT | WRITABLE | if user { USER } else { 0 };
         } else if *entry & HUGE != 0 {
             return None;
         }
@@ -101,7 +192,7 @@ fn leaf(virtual_address: u64, mut allocate: impl FnMut() -> Option<u64>) -> Opti
 }
 
 pub fn map_page(virtual_address: u64, mut allocate: impl FnMut() -> Option<u64>) -> bool {
-    let Some(entry) = leaf(virtual_address, &mut allocate) else {
+    let Some(entry) = leaf(root_table(), virtual_address, false, &mut allocate) else {
         return false;
     };
     // SAFETY: `leaf` returns a valid entry of a mapped page table.
@@ -109,19 +200,14 @@ pub fn map_page(virtual_address: u64, mut allocate: impl FnMut() -> Option<u64>)
         let Some(frame) = allocate() else {
             return false;
         };
-        let no_execute = if read_msr(EFER) & NO_EXECUTE_ENABLE == 0 {
-            0
-        } else {
-            NO_EXECUTE
-        };
         // SAFETY: the entry is valid and the frame belongs to the caller from now on.
-        unsafe { *entry = frame | PRESENT | WRITABLE | no_execute };
+        unsafe { *entry = frame | PRESENT | WRITABLE | no_execute() };
     }
     true
 }
 
 fn unmap_page(virtual_address: u64) -> bool {
-    let Some(entry) = leaf(virtual_address, || None) else {
+    let Some(entry) = leaf(root_table(), virtual_address, false, || None) else {
         return false;
     };
     // SAFETY: the page is no longer used, and `invlpg` drops its stale translation.
@@ -130,6 +216,10 @@ fn unmap_page(virtual_address: u64) -> bool {
         asm!("invlpg [{}]", in(reg) virtual_address, options(nostack, preserves_flags));
     }
     true
+}
+
+fn no_execute() -> u64 {
+    NO_EXECUTE_FLAG.load(Ordering::Relaxed)
 }
 
 pub fn disable_interrupts() -> bool {
