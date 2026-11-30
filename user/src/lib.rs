@@ -178,6 +178,25 @@ pub fn wait_message(handle: u64, buffer: &mut [u8]) -> Result<(Header, &[u8], Op
     Ok((header, payload, received))
 }
 
+pub fn query<'a>(
+    handle: u64,
+    path: &str,
+    reply: &'a mut [u8; MAX_MESSAGE],
+) -> Result<&'a [u8], Error> {
+    let len = checked(
+        call::QUERY,
+        [
+            handle,
+            address(path.as_bytes()),
+            path.len() as u64,
+            reply.as_mut_ptr().addr() as u64,
+        ],
+    )?;
+    reply
+        .get(..usize::try_from(len).map_err(|_| Error::BadAddress)?)
+        .ok_or(Error::BadAddress)
+}
+
 pub fn yield_now() {
     syscall(call::YIELD, [0; 4]);
 }

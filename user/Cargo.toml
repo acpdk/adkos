@@ -40,12 +40,13 @@ test = false
 bench = false
 
 [[bin]]
-name = "terminal"
+name = "shell"
 test = false
 bench = false
 
 [dependencies]
 adkos-abi.workspace = true
+adkos-shell.workspace = true
 
 [lints]
 workspace = true

@@ -16,7 +16,11 @@ struct User {
 
 impl UserAccess for User {
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>> {
-        (address >= 0x1000).then(|| std::vec![b'x'; len])
+        (address >= 0x1000).then(|| {
+            self.memory
+                .get(&address)
+                .map_or_else(|| std::vec![b'x'; len], |bytes| bytes[..len].to_vec())
+        })
     }
 
     fn write(&mut self, address: u64, bytes: &[u8]) -> bool {
@@ -45,6 +49,13 @@ impl UserAccess for User {
 
     fn audit(&mut self, event: fmt::Arguments<'_>) {
         self.audit.push(std::format!("{event}"));
+    }
+
+    fn stats(&mut self) -> Stats {
+        Stats {
+            free_kib: 512,
+            ticks: 9,
+        }
     }
 }
 
@@ -353,5 +364,58 @@ fn devices_are_reached_only_through_their_rights() {
     assert_eq!(
         call(&mut system, &mut user, A, call::MAP, [narrowed, 0, 0, 0]),
         Error::AccessDenied.code()
+    );
+}
+
+#[test]
+fn the_namespace_answers_records_by_path() {
+    let (mut system, mut user) = system();
+    system.register(
+        "kbd",
+        Object::Ports {
+            base: 0x60,
+            count: 5,
+        },
+    );
+    let space = system.grant(A, Object::Namespace, Rights::READ).unwrap();
+    let mut query = |path: &str| {
+        user.memory.insert(0x2000, path.as_bytes().to_vec());
+        user.memory.remove(&0x3000);
+        let len = path.len() as u64;
+        let result = call(
+            &mut system,
+            &mut user,
+            A,
+            call::QUERY,
+            [space, 0x2000, len, 0x3000],
+        );
+        let reply = user.memory.get(&0x3000).cloned().unwrap_or_default();
+        (result, String::from_utf8(reply).unwrap())
+    };
+    let answer = |text: &str| (text.len() as u64, String::from(text));
+    assert_eq!(query("/"), answer("name=proc\nname=sys\nname=dev\n"));
+    assert_eq!(query("/proc"), answer("id=7 handles=2\n"));
+    assert_eq!(query("proc/7/"), answer("id=7 handles=2"));
+    assert_eq!(query("/sys/mem"), answer("name=mem free=512"));
+    assert_eq!(
+        query("/sys"),
+        answer("name=mem free=512\nname=time ticks=9\n")
+    );
+    assert_eq!(
+        query("/dev"),
+        answer("name=kbd kind=ports base=0x60 count=5\n")
+    );
+    for path in ["/proc/8", "/net", "/sys/mem/free"] {
+        assert_eq!(query(path), (Error::NotFound.code(), String::new()));
+    }
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::QUERY,
+            [0, 0x2000, 1, 0x3000]
+        ),
+        Error::WrongObject.code()
     );
 }

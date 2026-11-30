@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use adkos_elf::{Executable, Machine};
-use adkos_kernel::process::{Outcome, System, UserAccess};
+use adkos_kernel::process::{Outcome, Stats, System, UserAccess};
 use adkos_kernel::{UserOutcome, UserRun};
 
 use crate::arch::{self, AddressSpace, PAGE, Serial};
@@ -15,7 +15,7 @@ const CODE_START: u64 = 1 << 32;
 const STACK_START: u64 = 1 << 46;
 const MAX_IMAGE: u64 = 1 << 32;
 const REGION_PAGES: u64 = (STACK_START - CODE_START - MAX_IMAGE) / PAGE;
-const STACK_PAGES: u64 = 4;
+const STACK_PAGES: u64 = 16;
 
 pub static SYSTEM: SpinLock<System> = SpinLock::new(System::new());
 static OUTPUT: SpinLock<()> = SpinLock::new(());
@@ -64,6 +64,13 @@ impl UserAccess for Access<'_> {
     fn audit(&mut self, event: fmt::Arguments<'_>) {
         let _ = writeln!(self.output, "adkos: audit {event}");
     }
+
+    fn stats(&mut self) -> Stats {
+        Stats {
+            free_kib: crate::free_frames() as u64 * (PAGE / 1024),
+            ticks: arch::ticks(),
+        }
+    }
 }
 
 struct Session<'a> {
@@ -79,7 +86,22 @@ fn random_page(start: u64) -> u64 {
 pub fn spawn(id: u32, image: &'static [u8], argument: u64) -> bool {
     scheduler::spawn(Box::new(move |_| {
         let run = run(id, image, argument);
-        SYSTEM.lock().finish(id, run);
+        if !SYSTEM.lock().finish(id, run) {
+            let _guard = OUTPUT.lock();
+            let mut serial = Serial::attach();
+            let _ = match run.outcome {
+                Some(UserOutcome::Exited(code)) => {
+                    writeln!(serial, "adkos: process {id} exited code={code}")
+                }
+                Some(UserOutcome::Killed { fault, address, .. }) => writeln!(
+                    serial,
+                    "adkos: process {id} killed {fault} address={:#x} stack={:#x}",
+                    address.unwrap_or(0),
+                    run.stack
+                ),
+                None => writeln!(serial, "adkos: process {id} not started"),
+            };
+        }
     }))
 }
 

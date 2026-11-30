@@ -140,7 +140,7 @@ kernel stack of the next thread on every switch.
   gets exactly its rights (code read and execute, data never execute) and the
   `R_X86_64_RELATIVE` relocations are applied for the chosen base; any other
   relocation or a relocation outside writable data is refused.
-- **Layout.** The image and a 16 KiB stack (read, write, never execute) are
+- **Layout.** The image and a 64 KiB stack (read, write, never execute) are
   placed at random pages (ASLR), from `RDRAND` when the CPU has a
   working one and from a mixed TSC otherwise. Nothing else is mapped, so a stack
   overflow or a stray pointer faults.
@@ -152,8 +152,8 @@ kernel stack of the next thread on every switch.
   number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and
   returns in `rax`; negative values are errors. Calls act on handles that
   carry rights: `exit`, `write`, `duplicate` (rights can only shrink),
-  `close`, `version`, `send`, `receive` and `yield` (a fourth argument goes
-  in `r10`). The numbers, rights and errors live in `libs/abi`, versioned.
+  `close`, `version`, `send`, `receive`, `yield`, `map`, `describe`,
+  `port_in`, `port_out` and `query` (a fourth argument goes in `r10`). The numbers, rights and errors live in `libs/abi`, versioned.
   Denied calls and bad handles are written to the audit log.
 - **IPC.** A channel has two ends, each a handle. `send` queues up to 4 KiB
   and can move one handle with the `transfer` right to the other side, where
@@ -166,7 +166,8 @@ kernel stack of the next thread on every switch.
   later be proxied to another machine unchanged. Every entry clears the alignment and direction flags, and every
   register is cleared before the first jump to user mode.
 - **Faults.** An exception raised in ring 3 kills only that process, and its
-  pages and tables are freed. The CPU index lives in `IA32_KERNEL_GS_BASE`,
+  pages and tables are freed. The end of a process nobody waits for, such as
+  a driver, is logged with its fault address. The CPU index lives in `IA32_KERNEL_GS_BASE`,
   which user code cannot change.
 
 The kernel checks it at boot by starting six processes from the initrd at the
@@ -201,13 +202,35 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   read right and `port_out` the write right, and the kernel performs the
   access, so no process gets I/O privilege. `input` gets the PS/2 controller
   (read and write) and the serial port (read only, the kernel still writes
-  logs there), polls both, translates PS/2 scancodes (set 1, letters, digits,
-  space and enter) and sends each key over a channel to `terminal`, which
-  prints every line it reads.
-
-The boot scenarios press keys through the QEMU monitor (PS/2) and type on the
-serial line, and both lines must come back through `terminal`.
+  logs there), polls both, translates PS/2 scancodes (set 1, US layout with
+  shift) and sends each key over a channel to the shell.
 
 Not done yet: drivers poll because interrupts are not routed to user space
-(that needs the I/O APIC), the keyboard map has no shift or layouts, and the
-screen shows no text until the console has a font.
+(that needs the I/O APIC), there is one keyboard layout, and the screen shows
+no text until the console has a font.
+
+## Shell
+
+The shell (`user/src/bin/shell.rs`, logic in `libs/shell`) is an ordinary
+process that holds the input channel, the console and a namespace handle with
+the read right. It reads a line, sends the path to the kernel with `query` and
+prints the records that come back, following [shell.md](shell.md).
+
+- **Namespace.** `query` resolves `/`, `/proc`, `/sys` and `/dev` and one child
+  below them (`/proc/9`, `/sys/mem`, `/dev/display`). The answer is text, one
+  record per line and `field=value` pairs separated by spaces, at most 4 KiB,
+  so it never holds a pointer and can cross a network later. A child is the
+  record whose first field matches its name; anything else is "not found".
+- **Verbs.** `help`, `ls` and `get` (`get /sys/mem free` prints one field).
+  `help <path>` lists the fields of the records under a path.
+- **Filters.** `where <field> <op> <value>` (`= != < > <= >=`, numbers compare
+  as numbers), `sort <field> [desc]`, `pick <field>...`, `first <n>` and
+  `count`, chained with `|`.
+
+The boot scenarios type a filtered `ls /proc` on the PS/2 keyboard through
+the QEMU monitor, then `help`, `get`, an unknown branch and an unknown verb on
+the serial line, and check every answer.
+
+Not done yet: the other verbs and branches wait for the services behind them,
+records print as `field=value` lines instead of tables, and `--json` and the
+other common options are not parsed.

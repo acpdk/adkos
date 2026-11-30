@@ -171,9 +171,9 @@ watch /sys/temp | where value > 80
 get /cap/audit | where denied = yes | first 20
 ```
 
-## Roadmap
+## Status
 
-The shell arrives with phase 6 of the roadmap to a minimal console in
-[FOUNDATIONS.md](FOUNDATIONS.md): first `ls`, `get`, `run` and `help` over
-`/proc` and `/sys`, then the other verbs as the services behind each branch
-exist.
+The first shell runs `help`, `ls` and `get` with every filter over `/proc`,
+`/sys` and `/dev`, answered by the kernel through a namespace handle (see
+[boot.md](boot.md#shell)). The other verbs and branches arrive as the services
+behind them exist.

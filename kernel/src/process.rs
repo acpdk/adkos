@@ -1,6 +1,7 @@
 use alloc::collections::{BTreeMap, VecDeque};
+use alloc::string::String;
 use alloc::vec::Vec;
-use core::fmt;
+use core::fmt::{self, Write};
 
 pub use adkos_abi::{Error, MAX_MESSAGE, NO_HANDLE, VERSION, call};
 
@@ -13,6 +14,13 @@ pub enum Object {
     Channel { id: usize, end: usize },
     Display(Display),
     Ports { base: u16, count: u16 },
+    Namespace,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stats {
+    pub free_kib: u64,
+    pub ticks: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +65,7 @@ pub trait UserAccess {
     fn port_in(&mut self, port: u16) -> u8;
     fn port_out(&mut self, port: u16, value: u8);
     fn audit(&mut self, event: fmt::Arguments<'_>);
+    fn stats(&mut self) -> Stats;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +113,7 @@ impl Process {
 pub struct System {
     processes: BTreeMap<u32, Process>,
     channels: Vec<Option<Channel>>,
+    devices: Vec<(&'static str, Object)>,
     finished: BTreeMap<u32, Option<crate::UserRun>>,
 }
 
@@ -118,6 +128,7 @@ impl System {
         Self {
             processes: BTreeMap::new(),
             channels: Vec::new(),
+            devices: Vec::new(),
             finished: BTreeMap::new(),
         }
     }
@@ -162,15 +173,20 @@ impl System {
         }
     }
 
+    pub fn register(&mut self, name: &'static str, object: Object) {
+        self.devices.push((name, object));
+    }
+
     pub fn watch(&mut self, id: u32) {
         self.finished.insert(id, None);
     }
 
-    pub fn finish(&mut self, id: u32, run: crate::UserRun) {
+    pub fn finish(&mut self, id: u32, run: crate::UserRun) -> bool {
         self.remove(id);
-        if let Some(slot) = self.finished.get_mut(&id) {
-            *slot = Some(run);
-        }
+        self.finished
+            .get_mut(&id)
+            .map(|slot| *slot = Some(run))
+            .is_some()
     }
 
     pub fn finished(&mut self, id: u32) -> Option<crate::UserRun> {
@@ -213,6 +229,7 @@ impl System {
             call::DESCRIBE => self.describe(&mut call, first, second),
             call::PORT_IN => self.port(&mut call, first, second, None),
             call::PORT_OUT => self.port(&mut call, first, second, Some(third)),
+            call::QUERY => self.query(&mut call, first, second, third, fourth),
             _ => Err(Error::BadCall),
         };
         Outcome::Return(result.unwrap_or_else(Error::code))
@@ -448,6 +465,78 @@ impl System {
         }
     }
 
+    fn query(
+        &self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        address: u64,
+        len: u64,
+        reply: u64,
+    ) -> Result<u64, Error> {
+        let (Object::Namespace, _) = self.check(call, handle, Rights::READ, "query")? else {
+            return Err(Error::WrongObject);
+        };
+        let path = read_message(call, address, len)?;
+        let path = core::str::from_utf8(&path).map_err(|_| Error::BadAddress)?;
+        let mut segments = path.split('/').filter(|segment| !segment.is_empty());
+        let (branch, child) = (segments.next(), segments.next());
+        if segments.next().is_some() {
+            return Err(Error::NotFound);
+        }
+        let records = self
+            .records(branch, call.user.stats())
+            .ok_or(Error::NotFound)?;
+        let records = match child {
+            None => records.as_str(),
+            Some(child) => records
+                .lines()
+                .find(|line| key(line) == Some(child))
+                .ok_or(Error::NotFound)?,
+        };
+        if records.len() > MAX_MESSAGE {
+            return Err(Error::NoMemory);
+        }
+        if call.user.write(reply, records.as_bytes()) {
+            Ok(records.len() as u64)
+        } else {
+            Err(Error::BadAddress)
+        }
+    }
+
+    fn records(&self, branch: Option<&str>, stats: Stats) -> Option<String> {
+        let mut out = String::new();
+        match branch {
+            None => out.push_str("name=proc\nname=sys\nname=dev\n"),
+            Some("proc") => {
+                for (id, process) in &self.processes {
+                    let handles = process.handles.iter().flatten().count();
+                    let _ = writeln!(out, "id={id} handles={handles}");
+                }
+            }
+            Some("sys") => {
+                let Stats { free_kib, ticks } = stats;
+                let _ = write!(out, "name=mem free={free_kib}\nname=time ticks={ticks}\n");
+            }
+            Some("dev") => {
+                for (name, object) in &self.devices {
+                    let _ = match object {
+                        Object::Display(display) => writeln!(
+                            out,
+                            "name={name} kind=display width={} height={}",
+                            display.width, display.height
+                        ),
+                        Object::Ports { base, count } => {
+                            writeln!(out, "name={name} kind=ports base={base:#x} count={count}")
+                        }
+                        _ => writeln!(out, "name={name}"),
+                    };
+                }
+            }
+            Some(_) => return None,
+        }
+        Some(out)
+    }
+
     fn retain(&mut self, object: Object) {
         if let Object::Channel { id, end } = object
             && let Some(Some(channel)) = self.channels.get_mut(id)
@@ -491,6 +580,10 @@ fn read_message(
         .filter(|&len| len <= MAX_MESSAGE)
         .and_then(|len| call.user.read(address, len))
         .ok_or(Error::BadAddress)
+}
+
+fn key(record: &str) -> Option<&str> {
+    Some(record.split(' ').next()?.split_once('=')?.1)
 }
 
 #[cfg(test)]

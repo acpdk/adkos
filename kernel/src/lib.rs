@@ -343,7 +343,7 @@ impl Expected {
 
 const DISPLAY: u32 = 7;
 const INPUT: u32 = 8;
-const TERMINAL: u32 = 9;
+const SHELL: u32 = 9;
 const KEYBOARD_PORTS: (u16, u16) = (0x60, 5);
 const SERIAL_PORTS: (u16, u16) = (0x3f8, 6);
 
@@ -363,7 +363,7 @@ fn start_drivers(
     display: Option<process::Display>,
 ) -> Result<(), UserCheckError> {
     use process::{Object, Rights};
-    let mut drivers = Vec::from([(INPUT, "input"), (TERMINAL, "terminal")]);
+    let mut drivers = Vec::from([(INPUT, "input"), (SHELL, "shell")]);
     if display.is_some() {
         drivers.push((DISPLAY, "display"));
     }
@@ -377,16 +377,17 @@ fn start_drivers(
             system.create(id);
         }
         let ports = |(base, count)| Object::Ports { base, count };
-        system.grant(
-            INPUT,
-            ports(KEYBOARD_PORTS),
-            Rights::READ.with(Rights::WRITE),
-        );
-        system.grant(INPUT, ports(SERIAL_PORTS), Rights::READ);
+        let (keyboard, serial) = (ports(KEYBOARD_PORTS), ports(SERIAL_PORTS));
+        system.register("keyboard", keyboard);
+        system.register("serial", serial);
+        system.grant(INPUT, keyboard, Rights::READ.with(Rights::WRITE));
+        system.grant(INPUT, serial, Rights::READ);
         system.grant(INPUT, keys, Rights::WRITE);
-        system.grant(TERMINAL, reader, Rights::READ);
-        system.grant(TERMINAL, Object::Console, Rights::WRITE);
+        system.grant(SHELL, reader, Rights::READ);
+        system.grant(SHELL, Object::Console, Rights::WRITE);
+        system.grant(SHELL, Object::Namespace, Rights::READ);
         if let Some(display) = display {
+            system.register("display", Object::Display(display));
             system.grant(
                 DISPLAY,
                 Object::Display(display),
@@ -731,7 +732,7 @@ mod tests {
     };
 
     fn initrd() -> &'static [u8] {
-        let files: Vec<(&str, &[u8])> = ["hello", "fault", "ping", "pong", "input", "terminal"]
+        let files: Vec<(&str, &[u8])> = ["hello", "fault", "ping", "pong", "input", "shell"]
             .into_iter()
             .map(|name| (name, name.as_bytes()))
             .collect();
@@ -774,7 +775,7 @@ mod tests {
              adkos: sleeping 4 ticks\n\
              adkos: woke after 4 ticks\n\
              adkos: threads ok count=16 cpus=3\n\
-             adkos: initrd files=6 hello=5 fault=5 ping=4 pong=4 input=5 terminal=8\n\
+             adkos: initrd files=6 hello=5 fault=5 ping=4 pong=4 input=5 shell=5\n\
              adkos: process 1 code=0x200000000 stack=0x20000000000 exited code=0\n\
              adkos: process 2 code=0x300000000 stack=0x30000000000 killed page-fault code=0x5 address=0xffffffff80000000\n\
              adkos: process 3 code=0x400000000 stack=0x40000000000 killed general-protection code=0x0\n\

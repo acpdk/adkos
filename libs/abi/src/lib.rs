@@ -1,7 +1,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 3;
+pub const VERSION: u64 = 4;
 pub const MAX_MESSAGE: usize = 4096;
 pub const NO_HANDLE: u64 = u64::MAX;
 
@@ -18,6 +18,7 @@ pub mod call {
     pub const DESCRIBE: u64 = 9;
     pub const PORT_IN: u64 = 10;
     pub const PORT_OUT: u64 = 11;
+    pub const QUERY: u64 = 12;
 }
 
 pub mod rights {
@@ -40,10 +41,11 @@ pub enum Error {
     PeerClosed = 6,
     WrongObject = 7,
     NoMemory = 8,
+    NotFound = 9,
 }
 
 impl Error {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::BadCall,
         Self::BadHandle,
         Self::AccessDenied,
@@ -52,6 +54,7 @@ impl Error {
         Self::PeerClosed,
         Self::WrongObject,
         Self::NoMemory,
+        Self::NotFound,
     ];
 
     #[must_use]
