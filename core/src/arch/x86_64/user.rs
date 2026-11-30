@@ -233,11 +233,12 @@ impl AddressSpace {
         })
     }
 
-    pub fn map_device(
+    pub fn map_physical(
         &mut self,
         address: u64,
         physical: u64,
         size: u64,
+        owned: bool,
         mut allocate: impl FnMut() -> Option<u64>,
     ) -> bool {
         let Some(end) = address
@@ -252,22 +253,34 @@ impl AddressSpace {
                 // SAFETY: `leaf` returns a valid entry of this space's page tables.
                 .is_none_or(|entry| unsafe { *entry } & PRESENT == 0)
         });
-        free && pages
-            .zip((physical..).step_by(PAGE as usize))
-            .all(|(page, frame)| {
-                let mut allocated = 0;
-                let entry = leaf(self.root, page, true, || {
+        let mut allocated = 0;
+        let tables = free
+            && pages.clone().all(|page| {
+                leaf(self.root, page, true, || {
                     let table = allocate()?;
                     allocated += 1;
                     Some(table)
-                });
-                self.allocated += allocated;
-                entry.is_some_and(|entry| {
-                    // SAFETY: the entry belongs to this space and was checked to be free; device frames are never released.
-                    unsafe { *entry = frame | PRESENT | USER | WRITABLE | DEVICE | no_execute() };
-                    true
                 })
-            })
+                .is_some()
+            });
+        self.allocated += allocated;
+        if !tables {
+            return false;
+        }
+        let kind = if owned { 0 } else { DEVICE };
+        for (page, frame) in pages.zip((physical..).step_by(PAGE as usize)) {
+            if let Some(entry) = leaf(self.root, page, false, || None) {
+                // SAFETY: the entry belongs to this space and was checked to be free; owned frames were just handed to this space and are cleared through the physical window, device frames are never released.
+                unsafe {
+                    if owned {
+                        (*table(frame).cast::<[u8; PAGE as usize]>()).fill(0);
+                        self.allocated += 1;
+                    }
+                    *entry = frame | PRESENT | USER | WRITABLE | kind | no_execute();
+                }
+            }
+        }
+        true
     }
 
     pub fn release(self, mut free: impl FnMut(u64)) -> (u64, u64) {

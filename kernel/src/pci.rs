@@ -1,0 +1,83 @@
+use alloc::vec::Vec;
+
+use crate::Platform;
+use crate::process::Pci;
+
+const ENABLE: u32 = 1 << 31;
+const ID: u8 = 0x00;
+const COMMAND: u8 = 0x04;
+const CLASS: u8 = 0x08;
+const HEADER: u8 = 0x0c;
+const BAR0: u8 = 0x10;
+const ABSENT: u16 = 0xffff;
+const MULTIFUNCTION: u32 = 0x80 << 16;
+const IO_BAR: u32 = 1;
+const IO_SPACE: u32 = 1;
+const BUS_MASTER: u32 = 1 << 2;
+
+const fn address(pci: &Pci, offset: u8) -> u32 {
+    ENABLE
+        | (pci.bus as u32) << 16
+        | (pci.device as u32) << 11
+        | (pci.function as u32) << 8
+        | (offset & 0xfc) as u32
+}
+
+fn read(platform: &mut impl Platform, pci: &Pci, offset: u8) -> u32 {
+    platform.pci_read(address(pci, offset))
+}
+
+pub fn enumerate(platform: &mut impl Platform) -> Vec<Pci> {
+    let mut found = Vec::new();
+    for bus in 0..=u8::MAX {
+        for device in 0..32 {
+            let mut functions = 1;
+            let mut function = 0;
+            while function < functions {
+                let mut pci = Pci {
+                    bus,
+                    device,
+                    function,
+                    vendor: ABSENT,
+                    id: 0,
+                    class: 0,
+                };
+                let [vendor, id] = split(read(platform, &pci, ID));
+                if vendor == ABSENT {
+                    break;
+                }
+                if function == 0 && read(platform, &pci, HEADER) & MULTIFUNCTION != 0 {
+                    functions = 8;
+                }
+                pci.vendor = vendor;
+                pci.id = id;
+                pci.class = split(read(platform, &pci, CLASS))[1];
+                found.push(pci);
+                function += 1;
+            }
+        }
+    }
+    found
+}
+
+pub fn claim_io(platform: &mut impl Platform, pci: &Pci) -> Option<(u16, u16)> {
+    let bar = read(platform, pci, BAR0);
+    if bar & IO_BAR == 0 {
+        return None;
+    }
+    platform.pci_write(address(pci, BAR0), u32::MAX);
+    let mask = read(platform, pci, BAR0) & !3;
+    platform.pci_write(address(pci, BAR0), bar);
+    let base = u16::try_from(bar & !3).ok()?;
+    let count = u16::try_from(mask.wrapping_neg() & 0xffff)
+        .ok()
+        .filter(|&count| count > 0)?;
+    let command = read(platform, pci, COMMAND);
+    platform.pci_write(address(pci, COMMAND), command | IO_SPACE | BUS_MASTER);
+    Some((base, count))
+}
+
+fn split(word: u32) -> [u16; 2] {
+    let [a, b, c, d] = word.to_le_bytes();
+    [u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])]
+}

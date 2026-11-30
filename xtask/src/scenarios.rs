@@ -207,7 +207,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         .and_then(|rest| rest.split_whitespace().next())
         .unwrap_or_default();
     session.expect(&format!("adkos: threads ok count=16 cpus={online}"))?;
-    session.expect("adkos: initrd files=7 hello=")?;
+    session.expect("adkos: initrd files=8 hello=")?;
     for (id, outcome) in [
         (1, "exited code=0"),
         (2, "killed page-fault code=0x5 address=0xffffffff80000000"),
@@ -240,7 +240,13 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     if !SLEEP_RANGE.contains(&slept) {
         return Err(format!("a 1 s sleep took {slept:?}").into());
     }
-    session.expect("adkos: drivers started display=yes")?;
+    session.expect("adkos: drivers started display=yes blocks=2 pci=")?;
+    for disk in [
+        "block ok sectors=2048 first=adkos-scratch write=ok",
+        "first= write=skipped",
+    ] {
+        session.sees(disk)?;
+    }
     uses_the_console(&mut session)?;
     session.sees("adkos: idle")?;
     session.reject("panic")?;

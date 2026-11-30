@@ -11,7 +11,7 @@ struct User {
     console: Vec<u8>,
     audit: Vec<String>,
     memory: HashMap<u64, Vec<u8>>,
-    ports: Vec<(u16, u8)>,
+    ports: Vec<(u16, u32, u8)>,
 }
 
 impl UserAccess for User {
@@ -35,12 +35,16 @@ impl UserAccess for User {
         (size > 0).then_some(physical + 0x1_0000_0000)
     }
 
-    fn port_in(&mut self, port: u16) -> u8 {
-        port.to_le_bytes()[0]
+    fn port_in(&mut self, port: u16, width: u8) -> u32 {
+        u32::from(port) << 8 | u32::from(width)
     }
 
-    fn port_out(&mut self, port: u16, value: u8) {
-        self.ports.push((port, value));
+    fn port_out(&mut self, port: u16, value: u32, width: u8) {
+        self.ports.push((port, value, width));
+    }
+
+    fn map_memory(&mut self, pages: u64) -> Option<(u64, u64)> {
+        Some((0x7000_0000, pages << 12))
     }
 
     fn console(&mut self, _: u32, bytes: &[u8]) {
@@ -342,12 +346,15 @@ fn devices_are_reached_only_through_their_rights() {
     assert_eq!(user.memory[&0x2000][..8], 1024_u64.to_le_bytes());
     assert_eq!(user.memory[&0x2000][24..], 2_u64.to_le_bytes());
     assert_eq!(
-        call(&mut system, &mut user, A, call::PORT_IN, [keys, 4, 0, 0]),
-        0x64
+        call(&mut system, &mut user, A, call::PORT_IN, [keys, 4, 1, 0]),
+        0x6401
     );
     let cases = [
-        (call::PORT_IN, [keys, 5, 0, 0], Error::BadAddress),
-        (call::PORT_OUT, [keys, 4, 0xff, 0], Error::AccessDenied),
+        (call::PORT_IN, [keys, 5, 1, 0], Error::BadAddress),
+        (call::PORT_IN, [keys, 4, 2, 0], Error::BadAddress),
+        (call::PORT_IN, [keys, 1, 2, 0], Error::BadAddress),
+        (call::PORT_IN, [keys, 0, 3, 0], Error::BadAddress),
+        (call::PORT_OUT, [keys, 4, 0xff, 1], Error::AccessDenied),
         (call::MAP, [keys, 0, 0, 0], Error::AccessDenied),
         (call::MAP, [0, 0, 0, 0], Error::WrongObject),
         (call::PORT_IN, [screen, 0, 0, 0], Error::WrongObject),
@@ -428,4 +435,72 @@ fn a_full_handle_table_is_out_of_memory() {
         call(&mut system, &mut user, A, call::DUPLICATE, [0, 1, 0, 0]),
         Error::NoMemory.code()
     );
+}
+
+#[test]
+fn dma_memory_is_mapped_in_bounded_runs_and_ports_take_widths() {
+    let (mut system, mut user) = system();
+    let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
+    let ports = system
+        .grant(
+            A,
+            Object::Ports {
+                base: 0xc000,
+                count: 0x20,
+            },
+            Rights::ALL,
+        )
+        .unwrap();
+    assert_eq!(
+        call(&mut system, &mut user, A, call::MAP, [dma, 2, 0x2000, 0]),
+        0x7000_0000
+    );
+    assert_eq!(user.memory[&0x2000], 0x2000_u64.to_le_bytes());
+    for pages in [0, MAX_DMA_PAGES + 1] {
+        assert_eq!(
+            call(
+                &mut system,
+                &mut user,
+                A,
+                call::MAP,
+                [dma, pages, 0x2000, 0]
+            ),
+            Error::BadAddress.code()
+        );
+    }
+    assert_eq!(
+        call(&mut system, &mut user, A, call::MAP, [dma, 1, 0, 0]),
+        Error::BadAddress.code()
+    );
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::PORT_OUT,
+            [ports, 0x10, 0x1_0000, 4]
+        ),
+        0
+    );
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::PORT_OUT,
+            [ports, 0x12, 0x1_0000, 2]
+        ),
+        Error::BadAddress.code()
+    );
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::PORT_IN,
+            [ports, 0x1c, 4, 0]
+        ),
+        0x00c0_1c04
+    );
+    assert_eq!(user.ports, [(0xc010, 0x1_0000, 4)]);
 }

@@ -40,6 +40,11 @@ test = false
 bench = false
 
 [[bin]]
+name = "block"
+test = false
+bench = false
+
+[[bin]]
 name = "shell"
 test = false
 bench = false

@@ -3,7 +3,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
-pub use adkos_abi::{Error, MAX_MESSAGE, NO_HANDLE, VERSION, call};
+pub use adkos_abi::{Error, MAX_DMA_PAGES, MAX_MESSAGE, NO_HANDLE, VERSION, call};
 
 const MAX_HANDLES: usize = 256;
 const MAX_QUEUED: usize = 64;
@@ -15,6 +15,18 @@ pub enum Object {
     Display(Display),
     Ports { base: u16, count: u16 },
     Namespace,
+    Dma,
+    Pci(Pci),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pci {
+    pub bus: u8,
+    pub device: u8,
+    pub function: u8,
+    pub vendor: u16,
+    pub id: u16,
+    pub class: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,8 +74,9 @@ pub trait UserAccess {
     fn write(&mut self, address: u64, bytes: &[u8]) -> bool;
     fn console(&mut self, process: u32, bytes: &[u8]);
     fn map_device(&mut self, physical: u64, size: u64) -> Option<u64>;
-    fn port_in(&mut self, port: u16) -> u8;
-    fn port_out(&mut self, port: u16, value: u8);
+    fn port_in(&mut self, port: u16, width: u8) -> u32;
+    fn port_out(&mut self, port: u16, value: u32, width: u8);
+    fn map_memory(&mut self, pages: u64) -> Option<(u64, u64)>;
     fn audit(&mut self, event: fmt::Arguments<'_>);
     fn stats(&mut self) -> Stats;
 }
@@ -225,10 +238,10 @@ impl System {
             call::CLOSE => self.close(&mut call, first),
             call::SEND => self.send(&mut call, first, second, third, fourth),
             call::RECEIVE => self.receive(&mut call, first, second, third, fourth),
-            call::MAP => self.map(&mut call, first),
+            call::MAP => self.map(&mut call, first, second, third),
             call::DESCRIBE => self.describe(&mut call, first, second),
-            call::PORT_IN => self.port(&mut call, first, second, None),
-            call::PORT_OUT => self.port(&mut call, first, second, Some(third)),
+            call::PORT_IN => self.port(&mut call, first, second, third, None),
+            call::PORT_OUT => self.port(&mut call, first, second, fourth, Some(third)),
             call::QUERY => self.query(&mut call, first, second, third, fourth),
             _ => Err(Error::BadCall),
         };
@@ -399,13 +412,29 @@ impl System {
         Ok(message.bytes.len() as u64)
     }
 
-    fn map(&self, call: &mut Call<'_, impl UserAccess>, handle: u64) -> Result<u64, Error> {
-        let (Object::Display(display), _) = self.check(call, handle, Rights::MAP, "map")? else {
-            return Err(Error::WrongObject);
-        };
-        call.user
-            .map_device(display.base, display.size)
-            .ok_or(Error::NoMemory)
+    fn map(
+        &self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        pages: u64,
+        physical: u64,
+    ) -> Result<u64, Error> {
+        match self.check(call, handle, Rights::MAP, "map")?.0 {
+            Object::Display(display) => call
+                .user
+                .map_device(display.base, display.size)
+                .ok_or(Error::NoMemory),
+            Object::Dma if (1..=MAX_DMA_PAGES).contains(&pages) => {
+                let (address, frames) = call.user.map_memory(pages).ok_or(Error::NoMemory)?;
+                if call.user.write(physical, &frames.to_le_bytes()) {
+                    Ok(address)
+                } else {
+                    Err(Error::BadAddress)
+                }
+            }
+            Object::Dma => Err(Error::BadAddress),
+            _ => Err(Error::WrongObject),
+        }
     }
 
     fn describe(
@@ -440,6 +469,7 @@ impl System {
         call: &mut Call<'_, impl UserAccess>,
         handle: u64,
         offset: u64,
+        width: u64,
         value: Option<u64>,
     ) -> Result<u64, Error> {
         let (needed, operation) = match value {
@@ -450,18 +480,26 @@ impl System {
         else {
             return Err(Error::WrongObject);
         };
+        let width = u8::try_from(width)
+            .ok()
+            .filter(|width| [1, 2, 4].contains(width))
+            .ok_or(Error::BadAddress)?;
         let port = u16::try_from(offset)
             .ok()
-            .filter(|&offset| offset < count)
+            .filter(|&offset| offset.is_multiple_of(width.into()))
+            .filter(|&offset| offset + u16::from(width) <= count)
             .map(|offset| base + offset)
             .ok_or(Error::BadAddress)?;
         match value {
             Some(value) => {
-                let value = u8::try_from(value).map_err(|_| Error::BadAddress)?;
-                call.user.port_out(port, value);
+                let value = u32::try_from(value)
+                    .ok()
+                    .filter(|&value| u64::from(value) >> (8 * u64::from(width)) == 0)
+                    .ok_or(Error::BadAddress)?;
+                call.user.port_out(port, value, width);
                 Ok(0)
             }
-            None => Ok(u64::from(call.user.port_in(port))),
+            None => Ok(u64::from(call.user.port_in(port, width))),
         }
     }
 
@@ -528,6 +566,11 @@ impl System {
                         Object::Ports { base, count } => {
                             writeln!(out, "name={name} kind=ports base={base:#x} count={count}")
                         }
+                        Object::Pci(pci) => writeln!(
+                            out,
+                            "name={name}-{:02x}:{:02x}.{} kind=pci vendor={:#06x} id={:#06x} class={:#06x}",
+                            pci.bus, pci.device, pci.function, pci.vendor, pci.id, pci.class
+                        ),
                         _ => writeln!(out, "name={name}"),
                     };
                 }

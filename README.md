@@ -22,7 +22,7 @@ when developing real, complex software.
 
 ## Status
 
-Phase 11 of the [roadmap](docs/FOUNDATIONS.md#roadmap): our own UEFI loader boots
+Phase 12 of the [roadmap](docs/FOUNDATIONS.md#roadmap): our own UEFI loader boots
 the kernel on `x86_64` into its own address space (higher half kernel, physical
 memory window, W^X). The kernel owns a physical frame allocator, reports CPU
 exceptions on the serial port, reads ACPI to find CPUs and interrupt
@@ -35,7 +35,9 @@ rights and talk over channels that can move handles, and a fault kills only the
 process. The display, keyboard and serial input drivers run as user programs
 that hold only the device handles they need, and a first shell lists and
 filters processes, system counters and devices with `help`, `ls` and `get`,
-printing on the serial port and as text on the screen. See [docs/boot.md](docs/boot.md).
+printing on the serial port and as text on the screen. The kernel lists PCI
+devices, and a virtio block driver in user space reads and writes disks through
+DMA memory. See [docs/boot.md](docs/boot.md).
 
 ## Build and run
 
@@ -63,7 +65,7 @@ the initrd at once (one exits cleanly after exercising every handle rule, three
 are killed for touching the kernel, running a privileged instruction and writing
 their own code, and two trade messages and a handle over a channel) and sleep
 one real second on timer interrupts, then answer shell commands typed on the
-PS/2 keyboard and the serial line and show them on the screen, also on a CPU without no-execute pages,
+PS/2 keyboard and the serial line and show them on the screen, and read and write a scratch disk, also on a CPU without no-execute pages,
 with SMEP, SMAP and UMIP on, on a machine without ACPI (PIT fallback) and in
 x2APIC mode (skipped when the local QEMU cannot emulate it); the loader must
 refuse a missing, foreign or truncated kernel; and a null dereference, a write

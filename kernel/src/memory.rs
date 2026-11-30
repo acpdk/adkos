@@ -97,6 +97,21 @@ impl<'a> FrameAllocator<'a> {
         Some(Frame((word as u64 * BITS + u64::from(bit)) * PAGE_SIZE))
     }
 
+    pub fn allocate_contiguous(&mut self, count: u32) -> Option<u64> {
+        if !(1..u64::BITS).contains(&count) {
+            return None;
+        }
+        let mask = (1 << count) - 1;
+        let (word, bit) = self.free_map.iter().enumerate().find_map(|(word, &bits)| {
+            (0..=u64::BITS - count)
+                .find(|&bit| bits >> bit & mask == mask)
+                .map(|bit| (word, bit))
+        })?;
+        self.free_map[word] &= !(mask << bit);
+        self.free -= count as usize;
+        Some((word as u64 * BITS + u64::from(bit)) * PAGE_SIZE)
+    }
+
     #[expect(clippy::needless_pass_by_value, reason = "freeing consumes the frame")]
     pub fn free(&mut self, frame: Frame) {
         self.release(frame.0);
@@ -213,6 +228,28 @@ mod tests {
             .map(|frame| frame.address())
             .collect();
         assert!(frames.iter().all(|address| !storage.contains(address)));
+    }
+
+    #[test]
+    fn contiguous_runs_are_free_aligned_and_taken_whole() {
+        with_allocator(&machine(), |allocator, _| {
+            let free = allocator.free_frames();
+            let first = allocator.allocate_contiguous(16).unwrap();
+            assert_eq!(allocator.free_frames(), free - 16);
+            let single = core::iter::from_fn(|| allocator.allocate())
+                .map(|frame| frame.address())
+                .collect::<Vec<_>>();
+            assert!(
+                single
+                    .iter()
+                    .all(|address| !(first..first + 16 * PAGE_SIZE).contains(address))
+            );
+            for address in single {
+                allocator.free_address(address);
+            }
+            assert_eq!(allocator.allocate_contiguous(0), None);
+            assert_eq!(allocator.allocate_contiguous(64), None);
+        });
     }
 
     #[test]

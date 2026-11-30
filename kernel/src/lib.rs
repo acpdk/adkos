@@ -4,10 +4,12 @@
 extern crate alloc;
 
 mod memory;
+mod pci;
 pub mod process;
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
+use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
@@ -85,6 +87,8 @@ pub trait Platform: Write {
     fn wait_for_interrupt(&mut self);
     fn start_process(&mut self, id: u32, image: &'static [u8], argument: u64) -> bool;
     fn system(&mut self, work: &mut dyn FnMut(&mut process::System));
+    fn pci_read(&mut self, address: u32) -> u32;
+    fn pci_write(&mut self, address: u32, value: u32);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,7 +152,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
             let elapsed = sleep(platform, ticks);
             writeln!(platform, "adkos: woke after {elapsed} ticks")?;
             let deadline = ticks * THREAD_CHECK_SECONDS;
-            match check_threads(platform, deadline) {
+            match check_threads(platform, hardware.online, deadline) {
                 Ok(cpus) => writeln!(platform, "adkos: threads ok count={THREADS} cpus={cpus}")?,
                 Err(error) => writeln!(platform, "adkos: thread check failed: {error:?}")?,
             }
@@ -157,11 +161,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 Err(error) => writeln!(platform, "adkos: user mode check failed: {error:?}")?,
             }
             match start_drivers(platform, boot.initrd, boot.display) {
-                Ok(()) => writeln!(
-                    platform,
-                    "adkos: drivers started display={}",
-                    if boot.display.is_some() { "yes" } else { "no" }
-                )?,
+                Ok(started) => writeln!(platform, "adkos: drivers started {started}")?,
                 Err(error) => writeln!(platform, "adkos: drivers failed: {error:?}")?,
             }
         }
@@ -234,33 +234,45 @@ struct Rendezvous {
     cpus: AtomicU64,
 }
 
-fn check_threads(platform: &mut impl Platform, timeout: u64) -> Result<u32, ThreadCheckError> {
-    let shared = Arc::new(Rendezvous::default());
-    for index in 0..THREADS {
-        let shared = Arc::clone(&shared);
-        let work = Box::new(move |cpu: usize| {
-            shared.cpus.fetch_or(1 << (cpu % 64), Ordering::Relaxed);
-            shared.started.fetch_add(1, Ordering::AcqRel);
-            while shared.started.load(Ordering::Acquire) < THREADS {
-                core::hint::spin_loop();
-            }
-            shared.finished.fetch_add(1, Ordering::AcqRel);
-        });
-        if !platform.spawn(work) {
-            return Err(ThreadCheckError::SpawnFailed(index));
-        }
-    }
+fn check_threads(
+    platform: &mut impl Platform,
+    online: u32,
+    timeout: u64,
+) -> Result<u32, ThreadCheckError> {
     let start = platform.ticks();
-    loop {
-        let finished = shared.finished.load(Ordering::Acquire);
-        if finished == THREADS {
-            return Ok(shared.cpus.load(Ordering::Relaxed).count_ones());
+    let mut cpus = 0_u64;
+    while cpus.count_ones() < online {
+        let shared = Arc::new(Rendezvous::default());
+        for index in 0..THREADS {
+            let shared = Arc::clone(&shared);
+            let work = Box::new(move |cpu: usize| {
+                shared.cpus.fetch_or(1 << (cpu % 64), Ordering::Relaxed);
+                shared.started.fetch_add(1, Ordering::AcqRel);
+                while shared.started.load(Ordering::Acquire) < THREADS {
+                    core::hint::spin_loop();
+                }
+                shared.finished.fetch_add(1, Ordering::AcqRel);
+            });
+            if !platform.spawn(work) {
+                return Err(ThreadCheckError::SpawnFailed(index));
+            }
         }
+        loop {
+            let finished = shared.finished.load(Ordering::Acquire);
+            if finished == THREADS {
+                break;
+            }
+            if platform.ticks() - start > timeout {
+                return Err(ThreadCheckError::TimedOut { finished });
+            }
+            platform.yield_now();
+        }
+        cpus |= shared.cpus.load(Ordering::Relaxed);
         if platform.ticks() - start > timeout {
-            return Err(ThreadCheckError::TimedOut { finished });
+            break;
         }
-        platform.yield_now();
     }
+    Ok(cpus.count_ones())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -344,6 +356,10 @@ impl Expected {
 const DISPLAY: u32 = 7;
 const INPUT: u32 = 8;
 const SHELL: u32 = 9;
+const BLOCK: u32 = 10;
+const MAX_BLOCKS: usize = 4;
+const VIRTIO: u16 = 0x1af4;
+const VIRTIO_BLOCK: u16 = 0x1001;
 const KEYBOARD_PORTS: (u16, u16) = (0x60, 5);
 const SERIAL_PORTS: (u16, u16) = (0x3f8, 6);
 
@@ -361,12 +377,22 @@ fn start_drivers(
     platform: &mut impl Platform,
     initrd: &'static [u8],
     display: Option<process::Display>,
-) -> Result<(), UserCheckError> {
+) -> Result<String, UserCheckError> {
     use process::{Object, Rights};
+    let functions = pci::enumerate(platform);
+    let blocks: Vec<(u32, (u16, u16))> = functions
+        .iter()
+        .filter(|pci| (pci.vendor, pci.id) == (VIRTIO, VIRTIO_BLOCK))
+        .filter_map(|pci| pci::claim_io(platform, pci))
+        .take(MAX_BLOCKS)
+        .zip(BLOCK..)
+        .map(|(ports, id)| (id, ports))
+        .collect();
     let mut drivers = Vec::from([(INPUT, "input"), (SHELL, "shell")]);
     if display.is_some() {
         drivers.push((DISPLAY, "display"));
     }
+    drivers.extend(blocks.iter().map(|&(id, _)| (id, "block")));
     let images = drivers
         .iter()
         .map(|&(_, name)| program(initrd, name))
@@ -398,13 +424,27 @@ fn start_drivers(
             system.grant(DISPLAY, Object::Console, Rights::WRITE);
             system.grant(DISPLAY, shown, Rights::READ);
         }
+        for &function in &functions {
+            system.register("pci", Object::Pci(function));
+        }
+        for &(id, range) in &blocks {
+            system.grant(id, ports(range), Rights::READ.with(Rights::WRITE));
+            system.grant(id, Object::Dma, Rights::MAP);
+            system.grant(id, Object::Console, Rights::WRITE);
+        }
     });
     for (&(id, _), image) in drivers.iter().zip(images) {
         if !platform.start_process(id, image, 0) {
             return Err(UserCheckError::NotStarted(id));
         }
     }
-    Ok(())
+    let answer = |present: bool| if present { "yes" } else { "no" };
+    Ok(alloc::format!(
+        "display={} blocks={} pci={}",
+        answer(display.is_some()),
+        blocks.len(),
+        functions.len()
+    ))
 }
 
 fn check_user(
@@ -722,6 +762,12 @@ mod tests {
         fn system(&mut self, work: &mut dyn FnMut(&mut process::System)) {
             work(&mut self.system);
         }
+
+        fn pci_read(&mut self, _: u32) -> u32 {
+            u32::MAX
+        }
+
+        fn pci_write(&mut self, _: u32, _: u32) {}
     }
 
     const HARDWARE: Hardware = Hardware {
@@ -786,7 +832,7 @@ mod tests {
              adkos: process 5 code=0x600000000 stack=0x60000000000 exited code=0\n\
              adkos: process 6 code=0x700000000 stack=0x70000000000 exited code=0\n\
              adkos: user mode ok processes=6 aslr=yes\n\
-             adkos: drivers started display=no\n\
+             adkos: drivers started display=no blocks=0 pci=0\n\
              adkos: idle\n"
         );
     }
