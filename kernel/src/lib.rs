@@ -1,14 +1,20 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 mod memory;
 
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use adkos_bootinfo::MemoryRegion;
 pub use memory::{FRAME_SIZE, Frame, FrameAllocator, MemorySummary};
 
 const CHECKED_FRAMES: usize = 8;
+const HEAP_CHECK_ITEMS: u64 = 65_536;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
@@ -36,6 +42,10 @@ impl Fault {
 
 pub trait Platform: Write {
     fn frame(&mut self, frame: &Frame) -> &mut [u8; FRAME_SIZE];
+    fn allocate_frame(&mut self) -> Option<Frame>;
+    fn free_frame(&mut self, frame: Frame);
+    fn free_frames(&self) -> usize;
+    fn heap_mapped(&self) -> usize;
     fn inject(&mut self, fault: Fault) -> !;
     fn ticks(&self) -> u64;
     fn wait_for_interrupt(&mut self);
@@ -52,15 +62,14 @@ pub struct Hardware {
     pub timer_input_hz: u32,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Boot<'a> {
     pub memory: &'a [MemoryRegion],
-    pub frames: FrameAllocator<'a>,
     pub command_line: &'a str,
     pub hardware: Option<Hardware>,
 }
 
-pub fn start(platform: &mut impl Platform, mut boot: Boot<'_>) -> fmt::Result {
+pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
     writeln!(platform, "adkos: hello from the kernel")?;
     let summary = MemorySummary::of(boot.memory);
     writeln!(
@@ -70,10 +79,18 @@ pub fn start(platform: &mut impl Platform, mut boot: Boot<'_>) -> fmt::Result {
         summary.reclaimable / 1024,
         summary.regions
     )?;
-    writeln!(platform, "adkos: frames free={}", boot.frames.free_frames())?;
-    match check_frames(platform, &mut boot.frames) {
+    writeln!(platform, "adkos: frames free={}", platform.free_frames())?;
+    match check_frames(platform) {
         Ok(()) => writeln!(platform, "adkos: memory check ok frames={CHECKED_FRAMES}")?,
         Err(error) => writeln!(platform, "adkos: memory check failed: {error:?}")?,
+    }
+    match check_heap(platform) {
+        Ok(mapped) => writeln!(
+            platform,
+            "adkos: heap check ok mapped={} KiB",
+            mapped / 1024
+        )?,
+        Err(error) => writeln!(platform, "adkos: heap check failed: {error:?}")?,
     }
     match boot.hardware {
         Some(hardware) => {
@@ -122,12 +139,10 @@ enum FrameCheckError {
     Leaked,
 }
 
-fn check_frames(
-    platform: &mut impl Platform,
-    allocator: &mut FrameAllocator<'_>,
-) -> Result<(), FrameCheckError> {
-    let before = allocator.free_frames();
-    let frames: [Option<Frame>; CHECKED_FRAMES] = core::array::from_fn(|_| allocator.allocate());
+fn check_frames(platform: &mut impl Platform) -> Result<(), FrameCheckError> {
+    let before = platform.free_frames();
+    let frames: [Option<Frame>; CHECKED_FRAMES] =
+        core::array::from_fn(|_| platform.allocate_frame());
     for frame in frames.iter().flatten() {
         fill(platform.frame(frame), frame.address());
     }
@@ -142,13 +157,60 @@ fn check_frames(
         if *platform.frame(&frame) != expected {
             result = result.and(Err(FrameCheckError::Corrupted(frame.address())));
         }
-        allocator.free(frame);
+        platform.free_frame(frame);
     }
-    result.and(if allocator.free_frames() == before {
+    result.and(if platform.free_frames() == before {
         Ok(())
     } else {
         Err(FrameCheckError::Leaked)
     })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum HeapCheckError {
+    Corrupted,
+    Grew { before: usize, after: usize },
+}
+
+fn check_heap(platform: &impl Platform) -> Result<usize, HeapCheckError> {
+    exercise_heap()?;
+    let before = platform.heap_mapped();
+    exercise_heap()?;
+    let after = platform.heap_mapped();
+    if after == before {
+        Ok(after)
+    } else {
+        Err(HeapCheckError::Grew { before, after })
+    }
+}
+
+fn exercise_heap() -> Result<(), HeapCheckError> {
+    let numbers: Vec<u64> = (0..HEAP_CHECK_ITEMS).collect();
+    let boxes: Vec<Box<[u8; 100]>> = (0..HEAP_CHECK_ITEMS / 64)
+        .map(|item| Box::new([item.to_le_bytes()[0]; 100]))
+        .collect();
+    let map: BTreeMap<u64, Vec<u8>> = (0..HEAP_CHECK_ITEMS / 64)
+        .map(|item| {
+            (
+                item,
+                alloc::vec![item.to_le_bytes()[0]; (item % 300) as usize],
+            )
+        })
+        .collect();
+    let intact = numbers.iter().sum::<u64>() == HEAP_CHECK_ITEMS * (HEAP_CHECK_ITEMS - 1) / 2
+        && boxes
+            .iter()
+            .zip(0u64..)
+            .all(|(bytes, item)| bytes.iter().all(|&byte| byte == item.to_le_bytes()[0]))
+        && map.iter().all(|(item, bytes)| {
+            bytes.len() == (item % 300) as usize
+                && bytes.iter().all(|&byte| byte == item.to_le_bytes()[0])
+        });
+    if intact {
+        Ok(())
+    } else {
+        Err(HeapCheckError::Corrupted)
+    }
 }
 
 fn fill(bytes: &mut [u8; FRAME_SIZE], address: u64) {
@@ -178,6 +240,34 @@ mod tests {
         forgetful: bool,
         injected: Option<Fault>,
         ticks: u64,
+        frames: Option<FrameAllocator<'static>>,
+        growing_heap: bool,
+        heap_reads: std::cell::Cell<usize>,
+    }
+
+    const MEMORY: [MemoryRegion; 1] = [MemoryRegion {
+        start: 1 << 20,
+        pages: 256,
+        kind: MemoryKind::Usable,
+    }];
+
+    impl FakePlatform {
+        fn with_memory(memory: &'static [MemoryRegion]) -> Self {
+            let storage = FrameAllocator::storage(memory).unwrap();
+            let words = vec![0; FrameAllocator::words(memory)].leak();
+            Self {
+                frames: Some(FrameAllocator::new(memory, words, &storage)),
+                ..Self::default()
+            }
+        }
+
+        fn new() -> Self {
+            Self::with_memory(&MEMORY)
+        }
+
+        fn frames(&mut self) -> &mut FrameAllocator<'static> {
+            self.frames.as_mut().unwrap()
+        }
     }
 
     impl Write for FakePlatform {
@@ -194,6 +284,25 @@ mod tests {
             self.memory
                 .entry(frame.address())
                 .or_insert_with(|| Box::new([0; FRAME_SIZE]))
+        }
+
+        fn allocate_frame(&mut self) -> Option<Frame> {
+            self.frames().allocate()
+        }
+
+        fn free_frame(&mut self, frame: Frame) {
+            self.frames().free(frame);
+        }
+
+        fn free_frames(&self) -> usize {
+            self.frames.as_ref().unwrap().free_frames()
+        }
+
+        fn heap_mapped(&self) -> usize {
+            if self.growing_heap {
+                self.heap_reads.set(self.heap_reads.get() + 1);
+            }
+            self.heap_reads.get() * 4096
         }
 
         fn inject(&mut self, fault: Fault) -> ! {
@@ -229,19 +338,10 @@ mod tests {
         command_line: &str,
         hardware: Option<Hardware>,
     ) -> fmt::Result {
-        let memory = [MemoryRegion {
-            start: 1 << 20,
-            pages: 256,
-            kind: MemoryKind::Usable,
-        }];
-        let storage = FrameAllocator::storage(&memory).unwrap();
-        let mut words = vec![0; FrameAllocator::words(&memory)];
-        let frames = FrameAllocator::new(&memory, &mut words, &storage);
         start(
             platform,
             Boot {
-                memory: &memory,
-                frames,
+                memory: &MEMORY,
                 command_line,
                 hardware,
             },
@@ -250,7 +350,7 @@ mod tests {
 
     #[test]
     fn start_reports_memory_and_checks_frames() {
-        let mut platform = FakePlatform::default();
+        let mut platform = FakePlatform::new();
         boot(&mut platform, "").unwrap();
         assert_eq!(
             platform.console,
@@ -258,6 +358,7 @@ mod tests {
              adkos: memory usable=1024 KiB reclaimable=0 KiB regions=1\n\
              adkos: frames free=255\n\
              adkos: memory check ok frames=8\n\
+             adkos: heap check ok mapped=0 KiB\n\
              adkos: cpus=2 online=2 io-apics=1 apic=x2apic clock=acpi-pm timer=4 Hz input=1000 Hz\n\
              adkos: sleeping 4 ticks\n\
              adkos: woke after 4 ticks\n\
@@ -268,7 +369,7 @@ mod tests {
 
     #[test]
     fn start_skips_the_sleep_without_a_timer() {
-        let mut platform = FakePlatform::default();
+        let mut platform = FakePlatform::new();
         boot_with(&mut platform, "", None).unwrap();
         assert!(platform.console.contains("adkos: no timer\n"));
         assert_eq!(platform.ticks, 0);
@@ -276,7 +377,7 @@ mod tests {
 
     #[test]
     fn unknown_boot_options_are_reported_and_ignored() {
-        let mut platform = FakePlatform::default();
+        let mut platform = FakePlatform::new();
         boot(&mut platform, "verbose fault=nope\n").unwrap();
         assert!(
             platform
@@ -294,7 +395,7 @@ mod tests {
     #[test]
     fn fault_options_are_injected_after_the_report() {
         for (name, fault) in Fault::ALL {
-            let mut platform = FakePlatform::default();
+            let mut platform = FakePlatform::new();
             let line = std::format!("fault={name}");
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 boot(&mut platform, &line)
@@ -313,20 +414,28 @@ mod tests {
     fn frame_check_detects_memory_that_does_not_hold_its_contents() {
         let mut platform = FakePlatform {
             forgetful: true,
-            ..FakePlatform::default()
+            ..FakePlatform::new()
         };
-        let memory = [MemoryRegion {
-            start: 1 << 20,
-            pages: 64,
-            kind: MemoryKind::Usable,
-        }];
-        let storage = FrameAllocator::storage(&memory).unwrap();
-        let mut words = vec![0; FrameAllocator::words(&memory)];
-        let mut frames = FrameAllocator::new(&memory, &mut words, &storage);
         let first = (1 << 20) + PAGE_SIZE;
         assert_eq!(
-            check_frames(&mut platform, &mut frames),
+            check_frames(&mut platform),
             Err(FrameCheckError::Corrupted(first))
+        );
+    }
+
+    #[test]
+    fn heap_check_exercises_allocations_and_detects_growth() {
+        assert_eq!(check_heap(&FakePlatform::new()), Ok(0));
+        let growing = FakePlatform {
+            growing_heap: true,
+            ..FakePlatform::new()
+        };
+        assert_eq!(
+            check_heap(&growing),
+            Err(HeapCheckError::Grew {
+                before: 4096,
+                after: 8192
+            })
         );
     }
 }

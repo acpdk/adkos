@@ -1,0 +1,91 @@
+use core::alloc::{GlobalAlloc, Layout};
+use core::ptr::{null_mut, with_exposed_provenance_mut};
+
+use crate::arch;
+use crate::sync::SpinLock;
+
+const START: u64 = 0xffff_c000_0000_0000;
+const END: u64 = 0xffff_e000_0000_0000;
+const PAGE: usize = 4096;
+const SMALLEST: usize = 16;
+const CLASSES: usize = 40;
+
+pub struct Heap {
+    free: [usize; CLASSES],
+    next: u64,
+    mapped: usize,
+}
+
+pub static HEAP: SpinLock<Heap> = SpinLock::new(Heap {
+    free: [0; CLASSES],
+    next: START,
+    mapped: 0,
+});
+
+pub struct KernelHeap;
+
+unsafe impl GlobalAlloc for KernelHeap {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let Some((class, size)) = class(layout) else {
+            return null_mut();
+        };
+        let mut heap = HEAP.lock();
+        if heap.free[class] == 0 && !heap.refill(class, size) {
+            return null_mut();
+        }
+        let block = heap.free[class];
+        heap.free[class] = unsafe { *with_exposed_provenance_mut::<usize>(block) };
+        with_exposed_provenance_mut(block)
+    }
+
+    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        if let Some((class, _)) = class(layout) {
+            let mut heap = HEAP.lock();
+            heap.push(class, pointer.expose_provenance());
+        }
+    }
+}
+
+impl Heap {
+    pub const fn mapped(&self) -> usize {
+        self.mapped
+    }
+
+    fn refill(&mut self, class: usize, size: usize) -> bool {
+        let span = size.max(PAGE);
+        let Some(start) = self
+            .next
+            .checked_next_multiple_of(span as u64)
+            .filter(|start| start.checked_add(span as u64).is_some_and(|end| end <= END))
+        else {
+            return false;
+        };
+        if !(start..start + span as u64)
+            .step_by(PAGE)
+            .all(|page| arch::map_page(page, crate::allocate_frame))
+        {
+            return false;
+        }
+        self.next = start + span as u64;
+        self.mapped += span;
+        for block in (start as usize..start as usize + span).step_by(size).rev() {
+            self.push(class, block);
+        }
+        true
+    }
+
+    fn push(&mut self, class: usize, block: usize) {
+        unsafe { *with_exposed_provenance_mut::<usize>(block) = self.free[class] };
+        self.free[class] = block;
+    }
+}
+
+fn class(layout: Layout) -> Option<(usize, usize)> {
+    let size = layout
+        .size()
+        .max(layout.align())
+        .max(SMALLEST)
+        .checked_next_power_of_two()?;
+    let class = (size.trailing_zeros() - SMALLEST.trailing_zeros()) as usize;
+    (class < CLASSES).then_some((class, size))
+}
