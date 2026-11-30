@@ -2,12 +2,16 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
-use adkos_user::{Framebuffer, display, write};
+use adkos_console::{GLYPH, Grid, lit};
+use adkos_user::{Framebuffer, MAX_MESSAGE, display, screen, wait_message, write};
 
 adkos_user::entry!(main);
 
 const SCREEN: u64 = 0;
 const CONSOLE: u64 = 1;
+const TEXT: u64 = 2;
+const FOREGROUND: u32 = 0x00e0_e0e0;
+const LARGE: usize = 1024;
 const BARS: [u32; 4] = [0x00c0_3030, 0x0030_c030, 0x0030_30c0, 0x00e0_e0e0];
 
 fn color(framebuffer: &Framebuffer, x: usize) -> u32 {
@@ -36,15 +40,44 @@ fn main(_: u64) -> u64 {
     if !drawn {
         return 2;
     }
-    let mut line = [0; 64];
-    let len = report(&framebuffer, &mut line);
+    let scale = if framebuffer.width >= LARGE { 2 } else { 1 };
+    let cell = GLYPH * scale;
+    let mut grid = Grid::new(framebuffer.width / cell, framebuffer.height / cell);
+    for y in 0..framebuffer.height {
+        for x in 0..framebuffer.width {
+            framebuffer.set(x, y, 0);
+        }
+    }
+    let mut line = [0; 96];
+    let len = report(&framebuffer, &grid, scale, &mut line);
     if write(CONSOLE, &line[..len]).is_err() {
         return 3;
     }
-    0
+    let mut buffer = [0; MAX_MESSAGE];
+    loop {
+        match wait_message(TEXT, &mut buffer) {
+            Ok((header, text, None))
+                if header.protocol == screen::PROTOCOL && header.method == screen::TEXT =>
+            {
+                grid.write(text, &mut |column, row, byte| {
+                    for y in 0..cell {
+                        for x in 0..cell {
+                            let color = if lit(byte, scale, x, y) {
+                                FOREGROUND
+                            } else {
+                                0
+                            };
+                            framebuffer.set(column * cell + x, row * cell + y, color);
+                        }
+                    }
+                });
+            }
+            _ => return 4,
+        }
+    }
 }
 
-fn report(framebuffer: &Framebuffer, line: &mut [u8]) -> usize {
+fn report(framebuffer: &Framebuffer, grid: &Grid, scale: usize, line: &mut [u8]) -> usize {
     let mut len = 0;
     let mut push = |bytes: &[u8]| {
         line[len..len + bytes.len()].copy_from_slice(bytes);
@@ -59,6 +92,13 @@ fn report(framebuffer: &Framebuffer, line: &mut [u8]) -> usize {
     } else {
         b" bgr"
     });
+    let (columns, rows) = grid.size();
+    push(b" text=");
+    decimal(columns, &mut push);
+    push(b"x");
+    decimal(rows, &mut push);
+    push(b" scale=");
+    decimal(scale, &mut push);
     len
 }
 

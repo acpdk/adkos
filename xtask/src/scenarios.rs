@@ -6,7 +6,7 @@ use std::{fmt, fs};
 
 use crate::Result;
 use crate::build::{self, COMMAND_LINE_PATH, KERNEL_PATH, Profile};
-use crate::qemu::{Machine, Session};
+use crate::qemu::{Machine, Screen, Session};
 
 type Check = fn(&Path) -> Result;
 
@@ -104,6 +104,7 @@ impl fmt::Display for Skipped {
 impl std::error::Error for Skipped {}
 
 const FIRMWARE_MEMORY_MIB: u64 = 24;
+const SCREEN_ATTEMPTS: usize = 20;
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 
 pub fn run_all(profile: Profile) -> Result {
@@ -240,31 +241,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         return Err(format!("a 1 s sleep took {slept:?}").into());
     }
     session.expect("adkos: drivers started display=yes")?;
-    let shown = session.sees("adkos: process 7 says display ok ")?;
-    let width = shown
-        .split("display ok ")
-        .nth(1)
-        .and_then(|mode| mode.split('x').next())
-        .ok_or_else(|| format!("unreadable display line {shown:?}"))?
-        .to_owned();
-    session.sees("adkos: process 9 says shell ready, type help")?;
-    session.press_keys("ls /proc | where id > 7 | sort id desc | pick id\n")?;
-    for line in [
-        "> ls /proc | where id > 7 | sort id desc | pick id",
-        "id=9",
-        "id=8",
-    ] {
-        session.sees(&format!("adkos: process 9 says {line}"))?;
-    }
-    session.type_serial("help /dev\rget /dev/display width\rls /net\rrm /\r")?;
-    for line in [
-        "fields: name kind base count",
-        width.as_str(),
-        "error: NotFound",
-        "error: UnknownVerb",
-    ] {
-        session.sees(&format!("adkos: process 9 says {line}"))?;
-    }
+    uses_the_console(&mut session)?;
     session.sees("adkos: idle")?;
     session.reject("panic")?;
     session.reject("exception")?;
@@ -279,6 +256,70 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
                 .into(),
         )
     }
+}
+
+fn uses_the_console(session: &mut Session) -> Result {
+    let shown = session.sees("adkos: process 7 says display ok ")?;
+    let scale = shown
+        .split("scale=")
+        .nth(1)
+        .and_then(|scale| scale.trim().parse::<usize>().ok())
+        .ok_or_else(|| format!("unreadable display line {shown:?}"))?;
+    let width = shown
+        .split("display ok ")
+        .nth(1)
+        .and_then(|mode| mode.split('x').next())
+        .ok_or_else(|| format!("unreadable display line {shown:?}"))?
+        .to_owned();
+    let typed = "ls /proc | where id > 7 | sort id desc | pick id";
+    let lines = [
+        "shell ready, type help",
+        &format!("> {typed}"),
+        "id=9",
+        "id=8",
+        "> help /dev",
+        "fields: name kind base count",
+        "> get /dev/display width",
+        width.as_str(),
+        "> ls /net",
+        "error: NotFound",
+        "> rm /",
+        "error: UnknownVerb",
+    ];
+    session.sees(&format!("adkos: process 9 says {}", lines[0]))?;
+    session.press_keys(&format!("{typed}\n"))?;
+    for line in &lines[1..4] {
+        session.sees(&format!("adkos: process 9 says {line}"))?;
+    }
+    session.type_serial("help /dev\rget /dev/display width\rls /net\rrm /\r")?;
+    for line in &lines[4..] {
+        session.sees(&format!("adkos: process 9 says {line}"))?;
+    }
+    shows(session, scale, &lines)?;
+    Ok(())
+}
+
+fn shows(session: &Session, scale: usize, lines: &[&str]) -> Result {
+    let cell = adkos_console::GLYPH * scale;
+    let matches = |screen: &Screen| {
+        lines.iter().enumerate().all(|(row, line)| {
+            line.bytes().enumerate().all(|(column, byte)| {
+                (0..cell).all(|y| {
+                    (0..cell).all(|x| {
+                        screen.lit(column * cell + x, row * cell + y)
+                            == adkos_console::lit(byte, scale, x, y)
+                    })
+                })
+            })
+        })
+    };
+    for _ in 0..SCREEN_ATTEMPTS {
+        if matches(&session.screen()?) {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    Err(format!("the screen does not show {lines:?}").into())
 }
 
 fn reports_missing_kernel(esp: &Path) -> Result {
