@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "adkos-acpi"
+version = "0.1.0"
+
+[[package]]
 name = "adkos-boot"
 version = "0.1.0"
 dependencies = [
@@ -18,6 +22,7 @@ version = "0.1.0"
 name = "adkos-core"
 version = "0.1.0"
 dependencies = [
+ "adkos-acpi",
  "adkos-bootinfo",
  "adkos-kernel",
 ]

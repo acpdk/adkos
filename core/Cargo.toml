@@ -12,6 +12,7 @@ test = false
 bench = false
 
 [dependencies]
+adkos-acpi.workspace = true
 adkos-bootinfo.workspace = true
 adkos-kernel.workspace = true
 

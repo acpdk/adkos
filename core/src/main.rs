@@ -10,8 +10,9 @@ mod arch;
 use core::fmt::{self, Write};
 use core::ptr::with_exposed_provenance_mut;
 
+use adkos_acpi::PhysicalMemory;
 use adkos_bootinfo::{BootInfo, MemoryRegion, Span};
-use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Platform};
+use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform};
 use arch::{Serial, halt};
 
 struct Machine {
@@ -34,6 +35,64 @@ impl Platform for Machine {
     fn inject(&mut self, fault: Fault) -> ! {
         arch::inject(fault)
     }
+
+    fn ticks(&self) -> u64 {
+        arch::ticks()
+    }
+
+    fn wait_for_interrupt(&mut self) {
+        arch::wait_for_interrupt();
+    }
+}
+
+const TIMER_HZ: u32 = 100;
+const DIRECTLY_MAPPED: u64 = 1 << 32;
+
+struct Firmware<'a> {
+    physical_offset: u64,
+    memory: &'a [MemoryRegion],
+}
+
+impl PhysicalMemory for Firmware<'_> {
+    fn read(&self, address: u64, len: usize) -> Option<&[u8]> {
+        let end = address.checked_add(len as u64)?;
+        self.memory
+            .iter()
+            .any(|region| region.start <= address && end <= region.end())
+            .then(|| {
+                let pointer = core::ptr::with_exposed_provenance::<u8>(
+                    (self.physical_offset + address) as usize,
+                );
+                unsafe { core::slice::from_raw_parts(pointer, len) }
+            })
+    }
+}
+
+fn discover(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) -> Option<Hardware> {
+    let firmware = Firmware {
+        physical_offset: machine.physical_offset,
+        memory,
+    };
+    let topology = adkos_acpi::topology(&firmware, rsdp)
+        .inspect_err(|error| {
+            let _ = writeln!(machine, "adkos: acpi error {error:?}");
+        })
+        .ok()?;
+    if topology.local_apic >= DIRECTLY_MAPPED {
+        let _ = writeln!(
+            machine,
+            "adkos: local APIC at {:#x} is not mapped",
+            topology.local_apic
+        );
+        return None;
+    }
+    let timer_input_hz = arch::start_timer(machine.physical_offset + topology.local_apic, TIMER_HZ);
+    Some(Hardware {
+        processors: topology.processors,
+        io_apics: topology.io_apics,
+        timer_hz: TIMER_HZ,
+        timer_input_hz,
+    })
 }
 
 impl Machine {
@@ -66,12 +125,14 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
     let pointer = machine.direct_map::<u64>(storage.start);
     let free_map = unsafe { core::slice::from_raw_parts_mut(pointer, words) };
     let frames = FrameAllocator::new(memory, free_map, &storage);
+    let hardware = discover(&mut machine, memory, info.acpi_rsdp);
     let _ = adkos_kernel::start(
         &mut machine,
         Boot {
             memory,
             frames,
             command_line,
+            hardware,
         },
     );
     halt()

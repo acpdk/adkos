@@ -1,0 +1,149 @@
+#![no_std]
+#![forbid(unsafe_code)]
+
+const HEADER: usize = 36;
+const RSDP_V1: usize = 20;
+const RSDP_V2: usize = 36;
+const LOCAL_APIC: u8 = 0;
+const IO_APIC: u8 = 1;
+const LOCAL_APIC_OVERRIDE: u8 = 5;
+const LOCAL_X2APIC: u8 = 9;
+const ENABLED: u32 = 1;
+const ONLINE_CAPABLE: u32 = 2;
+
+pub trait PhysicalMemory {
+    fn read(&self, address: u64, len: usize) -> Option<&[u8]>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    Unreadable(u64),
+    BadSignature(u64),
+    BadChecksum(u64),
+    Truncated(u64),
+    MissingMadt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Topology {
+    pub local_apic: u64,
+    pub processors: u32,
+    pub io_apics: u32,
+}
+
+pub fn topology(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Topology, Error> {
+    for address in root_tables(memory, rsdp)? {
+        if let Some(madt) = table(memory, address, *b"APIC")? {
+            return parse_madt(madt);
+        }
+    }
+    Err(Error::MissingMadt)
+}
+
+fn root_tables(
+    memory: &impl PhysicalMemory,
+    rsdp: u64,
+) -> Result<impl Iterator<Item = u64> + '_, Error> {
+    let pointer = read(memory, rsdp, RSDP_V1)?;
+    if &pointer[..8] != b"RSD PTR " {
+        return Err(Error::BadSignature(rsdp));
+    }
+    verify(pointer, rsdp)?;
+    let extended = pointer[15] >= 2;
+    let (root, signature, width) = if extended {
+        let pointer = read(memory, rsdp, RSDP_V2)?;
+        verify(pointer, rsdp)?;
+        (u64_at(pointer, 24), *b"XSDT", 8)
+    } else {
+        (u64::from(u32_at(pointer, 16)), *b"RSDT", 4)
+    };
+    let root_table = table(memory, root, signature)?.ok_or(Error::BadSignature(root))?;
+    let entries = root_table[HEADER..].chunks_exact(width);
+    Ok(entries.map(move |entry| {
+        if width == 8 {
+            u64_at(entry, 0)
+        } else {
+            u64::from(u32_at(entry, 0))
+        }
+    }))
+}
+
+fn table(
+    memory: &impl PhysicalMemory,
+    address: u64,
+    signature: [u8; 4],
+) -> Result<Option<&[u8]>, Error> {
+    let header = read(memory, address, HEADER)?;
+    if header[..4] != signature {
+        return Ok(None);
+    }
+    let len = u32_at(header, 4) as usize;
+    if len < HEADER {
+        return Err(Error::Truncated(address));
+    }
+    let table = read(memory, address, len)?;
+    verify(table, address)?;
+    Ok(Some(table))
+}
+
+fn parse_madt(madt: &[u8]) -> Result<Topology, Error> {
+    let mut topology = Topology {
+        local_apic: u64::from(u32_at(madt, HEADER)),
+        processors: 0,
+        io_apics: 0,
+    };
+    let mut entries = madt.get(HEADER + 8..).unwrap_or_default();
+    while let [kind, len, ..] = *entries {
+        let len = usize::from(len);
+        let entry = entries
+            .get(..len)
+            .filter(|_| len >= 2)
+            .ok_or(Error::Truncated(0))?;
+        match (kind, len) {
+            (LOCAL_APIC, 8..) if usable(u32_at(entry, 4)) => topology.processors += 1,
+            (LOCAL_X2APIC, 16..) if usable(u32_at(entry, 8)) => topology.processors += 1,
+            (IO_APIC, 12..) => topology.io_apics += 1,
+            (LOCAL_APIC_OVERRIDE, 12..) => topology.local_apic = u64_at(entry, 4),
+            _ => {}
+        }
+        entries = &entries[len..];
+    }
+    Ok(topology)
+}
+
+const fn usable(flags: u32) -> bool {
+    flags & (ENABLED | ONLINE_CAPABLE) != 0
+}
+
+fn read(memory: &impl PhysicalMemory, address: u64, len: usize) -> Result<&[u8], Error> {
+    memory
+        .read(address, len)
+        .filter(|bytes| bytes.len() == len)
+        .ok_or(Error::Unreadable(address))
+}
+
+fn verify(bytes: &[u8], address: u64) -> Result<(), Error> {
+    let sum = bytes.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte));
+    if sum == 0 {
+        Ok(())
+    } else {
+        Err(Error::BadChecksum(address))
+    }
+}
+
+fn u32_at(bytes: &[u8], offset: usize) -> u32 {
+    bytes
+        .get(offset..offset + 4)
+        .and_then(|slice| slice.try_into().ok())
+        .map_or(0, u32::from_le_bytes)
+}
+
+fn u64_at(bytes: &[u8], offset: usize) -> u64 {
+    bytes
+        .get(offset..offset + 8)
+        .and_then(|slice| slice.try_into().ok())
+        .map_or(0, u64::from_le_bytes)
+}
+
+#[cfg(test)]
+mod tests;

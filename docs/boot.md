@@ -18,7 +18,10 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    convention).
 6. `core` disables interrupts, switches to its own stack, checks the
    `BootInfo` magic and version, loads its GDT, TSS and IDT, unmaps the lower
-   half and hands memory and boot options to the safe `kernel` crate.
+   half, reads the ACPI MADT (CPUs, I/O APICs, local APIC address), masks the
+   legacy PIC, calibrates the local APIC timer against the PIT and starts it at
+   100 Hz, then hands memory, boot options and hardware to the safe `kernel`
+   crate, which sleeps one second on timer ticks to prove interrupts work.
 
 ## Address space
 
@@ -57,3 +60,4 @@ Space separated. Unknown options are reported and ignored.
 
 - Only `x86_64` is supported, on one CPU.
 - Exceptions are reported on the serial port and stop the CPU; nothing recovers yet.
+- The local APIC is used in xAPIC mode and must sit below 4 GiB; other CPUs are counted but not started.

@@ -22,10 +22,12 @@ when developing real, complex software.
 
 ## Status
 
-Phase 2 of the [roadmap](docs/FOUNDATIONS.md#roadmap): our own UEFI loader
+Phase 3 of the [roadmap](docs/FOUNDATIONS.md#roadmap): our own UEFI loader
 boots the kernel on `x86_64` into its own address space (higher half kernel,
-physical memory window, W^X). The kernel owns a physical frame allocator and
-reports CPU exceptions on the serial port. See [docs/boot.md](docs/boot.md).
+physical memory window, W^X). The kernel owns a physical frame allocator,
+reports CPU exceptions on the serial port, reads ACPI to find CPUs and
+interrupt controllers, and runs a calibrated local APIC timer. See
+[docs/boot.md](docs/boot.md).
 
 ## Build and run
 
@@ -46,8 +48,9 @@ Add `--release` to `build`, `run` or `test` for an optimised build. If OVMF is
 somewhere unusual, set `ADKOS_OVMF_CODE` and `ADKOS_OVMF_VARS`.
 
 The boot scenarios start real QEMU machines and read their serial output: the
-system must boot and report the memory installed (128 and 512 MiB) and pass its
-frame check; the loader must refuse a missing, foreign or truncated kernel;
+system must boot and report the memory installed (128 and 512 MiB) and the
+CPUs present (1 and 4), pass its frame check and sleep one real second on timer
+interrupts; the loader must refuse a missing, foreign or truncated kernel;
 and a null dereference, a write to kernel code, executing kernel data and a
 stack overflow must each be caught and reported as the right CPU exception.
 
@@ -57,6 +60,7 @@ stack overflow must each be caught and reported as the right CPU exception.
 boot/           UEFI loader
 core/           unsafe core: entry, GDT, IDT, paging, serial; builds the kernel image
 kernel/         safe, architecture independent kernel: frame allocator, boot options
+libs/acpi       ACPI table parser (RSDP, XSDT, MADT)
 libs/bootinfo   boot protocol shared by the loader and the kernel
 libs/elf        ELF executable parser
 xtask/          build, run in QEMU, test, lint

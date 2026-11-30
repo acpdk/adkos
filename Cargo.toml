@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["boot", "core", "kernel", "libs/bootinfo", "libs/elf", "xtask"]
-default-members = ["kernel", "libs/bootinfo", "libs/elf", "xtask"]
+members = ["boot", "core", "kernel", "libs/acpi", "libs/bootinfo", "libs/elf", "xtask"]
+default-members = ["kernel", "libs/acpi", "libs/bootinfo", "libs/elf", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+adkos-acpi = { path = "libs/acpi" }
 adkos-bootinfo = { path = "libs/bootinfo" }
 adkos-elf = { path = "libs/elf" }
 adkos-kernel = { path = "kernel" }
