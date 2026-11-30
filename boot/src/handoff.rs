@@ -1,7 +1,8 @@
 use core::fmt::Write;
 
 use adkos_bootinfo::{
-    BootInfo, MINIMUM_PHYSICAL_WINDOW, MemoryKind, MemoryRegion, PHYSICAL_OFFSET, Span, normalize,
+    BootInfo, Display, MINIMUM_PHYSICAL_WINDOW, MemoryKind, MemoryRegion, PHYSICAL_OFFSET, Span,
+    normalize,
 };
 
 use crate::uefi::{Firmware, MemoryMap, MemoryType, Status};
@@ -19,6 +20,7 @@ pub struct Handoff {
     entry: u64,
     command_line: Span,
     initrd: Span,
+    display: Display,
     acpi_rsdp: u64,
 }
 
@@ -30,7 +32,13 @@ pub fn prepare(
 ) -> Result<Handoff, BootError> {
     let info = &mut firmware.allocate_array(
         1,
-        BootInfo::new(Span::default(), Span::default(), Span::default(), 0),
+        BootInfo::new(
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Display::NONE,
+            0,
+        ),
     )?[0];
     let mut map = firmware.memory_map_buffer()?;
     let empty = MemoryRegion {
@@ -64,6 +72,7 @@ pub fn prepare(
         entry: kernel.executable.entry(),
         command_line: span(command_line),
         initrd: span(initrd),
+        display: firmware.display(),
         acpi_rsdp: firmware.acpi_rsdp(),
     })
 }
@@ -121,6 +130,7 @@ impl Handoff {
             entry,
             command_line,
             initrd,
+            display,
             acpi_rsdp,
         } = self;
         let map = match firmware.exit_boot_services(map) {
@@ -132,7 +142,7 @@ impl Handoff {
             address: virtual_of(regions.as_ptr()),
             len: len as u64,
         };
-        *info = BootInfo::new(memory_map, command_line, initrd, acpi_rsdp);
+        *info = BootInfo::new(memory_map, command_line, initrd, display, acpi_rsdp);
         let argument = virtual_of(core::ptr::from_ref(info));
         // SAFETY: boot services are gone and the address space maps the trampoline, the kernel image and the boot information.
         unsafe { x86_64::enter(address_space.root(), entry, argument) }

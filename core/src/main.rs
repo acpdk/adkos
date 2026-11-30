@@ -225,6 +225,17 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
             memory,
             command_line,
             initrd: slice::<u8>(info.initrd),
+            display: info
+                .display
+                .is_usable()
+                .then_some(adkos_kernel::process::Display {
+                    base: info.display.base,
+                    size: info.display.size,
+                    width: info.display.width,
+                    height: info.display.height,
+                    stride: info.display.stride,
+                    format: info.display.format,
+                }),
             hardware,
         },
     );

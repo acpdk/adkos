@@ -3,7 +3,9 @@
 use core::arch::asm;
 
 pub use adkos_abi::message::Header;
-pub use adkos_abi::{Error, MAX_MESSAGE, NO_HANDLE, VERSION, call, rights};
+pub use adkos_abi::{Error, MAX_MESSAGE, NO_HANDLE, VERSION, call, display, rights};
+
+use core::sync::atomic::{AtomicBool, Ordering};
 
 #[macro_export]
 macro_rules! entry {
@@ -81,6 +83,72 @@ pub fn wait(handle: u64, buffer: &mut [u8]) -> Result<(usize, Option<u64>), Erro
             Err(Error::WouldBlock) => yield_now(),
             result => return result,
         }
+    }
+}
+
+pub mod input {
+    pub const PROTOCOL: u32 = 2;
+    pub const KEY: u32 = 0;
+}
+
+pub fn port_in(handle: u64, offset: u64) -> Result<u8, Error> {
+    checked(call::PORT_IN, [handle, offset, 0, 0]).map(|value| value.to_le_bytes()[0])
+}
+
+pub fn port_out(handle: u64, offset: u64, value: u8) -> Result<u64, Error> {
+    checked(call::PORT_OUT, [handle, offset, u64::from(value), 0])
+}
+
+#[derive(Debug)]
+pub struct Framebuffer {
+    base: *mut u32,
+    pub width: usize,
+    pub height: usize,
+    pub stride: usize,
+    pub format: u64,
+}
+
+static MAPPED: AtomicBool = AtomicBool::new(false);
+
+impl Framebuffer {
+    pub fn open(handle: u64) -> Result<Self, Error> {
+        let mut fields = [0_u64; display::FIELDS];
+        checked(
+            call::DESCRIBE,
+            [handle, (&raw mut fields).addr() as u64, 0, 0],
+        )?;
+        let field = |index: usize| usize::try_from(fields[index]).map_err(|_| Error::BadAddress);
+        let (width, height, stride) = (field(0)?, field(1)?, field(2)?);
+        if MAPPED.swap(true, Ordering::AcqRel) {
+            return Err(Error::AccessDenied);
+        }
+        let address = usize::try_from(checked(call::MAP, [handle, 0, 0, 0])?)
+            .map_err(|_| Error::BadAddress)?;
+        Ok(Self {
+            base: core::ptr::with_exposed_provenance_mut(address),
+            width,
+            height,
+            stride,
+            format: fields[3],
+        })
+    }
+
+    fn pixel(&self, x: usize, y: usize) -> Option<*mut u32> {
+        (x < self.width && y < self.height).then(|| self.base.wrapping_add(y * self.stride + x))
+    }
+
+    pub fn set(&mut self, x: usize, y: usize, color: u32) {
+        if let Some(pixel) = self.pixel(x, y) {
+            // SAFETY: the kernel mapped stride * height writable pixels at `base` for the life of the process, only once, and the index is in bounds.
+            unsafe { pixel.write_volatile(color) };
+        }
+    }
+
+    #[must_use]
+    pub fn get(&self, x: usize, y: usize) -> Option<u32> {
+        // SAFETY: the kernel mapped stride * height readable pixels at `base` for the life of the process, and the index is in bounds.
+        self.pixel(x, y)
+            .map(|pixel| unsafe { pixel.read_volatile() })
     }
 }
 

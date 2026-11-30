@@ -22,18 +22,18 @@ when developing real, complex software.
 
 ## Status
 
-Phase 8 of the [roadmap](docs/FOUNDATIONS.md#roadmap): our own UEFI loader
-boots the kernel on `x86_64` into its own address space (higher half kernel,
-physical memory window, W^X). The kernel owns a physical frame allocator,
-reports CPU exceptions on the serial port, reads ACPI to find CPUs and
-interrupt controllers, runs a calibrated local APIC timer and starts every
-other CPU with its own stack, GDT, TSS and timer. A kernel heap backs Rust's
-`alloc` collections on every CPU, and a preemptive scheduler runs kernel threads
-on all of them. Processes are loaded from an initrd and run in user mode in
-their own randomised address space. They call the kernel through handles with
-audited rights and talk over channels that can move handles, and a fault kills
-only the process. See
-[docs/boot.md](docs/boot.md).
+Phase 9 of the [roadmap](docs/FOUNDATIONS.md#roadmap): our own UEFI loader boots
+the kernel on `x86_64` into its own address space (higher half kernel, physical
+memory window, W^X). The kernel owns a physical frame allocator, reports CPU
+exceptions on the serial port, reads ACPI to find CPUs and interrupt
+controllers, runs a calibrated local APIC timer and starts every other CPU with
+its own stack, GDT, TSS and timer. A kernel heap backs Rust's `alloc`
+collections on every CPU, and a preemptive scheduler runs kernel threads on all
+of them. Processes are loaded from an initrd and run in user mode in their own
+randomised address space. They call the kernel through handles with audited
+rights and talk over channels that can move handles, and a fault kills only the
+process. The display, keyboard and serial input drivers run as user programs
+that hold only the device handles they need. See [docs/boot.md](docs/boot.md).
 
 ## Build and run
 

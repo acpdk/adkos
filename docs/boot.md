@@ -183,3 +183,31 @@ yet), a process that never exits keeps its thread, waiting on a channel spins
 with `yield` instead of sleeping, read-only data after relocation stays
 writable, and the kernel image is not randomised (KASLR needs a relocatable
 kernel).
+
+## Drivers in user space
+
+Drivers are ordinary processes that hold device handles, so a driver only
+reaches the hardware it was given and a bug in it cannot touch the kernel.
+
+- **Display.** The loader reads the UEFI graphics output mode (32-bit RGB or
+  BGR framebuffers; anything else is reported as no display) and passes base,
+  size, width, height and stride in the boot information. The kernel wraps it
+  in a display object: `describe` returns the geometry and `map` maps the
+  framebuffer into the caller at a random address, writable and never
+  executable. Device pages are marked so that tearing a process down never
+  frees them. The `display` program checks the mapping by drawing colour bars
+  and reading them back.
+- **Ports.** A ports object grants a range of I/O ports; `port_in` needs the
+  read right and `port_out` the write right, and the kernel performs the
+  access, so no process gets I/O privilege. `input` gets the PS/2 controller
+  (read and write) and the serial port (read only, the kernel still writes
+  logs there), polls both, translates PS/2 scancodes (set 1, letters, digits,
+  space and enter) and sends each key over a channel to `terminal`, which
+  prints every line it reads.
+
+The boot scenarios press keys through the QEMU monitor (PS/2) and type on the
+serial line, and both lines must come back through `terminal`.
+
+Not done yet: drivers poll because interrupts are not routed to user space
+(that needs the I/O APIC), the keyboard map has no shift or layouts, and the
+screen shows no text until the console has a font.

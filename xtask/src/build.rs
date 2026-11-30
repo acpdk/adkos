@@ -20,7 +20,9 @@ pub const TARGET_PACKAGES: [(&str, &str); 3] = [
 ];
 
 const USER_PACKAGE: &str = "adkos-user";
-const USER_PROGRAMS: [&str; 4] = ["hello", "fault", "ping", "pong"];
+const USER_PROGRAMS: [&str; 7] = [
+    "hello", "fault", "ping", "pong", "display", "input", "terminal",
+];
 const USER_FLAGS: &str = "-C relocation-model=pie -C code-model=small -C strip=debuginfo";
 
 struct Artifact {

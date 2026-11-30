@@ -29,6 +29,21 @@ name = "pong"
 test = false
 bench = false
 
+[[bin]]
+name = "display"
+test = false
+bench = false
+
+[[bin]]
+name = "input"
+test = false
+bench = false
+
+[[bin]]
+name = "terminal"
+test = false
+bench = false
+
 [dependencies]
 adkos-abi.workspace = true
 

@@ -266,3 +266,13 @@ pub fn halt() -> ! {
         unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
     }
 }
+
+pub fn port_in(port: u16) -> u8 {
+    // SAFETY: the kernel only reaches ports that it granted to a process through a ports handle.
+    unsafe { port::Port::new(port) }.read()
+}
+
+pub fn port_out(port: u16, value: u8) {
+    // SAFETY: the kernel only reaches ports that it granted to a process through a ports handle.
+    unsafe { port::Port::new(port) }.write(value);
+}

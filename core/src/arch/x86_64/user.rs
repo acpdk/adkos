@@ -11,6 +11,7 @@ use super::{
 pub const PAGE: u64 = 4096;
 const USER_END: u64 = 1 << 47;
 const USER_FLAGS: u64 = 0x202;
+const DEVICE: u64 = 1 << 9;
 
 global_asm!(
     ".section .text",
@@ -232,6 +233,43 @@ impl AddressSpace {
         })
     }
 
+    pub fn map_device(
+        &mut self,
+        address: u64,
+        physical: u64,
+        size: u64,
+        mut allocate: impl FnMut() -> Option<u64>,
+    ) -> bool {
+        let Some(end) = address
+            .checked_add(size.next_multiple_of(PAGE))
+            .filter(|&end| end <= USER_END && address.is_multiple_of(PAGE))
+        else {
+            return false;
+        };
+        let pages = (address..end).step_by(PAGE as usize);
+        let free = pages.clone().all(|page| {
+            leaf(self.root, page, false, || None)
+                // SAFETY: `leaf` returns a valid entry of this space's page tables.
+                .is_none_or(|entry| unsafe { *entry } & PRESENT == 0)
+        });
+        free && pages
+            .zip((physical..).step_by(PAGE as usize))
+            .all(|(page, frame)| {
+                let mut allocated = 0;
+                let entry = leaf(self.root, page, true, || {
+                    let table = allocate()?;
+                    allocated += 1;
+                    Some(table)
+                });
+                self.allocated += allocated;
+                entry.is_some_and(|entry| {
+                    // SAFETY: the entry belongs to this space and was checked to be free; device frames are never released.
+                    unsafe { *entry = frame | PRESENT | USER | WRITABLE | DEVICE | no_execute() };
+                    true
+                })
+            })
+    }
+
     pub fn release(self, mut free: impl FnMut(u64)) -> (u64, u64) {
         (self.allocated, release(self.root, 3, &mut free))
     }
@@ -244,6 +282,9 @@ fn release(physical: u64, level: u32, free: &mut impl FnMut(u64)) -> u64 {
     let mut released = 1;
     for &entry in children.iter().filter(|&&entry| entry & PRESENT != 0) {
         released += if level == 0 {
+            if entry & DEVICE != 0 {
+                continue;
+            }
             free(entry & ADDRESS);
             1
         } else {

@@ -11,6 +11,18 @@ const MAX_QUEUED: usize = 64;
 pub enum Object {
     Console,
     Channel { id: usize, end: usize },
+    Display(Display),
+    Ports { base: u16, count: u16 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Display {
+    pub base: u64,
+    pub size: u64,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub format: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +34,7 @@ impl Rights {
     pub const READ: Self = Self(adkos_abi::rights::READ);
     pub const DUPLICATE: Self = Self(adkos_abi::rights::DUPLICATE);
     pub const TRANSFER: Self = Self(adkos_abi::rights::TRANSFER);
+    pub const MAP: Self = Self(adkos_abi::rights::MAP);
     pub const ALL: Self = Self(adkos_abi::rights::ALL);
 
     #[must_use]
@@ -40,6 +53,9 @@ pub trait UserAccess {
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>>;
     fn write(&mut self, address: u64, bytes: &[u8]) -> bool;
     fn console(&mut self, process: u32, bytes: &[u8]);
+    fn map_device(&mut self, physical: u64, size: u64) -> Option<u64>;
+    fn port_in(&mut self, port: u16) -> u8;
+    fn port_out(&mut self, port: u16, value: u8);
     fn audit(&mut self, event: fmt::Arguments<'_>);
 }
 
@@ -88,7 +104,7 @@ impl Process {
 pub struct System {
     processes: BTreeMap<u32, Process>,
     channels: Vec<Option<Channel>>,
-    finished: BTreeMap<u32, crate::UserRun>,
+    finished: BTreeMap<u32, Option<crate::UserRun>>,
 }
 
 struct Call<'a, U> {
@@ -146,13 +162,23 @@ impl System {
         }
     }
 
+    pub fn watch(&mut self, id: u32) {
+        self.finished.insert(id, None);
+    }
+
     pub fn finish(&mut self, id: u32, run: crate::UserRun) {
         self.remove(id);
-        self.finished.insert(id, run);
+        if let Some(slot) = self.finished.get_mut(&id) {
+            *slot = Some(run);
+        }
     }
 
     pub fn finished(&mut self, id: u32) -> Option<crate::UserRun> {
-        self.finished.remove(&id)
+        let run = self.finished.get(&id).copied().flatten();
+        if run.is_some() {
+            self.finished.remove(&id);
+        }
+        run
     }
 
     #[must_use]
@@ -183,6 +209,10 @@ impl System {
             call::CLOSE => self.close(&mut call, first),
             call::SEND => self.send(&mut call, first, second, third, fourth),
             call::RECEIVE => self.receive(&mut call, first, second, third, fourth),
+            call::MAP => self.map(&mut call, first),
+            call::DESCRIBE => self.describe(&mut call, first, second),
+            call::PORT_IN => self.port(&mut call, first, second, None),
+            call::PORT_OUT => self.port(&mut call, first, second, Some(third)),
             _ => Err(Error::BadCall),
         };
         Outcome::Return(result.unwrap_or_else(Error::code))
@@ -350,6 +380,72 @@ impl System {
             process.install(slot, handle);
         }
         Ok(message.bytes.len() as u64)
+    }
+
+    fn map(&self, call: &mut Call<'_, impl UserAccess>, handle: u64) -> Result<u64, Error> {
+        let (Object::Display(display), _) = self.check(call, handle, Rights::MAP, "map")? else {
+            return Err(Error::WrongObject);
+        };
+        call.user
+            .map_device(display.base, display.size)
+            .ok_or(Error::NoMemory)
+    }
+
+    fn describe(
+        &self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        address: u64,
+    ) -> Result<u64, Error> {
+        let (Object::Display(display), _) = self.check(call, handle, Rights::READ, "describe")?
+        else {
+            return Err(Error::WrongObject);
+        };
+        let fields = [
+            display.width,
+            display.height,
+            display.stride,
+            display.format,
+        ];
+        let mut bytes = [0; adkos_abi::display::FIELDS * 8];
+        for (chunk, field) in bytes.chunks_exact_mut(8).zip(fields) {
+            chunk.copy_from_slice(&u64::from(field).to_le_bytes());
+        }
+        if call.user.write(address, &bytes) {
+            Ok(0)
+        } else {
+            Err(Error::BadAddress)
+        }
+    }
+
+    fn port(
+        &self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        offset: u64,
+        value: Option<u64>,
+    ) -> Result<u64, Error> {
+        let (needed, operation) = match value {
+            Some(_) => (Rights::WRITE, "write port"),
+            None => (Rights::READ, "read port"),
+        };
+        let (Object::Ports { base, count }, _) = self.check(call, handle, needed, operation)?
+        else {
+            return Err(Error::WrongObject);
+        };
+        let port = u16::try_from(offset)
+            .ok()
+            .filter(|&offset| offset < count)
+            .map(|offset| base + offset)
+            .ok_or(Error::BadAddress)?;
+        match value {
+            Some(value) => {
+                let value = u8::try_from(value).map_err(|_| Error::BadAddress)?;
+                call.user.port_out(port, value);
+                Ok(0)
+            }
+            None => Ok(u64::from(call.user.port_in(port))),
+        }
     }
 
     fn retain(&mut self, object: Object) {

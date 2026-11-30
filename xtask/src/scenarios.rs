@@ -206,7 +206,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         .and_then(|rest| rest.split_whitespace().next())
         .unwrap_or_default();
     session.expect(&format!("adkos: threads ok count=16 cpus={online}"))?;
-    session.expect("adkos: initrd files=4 hello=")?;
+    session.expect("adkos: initrd files=7 hello=")?;
     for (id, outcome) in [
         (1, "exited code=0"),
         (2, "killed page-fault code=0x5 address=0xffffffff80000000"),
@@ -239,7 +239,14 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     if !SLEEP_RANGE.contains(&slept) {
         return Err(format!("a 1 s sleep took {slept:?}").into());
     }
-    session.expect("adkos: idle")?;
+    session.expect("adkos: drivers started display=yes")?;
+    session.sees("adkos: process 7 says display ok ")?;
+    session.sees("adkos: process 9 says terminal ready")?;
+    session.press_keys("ps2 keys\n")?;
+    session.sees("adkos: process 9 says terminal read: ps2 keys")?;
+    session.type_serial("serial 42\r")?;
+    session.sees("adkos: process 9 says terminal read: serial 42")?;
+    session.sees("adkos: idle")?;
     session.reject("panic")?;
     session.reject("exception")?;
     let usable_mib =

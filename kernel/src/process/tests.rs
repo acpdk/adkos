@@ -11,6 +11,7 @@ struct User {
     console: Vec<u8>,
     audit: Vec<String>,
     memory: HashMap<u64, Vec<u8>>,
+    ports: Vec<(u16, u8)>,
 }
 
 impl UserAccess for User {
@@ -24,6 +25,18 @@ impl UserAccess for User {
         }
         self.memory.insert(address, bytes.to_vec());
         true
+    }
+
+    fn map_device(&mut self, physical: u64, size: u64) -> Option<u64> {
+        (size > 0).then_some(physical + 0x1_0000_0000)
+    }
+
+    fn port_in(&mut self, port: u16) -> u8 {
+        port.to_le_bytes()[0]
+    }
+
+    fn port_out(&mut self, port: u16, value: u8) {
+        self.ports.push((port, value));
     }
 
     fn console(&mut self, _: u32, bytes: &[u8]) {
@@ -274,5 +287,71 @@ fn full_queues_push_back() {
             [1, 0x2000, 1, NO_HANDLE]
         ),
         Error::WouldBlock.code()
+    );
+}
+
+#[test]
+fn devices_are_reached_only_through_their_rights() {
+    let (mut system, mut user) = system();
+    let display = Display {
+        base: 0x8000_0000,
+        size: 0x30_0000,
+        width: 1024,
+        height: 768,
+        stride: 1024,
+        format: 2,
+    };
+    let screen = system
+        .grant(A, Object::Display(display), Rights::MAP.with(Rights::READ))
+        .unwrap();
+    let keys = system
+        .grant(
+            A,
+            Object::Ports {
+                base: 0x60,
+                count: 5,
+            },
+            Rights::READ,
+        )
+        .unwrap();
+    assert_eq!(
+        call(&mut system, &mut user, A, call::MAP, [screen, 0, 0, 0]),
+        0x1_8000_0000
+    );
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::DESCRIBE,
+            [screen, 0x2000, 0, 0]
+        ),
+        0
+    );
+    assert_eq!(user.memory[&0x2000][..8], 1024_u64.to_le_bytes());
+    assert_eq!(user.memory[&0x2000][24..], 2_u64.to_le_bytes());
+    assert_eq!(
+        call(&mut system, &mut user, A, call::PORT_IN, [keys, 4, 0, 0]),
+        0x64
+    );
+    let cases = [
+        (call::PORT_IN, [keys, 5, 0, 0], Error::BadAddress),
+        (call::PORT_OUT, [keys, 4, 0xff, 0], Error::AccessDenied),
+        (call::MAP, [keys, 0, 0, 0], Error::AccessDenied),
+        (call::MAP, [0, 0, 0, 0], Error::WrongObject),
+        (call::PORT_IN, [screen, 0, 0, 0], Error::WrongObject),
+        (call::DESCRIBE, [0, 0x2000, 0, 0], Error::WrongObject),
+    ];
+    for (number, arguments, error) in cases {
+        assert_eq!(
+            call(&mut system, &mut user, A, number, arguments),
+            error.code()
+        );
+    }
+    assert!(user.ports.is_empty());
+    let narrowed = call(&mut system, &mut user, A, call::DUPLICATE, [0, 1, 0, 0]);
+    assert_eq!(
+        call(&mut system, &mut user, A, call::MAP, [narrowed, 0, 0, 0]),
+        Error::AccessDenied.code()
     );
 }

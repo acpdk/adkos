@@ -21,7 +21,7 @@ pub static SYSTEM: SpinLock<System> = SpinLock::new(System::new());
 static OUTPUT: SpinLock<()> = SpinLock::new(());
 
 struct Access<'a> {
-    space: &'a AddressSpace,
+    space: &'a mut AddressSpace,
     output: String,
 }
 
@@ -32,6 +32,21 @@ impl UserAccess for Access<'_> {
 
     fn write(&mut self, address: u64, bytes: &[u8]) -> bool {
         self.space.write(address, bytes)
+    }
+
+    fn map_device(&mut self, physical: u64, size: u64) -> Option<u64> {
+        (0..8).map(|_| random_page(CODE_START)).find(|&address| {
+            self.space
+                .map_device(address, physical, size, crate::allocate_frame)
+        })
+    }
+
+    fn port_in(&mut self, port: u16) -> u8 {
+        arch::port_in(port)
+    }
+
+    fn port_out(&mut self, port: u16, value: u8) {
+        arch::port_out(port, value);
     }
 
     fn console(&mut self, process: u32, bytes: &[u8]) {
@@ -53,7 +68,7 @@ impl UserAccess for Access<'_> {
 
 struct Session<'a> {
     id: u32,
-    space: &'a AddressSpace,
+    space: &'a mut AddressSpace,
     outcome: Option<UserOutcome>,
 }
 
@@ -92,19 +107,14 @@ fn run(id: u32, image: &[u8], argument: u64) -> UserRun {
                 .is_some()
         });
     if let (true, Some(executable)) = (loaded, executable) {
+        let root = space.root();
         let mut session = Session {
             id,
-            space: &space,
+            space: &mut space,
             outcome: None,
         };
         let top = stack + STACK_PAGES * PAGE - 8;
-        enter(
-            &mut session,
-            space.root(),
-            code + executable.entry(),
-            top,
-            argument,
-        );
+        enter(&mut session, root, code + executable.entry(), top, argument);
         run.outcome = session.outcome;
     }
     (run.frames, run.released) = space.release(crate::free_frame);
@@ -178,7 +188,7 @@ pub extern "sysv64" fn dispatch(
         arch::halt()
     };
     // SAFETY: the session lives on the kernel stack of this thread until it leaves user mode.
-    let session = unsafe { &*(*user).session.cast::<Session<'_>>() };
+    let session = unsafe { &mut *(*user).session.cast::<Session<'_>>() };
     let mut access = Access {
         space: session.space,
         output: String::new(),
