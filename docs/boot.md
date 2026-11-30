@@ -160,7 +160,10 @@ kernel stack of the next thread on every switch.
   `receive` installs it; a full queue (64 messages) or an empty one answers
   "would block", and a closed peer answers "peer closed". A channel and any
   handles still in flight are freed when no handle to either end is left.
-  All processes and channels live in one table behind one lock for now. Every entry clears the alignment and direction flags, and every
+  All processes and channels live in one table behind one lock for now.
+  Messages start with a versioned header (format version, protocol, method,
+  little-endian) and never carry pointers or local addresses, so a channel can
+  later be proxied to another machine unchanged. Every entry clears the alignment and direction flags, and every
   register is cleared before the first jump to user mode.
 - **Faults.** An exception raised in ring 3 kills only that process, and its
   pages and tables are freed. The CPU index lives in `IA32_KERNEL_GS_BASE`,

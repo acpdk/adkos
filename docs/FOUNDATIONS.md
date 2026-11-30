@@ -32,6 +32,7 @@ with LLMs, and the project records what works and where they fall short.
 - **Asynchronous by default.** Kernel interfaces are queue-based and non-blocking; blocking is a userspace convenience.
 - **One uniform model.** Every resource is a typed object reached through a handle and a per-process namespace.
 - **Compatibility is a guest.** Foreign ABIs are layers translated onto the native model, never part of it.
+- **IPC is network-transparent by design.** Nothing in a message assumes the peer shares the machine: payloads are plain bytes with a versioned, little-endian header (`libs/abi`), handles travel as capabilities rather than numbers or addresses, and no pointer, local address or node-specific identifier enters the protocol. A future network service can proxy channels to other nodes (a cluster of PCs or Raspberry Pis) and expose them as `/net/<node>/…`; shared memory will only be an optimisation between local peers, with copying as the fallback.
 - **A base, not a product.** adkos is a profile-neutral base: the same system runs a headless server today and carries a desktop, or any other environment, tomorrow as ordinary programs on top. The base never assumes a profile; it exposes stable, generic, versioned interfaces (display, input, audio, power, storage, network) that upper layers build on without kernel changes.
 - **Measure before optimizing, verify before trusting.**
 

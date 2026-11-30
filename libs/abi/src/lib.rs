@@ -59,3 +59,46 @@ impl Error {
         }
     }
 }
+
+pub mod message {
+    pub const VERSION: u16 = 1;
+    pub const HEADER_SIZE: usize = 12;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Header {
+        pub protocol: u32,
+        pub method: u32,
+    }
+
+    impl Header {
+        #[must_use]
+        pub fn encode(self, payload: &[u8], buffer: &mut [u8]) -> Option<usize> {
+            let len = HEADER_SIZE.checked_add(payload.len())?;
+            let out = buffer.get_mut(..len)?;
+            out[..2].copy_from_slice(&VERSION.to_le_bytes());
+            out[2..4].fill(0);
+            out[4..8].copy_from_slice(&self.protocol.to_le_bytes());
+            out[8..12].copy_from_slice(&self.method.to_le_bytes());
+            out[HEADER_SIZE..].copy_from_slice(payload);
+            Some(len)
+        }
+
+        #[must_use]
+        pub fn decode(bytes: &[u8]) -> Option<(Self, &[u8])> {
+            let word =
+                |at: usize| Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+            let version = u16::from_le_bytes(bytes.get(..2)?.try_into().ok()?);
+            if version != VERSION || bytes.get(2..4)? != [0, 0] {
+                return None;
+            }
+            let header = Self {
+                protocol: word(4)?,
+                method: word(8)?,
+            };
+            Some((header, &bytes[HEADER_SIZE..]))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
