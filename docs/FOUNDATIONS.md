@@ -16,6 +16,7 @@ we do not copy code or graft pieces from other projects.
 3. **Compatibility**: existing software runs through our own compatibility layers, not by inheriting another system's internals.
 4. **Maintainability**: small crates with clear boundaries, consistent style, automated checks.
 5. **Scalability**: multi-core from the first boot, several architectures through a thin hardware layer.
+6. **Full hardware use**: every core, memory node, CPU extension, queue and accelerator present is used, and nothing is wasted when idle.
 
 ## Principles
 
@@ -146,6 +147,7 @@ on the one below:
    - `Display`: modes, framebuffers, page flip; `GpuDevice` later for acceleration.
    - `InputDevice`: keys, pointers, touch, as normalized events.
    - `AudioDevice`, `SerialPort`, `Clock`, `PowerSource`, `Sensor`.
+   - `ComputeDevice`: buffers, command queues and fences for GPUs and accelerators.
 
 Drivers implement a class trait. File systems, the network stack, the window
 system and the compatibility personalities only use class traits, so they work
@@ -196,12 +198,43 @@ Fuchsia). It cannot make all hardware work by itself:
 - **Effort**: each standard driver (xHCI, NVMe, HD Audio) is weeks to months of
   work. Real-hardware coverage grows slowly; VMs and servers come first.
 
-### Memory and concurrency
+### Using all available hardware
 
-- Kernel allocator with per-CPU caches.
-- Per-CPU run queues and a preemptive scheduler with real-time classes.
-- Lock ordering enforced by types where possible.
-- Zero-copy paths between queues, drivers and user memory.
+The system discovers what the machine has at boot and adapts to it:
+
+- **Topology-aware SMP scheduler**: per-CPU run queues that know the topology
+  (sockets, NUMA nodes, shared caches, SMT siblings). Threads stay near their
+  memory and caches; work stealing balances load without bouncing threads
+  across nodes.
+- **Heterogeneous cores**: performance and efficiency cores (Intel P/E, ARM
+  big.LITTLE) are described per core. Latency-sensitive and heavy threads go to
+  fast cores, background work to efficient ones, using hardware hints where
+  available (Intel Thread Director, ACPI and Devicetree capacity values).
+- **NUMA memory**: physical memory is allocated per node, first on the node of
+  the requesting core, with per-CPU caches in the kernel allocator.
+- **CPU extensions at runtime**: features are detected at boot (AVX2, AVX-512,
+  AES-NI and SHA on x86_64; NEON, SVE and crypto extensions on aarch64; the
+  vector extension RVV on riscv64). Hot routines (copying, checksums, crypto,
+  compression) pick the best implementation once, at startup. Vector state is
+  saved lazily and only for threads that use it.
+- **Power and frequency**: idle cores enter deep sleep states, frequency follows
+  load (ACPI CPPC, HWP, ARM SCMI), and a tickless kernel avoids waking idle cores.
+  Policy can favour performance or battery.
+- **Huge pages**: 2 MiB and 1 GiB pages (and their aarch64 and riscv64
+  equivalents) for the kernel, large allocations and DMA buffers, to reduce TLB
+  misses.
+- **Per-core device queues**: drivers create one queue pair per core where the
+  hardware allows it, such as NVMe multiqueue and network RSS with MSI-X
+  interrupts steered to the core that owns the queue, so I/O scales without
+  shared locks.
+- **Compute class**: GPUs and accelerators (NPUs, DSPs, crypto engines) are
+  exposed through a generic `ComputeDevice` class: memory buffers, command queues,
+  and fences. Programs submit work without knowing the vendor; vendor driver
+  modules implement the class.
+
+Kernel concurrency rules: lock ordering enforced by types where possible, per-CPU
+data instead of shared data, lock-free rings on hot paths, and zero-copy between
+queues, drivers and user memory.
 
 ## Code conventions
 
