@@ -220,3 +220,12 @@ fn rejects_program_header_tables_past_the_end_of_the_file() {
         Error::Truncated
     );
 }
+
+#[test]
+fn rejects_segments_that_are_both_writable_and_executable() {
+    let bytes = image(0x1000, &[load(1 | 2 | 4, 0x100, 0x1000, 0x10, 0x10)], 0x20);
+    assert_eq!(
+        Executable::parse(&bytes, Machine::X86_64).unwrap_err(),
+        Error::WritableCode
+    );
+}

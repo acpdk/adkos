@@ -73,23 +73,20 @@ impl BootError {
     }
 }
 
-fn load_kernel(firmware: &Firmware) -> Result<u64, BootError> {
+fn load_kernel(firmware: &Firmware) -> Result<usize, BootError> {
     let file = firmware
         .read_file(KERNEL_PATH)
         .map_err(BootError::KernelUnreadable)?;
     let kernel = Executable::parse(file, Machine::X86_64).map_err(BootError::KernelInvalid)?;
     let (start, end) = kernel.span();
     let base = start - start % PAGE_SIZE as u64;
-    let pages = usize::try_from(end - base)
-        .map_err(|_| BootError::KernelInvalid(adkos_elf::Error::SegmentOverflow))?
-        .div_ceil(PAGE_SIZE);
+    let pages = to_usize(end - base)?.div_ceil(PAGE_SIZE);
     let image = firmware
         .allocate_pages(MemoryType::Kernel, Placement::At(base), pages)
         .map_err(|status| BootError::KernelAddressTaken(base, status))?;
     image.fill(0);
     for segment in kernel.segments() {
-        let offset = usize::try_from(segment.address - base)
-            .map_err(|_| BootError::KernelInvalid(adkos_elf::Error::SegmentOverflow))?;
+        let offset = to_usize(segment.address - base)?;
         image[offset..offset + segment.data.len()].copy_from_slice(segment.data);
     }
     let _ = writeln!(
@@ -97,7 +94,11 @@ fn load_kernel(firmware: &Firmware) -> Result<u64, BootError> {
         "adkos-boot: kernel at {base:#x}..{end:#x}, entry {:#x}",
         kernel.entry()
     );
-    Ok(kernel.entry())
+    to_usize(kernel.entry())
+}
+
+fn to_usize(value: u64) -> Result<usize, BootError> {
+    usize::try_from(value).map_err(|_| BootError::KernelInvalid(adkos_elf::Error::SegmentOverflow))
 }
 
 #[panic_handler]

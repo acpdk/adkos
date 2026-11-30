@@ -9,6 +9,8 @@ core::arch::global_asm!(
     ".section .text.entry, \"ax\"",
     ".global _start",
     "_start:",
+    "cli",
+    "cld",
     "lea rsp, [rip + {stack} + {size}]",
     "xor ebp, ebp",
     "call {start}",

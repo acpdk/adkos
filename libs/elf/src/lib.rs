@@ -10,6 +10,7 @@ const CURRENT_VERSION: u8 = 1;
 const TYPE_EXECUTABLE: u16 = 2;
 const SEGMENT_LOAD: u32 = 1;
 const FLAG_EXECUTE: u32 = 1;
+const FLAG_WRITE: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Machine {
@@ -26,6 +27,7 @@ pub enum Error {
     SegmentOutsideFile,
     SegmentOverflow,
     SegmentsOverlap,
+    WritableCode,
     NoLoadableSegment,
     EntryOutsideCode,
 }
@@ -153,7 +155,11 @@ impl<'a> Executable<'a> {
             .checked_add(file_size)
             .and_then(|end| self.data.get(file_offset..end))
             .ok_or(Error::SegmentOutsideFile)?;
-        let executable = u32_at(header, 4)? & FLAG_EXECUTE != 0;
+        let flags = u32_at(header, 4)?;
+        let executable = flags & FLAG_EXECUTE != 0;
+        if executable && flags & FLAG_WRITE != 0 {
+            return Err(Error::WritableCode);
+        }
         Ok(Some(Segment {
             address,
             data,
