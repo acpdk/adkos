@@ -1,57 +1,130 @@
 use core::fmt::Write;
 
-use adkos_bootinfo::{BootInfo, MemoryKind, MemoryMap as RegionTable, MemoryRegion, normalize};
+use adkos_bootinfo::{BootInfo, MemoryKind, MemoryRegion, PHYSICAL_OFFSET, Span, normalize};
 
 use crate::uefi::{Firmware, MemoryMap, MemoryType, Status};
-use crate::{BootError, Console};
+use crate::x86_64::{self, AddressSpace, LARGE_PAGE, NO_EXECUTE, PRESENT, Table, WRITABLE};
+use crate::{BootError, Console, Kernel};
 
-type KernelEntry = extern "sysv64" fn(*const BootInfo) -> !;
+const GIB: u64 = 1 << 30;
+const IDENTITY_MAPPED_MINIMUM: u64 = 4 * GIB;
 
-pub fn start(firmware: Firmware, entry: usize) -> Status {
-    let rsdp = firmware.acpi_rsdp();
-    let (map, regions, info) = match reserve(&firmware) {
-        Ok(reserved) => reserved,
-        Err(status) => {
-            let error = BootError::Firmware(status);
-            let _ = writeln!(Console(&firmware), "adkos-boot: error: {error}");
-            return status;
-        }
-    };
-    let _ = writeln!(Console(&firmware), "adkos-boot: starting kernel");
-    let map = match firmware.exit_boot_services(map) {
-        Ok(map) => map,
-        Err(status) => return status,
-    };
-    let len = translate(&map, regions);
-    *info = BootInfo::new(
-        RegionTable {
-            address: regions.as_ptr() as u64,
-            len: len as u64,
-        },
-        rsdp,
-    );
-    // SAFETY: entry is the validated ELF entry point of the kernel copied into memory we own.
-    let kernel = unsafe { core::mem::transmute::<usize, KernelEntry>(entry) };
-    kernel(info)
+#[derive(Debug)]
+pub struct Handoff {
+    map: MemoryMap,
+    regions: &'static mut [MemoryRegion],
+    info: &'static mut BootInfo,
+    address_space: AddressSpace,
+    entry: u64,
+    command_line: Span,
+    acpi_rsdp: u64,
 }
 
-type Reserved = (
-    MemoryMap,
-    &'static mut [MemoryRegion],
-    &'static mut BootInfo,
-);
-
-fn reserve(firmware: &Firmware) -> Result<Reserved, Status> {
+pub fn prepare(
+    firmware: &Firmware,
+    kernel: &Kernel,
+    command_line: &'static [u8],
+) -> Result<Handoff, BootError> {
+    let info =
+        &mut firmware.allocate_array(1, BootInfo::new(Span::default(), Span::default(), 0))?[0];
+    let mut map = firmware.memory_map_buffer()?;
     let empty = MemoryRegion {
         start: 0,
         pages: 0,
         kind: MemoryKind::Reserved,
     };
-    let info =
-        &mut firmware.allocate_array(1, BootInfo::new(RegionTable { address: 0, len: 0 }, 0))?[0];
-    let map = firmware.memory_map_buffer()?;
     let regions = firmware.allocate_array(map.capacity(), empty)?;
-    Ok((map, regions, info))
+    firmware.read_memory_map(&mut map)?;
+    let top = map
+        .descriptors()
+        .map(|descriptor| descriptor.start + descriptor.pages * 4096)
+        .fold(IDENTITY_MAPPED_MINIMUM, u64::max)
+        .next_multiple_of(GIB);
+    let (start, end) = kernel.executable.span();
+    let tables = 7 + top / GIB + (end - start).div_ceil(LARGE_PAGE) + 1;
+    let tables = usize::try_from(tables).map_err(|_| Status::OUT_OF_RESOURCES)?;
+    let mut address_space = AddressSpace::new(firmware.allocate_array::<Table>(tables, [0; 512])?);
+    map_physical_memory(&mut address_space, top)?;
+    map_kernel(&mut address_space, kernel)?;
+    map_trampoline(&mut address_space)?;
+    Ok(Handoff {
+        map,
+        regions,
+        info,
+        address_space,
+        entry: kernel.executable.entry(),
+        command_line: Span {
+            address: virtual_of(command_line.as_ptr()),
+            len: command_line.len() as u64,
+        },
+        acpi_rsdp: firmware.acpi_rsdp(),
+    })
+}
+
+fn map_physical_memory(address_space: &mut AddressSpace, top: u64) -> Result<(), Status> {
+    for page in 0..top / LARGE_PAGE {
+        let physical = page * LARGE_PAGE;
+        address_space.map_large(
+            PHYSICAL_OFFSET + physical,
+            physical,
+            PRESENT | WRITABLE | NO_EXECUTE,
+        )?;
+    }
+    Ok(())
+}
+
+fn map_trampoline(address_space: &mut AddressSpace) -> Result<(), Status> {
+    let code = (x86_64::enter as *const ()).addr() as u64;
+    let first = code - code % 4096;
+    for page in [first, first + 4096] {
+        address_space.map_page(page, page, PRESENT)?;
+    }
+    Ok(())
+}
+
+fn map_kernel(address_space: &mut AddressSpace, kernel: &Kernel) -> Result<(), Status> {
+    for segment in kernel.executable.segments() {
+        let writable = if segment.writable { WRITABLE } else { 0 };
+        let no_execute = if segment.executable { 0 } else { NO_EXECUTE };
+        let first = segment.address - segment.address % 4096;
+        for page in (first..segment.end()).step_by(4096) {
+            let physical = kernel.physical + (page - kernel.base);
+            address_space.map_page(page, physical, PRESENT | writable | no_execute)?;
+        }
+    }
+    Ok(())
+}
+
+impl Handoff {
+    pub fn start(self, firmware: Firmware) -> Status {
+        let _ = writeln!(Console(&firmware), "adkos-boot: starting kernel");
+        let Self {
+            map,
+            regions,
+            info,
+            address_space,
+            entry,
+            command_line,
+            acpi_rsdp,
+        } = self;
+        let map = match firmware.exit_boot_services(map) {
+            Ok(map) => map,
+            Err(status) => return status,
+        };
+        let len = translate(&map, regions);
+        let memory_map = Span {
+            address: virtual_of(regions.as_ptr()),
+            len: len as u64,
+        };
+        *info = BootInfo::new(memory_map, command_line, acpi_rsdp);
+        let argument = virtual_of(core::ptr::from_ref(info));
+        // SAFETY: the address space maps the kernel, all physical memory and this code.
+        unsafe { x86_64::enter(address_space.root(), entry, argument) }
+    }
+}
+
+fn virtual_of<T>(pointer: *const T) -> u64 {
+    PHYSICAL_OFFSET + pointer.addr() as u64
 }
 
 fn translate(map: &MemoryMap, regions: &mut [MemoryRegion]) -> usize {

@@ -22,9 +22,10 @@ when developing real, complex software.
 
 ## Status
 
-Phase 1 of the [roadmap](docs/FOUNDATIONS.md#roadmap): our own UEFI loader
-boots the kernel on `x86_64`, and the kernel greets on the serial port and
-reports the memory it was handed. See [docs/boot.md](docs/boot.md).
+Phase 2 of the [roadmap](docs/FOUNDATIONS.md#roadmap): our own UEFI loader
+boots the kernel on `x86_64` into its own address space (higher half kernel,
+physical memory window, W^X). The kernel owns a physical frame allocator and
+reports CPU exceptions on the serial port. See [docs/boot.md](docs/boot.md).
 
 ## Build and run
 
@@ -45,16 +46,17 @@ Add `--release` to `build`, `run` or `test` for an optimised build. If OVMF is
 somewhere unusual, set `ADKOS_OVMF_CODE` and `ADKOS_OVMF_VARS`.
 
 The boot scenarios start real QEMU machines and read their serial output: the
-system must boot to the kernel and report the memory installed (128 and 512
-MiB), and the loader must refuse a missing, foreign or truncated kernel with a
-clear error.
+system must boot and report the memory installed (128 and 512 MiB) and pass its
+frame check; the loader must refuse a missing, foreign or truncated kernel;
+and a null dereference, a write to kernel code, executing kernel data and a
+stack overflow must each be caught and reported as the right CPU exception.
 
 ## Layout
 
 ```
 boot/           UEFI loader
-core/           unsafe core: entry point, x86_64 serial, builds the kernel image
-kernel/         safe, architecture independent kernel
+core/           unsafe core: entry, GDT, IDT, paging, serial; builds the kernel image
+kernel/         safe, architecture independent kernel: frame allocator, boot options
 libs/bootinfo   boot protocol shared by the loader and the kernel
 libs/elf        ELF executable parser
 xtask/          build, run in QEMU, test, lint

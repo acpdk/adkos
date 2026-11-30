@@ -1,0 +1,257 @@
+use core::ops::Range;
+
+use adkos_bootinfo::{MemoryKind, MemoryRegion, PAGE_SIZE};
+
+pub const FRAME_SIZE: usize = 4096;
+const _: () = assert!(FRAME_SIZE as u64 == PAGE_SIZE);
+const LOW_MEMORY: u64 = 1 << 20;
+const BITS: u64 = u64::BITS as u64;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MemorySummary {
+    pub usable: u64,
+    pub reclaimable: u64,
+    pub regions: usize,
+}
+
+impl MemorySummary {
+    #[must_use]
+    pub fn of(regions: &[MemoryRegion]) -> Self {
+        regions.iter().fold(Self::default(), |summary, region| {
+            let (usable, reclaimable) = match region.kind {
+                MemoryKind::Usable => (region.bytes(), 0),
+                MemoryKind::Bootloader | MemoryKind::AcpiReclaimable => (0, region.bytes()),
+                _ => (0, 0),
+            };
+            Self {
+                usable: summary.usable + usable,
+                reclaimable: summary.reclaimable + reclaimable,
+                regions: summary.regions + 1,
+            }
+        })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Frame(u64);
+
+impl Frame {
+    #[must_use]
+    pub const fn address(&self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Debug)]
+pub struct FrameAllocator<'a> {
+    free_map: &'a mut [u64],
+    free: usize,
+    next_word: usize,
+}
+
+impl<'a> FrameAllocator<'a> {
+    #[must_use]
+    pub fn storage(regions: &[MemoryRegion]) -> Option<Range<u64>> {
+        let bytes = words_for(regions) * size_of::<u64>() as u64;
+        let pages = bytes.div_ceil(PAGE_SIZE);
+        usable(regions)
+            .find(|range| range.end - range.start >= pages * PAGE_SIZE)
+            .map(|range| range.start..range.start + pages * PAGE_SIZE)
+    }
+
+    #[must_use]
+    pub fn words(regions: &[MemoryRegion]) -> usize {
+        usize::try_from(words_for(regions)).unwrap_or(usize::MAX)
+    }
+
+    pub fn new(regions: &[MemoryRegion], free_map: &'a mut [u64], storage: &Range<u64>) -> Self {
+        free_map.fill(0);
+        let mut allocator = Self {
+            free_map,
+            free: 0,
+            next_word: 0,
+        };
+        for range in usable(regions) {
+            for address in range.step_by(FRAME_SIZE) {
+                if !storage.contains(&address) {
+                    allocator.release(address);
+                }
+            }
+        }
+        allocator
+    }
+
+    #[must_use]
+    pub const fn free_frames(&self) -> usize {
+        self.free
+    }
+
+    pub fn allocate(&mut self) -> Option<Frame> {
+        let words = self.free_map.len();
+        let word = (0..words)
+            .map(|offset| (self.next_word + offset) % words)
+            .find(|&word| self.free_map[word] != 0)?;
+        let bit = self.free_map[word].trailing_zeros();
+        self.free_map[word] &= !(1 << bit);
+        self.free -= 1;
+        self.next_word = word;
+        Some(Frame((word as u64 * BITS + u64::from(bit)) * PAGE_SIZE))
+    }
+
+    #[expect(clippy::needless_pass_by_value, reason = "freeing consumes the frame")]
+    pub fn free(&mut self, frame: Frame) {
+        self.release(frame.0);
+    }
+
+    fn release(&mut self, address: u64) {
+        let (word, mask) = position(address);
+        if let Some(bits) = self
+            .free_map
+            .get_mut(word)
+            .filter(|bits| **bits & mask == 0)
+        {
+            *bits |= mask;
+            self.free += 1;
+        }
+    }
+}
+
+fn position(address: u64) -> (usize, u64) {
+    let frame = address / PAGE_SIZE;
+    (
+        usize::try_from(frame / BITS).unwrap_or(usize::MAX),
+        1 << (frame % BITS),
+    )
+}
+
+fn words_for(regions: &[MemoryRegion]) -> u64 {
+    let end = usable(regions).map(|range| range.end).max().unwrap_or(0);
+    (end / PAGE_SIZE).div_ceil(BITS)
+}
+
+fn usable(regions: &[MemoryRegion]) -> impl Iterator<Item = Range<u64>> + '_ {
+    regions
+        .iter()
+        .filter(|region| region.kind == MemoryKind::Usable)
+        .map(|region| region.start.max(LOW_MEMORY)..region.end())
+        .filter(|range| range.start < range.end)
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use std::vec;
+    use std::vec::Vec;
+
+    use super::*;
+
+    const MIB: u64 = 1 << 20;
+
+    const fn region(start: u64, bytes: u64, kind: MemoryKind) -> MemoryRegion {
+        MemoryRegion {
+            start,
+            pages: bytes / PAGE_SIZE,
+            kind,
+        }
+    }
+
+    fn machine() -> [MemoryRegion; 4] {
+        [
+            region(0, 640 * 1024, MemoryKind::Usable),
+            region(MIB, MIB, MemoryKind::Usable),
+            region(2 * MIB, MIB, MemoryKind::Kernel),
+            region(3 * MIB, 5 * MIB, MemoryKind::Usable),
+        ]
+    }
+
+    fn with_allocator(
+        regions: &[MemoryRegion],
+        check: impl FnOnce(&mut FrameAllocator<'_>, &Range<u64>),
+    ) {
+        let storage = FrameAllocator::storage(regions).unwrap();
+        let mut words = vec![u64::MAX; FrameAllocator::words(regions)];
+        let mut allocator = FrameAllocator::new(regions, &mut words, &storage);
+        check(&mut allocator, &storage);
+    }
+
+    #[test]
+    fn storage_lives_in_usable_memory_above_one_mebibyte() {
+        assert_eq!(
+            FrameAllocator::storage(&machine()),
+            Some(MIB..MIB + PAGE_SIZE)
+        );
+        assert_eq!(FrameAllocator::words(&machine()), 32);
+    }
+
+    #[test]
+    fn only_usable_frames_outside_low_memory_and_storage_are_free() {
+        with_allocator(&machine(), |allocator, _| {
+            let frames = (MIB + 5 * MIB) / PAGE_SIZE - 1;
+            assert_eq!(allocator.free_frames() as u64, frames);
+        });
+    }
+
+    #[test]
+    fn allocated_frames_are_unique_usable_and_exhaust_memory() {
+        let regions = machine();
+        with_allocator(&regions, |allocator, storage| {
+            let total = allocator.free_frames();
+            let mut frames: Vec<u64> = core::iter::from_fn(|| allocator.allocate())
+                .map(|frame| frame.address())
+                .collect();
+            assert_eq!(frames.len(), total);
+            assert_eq!(allocator.free_frames(), 0);
+            assert!(frames.iter().all(|address| {
+                address % PAGE_SIZE == 0
+                    && !storage.contains(address)
+                    && regions.iter().any(|region| {
+                        region.kind == MemoryKind::Usable
+                            && (region.start..region.end()).contains(address)
+                    })
+                    && *address >= MIB
+            }));
+            frames.sort_unstable();
+            frames.dedup();
+            assert_eq!(frames.len(), total);
+        });
+    }
+
+    #[test]
+    fn freed_frames_are_reused_and_double_frees_are_ignored() {
+        with_allocator(&machine(), |allocator, _| {
+            let total = allocator.free_frames();
+            let frame = allocator.allocate().unwrap();
+            let address = frame.address();
+            allocator.free(frame);
+            allocator.free(Frame(address));
+            assert_eq!(allocator.free_frames(), total);
+            while let Some(frame) = allocator.allocate() {
+                if frame.address() == address {
+                    return;
+                }
+            }
+            panic!("freed frame was never handed out again");
+        });
+    }
+
+    #[test]
+    fn summary_counts_usable_and_reclaimable_memory_separately() {
+        let memory = [
+            region(0, 16 * PAGE_SIZE, MemoryKind::Usable),
+            region(0x10_000, 4 * PAGE_SIZE, MemoryKind::Kernel),
+            region(0x14_000, 2 * PAGE_SIZE, MemoryKind::Bootloader),
+            region(0x16_000, PAGE_SIZE, MemoryKind::AcpiReclaimable),
+            region(0x17_000, 8 * PAGE_SIZE, MemoryKind::Reserved),
+            region(0x1f_000, 32 * PAGE_SIZE, MemoryKind::Usable),
+        ];
+        assert_eq!(
+            MemorySummary::of(&memory),
+            MemorySummary {
+                usable: 48 * 4096,
+                reclaimable: 3 * 4096,
+                regions: 6
+            }
+        );
+    }
+}

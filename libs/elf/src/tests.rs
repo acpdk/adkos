@@ -87,6 +87,7 @@ fn parses_entry_and_loadable_segments() {
     assert_eq!(segments[1].data.len(), 0x20);
     assert_eq!(segments[1].memory_size, 0x2000);
     assert!(!segments[1].executable);
+    assert!(segments[1].writable && !segments[0].writable);
 }
 
 #[test]

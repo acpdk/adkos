@@ -1,89 +1,238 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod memory;
+
 use core::fmt::{self, Write};
 
-use adkos_bootinfo::{MemoryKind, MemoryRegion};
+use adkos_bootinfo::MemoryRegion;
+pub use memory::{FRAME_SIZE, Frame, FrameAllocator, MemorySummary};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct MemorySummary {
-    pub usable: u64,
-    pub reclaimable: u64,
-    pub regions: usize,
+const CHECKED_FRAMES: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    NullDereference,
+    CodeWrite,
+    DataExecute,
+    StackOverflow,
 }
 
-impl MemorySummary {
-    #[must_use]
-    pub fn of(regions: &[MemoryRegion]) -> Self {
-        regions.iter().fold(Self::default(), |summary, region| {
-            let (usable, reclaimable) = match region.kind {
-                MemoryKind::Usable => (region.bytes(), 0),
-                MemoryKind::Bootloader | MemoryKind::AcpiReclaimable => (0, region.bytes()),
-                _ => (0, 0),
-            };
-            Self {
-                usable: summary.usable + usable,
-                reclaimable: summary.reclaimable + reclaimable,
-                regions: summary.regions + 1,
-            }
-        })
+impl Fault {
+    const ALL: [(&'static str, Self); 4] = [
+        ("null-deref", Self::NullDereference),
+        ("code-write", Self::CodeWrite),
+        ("data-execute", Self::DataExecute),
+        ("stack-overflow", Self::StackOverflow),
+    ];
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|&(_, fault)| fault)
     }
 }
 
-pub fn start(console: &mut impl Write, memory: &[MemoryRegion]) -> fmt::Result {
-    writeln!(console, "adkos: hello from the kernel")?;
-    let summary = MemorySummary::of(memory);
+pub trait Platform: Write {
+    fn frame(&mut self, frame: &Frame) -> &mut [u8; FRAME_SIZE];
+    fn inject(&mut self, fault: Fault) -> !;
+}
+
+#[derive(Debug)]
+pub struct Boot<'a> {
+    pub memory: &'a [MemoryRegion],
+    pub frames: FrameAllocator<'a>,
+    pub command_line: &'a str,
+}
+
+pub fn start(platform: &mut impl Platform, mut boot: Boot<'_>) -> fmt::Result {
+    writeln!(platform, "adkos: hello from the kernel")?;
+    let summary = MemorySummary::of(boot.memory);
     writeln!(
-        console,
+        platform,
         "adkos: memory usable={} KiB reclaimable={} KiB regions={}",
         summary.usable / 1024,
         summary.reclaimable / 1024,
         summary.regions
     )?;
-    writeln!(console, "adkos: idle")
+    writeln!(platform, "adkos: frames free={}", boot.frames.free_frames())?;
+    match check_frames(platform, &mut boot.frames) {
+        Ok(()) => writeln!(platform, "adkos: memory check ok frames={CHECKED_FRAMES}")?,
+        Err(address) => writeln!(platform, "adkos: memory check failed at {address:#x}")?,
+    }
+    for option in boot.command_line.split_whitespace() {
+        match option.strip_prefix("fault=").and_then(Fault::parse) {
+            Some(fault) => {
+                writeln!(platform, "adkos: injecting fault {option}")?;
+                platform.inject(fault);
+            }
+            None => writeln!(platform, "adkos: unknown boot option {option}")?,
+        }
+    }
+    writeln!(platform, "adkos: idle")
+}
+
+fn check_frames(
+    platform: &mut impl Platform,
+    allocator: &mut FrameAllocator<'_>,
+) -> Result<(), u64> {
+    let before = allocator.free_frames();
+    let mut frames: [Option<Frame>; CHECKED_FRAMES] = Default::default();
+    for slot in &mut frames {
+        let frame = allocator.allocate().ok_or(0u64)?;
+        fill(platform.frame(&frame), frame.address());
+        *slot = Some(frame);
+    }
+    let mut result = Ok(());
+    for frame in frames.into_iter().flatten() {
+        let address = frame.address();
+        let mut expected = [0; FRAME_SIZE];
+        fill(&mut expected, address);
+        if result.is_ok() && *platform.frame(&frame) != expected {
+            result = Err(address);
+        }
+        allocator.free(frame);
+    }
+    if allocator.free_frames() != before {
+        return Err(0);
+    }
+    result
+}
+
+fn fill(bytes: &mut [u8; FRAME_SIZE], address: u64) {
+    let seed = address.to_le_bytes();
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte = seed[index % 8] ^ index.to_le_bytes()[0];
+    }
 }
 
 #[cfg(test)]
 mod tests {
     extern crate std;
 
+    use std::boxed::Box;
+    use std::collections::HashMap;
     use std::string::String;
+    use std::vec;
+
+    use adkos_bootinfo::{MemoryKind, PAGE_SIZE};
 
     use super::*;
 
-    const fn region(start: u64, pages: u64, kind: MemoryKind) -> MemoryRegion {
-        MemoryRegion { start, pages, kind }
+    #[derive(Default)]
+    struct FakePlatform {
+        console: String,
+        memory: HashMap<u64, Box<[u8; FRAME_SIZE]>>,
+        forgetful: bool,
+        injected: Option<Fault>,
     }
 
-    #[test]
-    fn summary_counts_usable_and_reclaimable_memory_separately() {
-        let memory = [
-            region(0x0, 16, MemoryKind::Usable),
-            region(0x10_000, 4, MemoryKind::Kernel),
-            region(0x14_000, 2, MemoryKind::Bootloader),
-            region(0x16_000, 1, MemoryKind::AcpiReclaimable),
-            region(0x17_000, 8, MemoryKind::Reserved),
-            region(0x1f_000, 32, MemoryKind::Usable),
-        ];
-        assert_eq!(
-            MemorySummary::of(&memory),
-            MemorySummary {
-                usable: 48 * 4096,
-                reclaimable: 3 * 4096,
-                regions: 6
+    impl Write for FakePlatform {
+        fn write_str(&mut self, text: &str) -> fmt::Result {
+            self.console.write_str(text)
+        }
+    }
+
+    impl Platform for FakePlatform {
+        fn frame(&mut self, frame: &Frame) -> &mut [u8; FRAME_SIZE] {
+            if self.forgetful {
+                self.memory.clear();
             }
-        );
+            self.memory
+                .entry(frame.address())
+                .or_insert_with(|| Box::new([0; FRAME_SIZE]))
+        }
+
+        fn inject(&mut self, fault: Fault) -> ! {
+            self.injected = Some(fault);
+            panic!("{}", self.console);
+        }
+    }
+
+    fn boot(platform: &mut FakePlatform, command_line: &str) -> fmt::Result {
+        let memory = [MemoryRegion {
+            start: 1 << 20,
+            pages: 256,
+            kind: MemoryKind::Usable,
+        }];
+        let storage = FrameAllocator::storage(&memory).unwrap();
+        let mut words = vec![0; FrameAllocator::words(&memory)];
+        let frames = FrameAllocator::new(&memory, &mut words, &storage);
+        start(
+            platform,
+            Boot {
+                memory: &memory,
+                frames,
+                command_line,
+            },
+        )
     }
 
     #[test]
-    fn start_greets_and_reports_memory_on_the_console() {
-        let mut console = String::new();
-        start(&mut console, &[region(0, 256, MemoryKind::Usable)]).unwrap();
+    fn start_reports_memory_and_checks_frames() {
+        let mut platform = FakePlatform::default();
+        boot(&mut platform, "").unwrap();
         assert_eq!(
-            console,
+            platform.console,
             "adkos: hello from the kernel\n\
              adkos: memory usable=1024 KiB reclaimable=0 KiB regions=1\n\
+             adkos: frames free=255\n\
+             adkos: memory check ok frames=8\n\
              adkos: idle\n"
         );
+    }
+
+    #[test]
+    fn unknown_boot_options_are_reported_and_ignored() {
+        let mut platform = FakePlatform::default();
+        boot(&mut platform, "verbose fault=nope\n").unwrap();
+        assert!(
+            platform
+                .console
+                .contains("adkos: unknown boot option verbose\n")
+        );
+        assert!(
+            platform
+                .console
+                .contains("adkos: unknown boot option fault=nope\n")
+        );
+        assert!(platform.console.ends_with("adkos: idle\n"));
+    }
+
+    #[test]
+    fn fault_options_are_injected_after_the_report() {
+        for (name, fault) in Fault::ALL {
+            let mut platform = FakePlatform::default();
+            let line = std::format!("fault={name}");
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                boot(&mut platform, &line)
+            }));
+            assert!(outcome.is_err());
+            assert_eq!(platform.injected, Some(fault));
+            assert!(
+                platform
+                    .console
+                    .ends_with(&std::format!("adkos: injecting fault {line}\n"))
+            );
+        }
+    }
+
+    #[test]
+    fn frame_check_detects_memory_that_does_not_hold_its_contents() {
+        let mut platform = FakePlatform {
+            forgetful: true,
+            ..FakePlatform::default()
+        };
+        let memory = [MemoryRegion {
+            start: 1 << 20,
+            pages: 64,
+            kind: MemoryKind::Usable,
+        }];
+        let storage = FrameAllocator::storage(&memory).unwrap();
+        let mut words = vec![0; FrameAllocator::words(&memory)];
+        let mut frames = FrameAllocator::new(&memory, &mut words, &storage);
+        let first = (1 << 20) + PAGE_SIZE;
+        assert_eq!(check_frames(&mut platform, &mut frames), Err(first));
     }
 }

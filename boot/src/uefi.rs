@@ -14,6 +14,8 @@ impl Status {
     pub const LOAD_ERROR: Self = Self(Self::ERROR | 1);
     pub const INVALID_PARAMETER: Self = Self(Self::ERROR | 2);
     pub const BUFFER_TOO_SMALL: Self = Self(Self::ERROR | 5);
+    pub const OUT_OF_RESOURCES: Self = Self(Self::ERROR | 9);
+    pub const NOT_FOUND: Self = Self(Self::ERROR | 0xe);
 
     fn result(self) -> Result<(), Self> {
         if self == Self::SUCCESS {
@@ -152,15 +154,8 @@ struct File {
 const FILE_MODE_READ: u64 = 1;
 const END_OF_FILE: u64 = u64::MAX;
 const ALLOCATE_ANY_PAGES: u32 = 0;
-const ALLOCATE_ADDRESS: u32 = 2;
 const LOADER_DATA: u32 = 2;
 pub const PAGE_SIZE: usize = 4096;
-
-#[derive(Debug, Clone, Copy)]
-pub enum Placement {
-    Anywhere,
-    At(u64),
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryType {
@@ -307,16 +302,17 @@ impl Firmware {
     pub fn allocate_pages(
         &self,
         kind: MemoryType,
-        placement: Placement,
         pages: usize,
     ) -> Result<&'static mut [u8], Status> {
-        let (allocation, mut address) = match placement {
-            Placement::Anywhere => (ALLOCATE_ANY_PAGES, 0),
-            Placement::At(address) => (ALLOCATE_ADDRESS, address),
-        };
+        let mut address = 0;
         // SAFETY: allocate_pages writes the base of the allocated range into address.
         unsafe {
-            (self.boot_services.allocate_pages)(allocation, kind.raw(), pages, &raw mut address)
+            (self.boot_services.allocate_pages)(
+                ALLOCATE_ANY_PAGES,
+                kind.raw(),
+                pages,
+                &raw mut address,
+            )
         }
         .result()?;
         let pointer = ptr::with_exposed_provenance_mut::<u8>(
@@ -368,11 +364,7 @@ impl Firmware {
             ((*file).set_position)(file, 0).result()?;
         }
         let size = usize::try_from(size).map_err(|_| Status::LOAD_ERROR)?;
-        let buffer = self.allocate_pages(
-            MemoryType::LoaderData,
-            Placement::Anywhere,
-            size.div_ceil(PAGE_SIZE),
-        )?;
+        let buffer = self.allocate_pages(MemoryType::LoaderData, size.div_ceil(PAGE_SIZE))?;
         let mut read = size;
         // SAFETY: buffer holds at least size bytes and read tells the firmware how many to write.
         unsafe { ((*file).read)(file, &raw mut read, buffer.as_mut_ptr()) }.result()?;
@@ -406,9 +398,9 @@ impl Firmware {
         if status != Status::BUFFER_TOO_SMALL || descriptor_size == 0 {
             return Err(status);
         }
-        let slack = 16 * descriptor_size;
+        let slack = 32 * descriptor_size;
         let pages = (size + slack).div_ceil(PAGE_SIZE);
-        let buffer = self.allocate_pages(MemoryType::LoaderData, Placement::Anywhere, pages)?;
+        let buffer = self.allocate_pages(MemoryType::LoaderData, pages)?;
         Ok(MemoryMap {
             buffer,
             size: 0,
@@ -416,25 +408,28 @@ impl Firmware {
         })
     }
 
+    pub fn read_memory_map(&self, map: &mut MemoryMap) -> Result<usize, Status> {
+        let (mut size, mut key, mut version) = (map.buffer.len(), 0, 0);
+        // SAFETY: the buffer is writable for size bytes and outlives the call.
+        unsafe {
+            (self.boot_services.get_memory_map)(
+                &raw mut size,
+                map.buffer.as_mut_ptr(),
+                &raw mut key,
+                &raw mut map.descriptor_size,
+                &raw mut version,
+            )
+        }
+        .result()?;
+        map.size = size;
+        Ok(key)
+    }
+
     pub fn exit_boot_services(self, mut map: MemoryMap) -> Result<MemoryMap, Status> {
         let mut last = Status::INVALID_PARAMETER;
         for _ in 0..3 {
-            let (mut size, mut key, mut version) = (map.buffer.len(), 0, 0);
-            // SAFETY: the buffer is writable for size bytes and outlives the call.
-            let status = unsafe {
-                (self.boot_services.get_memory_map)(
-                    &raw mut size,
-                    map.buffer.as_mut_ptr(),
-                    &raw mut key,
-                    &raw mut map.descriptor_size,
-                    &raw mut version,
-                )
-            };
-            if status != Status::SUCCESS {
-                return Err(status);
-            }
-            map.size = size;
-            // SAFETY: key identifies the memory map just read and nothing allocated since.
+            let key = self.read_memory_map(&mut map)?;
+            // SAFETY: key identifies the memory map just read and nothing was allocated since.
             last = unsafe { (self.boot_services.exit_boot_services)(self.image, key) };
             if last == Status::SUCCESS {
                 return Ok(map);
@@ -455,7 +450,7 @@ impl Firmware {
             .checked_mul(size_of::<T>())
             .ok_or(Status::INVALID_PARAMETER)?;
         let pages = bytes.div_ceil(PAGE_SIZE).max(1);
-        let memory = self.allocate_pages(MemoryType::LoaderData, Placement::Anywhere, pages)?;
+        let memory = self.allocate_pages(MemoryType::LoaderData, pages)?;
         let base = memory.as_mut_ptr().cast::<T>();
         for index in 0..len {
             // SAFETY: index < len and the page aligned allocation holds len values of T.
