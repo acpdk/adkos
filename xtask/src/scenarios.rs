@@ -1,6 +1,8 @@
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::Result;
 use crate::build::{self, COMMAND_LINE_PATH, KERNEL_PATH, Profile};
@@ -10,10 +12,10 @@ type Check = fn(&Path) -> Result;
 
 const SCENARIOS: [(&str, Check); 9] = [
     ("boots_to_kernel_with_128_mib", |esp| {
-        boots_and_reports_memory(esp, 128)
+        boots_and_reports_memory(esp, 128, 1)
     }),
-    ("boots_to_kernel_with_512_mib", |esp| {
-        boots_and_reports_memory(esp, 512)
+    ("boots_with_512_mib_and_4_cpus", |esp| {
+        boots_and_reports_memory(esp, 512, 4)
     }),
     ("reports_missing_kernel", reports_missing_kernel),
     (
@@ -48,6 +50,7 @@ const SCENARIOS: [(&str, Check); 9] = [
 ];
 
 const FIRMWARE_MEMORY_MIB: u64 = 16;
+const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 
 pub fn run_all(profile: Profile) -> Result {
     let esp = build::system(profile)?;
@@ -119,8 +122,11 @@ fn boot(esp: &Path, memory_mib: u32) -> Result<Session> {
     Machine::new(esp.to_path_buf()).memory(memory_mib).boot()
 }
 
-fn boots_and_reports_memory(esp: &Path, memory_mib: u32) -> Result {
-    let mut session = boot(esp, memory_mib)?;
+fn boots_and_reports_memory(esp: &Path, memory_mib: u32, cpus: u32) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .memory(memory_mib)
+        .cpus(cpus)
+        .boot()?;
     session.expect("adkos-boot: loading \\adkos\\kernel")?;
     session.expect("adkos-boot: kernel at 0x")?;
     session.expect("adkos-boot: starting kernel")?;
@@ -128,6 +134,14 @@ fn boots_and_reports_memory(esp: &Path, memory_mib: u32) -> Result {
     let report = session.expect("adkos: memory usable=")?;
     session.expect("adkos: frames free=")?;
     session.expect("adkos: memory check ok")?;
+    session.expect(&format!("adkos: cpus={cpus} io-apics=1 timer=100 Hz"))?;
+    session.expect("adkos: sleeping 100 ticks")?;
+    let asleep = Instant::now();
+    session.expect("adkos: woke after 100 ticks")?;
+    let slept = asleep.elapsed();
+    if !SLEEP_RANGE.contains(&slept) {
+        return Err(format!("a 1 s sleep took {slept:?}").into());
+    }
     session.expect("adkos: idle")?;
     session.reject("panic")?;
     session.reject("exception")?;

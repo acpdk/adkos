@@ -37,6 +37,16 @@ impl Fault {
 pub trait Platform: Write {
     fn frame(&mut self, frame: &Frame) -> &mut [u8; FRAME_SIZE];
     fn inject(&mut self, fault: Fault) -> !;
+    fn ticks(&self) -> u64;
+    fn wait_for_interrupt(&mut self);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hardware {
+    pub processors: u32,
+    pub io_apics: u32,
+    pub timer_hz: u32,
+    pub timer_input_hz: u32,
 }
 
 #[derive(Debug)]
@@ -44,6 +54,7 @@ pub struct Boot<'a> {
     pub memory: &'a [MemoryRegion],
     pub frames: FrameAllocator<'a>,
     pub command_line: &'a str,
+    pub hardware: Option<Hardware>,
 }
 
 pub fn start(platform: &mut impl Platform, mut boot: Boot<'_>) -> fmt::Result {
@@ -61,6 +72,20 @@ pub fn start(platform: &mut impl Platform, mut boot: Boot<'_>) -> fmt::Result {
         Ok(()) => writeln!(platform, "adkos: memory check ok frames={CHECKED_FRAMES}")?,
         Err(error) => writeln!(platform, "adkos: memory check failed: {error:?}")?,
     }
+    match boot.hardware {
+        Some(hardware) => {
+            writeln!(
+                platform,
+                "adkos: cpus={} io-apics={} timer={} Hz input={} Hz",
+                hardware.processors, hardware.io_apics, hardware.timer_hz, hardware.timer_input_hz
+            )?;
+            let ticks = u64::from(hardware.timer_hz);
+            writeln!(platform, "adkos: sleeping {ticks} ticks")?;
+            let elapsed = sleep(platform, ticks);
+            writeln!(platform, "adkos: woke after {elapsed} ticks")?;
+        }
+        None => writeln!(platform, "adkos: no timer")?,
+    }
     for option in boot.command_line.split_whitespace() {
         match option.strip_prefix("fault=").and_then(Fault::parse) {
             Some(fault) => {
@@ -71,6 +96,14 @@ pub fn start(platform: &mut impl Platform, mut boot: Boot<'_>) -> fmt::Result {
         }
     }
     writeln!(platform, "adkos: idle")
+}
+
+fn sleep(platform: &mut impl Platform, ticks: u64) -> u64 {
+    let start = platform.ticks();
+    while platform.ticks() - start < ticks {
+        platform.wait_for_interrupt();
+    }
+    platform.ticks() - start
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -135,6 +168,7 @@ mod tests {
         memory: HashMap<u64, Box<[u8; FRAME_SIZE]>>,
         forgetful: bool,
         injected: Option<Fault>,
+        ticks: u64,
     }
 
     impl Write for FakePlatform {
@@ -157,9 +191,32 @@ mod tests {
             self.injected = Some(fault);
             panic!("{}", self.console);
         }
+
+        fn ticks(&self) -> u64 {
+            self.ticks
+        }
+
+        fn wait_for_interrupt(&mut self) {
+            self.ticks += 1;
+        }
     }
 
+    const HARDWARE: Hardware = Hardware {
+        processors: 2,
+        io_apics: 1,
+        timer_hz: 4,
+        timer_input_hz: 1000,
+    };
+
     fn boot(platform: &mut FakePlatform, command_line: &str) -> fmt::Result {
+        boot_with(platform, command_line, Some(HARDWARE))
+    }
+
+    fn boot_with(
+        platform: &mut FakePlatform,
+        command_line: &str,
+        hardware: Option<Hardware>,
+    ) -> fmt::Result {
         let memory = [MemoryRegion {
             start: 1 << 20,
             pages: 256,
@@ -174,6 +231,7 @@ mod tests {
                 memory: &memory,
                 frames,
                 command_line,
+                hardware,
             },
         )
     }
@@ -188,8 +246,20 @@ mod tests {
              adkos: memory usable=1024 KiB reclaimable=0 KiB regions=1\n\
              adkos: frames free=255\n\
              adkos: memory check ok frames=8\n\
+             adkos: cpus=2 io-apics=1 timer=4 Hz input=1000 Hz\n\
+             adkos: sleeping 4 ticks\n\
+             adkos: woke after 4 ticks\n\
              adkos: idle\n"
         );
+        assert_eq!(platform.ticks, 4);
+    }
+
+    #[test]
+    fn start_skips_the_sleep_without_a_timer() {
+        let mut platform = FakePlatform::default();
+        boot_with(&mut platform, "", None).unwrap();
+        assert!(platform.console.contains("adkos: no timer\n"));
+        assert_eq!(platform.ticks, 0);
     }
 
     #[test]

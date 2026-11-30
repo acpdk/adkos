@@ -1,3 +1,4 @@
+mod apic;
 mod entry;
 mod gdt;
 mod interrupts;
@@ -7,6 +8,7 @@ mod serial;
 use core::arch::asm;
 
 use adkos_kernel::Fault;
+pub use apic::{start_timer, ticks, wait_for_interrupt};
 pub use serial::Serial;
 
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;

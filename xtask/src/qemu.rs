@@ -67,6 +67,7 @@ impl Firmware {
 pub struct Machine {
     esp: PathBuf,
     memory_mib: u32,
+    cpus: u32,
 }
 
 impl Machine {
@@ -74,7 +75,12 @@ impl Machine {
         Self {
             esp,
             memory_mib: 256,
+            cpus: 1,
         }
+    }
+
+    pub fn cpus(self, cpus: u32) -> Self {
+        Self { cpus, ..self }
     }
 
     pub fn memory(self, memory_mib: u32) -> Self {
@@ -113,7 +119,14 @@ impl Machine {
         fs::write(&variables, fs::read(&firmware.variables)?)?;
         let mut command = Command::new("qemu-system-x86_64");
         command
-            .args(["-machine", "q35", "-accel", accelerator(), "-smp", "1"])
+            .args([
+                "-machine",
+                "q35",
+                "-accel",
+                accelerator(),
+                "-smp",
+                &self.cpus.to_string(),
+            ])
             .args(["-m", &format!("{}M", self.memory_mib)])
             .args([
                 "-nodefaults",

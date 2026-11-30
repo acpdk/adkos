@@ -99,34 +99,63 @@ global_asm!(
     report = sym report,
 );
 
+global_asm!(
+    ".section .text",
+    ".global adkos_timer_stub",
+    "adkos_timer_stub:",
+    "push rax", "push rcx", "push rdx", "push rsi", "push rdi",
+    "push r8", "push r9", "push r10", "push r11",
+    "cld",
+    "call {tick}",
+    "pop r11", "pop r10", "pop r9", "pop r8",
+    "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rax",
+    "iretq",
+    ".global adkos_spurious_stub",
+    "adkos_spurious_stub:",
+    "iretq",
+    tick = sym super::apic::tick,
+);
+
 unsafe extern "C" {
     static adkos_exception_stubs: u8;
+    static adkos_timer_stub: u8;
+    static adkos_spurious_stub: u8;
 }
 
-static mut TABLE: [[u64; 2]; EXCEPTIONS] = [[0; 2]; EXCEPTIONS];
+pub const TIMER_VECTOR: u8 = 32;
+pub const SPURIOUS_VECTOR: u8 = 255;
+
+static mut TABLE: [[u64; 2]; 256] = [[0; 2]; 256];
+
+const fn gate(handler: u64, stack: u8) -> [u64; 2] {
+    [
+        (handler & 0xffff)
+            | (KERNEL_CODE as u64) << 16
+            | (stack as u64) << 32
+            | INTERRUPT_GATE << 40
+            | ((handler >> 16) & 0xffff) << 48,
+        handler >> 32,
+    ]
+}
 
 pub fn load() {
     let stubs = (&raw const adkos_exception_stubs).addr() as u64;
+    let table = &raw mut TABLE;
     unsafe {
-        let table = &raw mut TABLE;
-        for (vector, entry) in (&mut *table).iter_mut().enumerate() {
-            let handler = stubs + vector as u64 * STUB_SIZE;
+        let entries = &mut *table;
+        for (vector, entry) in entries[..EXCEPTIONS].iter_mut().enumerate() {
             let stack = if vector == DOUBLE_FAULT {
-                u64::from(DOUBLE_FAULT_STACK)
+                DOUBLE_FAULT_STACK
             } else {
                 0
             };
-            *entry = [
-                (handler & 0xffff)
-                    | u64::from(KERNEL_CODE) << 16
-                    | stack << 32
-                    | INTERRUPT_GATE << 40
-                    | ((handler >> 16) & 0xffff) << 48,
-                handler >> 32,
-            ];
+            *entry = gate(stubs + vector as u64 * STUB_SIZE, stack);
         }
+        entries[usize::from(TIMER_VECTOR)] = gate((&raw const adkos_timer_stub).addr() as u64, 0);
+        entries[usize::from(SPURIOUS_VECTOR)] =
+            gate((&raw const adkos_spurious_stub).addr() as u64, 0);
         let pointer = Pointer {
-            limit: (size_of::<[[u64; 2]; EXCEPTIONS]>() - 1) as u16,
+            limit: (size_of::<[[u64; 2]; 256]>() - 1) as u16,
             base: (&raw const TABLE).addr() as u64,
         };
         asm!("lidt [{}]", in(reg) &raw const pointer, options(readonly, nostack, preserves_flags));
