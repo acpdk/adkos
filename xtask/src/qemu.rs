@@ -9,6 +9,7 @@ use std::{env, fs, thread};
 
 use crate::{Result, run};
 
+const SHIFT_HOLD_MS: u64 = 20;
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
 
 const FIRMWARE_CANDIDATES: [(&str, &str); 6] = [
@@ -283,11 +284,20 @@ impl Session {
         monitor.set_read_timeout(Some(Duration::from_secs(1)))?;
         for key in text.chars() {
             let name = match key {
-                '\n' => "ret".to_owned(),
-                ' ' => "spc".to_owned(),
-                key => key.to_string(),
+                '\n' => "ret",
+                ' ' => "spc",
+                '/' => "slash",
+                '|' => "shift-backslash",
+                '>' => "shift-dot",
+                '=' => "equal",
+                key => &key.to_string(),
             };
-            writeln!(monitor, "sendkey {name}")?;
+            if name.starts_with("shift-") {
+                writeln!(monitor, "sendkey {name} {SHIFT_HOLD_MS}")?;
+                thread::sleep(Duration::from_millis(SHIFT_HOLD_MS * 4));
+            } else {
+                writeln!(monitor, "sendkey {name}")?;
+            }
         }
         let mut reply = Vec::new();
         let _ = monitor.read_to_end(&mut reply);

@@ -240,12 +240,31 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         return Err(format!("a 1 s sleep took {slept:?}").into());
     }
     session.expect("adkos: drivers started display=yes")?;
-    session.sees("adkos: process 7 says display ok ")?;
-    session.sees("adkos: process 9 says terminal ready")?;
-    session.press_keys("ps2 keys\n")?;
-    session.sees("adkos: process 9 says terminal read: ps2 keys")?;
-    session.type_serial("serial 42\r")?;
-    session.sees("adkos: process 9 says terminal read: serial 42")?;
+    let shown = session.sees("adkos: process 7 says display ok ")?;
+    let width = shown
+        .split("display ok ")
+        .nth(1)
+        .and_then(|mode| mode.split('x').next())
+        .ok_or_else(|| format!("unreadable display line {shown:?}"))?
+        .to_owned();
+    session.sees("adkos: process 9 says shell ready, type help")?;
+    session.press_keys("ls /proc | where id > 7 | sort id desc | pick id\n")?;
+    for line in [
+        "> ls /proc | where id > 7 | sort id desc | pick id",
+        "id=9",
+        "id=8",
+    ] {
+        session.sees(&format!("adkos: process 9 says {line}"))?;
+    }
+    session.type_serial("help /dev\rget /dev/display width\rls /net\rrm /\r")?;
+    for line in [
+        "fields: name kind base count",
+        width.as_str(),
+        "error: NotFound",
+        "error: UnknownVerb",
+    ] {
+        session.sees(&format!("adkos: process 9 says {line}"))?;
+    }
     session.sees("adkos: idle")?;
     session.reject("panic")?;
     session.reject("exception")?;
