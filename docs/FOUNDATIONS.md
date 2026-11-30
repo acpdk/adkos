@@ -246,8 +246,7 @@ queues, drivers and user memory.
 ## Code conventions
 
 - **Language**: identifiers, crates, files, commits and docs in English.
-- **No comments**: code explains itself through names, types and small functions.
-  - Single exception: `// SAFETY:` justifications on `unsafe` blocks inside `core` and `boot`, enforced by `clippy::undocumented_unsafe_blocks`.
+- **No comments**: none at all, `unsafe` blocks included. Code explains itself through names, types and small functions; each `unsafe` block stays minimal and its invariant lives in the surrounding types.
 - **Formatting**: `rustfmt` with the repository config, enforced by `cargo xtask lint`.
 - **Lints**: `clippy::pedantic` denied by default, with explicit reviewed exceptions.
 - **Unsafe**: `#![forbid(unsafe_code)]` in every crate except `core` and `boot` (UEFI calls cannot be made safely).

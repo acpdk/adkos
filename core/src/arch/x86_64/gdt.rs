@@ -45,7 +45,6 @@ pub fn load() {
     let limit = size_of::<TaskState>() as u64 - 1;
     let low =
         limit | (task_state & 0xff_ffff) << 16 | 0x89 << 40 | ((task_state >> 24) & 0xff) << 56;
-    // SAFETY: boot runs on one CPU before interrupts are enabled, so nothing else uses these tables.
     unsafe {
         TASK_STATE_SEGMENT.interrupt_stacks[usize::from(DOUBLE_FAULT_STACK - 1)] =
             fault_stack_top as u64;

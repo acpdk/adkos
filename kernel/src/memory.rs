@@ -72,11 +72,10 @@ impl<'a> FrameAllocator<'a> {
             next_word: 0,
         };
         for range in usable(regions) {
-            for address in range.step_by(FRAME_SIZE) {
-                if !storage.contains(&address) {
-                    allocator.release(address);
-                }
-            }
+            let before = range.start..range.end.min(storage.start).max(range.start);
+            let after = range.start.max(storage.end).min(range.end)..range.end;
+            allocator.release_range(&before);
+            allocator.release_range(&after);
         }
         allocator
     }
@@ -103,6 +102,20 @@ impl<'a> FrameAllocator<'a> {
         self.release(frame.0);
     }
 
+    fn release_range(&mut self, range: &Range<u64>) {
+        let (mut frame, last) = (range.start / PAGE_SIZE, range.end / PAGE_SIZE);
+        while frame < last {
+            let bit = frame % BITS;
+            let count = (BITS - bit).min(last - frame);
+            let mask = (u64::MAX >> (BITS - count)) << bit;
+            if let Some(bits) = self.free_map.get_mut(word_of(frame)) {
+                self.free += (mask & !*bits).count_ones() as usize;
+                *bits |= mask;
+            }
+            frame += count;
+        }
+    }
+
     fn release(&mut self, address: u64) {
         let (word, mask) = position(address);
         if let Some(bits) = self
@@ -118,10 +131,11 @@ impl<'a> FrameAllocator<'a> {
 
 fn position(address: u64) -> (usize, u64) {
     let frame = address / PAGE_SIZE;
-    (
-        usize::try_from(frame / BITS).unwrap_or(usize::MAX),
-        1 << (frame % BITS),
-    )
+    (word_of(frame), 1 << (frame % BITS))
+}
+
+fn word_of(frame: u64) -> usize {
+    usize::try_from(frame / BITS).unwrap_or(usize::MAX)
 }
 
 fn words_for(regions: &[MemoryRegion]) -> u64 {
@@ -182,6 +196,19 @@ mod tests {
             Some(MIB..MIB + PAGE_SIZE)
         );
         assert_eq!(FrameAllocator::words(&machine()), 32);
+    }
+
+    #[test]
+    fn storage_in_the_middle_of_a_region_splits_it() {
+        let regions = [region(MIB, 64 * MIB, MemoryKind::Usable)];
+        let storage = 5 * MIB..5 * MIB + 3 * PAGE_SIZE;
+        let mut words = vec![0; FrameAllocator::words(&regions)];
+        let mut allocator = FrameAllocator::new(&regions, &mut words, &storage);
+        assert_eq!(allocator.free_frames() as u64, 64 * MIB / PAGE_SIZE - 3);
+        let frames: Vec<u64> = core::iter::from_fn(|| allocator.allocate())
+            .map(|frame| frame.address())
+            .collect();
+        assert!(frames.iter().all(|address| !storage.contains(address)));
     }
 
     #[test]

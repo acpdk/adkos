@@ -107,7 +107,6 @@ static mut TABLE: [[u64; 2]; EXCEPTIONS] = [[0; 2]; EXCEPTIONS];
 
 pub fn load() {
     let stubs = (&raw const adkos_exception_stubs).addr() as u64;
-    // SAFETY: boot runs on one CPU with interrupts disabled, so nothing else reads the table yet.
     unsafe {
         let table = &raw mut TABLE;
         for (vector, entry) in (&mut *table).iter_mut().enumerate() {

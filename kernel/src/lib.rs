@@ -59,12 +59,12 @@ pub fn start(platform: &mut impl Platform, mut boot: Boot<'_>) -> fmt::Result {
     writeln!(platform, "adkos: frames free={}", boot.frames.free_frames())?;
     match check_frames(platform, &mut boot.frames) {
         Ok(()) => writeln!(platform, "adkos: memory check ok frames={CHECKED_FRAMES}")?,
-        Err(address) => writeln!(platform, "adkos: memory check failed at {address:#x}")?,
+        Err(error) => writeln!(platform, "adkos: memory check failed: {error:?}")?,
     }
     for option in boot.command_line.split_whitespace() {
         match option.strip_prefix("fault=").and_then(Fault::parse) {
             Some(fault) => {
-                writeln!(platform, "adkos: injecting fault {option}")?;
+                writeln!(platform, "adkos: injecting {option}")?;
                 platform.inject(fault);
             }
             None => writeln!(platform, "adkos: unknown boot option {option}")?,
@@ -73,31 +73,40 @@ pub fn start(platform: &mut impl Platform, mut boot: Boot<'_>) -> fmt::Result {
     writeln!(platform, "adkos: idle")
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum FrameCheckError {
+    OutOfFrames,
+    Corrupted(u64),
+    Leaked,
+}
+
 fn check_frames(
     platform: &mut impl Platform,
     allocator: &mut FrameAllocator<'_>,
-) -> Result<(), u64> {
+) -> Result<(), FrameCheckError> {
     let before = allocator.free_frames();
-    let mut frames: [Option<Frame>; CHECKED_FRAMES] = Default::default();
-    for slot in &mut frames {
-        let frame = allocator.allocate().ok_or(0u64)?;
-        fill(platform.frame(&frame), frame.address());
-        *slot = Some(frame);
+    let frames: [Option<Frame>; CHECKED_FRAMES] = core::array::from_fn(|_| allocator.allocate());
+    for frame in frames.iter().flatten() {
+        fill(platform.frame(frame), frame.address());
     }
     let mut result = Ok(());
-    for frame in frames.into_iter().flatten() {
-        let address = frame.address();
+    for frame in frames {
+        let Some(frame) = frame else {
+            result = result.and(Err(FrameCheckError::OutOfFrames));
+            continue;
+        };
         let mut expected = [0; FRAME_SIZE];
-        fill(&mut expected, address);
-        if result.is_ok() && *platform.frame(&frame) != expected {
-            result = Err(address);
+        fill(&mut expected, frame.address());
+        if *platform.frame(&frame) != expected {
+            result = result.and(Err(FrameCheckError::Corrupted(frame.address())));
         }
         allocator.free(frame);
     }
-    if allocator.free_frames() != before {
-        return Err(0);
-    }
-    result
+    result.and(if allocator.free_frames() == before {
+        Ok(())
+    } else {
+        Err(FrameCheckError::Leaked)
+    })
 }
 
 fn fill(bytes: &mut [u8; FRAME_SIZE], address: u64) {
@@ -213,7 +222,7 @@ mod tests {
             assert!(
                 platform
                     .console
-                    .ends_with(&std::format!("adkos: injecting fault {line}\n"))
+                    .ends_with(&std::format!("adkos: injecting {line}\n"))
             );
         }
     }
@@ -233,6 +242,9 @@ mod tests {
         let mut words = vec![0; FrameAllocator::words(&memory)];
         let mut frames = FrameAllocator::new(&memory, &mut words, &storage);
         let first = (1 << 20) + PAGE_SIZE;
-        assert_eq!(check_frames(&mut platform, &mut frames), Err(first));
+        assert_eq!(
+            check_frames(&mut platform, &mut frames),
+            Err(FrameCheckError::Corrupted(first))
+        );
     }
 }
