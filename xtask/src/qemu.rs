@@ -1,0 +1,274 @@
+use std::fmt::Write as _;
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
+use std::{env, fs, thread};
+
+use crate::{Result, run};
+
+const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
+
+const FIRMWARE_CANDIDATES: [(&str, &str); 6] = [
+    (
+        "/usr/share/OVMF/OVMF_CODE_4M.fd",
+        "/usr/share/OVMF/OVMF_VARS_4M.fd",
+    ),
+    (
+        "/usr/share/OVMF/OVMF_CODE.fd",
+        "/usr/share/OVMF/OVMF_VARS.fd",
+    ),
+    (
+        "/usr/share/edk2/x64/OVMF_CODE.4m.fd",
+        "/usr/share/edk2/x64/OVMF_VARS.4m.fd",
+    ),
+    (
+        "/usr/share/edk2/ovmf/OVMF_CODE.fd",
+        "/usr/share/edk2/ovmf/OVMF_VARS.fd",
+    ),
+    (
+        "/opt/homebrew/share/qemu/edk2-x86_64-code.fd",
+        "/opt/homebrew/share/qemu/edk2-i386-vars.fd",
+    ),
+    (
+        "/usr/local/share/qemu/edk2-x86_64-code.fd",
+        "/usr/local/share/qemu/edk2-i386-vars.fd",
+    ),
+];
+
+struct Firmware {
+    code: PathBuf,
+    variables: PathBuf,
+}
+
+impl Firmware {
+    fn locate() -> Result<Self> {
+        if let (Some(code), Some(variables)) = (
+            env::var_os("ADKOS_OVMF_CODE"),
+            env::var_os("ADKOS_OVMF_VARS"),
+        ) {
+            return Ok(Self {
+                code: code.into(),
+                variables: variables.into(),
+            });
+        }
+        FIRMWARE_CANDIDATES
+            .iter()
+            .map(|(code, variables)| Self { code: code.into(), variables: variables.into() })
+            .find(|firmware| firmware.code.is_file() && firmware.variables.is_file())
+            .ok_or_else(|| {
+                "OVMF not found: install it (apt install ovmf) or set ADKOS_OVMF_CODE and ADKOS_OVMF_VARS".into()
+            })
+    }
+}
+
+#[derive(Debug)]
+pub struct Machine {
+    esp: PathBuf,
+    memory_mib: u32,
+}
+
+impl Machine {
+    pub const fn new(esp: PathBuf) -> Self {
+        Self {
+            esp,
+            memory_mib: 256,
+        }
+    }
+
+    pub fn memory(self, memory_mib: u32) -> Self {
+        Self { memory_mib, ..self }
+    }
+
+    pub fn interactive(self) -> Result {
+        run(&mut self.command()?)
+    }
+
+    pub fn boot(self) -> Result<Session> {
+        let mut child = self
+            .command()?
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let (sender, lines) = mpsc::channel();
+        if let Some(stdout) = child.stdout.take() {
+            forward(stdout, "", sender.clone());
+        }
+        if let Some(stderr) = child.stderr.take() {
+            forward(stderr, "qemu: ", sender);
+        }
+        Ok(Session {
+            child,
+            lines,
+            transcript: Vec::new(),
+            deadline: Instant::now() + BOOT_TIMEOUT,
+        })
+    }
+
+    fn command(&self) -> Result<Command> {
+        let firmware = Firmware::locate()?;
+        let variables = sibling(&self.esp, "ovmf-vars.fd");
+        fs::write(&variables, fs::read(&firmware.variables)?)?;
+        let mut command = Command::new("qemu-system-x86_64");
+        command
+            .args(["-machine", "q35", "-accel", accelerator(), "-smp", "1"])
+            .args(["-m", &format!("{}M", self.memory_mib)])
+            .args([
+                "-nodefaults",
+                "-no-reboot",
+                "-display",
+                "none",
+                "-serial",
+                "stdio",
+            ])
+            .args([
+                "-drive",
+                &format!(
+                    "if=pflash,format=raw,readonly=on,file={}",
+                    escape(&firmware.code)
+                ),
+            ])
+            .args([
+                "-drive",
+                &format!("if=pflash,format=raw,file={}", escape(&variables)),
+            ])
+            .args([
+                "-drive",
+                &format!(
+                    "if=virtio,format=raw,readonly=on,file=fat:{}",
+                    escape(&self.esp)
+                ),
+            ]);
+        Ok(command)
+    }
+}
+
+fn accelerator() -> &'static str {
+    if Path::new("/dev/kvm").exists() {
+        "kvm"
+    } else {
+        "tcg"
+    }
+}
+
+fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".");
+    name.push(suffix);
+    name.into()
+}
+
+fn escape(path: &Path) -> String {
+    path.display().to_string().replace(',', ",,")
+}
+
+fn forward(stream: impl Read + Send + 'static, prefix: &'static str, lines: Sender<String>) {
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stream);
+        let mut buffer = Vec::new();
+        while reader
+            .read_until(b'\n', &mut buffer)
+            .is_ok_and(|read| read > 0)
+        {
+            let line = printable(&String::from_utf8_lossy(&buffer));
+            if lines.send(format!("{prefix}{line}")).is_err() {
+                return;
+            }
+            buffer.clear();
+        }
+    });
+}
+
+pub fn printable(raw: &str) -> String {
+    let mut text = String::with_capacity(raw.len());
+    let mut characters = raw.chars();
+    while let Some(character) = characters.next() {
+        match character {
+            '\u{1b}' => {
+                if characters.next() == Some('[') {
+                    characters.by_ref().find(char::is_ascii_alphabetic);
+                }
+            }
+            character if character.is_control() => {}
+            character => text.push(character),
+        }
+    }
+    text
+}
+
+#[derive(Debug)]
+pub struct Session {
+    child: Child,
+    lines: Receiver<String>,
+    transcript: Vec<String>,
+    deadline: Instant,
+}
+
+impl Session {
+    pub fn expect(&mut self, pattern: &str) -> Result<String> {
+        loop {
+            let remaining = self.deadline.saturating_duration_since(Instant::now());
+            match self.lines.recv_timeout(remaining) {
+                Ok(line) => {
+                    self.transcript.push(line.clone());
+                    if line.contains(pattern) {
+                        return Ok(line);
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => return Err(self.failure(pattern, "timed out")),
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(self.failure(pattern, "QEMU exited"));
+                }
+            }
+        }
+    }
+
+    pub fn reject(&self, pattern: &str) -> Result {
+        match self.transcript.iter().find(|line| line.contains(pattern)) {
+            Some(line) => Err(format!("unexpected output {line:?}\n{}", self.log()).into()),
+            None => Ok(()),
+        }
+    }
+
+    fn failure(&self, pattern: &str, reason: &str) -> Box<dyn std::error::Error + Send + Sync> {
+        format!("{reason} waiting for {pattern:?}\n{}", self.log()).into()
+    }
+
+    fn log(&self) -> String {
+        self.transcript.iter().fold(String::new(), |mut log, line| {
+            let _ = writeln!(log, "    | {line}");
+            log
+        })
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn printable_strips_terminal_escapes_and_control_characters() {
+        assert_eq!(
+            printable("\u{1b}[2J\u{1b}[01;01Hadkos: hello\r\n"),
+            "adkos: hello"
+        );
+        assert_eq!(
+            printable("\u{1b}[0m\u{1b}[37m\u{1b}[40mBdsDxe: loading"),
+            "BdsDxe: loading"
+        );
+    }
+
+    #[test]
+    fn escape_doubles_commas_in_paths() {
+        assert_eq!(escape(Path::new("/a,b/vars.fd")), "/a,,b/vars.fd");
+    }
+}

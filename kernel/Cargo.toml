@@ -1,0 +1,12 @@
+[package]
+name = "adkos-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+adkos-bootinfo.workspace = true
+
+[lints]
+workspace = true

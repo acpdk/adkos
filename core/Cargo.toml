@@ -1,0 +1,19 @@
+[package]
+name = "adkos-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "adkos-core"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+adkos-bootinfo.workspace = true
+adkos-kernel.workspace = true
+
+[lints]
+workspace = true

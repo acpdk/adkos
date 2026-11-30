@@ -1,0 +1,68 @@
+use core::fmt;
+
+use super::port::Port;
+
+const COM1: u16 = 0x3f8;
+const TRANSMIT_EMPTY: u8 = 1 << 5;
+const DIVISOR_LATCH: u8 = 1 << 7;
+const EIGHT_BITS_NO_PARITY_ONE_STOP: u8 = 0b11;
+const BAUD_115200_DIVISOR: u8 = 1;
+const FIFO_ENABLE_AND_CLEAR: u8 = 0b111;
+const DATA_TERMINAL_READY_AND_REQUEST_TO_SEND: u8 = 0b11;
+
+#[derive(Debug)]
+pub struct Serial {
+    data: Port,
+    interrupts: Port,
+    fifo: Port,
+    line_control: Port,
+    modem_control: Port,
+    line_status: Port,
+}
+
+impl Serial {
+    pub fn com1() -> Self {
+        // SAFETY: the COM1 registers are I/O ports of a 16550 UART and never alias memory.
+        let port = |offset| unsafe { Port::new(COM1 + offset) };
+        let serial = Self {
+            data: port(0),
+            interrupts: port(1),
+            fifo: port(2),
+            line_control: port(3),
+            modem_control: port(4),
+            line_status: port(5),
+        };
+        serial.configure();
+        serial
+    }
+
+    fn configure(&self) {
+        self.interrupts.write(0);
+        self.line_control.write(DIVISOR_LATCH);
+        self.data.write(BAUD_115200_DIVISOR);
+        self.interrupts.write(0);
+        self.line_control.write(EIGHT_BITS_NO_PARITY_ONE_STOP);
+        self.fifo.write(FIFO_ENABLE_AND_CLEAR);
+        self.modem_control
+            .write(DATA_TERMINAL_READY_AND_REQUEST_TO_SEND);
+    }
+
+    fn send(&self, byte: u8) {
+        while self.line_status.read() & TRANSMIT_EMPTY == 0 {
+            core::hint::spin_loop();
+        }
+        self.data.write(byte);
+    }
+}
+
+impl fmt::Write for Serial {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        for byte in text.bytes() {
+            if byte == b'\n' {
+                self.send(b'\r');
+            }
+            self.send(byte);
+        }
+        Ok(())
+    }
+}
