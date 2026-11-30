@@ -30,7 +30,6 @@ pub const INIT: u32 = 0x4500;
 pub const STARTUP: u32 = 0x4600;
 const SOFTWARE_ENABLE: u32 = 1 << 8;
 const PERIODIC: u32 = 1 << 17;
-const MASKED: u32 = 1 << 16;
 const DIVIDE_BY_16: u32 = 0b11;
 const CALIBRATION_HZ: u32 = 100;
 const MINIMUM_INPUT_HZ: u32 = 1_000_000;
@@ -69,6 +68,7 @@ pub fn cpu_ticks(cpu: usize) -> u64 {
 pub extern "sysv64" fn tick() {
     TICKS[cpu()].fetch_add(1, Ordering::Relaxed);
     write(END_OF_INTERRUPT, 0);
+    crate::scheduler::preempt();
 }
 
 pub fn start_timer(
@@ -105,11 +105,6 @@ pub fn start_local_timer() {
     write_msr(APIC_BASE, read_msr(APIC_BASE) | GLOBAL_ENABLE | mode);
     prepare();
     start_periodic();
-}
-
-pub fn stop_local_timer() {
-    write(TIMER, MASKED | u32::from(TIMER_VECTOR));
-    write(INITIAL_COUNT, 0);
 }
 
 fn prepare() {

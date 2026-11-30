@@ -186,6 +186,12 @@ fn boots(machine: Machine, hardware: &str) -> Result {
     session.expect("adkos: sleeping 100 ticks")?;
     let asleep = Instant::now();
     session.expect("adkos: woke after 100 ticks")?;
+    let online = hardware
+        .split("online=")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .unwrap_or_default();
+    session.expect(&format!("adkos: threads ok count=16 cpus={online}"))?;
     let slept = asleep.elapsed();
     if !SLEEP_RANGE.contains(&slept) {
         return Err(format!("a 1 s sleep took {slept:?}").into());

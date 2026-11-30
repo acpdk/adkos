@@ -6,8 +6,8 @@ use adkos_bootinfo::{MemoryKind, MemoryRegion};
 
 pub use super::gdt::MAX_CPUS;
 use super::{
-    EFER, GS_BASE, NO_EXECUTE_ENABLE, apic, gdt, halt, interrupts, read_msr, root_table,
-    unmap_page, wait_for_interrupt, write_msr,
+    EFER, GS_BASE, NO_EXECUTE_ENABLE, apic, gdt, interrupts, read_msr, root_table, unmap_page,
+    wait_for_interrupt, write_msr,
 };
 
 const PAGE: u64 = 4096;
@@ -282,7 +282,8 @@ extern "sysv64" fn processor_main(cpu: usize) -> ! {
     while apic::cpu_ticks(cpu) - start < READY_TICKS {
         wait_for_interrupt();
     }
-    apic::stop_local_timer();
     READY.fetch_add(1, Ordering::Release);
-    halt()
+    loop {
+        wait_for_interrupt();
+    }
 }

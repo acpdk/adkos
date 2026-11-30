@@ -5,8 +5,11 @@
     reason = "adkos only targets 64-bit CPUs"
 )]
 
+extern crate alloc;
+
 mod arch;
 mod heap;
+mod scheduler;
 mod sync;
 
 use core::fmt::{self, Write};
@@ -14,7 +17,7 @@ use core::ptr::with_exposed_provenance_mut;
 
 use adkos_acpi::{PhysicalMemory, Topology};
 use adkos_bootinfo::{BootInfo, MemoryRegion, Span};
-use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform};
+use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform, Work};
 use arch::{Serial, halt};
 
 #[global_allocator]
@@ -69,6 +72,14 @@ impl Platform for Machine {
 
     fn heap_mapped(&self) -> usize {
         heap::HEAP.lock().mapped()
+    }
+
+    fn spawn(&mut self, work: Work) -> bool {
+        scheduler::spawn(work)
+    }
+
+    fn yield_now(&mut self) {
+        scheduler::yield_now();
     }
 
     fn inject(&mut self, fault: Fault) -> ! {
@@ -187,7 +198,12 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
             hardware,
         },
     );
-    halt()
+    if hardware.is_none() {
+        halt()
+    }
+    loop {
+        arch::wait_for_interrupt();
+    }
 }
 
 fn slice<T>(span: Span) -> &'static [T] {

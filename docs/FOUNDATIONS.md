@@ -308,7 +308,7 @@ adkos/
 ## Roadmap
 
 1. Workspace, toolchain, local checks (`cargo xtask lint` and `test`) and `cargo xtask run` booting our UEFI loader to a serial "hello" in QEMU (x86_64).
-2. Physical and virtual memory, frame allocator, exceptions, ACPI discovery, local APIC timer, SMP start-up, kernel heap (done); then I/O APIC routing, IOMMU.
+2. Physical and virtual memory, frame allocator, exceptions, ACPI discovery, local APIC timer, SMP start-up, kernel heap, preemptive SMP scheduler for kernel threads (done); then I/O APIC routing, IOMMU.
 3. Object manager, handles, channels, shared-memory rings, threads, scheduler, user mode.
 4. Native ELF loader and the first native user-space program.
 5. Supervisor, device manager (ACPI, PCI) and the first user-space driver (serial), with crash-and-restart tests.
