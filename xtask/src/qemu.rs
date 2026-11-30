@@ -68,14 +68,16 @@ pub struct Machine {
     esp: PathBuf,
     memory_mib: u32,
     cpus: u32,
+    options: Vec<&'static str>,
 }
 
 impl Machine {
-    pub const fn new(esp: PathBuf) -> Self {
+    pub fn new(esp: PathBuf) -> Self {
         Self {
             esp,
             memory_mib: 256,
             cpus: 1,
+            options: Vec::new(),
         }
     }
 
@@ -85,6 +87,15 @@ impl Machine {
 
     pub fn memory(self, memory_mib: u32) -> Self {
         Self { memory_mib, ..self }
+    }
+
+    pub const fn memory_mib(&self) -> u32 {
+        self.memory_mib
+    }
+
+    pub fn option(mut self, flag: &'static str, value: &'static str) -> Self {
+        self.options.extend([flag, value]);
+        self
     }
 
     pub fn interactive(self) -> Result {
@@ -153,7 +164,8 @@ impl Machine {
                     "if=virtio,format=raw,readonly=on,file=fat:{}",
                     escape(&self.esp)
                 ),
-            ]);
+            ])
+            .args(&self.options);
         Ok(command)
     }
 }
@@ -238,8 +250,12 @@ impl Session {
         }
     }
 
+    pub fn saw(&self, pattern: &str) -> Option<&String> {
+        self.transcript.iter().find(|line| line.contains(pattern))
+    }
+
     pub fn reject(&self, pattern: &str) -> Result {
-        match self.transcript.iter().find(|line| line.contains(pattern)) {
+        match self.saw(pattern) {
             Some(line) => Err(format!("unexpected output {line:?}\n{}", self.log()).into()),
             None => Ok(()),
         }

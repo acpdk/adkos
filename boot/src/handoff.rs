@@ -5,7 +5,7 @@ use adkos_bootinfo::{
 };
 
 use crate::uefi::{Firmware, MemoryMap, MemoryType, Status};
-use crate::x86_64::{self, AddressSpace, LARGE_PAGE, NO_EXECUTE, PRESENT, Table, WRITABLE};
+use crate::x86_64::{self, AddressSpace, LARGE_PAGE, PRESENT, Table, WRITABLE};
 use crate::{BootError, Console, Kernel};
 
 const GIB: u64 = 1 << 30;
@@ -45,8 +45,12 @@ pub fn prepare(
     let tables = 7 + top / GIB + (end - start).div_ceil(LARGE_PAGE) + 1;
     let tables = usize::try_from(tables).map_err(|_| Status::OUT_OF_RESOURCES)?;
     let mut address_space = AddressSpace::new(firmware.allocate_array::<Table>(tables, [0; 512])?);
-    map_physical_memory(&mut address_space, top)?;
-    map_kernel(&mut address_space, kernel)?;
+    let no_execute = x86_64::no_execute();
+    if no_execute == 0 {
+        let _ = writeln!(Console(firmware), "adkos-boot: CPU lacks no-execute pages");
+    }
+    map_physical_memory(&mut address_space, top, no_execute)?;
+    map_kernel(&mut address_space, kernel, no_execute)?;
     map_trampoline(&mut address_space)?;
     Ok(Handoff {
         map,
@@ -62,13 +66,17 @@ pub fn prepare(
     })
 }
 
-fn map_physical_memory(address_space: &mut AddressSpace, top: u64) -> Result<(), Status> {
+fn map_physical_memory(
+    address_space: &mut AddressSpace,
+    top: u64,
+    no_execute: u64,
+) -> Result<(), Status> {
     for page in 0..top / LARGE_PAGE {
         let physical = page * LARGE_PAGE;
         address_space.map_large(
             PHYSICAL_OFFSET + physical,
             physical,
-            PRESENT | WRITABLE | NO_EXECUTE,
+            PRESENT | WRITABLE | no_execute,
         )?;
     }
     Ok(())
@@ -83,14 +91,18 @@ fn map_trampoline(address_space: &mut AddressSpace) -> Result<(), Status> {
     Ok(())
 }
 
-fn map_kernel(address_space: &mut AddressSpace, kernel: &Kernel) -> Result<(), Status> {
+fn map_kernel(
+    address_space: &mut AddressSpace,
+    kernel: &Kernel,
+    no_execute: u64,
+) -> Result<(), Status> {
     for segment in kernel.executable.segments() {
         let writable = if segment.writable { WRITABLE } else { 0 };
-        let no_execute = if segment.executable { 0 } else { NO_EXECUTE };
+        let data = if segment.executable { 0 } else { no_execute };
         let first = segment.address - segment.address % 4096;
         for page in (first..segment.end()).step_by(4096) {
             let physical = kernel.physical + (page - kernel.base);
-            address_space.map_page(page, physical, PRESENT | writable | no_execute)?;
+            address_space.map_page(page, physical, PRESENT | writable | data)?;
         }
     }
     Ok(())

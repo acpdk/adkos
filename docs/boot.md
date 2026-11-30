@@ -13,14 +13,17 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
 4. It builds the kernel address space (below), reserves the boot information,
    exits boot services and translates the firmware memory map into adkos
    memory kinds, sorted and merged.
-5. It enables no-execute pages and write protection, loads the new page tables
+5. It enables no-execute pages when CPUID reports them (otherwise it maps
+   without them and says so) and write protection, loads the new page tables
    and jumps to the kernel entry with a pointer to `BootInfo` (System V calling
    convention).
 6. `core` disables interrupts, switches to its own stack, checks the
    `BootInfo` magic and version, loads its GDT, TSS and IDT, unmaps the lower
-   half, reads the ACPI MADT (CPUs, I/O APICs, local APIC address), masks the
-   legacy PIC, calibrates the local APIC timer against the PIT and starts it at
-   100 Hz, then hands memory, boot options and hardware to the safe `kernel`
+   half and reads the ACPI MADT (CPUs, I/O APICs) and FADT (PM timer). Without
+   usable ACPI it assumes one CPU. It masks the legacy PIC, switches the local
+   APIC to x2APIC mode when the CPU has it (xAPIC through `IA32_APIC_BASE`
+   otherwise), calibrates its timer against the ACPI PM timer or, failing that,
+   the PIT, rejects implausible results and starts it at 100 Hz, then hands memory, boot options and hardware to the safe `kernel`
    crate, which sleeps one second on timer ticks to prove interrupts work.
 
 ## Address space
