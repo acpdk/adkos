@@ -44,6 +44,7 @@ pub trait Platform: Write {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hardware {
     pub processors: u32,
+    pub online: u32,
     pub io_apics: u32,
     pub apic: &'static str,
     pub clock: &'static str,
@@ -78,8 +79,9 @@ pub fn start(platform: &mut impl Platform, mut boot: Boot<'_>) -> fmt::Result {
         Some(hardware) => {
             writeln!(
                 platform,
-                "adkos: cpus={} io-apics={} apic={} clock={} timer={} Hz input={} Hz",
+                "adkos: cpus={} online={} io-apics={} apic={} clock={} timer={} Hz input={} Hz",
                 hardware.processors,
+                hardware.online,
                 hardware.io_apics,
                 hardware.apic,
                 hardware.clock,
@@ -210,6 +212,7 @@ mod tests {
 
     const HARDWARE: Hardware = Hardware {
         processors: 2,
+        online: 2,
         io_apics: 1,
         apic: "x2apic",
         clock: "acpi-pm",
@@ -255,7 +258,7 @@ mod tests {
              adkos: memory usable=1024 KiB reclaimable=0 KiB regions=1\n\
              adkos: frames free=255\n\
              adkos: memory check ok frames=8\n\
-             adkos: cpus=2 io-apics=1 apic=x2apic clock=acpi-pm timer=4 Hz input=1000 Hz\n\
+             adkos: cpus=2 online=2 io-apics=1 apic=x2apic clock=acpi-pm timer=4 Hz input=1000 Hz\n\
              adkos: sleeping 4 ticks\n\
              adkos: woke after 4 ticks\n\
              adkos: idle\n"

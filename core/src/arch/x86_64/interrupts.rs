@@ -154,6 +154,12 @@ pub fn load() {
         entries[usize::from(TIMER_VECTOR)] = gate((&raw const adkos_timer_stub).addr() as u64, 0);
         entries[usize::from(SPURIOUS_VECTOR)] =
             gate((&raw const adkos_spurious_stub).addr() as u64, 0);
+    }
+    install();
+}
+
+pub fn install() {
+    unsafe {
         let pointer = Pointer {
             limit: (size_of::<[[u64; 2]; 256]>() - 1) as u16,
             base: (&raw const TABLE).addr() as u64,

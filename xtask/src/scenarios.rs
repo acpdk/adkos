@@ -14,13 +14,13 @@ const SCENARIOS: [(&str, Check); 13] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
-            "cpus=1 io-apics=1 apic=xapic clock=acpi-pm",
+            "cpus=1 online=1 io-apics=1 apic=xapic clock=acpi-pm",
         )
     }),
     ("boots_with_512_mib_and_4_cpus", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(512).cpus(4),
-            "cpus=4 io-apics=1 apic=xapic clock=acpi-pm",
+            "cpus=4 online=4 io-apics=1 apic=xapic clock=acpi-pm",
         )
     }),
     ("uses_x2apic_when_the_cpu_has_it", |esp| {
@@ -28,25 +28,27 @@ const SCENARIOS: [(&str, Check); 13] = [
             Machine::new(esp.to_path_buf())
                 .cpus(2)
                 .option("-cpu", "max,+x2apic"),
-            "cpus=2 io-apics=1 apic=x2apic clock=acpi-pm",
+            "cpus=2 online=2 io-apics=1 apic=x2apic clock=acpi-pm",
         )
     }),
     ("boots_on_a_cpu_without_no_execute", |esp| {
         boots(
-            Machine::new(esp.to_path_buf()).option("-cpu", "qemu64,-nx"),
-            "cpus=1 io-apics=1 apic=xapic clock=acpi-pm",
+            Machine::new(esp.to_path_buf())
+                .cpus(2)
+                .option("-cpu", "qemu64,-nx"),
+            "cpus=2 online=2 io-apics=1 apic=xapic clock=acpi-pm",
         )
     }),
     ("boots_with_memory_above_4_gib", |esp| {
         boots(
-            Machine::new(esp.to_path_buf()).memory(5120),
-            "cpus=1 io-apics=1 apic=xapic clock=acpi-pm",
+            Machine::new(esp.to_path_buf()).memory(5120).cpus(8),
+            "cpus=8 online=8 io-apics=1 apic=xapic clock=acpi-pm",
         )
     }),
     ("boots_without_acpi", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).option("-machine", "acpi=off"),
-            "cpus=1 io-apics=0 apic=xapic clock=pit",
+            "cpus=1 online=1 io-apics=0 apic=xapic clock=pit",
         )
     }),
     ("reports_missing_kernel", reports_missing_kernel),

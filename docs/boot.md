@@ -23,7 +23,8 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    usable ACPI it assumes one CPU. It masks the legacy PIC, switches the local
    APIC to x2APIC mode when the CPU has it (xAPIC through `IA32_APIC_BASE`
    otherwise), calibrates its timer against the ACPI PM timer or, failing that,
-   the PIT, rejects implausible results and starts it at 100 Hz, then hands memory, boot options and hardware to the safe `kernel`
+   the PIT, rejects implausible results and starts it at 100 Hz. It then starts
+   every other enabled CPU listed in the MADT (see below), then hands memory, boot options and hardware to the safe `kernel`
    crate, which sleeps one second on timer ticks to prove interrupts work.
 
 ## Address space
@@ -64,3 +65,26 @@ Space separated. Unknown options are reported and ignored.
 - Only `x86_64` is supported, on one CPU.
 - Exceptions are reported on the serial port and stop the CPU; nothing recovers yet.
 - The local APIC is used in xAPIC mode and must sit below 4 GiB; other CPUs are counted but not started.
+
+## Starting the other CPUs
+
+The bootstrap CPU copies a small startup routine to four free pages below
+1 MiB taken from the memory map (code and parameters, then a temporary PML4,
+PDPT and page directory that identity map the first 2 MiB and share the
+kernel's higher half). For each CPU it sends INIT, waits 20 ms, sends a
+STARTUP IPI and a second one if the CPU has not arrived after 20 ms, then
+waits up to 0.5 s.
+
+The CPU runs the routine in real mode, loads a temporary GDT, enters protected
+mode, enables PAE, long mode, no-execute (only when the bootstrap CPU uses it),
+paging and write protection, clears the cache-disable bits that INIT sets, and
+jumps to the kernel. There it switches to the kernel page tables and its own
+stack, GDT, TSS with a double fault stack, and starts its local APIC timer in
+the same mode as the bootstrap CPU. After 10 of its own ticks it reports ready,
+stops its timer and halts. The kernel reports `cpus=` (enabled in the MADT)
+and `online=` (CPUs that reported ready). Up to 64 CPUs are started; xAPIC
+mode cannot address APIC IDs above 255.
+
+Known limits: the stacks of the other CPUs have no guard page yet, and they
+halt until the scheduler exists.
+
