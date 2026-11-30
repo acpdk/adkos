@@ -1,0 +1,161 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::thread;
+
+use crate::Result;
+use crate::build::{self, KERNEL_PATH, Profile};
+use crate::qemu::{Machine, Session};
+
+type Check = fn(&Path) -> Result;
+
+const SCENARIOS: [(&str, Check); 5] = [
+    ("boots_to_kernel_with_128_mib", |esp| {
+        boots_and_reports_memory(esp, 128)
+    }),
+    ("boots_to_kernel_with_512_mib", |esp| {
+        boots_and_reports_memory(esp, 512)
+    }),
+    ("reports_missing_kernel", reports_missing_kernel),
+    (
+        "rejects_kernel_that_is_not_elf",
+        rejects_kernel_that_is_not_elf,
+    ),
+    ("rejects_truncated_kernel", rejects_truncated_kernel),
+];
+
+const FIRMWARE_MEMORY_MIB: u64 = 16;
+
+pub fn run_all(profile: Profile) -> Result {
+    let esp = build::system(profile)?;
+    let results: Vec<(&str, Result)> = thread::scope(|scope| {
+        let running: Vec<_> = SCENARIOS
+            .iter()
+            .map(|(name, check)| {
+                let esp = &esp;
+                (
+                    *name,
+                    scope.spawn(move || prepare(esp, name).and_then(|copy| check(&copy))),
+                )
+            })
+            .collect();
+        running
+            .into_iter()
+            .map(|(name, handle)| {
+                (
+                    name,
+                    handle
+                        .join()
+                        .unwrap_or_else(|_| Err("scenario thread panicked".into())),
+                )
+            })
+            .collect()
+    });
+    let mut failed = 0;
+    for (name, result) in &results {
+        match result {
+            Ok(()) => println!("scenario {name} ... ok"),
+            Err(error) => {
+                failed += 1;
+                println!("scenario {name} ... FAILED\n{error}");
+            }
+        }
+    }
+    println!("{} scenarios, {failed} failed", results.len());
+    if failed == 0 {
+        Ok(())
+    } else {
+        Err(format!("{failed} boot scenarios failed").into())
+    }
+}
+
+fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
+    let copy = build::target_directory().join("scenarios").join(name);
+    if copy.exists() {
+        fs::remove_dir_all(&copy)?;
+    }
+    copy_tree(esp, &copy)?;
+    Ok(copy)
+}
+
+fn copy_tree(source: &Path, destination: &Path) -> Result {
+    fs::create_dir_all(destination)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let target = destination.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+fn boot(esp: &Path, memory_mib: u32) -> Result<Session> {
+    Machine::new(esp.to_path_buf()).memory(memory_mib).boot()
+}
+
+fn boots_and_reports_memory(esp: &Path, memory_mib: u32) -> Result {
+    let mut session = boot(esp, memory_mib)?;
+    session.expect("adkos-boot: loading \\adkos\\kernel")?;
+    session.expect("adkos-boot: kernel at 0x200000")?;
+    session.expect("adkos-boot: starting kernel")?;
+    session.expect("adkos: hello from the kernel")?;
+    let report = session.expect("adkos: memory usable=")?;
+    session.expect("adkos: idle")?;
+    session.reject("panic")?;
+    let usable_mib =
+        usable_kib(&report).ok_or_else(|| format!("unreadable report {report:?}"))? / 1024;
+    let installed = u64::from(memory_mib);
+    if usable_mib <= installed && usable_mib + FIRMWARE_MEMORY_MIB >= installed {
+        Ok(())
+    } else {
+        Err(
+            format!("kernel reports {usable_mib} MiB usable out of {installed} MiB installed")
+                .into(),
+        )
+    }
+}
+
+fn reports_missing_kernel(esp: &Path) -> Result {
+    fs::remove_file(esp.join(KERNEL_PATH))?;
+    let mut session = boot(esp, 128)?;
+    session.expect("adkos-boot: error: cannot read \\adkos\\kernel")?;
+    session.reject("adkos: hello")
+}
+
+fn rejects_kernel_that_is_not_elf(esp: &Path) -> Result {
+    fs::write(
+        esp.join(KERNEL_PATH),
+        b"MZ this is not an ELF executable".repeat(64),
+    )?;
+    let mut session = boot(esp, 128)?;
+    session.expect("adkos-boot: error: invalid kernel image (NotElf)")?;
+    session.reject("adkos: hello")
+}
+
+fn rejects_truncated_kernel(esp: &Path) -> Result {
+    let kernel = esp.join(KERNEL_PATH);
+    let bytes = fs::read(&kernel)?;
+    fs::write(&kernel, &bytes[..bytes.len().min(4096)])?;
+    let mut session = boot(esp, 128)?;
+    session.expect("adkos-boot: error: invalid kernel image")?;
+    session.reject("adkos: hello")
+}
+
+fn usable_kib(report: &str) -> Option<u64> {
+    let value = report.split("usable=").nth(1)?;
+    value.split_whitespace().next()?.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usable_kib_reads_the_kernel_memory_report() {
+        let line = "adkos: memory usable=118272 KiB reclaimable=1024 KiB regions=9";
+        assert_eq!(usable_kib(line), Some(118_272));
+        assert_eq!(usable_kib("adkos: idle"), None);
+    }
+}

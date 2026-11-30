@@ -22,8 +22,43 @@ when developing real, complex software.
 
 ## Status
 
-Early days. We are laying the foundations before writing code.
-Read [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md) to see where we're heading.
+Phase 1 of the [roadmap](docs/FOUNDATIONS.md#roadmap): our own UEFI loader
+boots the kernel on `x86_64`, and the kernel greets on the serial port and
+reports the memory it was handed. See [docs/boot.md](docs/boot.md).
+
+## Build and run
+
+Requirements: `rustup` (the toolchain is pinned in `rust-toolchain.toml` and
+installed automatically), QEMU (`qemu-system-x86_64`) and OVMF.
+
+```sh
+sudo apt install qemu-system-x86 ovmf   # Debian, Ubuntu
+brew install qemu                       # macOS, ships OVMF
+
+cargo xtask build    # loader and kernel into target/esp/debug
+cargo xtask run      # boot in QEMU, serial console on this terminal (Ctrl-A X quits)
+cargo xtask test     # host unit tests, then boot scenarios in QEMU
+cargo xtask lint     # rustfmt and clippy for every target
+```
+
+Add `--release` to `build`, `run` or `test` for an optimised build. If OVMF is
+somewhere unusual, set `ADKOS_OVMF_CODE` and `ADKOS_OVMF_VARS`.
+
+The boot scenarios start real QEMU machines and read their serial output: the
+system must boot to the kernel and report the memory installed (128 and 512
+MiB), and the loader must refuse a missing, foreign or truncated kernel with a
+clear error.
+
+## Layout
+
+```
+boot/           UEFI loader
+core/           unsafe core: entry point, x86_64 serial, builds the kernel image
+kernel/         safe, architecture independent kernel
+libs/bootinfo   boot protocol shared by the loader and the kernel
+libs/elf        ELF executable parser
+xtask/          build, run in QEMU, test, lint
+```
 
 ## License
 

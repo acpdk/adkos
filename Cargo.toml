@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = ["boot", "core", "kernel", "libs/bootinfo", "libs/elf", "xtask"]
+default-members = ["kernel", "libs/bootinfo", "libs/elf", "xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+adkos-bootinfo = { path = "libs/bootinfo" }
+adkos-elf = { path = "libs/elf" }
+adkos-kernel = { path = "kernel" }
+
+[workspace.lints.rust]
+missing_debug_implementations = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = true
+codegen-units = 1

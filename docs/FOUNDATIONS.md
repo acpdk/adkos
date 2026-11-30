@@ -27,7 +27,7 @@ with LLMs, and the project records what works and where they fall short.
 - **Maximum result with minimum code, well organized.** Every part must earn its place; one general mechanism beats many special cases.
 - **Own design, own code.** No third-party kernel code. External crates only for host tooling, and only when audited.
 - **Capabilities, not ambient authority.** A process can only touch what it was explicitly handed.
-- **Small trusted core.** All `unsafe` lives in one kernel crate; everything else is safe Rust.
+- **Small trusted core.** All `unsafe` lives in one kernel crate and in the loader's firmware boundary; everything else is safe Rust.
 - **Faults stay contained.** Drivers and services run isolated and are restarted on failure; one crash never takes down the system.
 - **Asynchronous by default.** Kernel interfaces are queue-based and non-blocking; blocking is a userspace convenience.
 - **One uniform model.** Every resource is a typed object reached through a handle and a per-process namespace.
@@ -67,6 +67,9 @@ real fault boundary is a separate address space. So the kernel is split in two:
 - **Kernel (privileged, minimal)**: memory management, scheduler, IPC, handles
   and capabilities, interrupt routing, IOMMU control, timers. All `unsafe` lives
   in its `core` crate; the rest of the kernel is safe Rust.
+  `core` owns the entry point and the hardware, and drives the safe `kernel`
+  crate, which only sees the interfaces it defines. This keeps the kernel logic
+  testable on the host.
 - **Everything else in user space, one process per component**: device drivers,
   bus managers, file systems, network stack, compatibility personalities. Each
   one is safe Rust with `#![forbid(unsafe_code)]` and holds handles only to the
@@ -244,10 +247,10 @@ queues, drivers and user memory.
 
 - **Language**: identifiers, crates, files, commits and docs in English.
 - **No comments**: code explains itself through names, types and small functions.
-  - Single exception: `// SAFETY:` justifications on `unsafe` blocks inside `core`, enforced by `clippy::undocumented_unsafe_blocks`.
-- **Formatting**: `rustfmt` with the repository config, enforced in CI.
+  - Single exception: `// SAFETY:` justifications on `unsafe` blocks inside `core` and `boot`, enforced by `clippy::undocumented_unsafe_blocks`.
+- **Formatting**: `rustfmt` with the repository config, enforced by `cargo xtask lint`.
 - **Lints**: `clippy::pedantic` denied by default, with explicit reviewed exceptions.
-- **Unsafe**: `#![forbid(unsafe_code)]` in every crate except `core`.
+- **Unsafe**: `#![forbid(unsafe_code)]` in every crate except `core` and `boot` (UEFI calls cannot be made safely).
 - **Errors**: no `unwrap`, `expect` or `panic!` outside boot invariants; typed errors that each personality maps to its own codes.
 - **Dependencies**: `no_std`, written in-house for the kernel; toolchain pinned in `rust-toolchain.toml`.
 - **Size**: small modules and functions, one responsibility per crate.
@@ -257,7 +260,7 @@ queues, drivers and user memory.
 ```
 adkos/
 ├── boot/           UEFI loader
-├── core/           unsafe core: arch, memory, interrupts, iommu
+├── core/           unsafe core: arch, memory, interrupts, iommu; builds the kernel image
 ├── kernel/         safe kernel: objects, handles, scheduler, ipc
 ├── supervisor/     starts, watches and restarts user-space components
 ├── services/       user-space services: device manager, vfs, net, ...
@@ -271,7 +274,7 @@ adkos/
 
 ## Quality and verification
 
-- Unit tests on the host for pure logic; integration tests inside QEMU in CI.
+- Unit tests on the host for pure logic; integration tests inside QEMU, both run locally with `cargo xtask test`.
 - Compatibility tests for each personality with public conformance suites.
 - Fuzzing of the syscall layers once they are usable.
 - Miri and model checking (Kani) on critical structures in `core`.
@@ -279,7 +282,7 @@ adkos/
 
 ## Roadmap
 
-1. Workspace, toolchain, CI and `cargo xtask run` booting our UEFI loader to a serial "hello" in QEMU (x86_64).
+1. Workspace, toolchain, local checks (`cargo xtask lint` and `test`) and `cargo xtask run` booting our UEFI loader to a serial "hello" in QEMU (x86_64).
 2. Physical and virtual memory, allocator, interrupts, timer, SMP, IOMMU.
 3. Object manager, handles, channels, shared-memory rings, threads, scheduler, user mode.
 4. Native ELF loader and the first native user-space program.
