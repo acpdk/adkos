@@ -1,4 +1,5 @@
 mod apic;
+mod context;
 mod entry;
 mod gdt;
 mod interrupts;
@@ -11,6 +12,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use adkos_kernel::Fault;
 pub use apic::{start_timer, ticks, wait_for_interrupt};
+pub use context::{enable_interrupts, initial_frame, switch};
 pub use serial::Serial;
 pub use smp::{MAX_CPUS, start_processors};
 
@@ -46,7 +48,7 @@ fn unmap_lower_half(physical_offset: u64) {
     }
 }
 
-fn cpu() -> usize {
+pub fn cpu() -> usize {
     read_msr(GS_BASE) as usize
 }
 

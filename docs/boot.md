@@ -107,3 +107,21 @@ The kernel checks it at boot: it builds a large vector, boxed arrays and a
 B-tree of vectors twice, verifies their contents, and fails unless the second
 run reuses the memory of the first without mapping more.
 
+## Threads and scheduling
+
+Kernel threads run on every CPU from one global run queue. Each thread has a
+64 KiB stack in its own virtual range starting at `0xffff_e000_0000_0000`,
+above an unmapped guard page, and stacks of finished threads are reused. A
+switch saves the callee-saved registers on the old stack and loads the new
+stack pointer; the thread that was switched out is put back on the queue (or
+freed, if it finished) only after the switch completed, so no other CPU can
+resume it half-saved. Every local APIC timer tick (10 ms) preempts the running
+thread when another one is ready. Each CPU's boot context is its home thread:
+it is never queued and runs only when nothing else is ready, so it serves as
+the idle loop (and, on the bootstrap CPU, as the thread that runs the kernel's
+start-up code).
+
+The kernel checks it at boot: it starts 16 threads that each record their CPU
+and then spin until all 16 have started. They never yield, so the check only
+finishes if the timer preempts them, and it reports how many CPUs ran them.
+

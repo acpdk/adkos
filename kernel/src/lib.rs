@@ -7,8 +7,10 @@ mod memory;
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use adkos_bootinfo::MemoryRegion;
 pub use memory::{FRAME_SIZE, Frame, FrameAllocator, MemorySummary};
@@ -16,6 +18,8 @@ pub use memory::{FRAME_SIZE, Frame, FrameAllocator, MemorySummary};
 const CHECKED_FRAMES: usize = 8;
 const HEAP_CHECK_ITEMS: u64 = 65_536;
 const IMPOSSIBLE_ALLOCATION: usize = 1 << 43;
+const THREADS: usize = 16;
+const THREAD_CHECK_SECONDS: u64 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
@@ -41,7 +45,11 @@ impl Fault {
     }
 }
 
+pub type Work = Box<dyn FnOnce(usize) + Send>;
+
 pub trait Platform: Write {
+    fn spawn(&mut self, work: Work) -> bool;
+    fn yield_now(&mut self);
     fn frame(&mut self, frame: &Frame) -> &mut [u8; FRAME_SIZE];
     fn allocate_frame(&mut self) -> Option<Frame>;
     fn free_frame(&mut self, frame: Frame);
@@ -110,6 +118,11 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
             writeln!(platform, "adkos: sleeping {ticks} ticks")?;
             let elapsed = sleep(platform, ticks);
             writeln!(platform, "adkos: woke after {elapsed} ticks")?;
+            let deadline = ticks * THREAD_CHECK_SECONDS;
+            match check_threads(platform, deadline) {
+                Ok(cpus) => writeln!(platform, "adkos: threads ok count={THREADS} cpus={cpus}")?,
+                Err(error) => writeln!(platform, "adkos: thread check failed: {error:?}")?,
+            }
         }
         None => writeln!(platform, "adkos: no timer")?,
     }
@@ -165,6 +178,48 @@ fn check_frames(platform: &mut impl Platform) -> Result<(), FrameCheckError> {
     } else {
         Err(FrameCheckError::Leaked)
     })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ThreadCheckError {
+    SpawnFailed(usize),
+    TimedOut { finished: usize },
+}
+
+#[derive(Default)]
+struct Rendezvous {
+    started: AtomicUsize,
+    finished: AtomicUsize,
+    cpus: AtomicU64,
+}
+
+fn check_threads(platform: &mut impl Platform, timeout: u64) -> Result<u32, ThreadCheckError> {
+    let shared = Arc::new(Rendezvous::default());
+    for index in 0..THREADS {
+        let shared = Arc::clone(&shared);
+        let work = Box::new(move |cpu: usize| {
+            shared.cpus.fetch_or(1 << (cpu % 64), Ordering::Relaxed);
+            shared.started.fetch_add(1, Ordering::AcqRel);
+            while shared.started.load(Ordering::Acquire) < THREADS {
+                core::hint::spin_loop();
+            }
+            shared.finished.fetch_add(1, Ordering::AcqRel);
+        });
+        if !platform.spawn(work) {
+            return Err(ThreadCheckError::SpawnFailed(index));
+        }
+    }
+    let start = platform.ticks();
+    loop {
+        let finished = shared.finished.load(Ordering::Acquire);
+        if finished == THREADS {
+            return Ok(shared.cpus.load(Ordering::Relaxed).count_ones());
+        }
+        if platform.ticks() - start > timeout {
+            return Err(ThreadCheckError::TimedOut { finished });
+        }
+        platform.yield_now();
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -251,6 +306,7 @@ mod tests {
         ticks: u64,
         frames: Option<FrameAllocator<'static>>,
         growing_heap: bool,
+        spawned: usize,
         heap_reads: std::cell::Cell<usize>,
     }
 
@@ -293,6 +349,18 @@ mod tests {
             self.memory
                 .entry(frame.address())
                 .or_insert_with(|| Box::new([0; FRAME_SIZE]))
+        }
+
+        fn spawn(&mut self, work: Work) -> bool {
+            let cpu = self.spawned;
+            self.spawned += 1;
+            std::thread::spawn(move || work(cpu % 3));
+            true
+        }
+
+        fn yield_now(&mut self) {
+            self.ticks += 1;
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
 
         fn allocate_frame(&mut self) -> Option<Frame> {
@@ -371,9 +439,9 @@ mod tests {
              adkos: cpus=2 online=2 io-apics=1 apic=x2apic clock=acpi-pm timer=4 Hz input=1000 Hz\n\
              adkos: sleeping 4 ticks\n\
              adkos: woke after 4 ticks\n\
+             adkos: threads ok count=16 cpus=3\n\
              adkos: idle\n"
         );
-        assert_eq!(platform.ticks, 4);
     }
 
     #[test]
