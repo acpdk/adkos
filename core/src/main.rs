@@ -44,14 +44,27 @@ fn free_frames() -> usize {
         .map_or(0, FrameAllocator::free_frames)
 }
 
+const LINE: usize = 256;
+
 struct Machine {
     serial: Serial,
+    line: [u8; LINE],
+    len: usize,
     physical_offset: u64,
 }
 
 impl Write for Machine {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        self.serial.write_str(text)
+        for byte in text.bytes() {
+            self.line[self.len] = byte;
+            self.len += 1;
+            if byte == b'\n' || self.len == LINE {
+                let _guard = user::OUTPUT.lock();
+                self.serial.write_bytes(&self.line[..self.len]);
+                self.len = 0;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -73,10 +86,7 @@ impl Platform for Machine {
     }
 
     fn free_frames(&self) -> usize {
-        FRAMES
-            .lock()
-            .as_ref()
-            .map_or(0, FrameAllocator::free_frames)
+        free_frames()
     }
 
     fn heap_mapped(&self) -> usize {
@@ -193,6 +203,8 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
     arch::init(info.physical_offset);
     let mut machine = Machine {
         serial,
+        line: [0; LINE],
+        len: 0,
         physical_offset: info.physical_offset,
     };
     let memory = slice::<MemoryRegion>(info.memory_map);

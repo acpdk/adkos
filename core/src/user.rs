@@ -18,7 +18,7 @@ const REGION_PAGES: u64 = (STACK_START - CODE_START - MAX_IMAGE) / PAGE;
 const STACK_PAGES: u64 = 16;
 
 pub static SYSTEM: SpinLock<System> = SpinLock::new(System::new());
-static OUTPUT: SpinLock<()> = SpinLock::new(());
+pub static OUTPUT: SpinLock<()> = SpinLock::new(());
 
 struct Access<'a> {
     space: &'a mut AddressSpace,

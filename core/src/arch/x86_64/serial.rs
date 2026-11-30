@@ -51,6 +51,15 @@ impl Serial {
             .write(DATA_TERMINAL_READY_AND_REQUEST_TO_SEND);
     }
 
+    pub fn write_bytes(&self, bytes: &[u8]) {
+        for &byte in bytes {
+            if byte == b'\n' {
+                self.send(b'\r');
+            }
+            self.send(byte);
+        }
+    }
+
     fn send(&self, byte: u8) {
         while self.line_status.read() & TRANSMIT_EMPTY == 0 {
             core::hint::spin_loop();
@@ -61,12 +70,7 @@ impl Serial {
 
 impl fmt::Write for Serial {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        for byte in text.bytes() {
-            if byte == b'\n' {
-                self.send(b'\r');
-            }
-            self.send(byte);
-        }
+        self.write_bytes(text.as_bytes());
         Ok(())
     }
 }
