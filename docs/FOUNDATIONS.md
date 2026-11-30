@@ -248,7 +248,7 @@ queues, drivers and user memory.
 - **Language**: identifiers, crates, files, commits and docs in English.
 - **No comments**: code explains itself through names, types and small functions.
   - Single exception: `// SAFETY:` justifications on `unsafe` blocks inside `core` and `boot`, enforced by `clippy::undocumented_unsafe_blocks`.
-- **Formatting**: `rustfmt` with the repository config, enforced in CI.
+- **Formatting**: `rustfmt` with the repository config, enforced by `cargo xtask lint`.
 - **Lints**: `clippy::pedantic` denied by default, with explicit reviewed exceptions.
 - **Unsafe**: `#![forbid(unsafe_code)]` in every crate except `core` and `boot` (UEFI calls cannot be made safely).
 - **Errors**: no `unwrap`, `expect` or `panic!` outside boot invariants; typed errors that each personality maps to its own codes.
@@ -274,7 +274,7 @@ adkos/
 
 ## Quality and verification
 
-- Unit tests on the host for pure logic; integration tests inside QEMU in CI.
+- Unit tests on the host for pure logic; integration tests inside QEMU, both run locally with `cargo xtask test`.
 - Compatibility tests for each personality with public conformance suites.
 - Fuzzing of the syscall layers once they are usable.
 - Miri and model checking (Kani) on critical structures in `core`.
@@ -282,7 +282,7 @@ adkos/
 
 ## Roadmap
 
-1. Workspace, toolchain, CI and `cargo xtask run` booting our UEFI loader to a serial "hello" in QEMU (x86_64).
+1. Workspace, toolchain, local checks (`cargo xtask lint` and `test`) and `cargo xtask run` booting our UEFI loader to a serial "hello" in QEMU (x86_64).
 2. Physical and virtual memory, allocator, interrupts, timer, SMP, IOMMU.
 3. Object manager, handles, channels, shared-memory rings, threads, scheduler, user mode.
 4. Native ELF loader and the first native user-space program.
