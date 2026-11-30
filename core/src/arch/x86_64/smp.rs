@@ -4,16 +4,25 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use adkos_bootinfo::{MemoryKind, MemoryRegion};
 
-use super::entry::Stack;
 pub use super::gdt::MAX_CPUS;
 use super::{
-    GS_BASE, apic, gdt, halt, interrupts, read_msr, root_table, wait_for_interrupt, write_msr,
+    GS_BASE, apic, gdt, halt, interrupts, read_msr, root_table, unmap_page, wait_for_interrupt,
+    write_msr,
 };
 
 const PAGE: u64 = 4096;
 const LOW_MEMORY: u64 = 0x10_0000;
 const PAGES: u64 = 4;
 const PARAMETERS: u64 = 0xf00;
+const GDT_POINTER: u64 = 0x00;
+const FAR_32: u64 = 0x08;
+const FAR_64: u64 = 0x10;
+const TEMPORARY_ROOT: u64 = 0x18;
+const EXTENDED_FEATURES: u64 = 0x20;
+const STACK_TOP: u64 = 0x28;
+const ENTRY: u64 = 0x30;
+const KERNEL_ROOT: u64 = 0x38;
+const CPU: u64 = 0x40;
 const GDT: u64 = 0x48;
 const DESCRIPTORS: [u64; 4] = [
     0,
@@ -49,7 +58,7 @@ global_asm!(
     "mov %cr0, %eax",
     "orl $1, %eax",
     "mov %eax, %cr0",
-    "ljmpl *({parameters} + 0x08)",
+    "ljmpl *({parameters} + {far_32})",
     ".code32",
     ".global adkos_trampoline_protected",
     "adkos_trampoline_protected:",
@@ -60,28 +69,36 @@ global_asm!(
     "movl %cr4, %eax",
     "orl $0x20, %eax",
     "movl %eax, %cr4",
-    "movl ({parameters} + 0x18)(%ebx), %eax",
+    "movl ({parameters} + {temporary_root})(%ebx), %eax",
     "movl %eax, %cr3",
     "movl $0xc0000080, %ecx",
     "rdmsr",
-    "orl ({parameters} + 0x20)(%ebx), %eax",
+    "orl ({parameters} + {extended_features})(%ebx), %eax",
     "wrmsr",
     "movl %cr0, %eax",
     "andl $0x9fffffff, %eax",
     "orl $0x80010000, %eax",
     "movl %eax, %cr0",
-    "ljmpl *({parameters} + 0x10)(%ebx)",
+    "ljmpl *({parameters} + {far_64})(%ebx)",
     ".code64",
     ".global adkos_trampoline_long",
     "adkos_trampoline_long:",
     "movl %ebx, %ebx",
-    "movq ({parameters} + 0x28)(%rbx), %rsp",
-    "movq ({parameters} + 0x38)(%rbx), %rsi",
-    "movq ({parameters} + 0x40)(%rbx), %rdi",
-    "jmpq *({parameters} + 0x30)(%rbx)",
+    "movq ({parameters} + {stack_top})(%rbx), %rsp",
+    "movq ({parameters} + {kernel_root})(%rbx), %rsi",
+    "movq ({parameters} + {cpu})(%rbx), %rdi",
+    "jmpq *({parameters} + {entry})(%rbx)",
     ".global adkos_trampoline_end",
     "adkos_trampoline_end:",
     parameters = const PARAMETERS,
+    far_32 = const FAR_32,
+    far_64 = const FAR_64,
+    temporary_root = const TEMPORARY_ROOT,
+    extended_features = const EXTENDED_FEATURES,
+    stack_top = const STACK_TOP,
+    entry = const ENTRY,
+    kernel_root = const KERNEL_ROOT,
+    cpu = const CPU,
     options(att_syntax),
 );
 
@@ -104,7 +121,18 @@ unsafe extern "C" {
     static adkos_processor_entry: u8;
 }
 
-static mut STACKS: [Stack<STACK_SIZE>; MAX_CPUS] = [const { Stack([0; STACK_SIZE]) }; MAX_CPUS];
+#[repr(C, align(4096))]
+struct GuardedStack {
+    guard: [u8; PAGE as usize],
+    stack: [u8; STACK_SIZE],
+}
+
+static mut STACKS: [GuardedStack; MAX_CPUS] = [const {
+    GuardedStack {
+        guard: [0; PAGE as usize],
+        stack: [0; STACK_SIZE],
+    }
+}; MAX_CPUS];
 static ARRIVED: AtomicUsize = AtomicUsize::new(0);
 static READY: AtomicUsize = AtomicUsize::new(0);
 
@@ -130,10 +158,16 @@ pub fn start_processors(
     prepare(code, base, physical_offset, [page(1), page(2), page(3)])?;
     let mut arrived = 0;
     for (cpu, id) in (1..MAX_CPUS).zip(others) {
-        let stack = unsafe { (&raw const STACKS[cpu]).addr() } + STACK_SIZE;
-        put(code, 0x28, stack as u64);
-        put(code, 0x40, cpu as u64);
-        arrived += usize::from(wake(id, base, cpu));
+        let slot = unsafe { (&raw const STACKS[cpu]).addr() } as u64;
+        if !unmap_page(physical_offset, slot) {
+            return Err("kernel stacks are not mapped with 4 KiB pages");
+        }
+        put(code, STACK_TOP, slot + size_of::<GuardedStack>() as u64);
+        put(code, CPU, cpu as u64);
+        if !wake(id, base, cpu) {
+            break;
+        }
+        arrived += 1;
     }
     wait(ALL_READY_TICKS, || READY.load(Ordering::Acquire) == arrived);
     Ok(READY.load(Ordering::Acquire) + 1)
@@ -170,23 +204,27 @@ fn prepare(
     code[..len].copy_from_slice(source);
     put(
         code,
-        0x00,
+        GDT_POINTER,
         (base + PARAMETERS + GDT) << 16 | (size_of_val(&DESCRIPTORS) as u64 - 1),
     );
     put(
         code,
-        0x08,
+        FAR_32,
         CODE_32 << 32 | (base + address(unsafe { &adkos_trampoline_protected }) - start),
     );
     put(
         code,
-        0x10,
+        FAR_64,
         CODE_64 << 32 | (base + address(unsafe { &adkos_trampoline_long }) - start),
     );
-    put(code, 0x18, base + PAGE);
-    put(code, 0x20, LONG_MODE | (read_msr(EFER) & NO_EXECUTE));
-    put(code, 0x30, address(unsafe { &adkos_processor_entry }));
-    put(code, 0x38, root_table());
+    put(code, TEMPORARY_ROOT, base + PAGE);
+    put(
+        code,
+        EXTENDED_FEATURES,
+        LONG_MODE | (read_msr(EFER) & NO_EXECUTE),
+    );
+    put(code, ENTRY, address(unsafe { &adkos_processor_entry }));
+    put(code, KERNEL_ROOT, root_table());
     for (index, descriptor) in DESCRIPTORS.iter().enumerate() {
         put(code, GDT + index as u64 * 8, *descriptor);
     }
