@@ -419,3 +419,13 @@ fn the_namespace_answers_records_by_path() {
         Error::WrongObject.code()
     );
 }
+
+#[test]
+fn a_full_handle_table_is_out_of_memory() {
+    let (mut system, mut user) = system();
+    while system.grant(A, Object::Console, Rights::ALL).is_some() {}
+    assert_eq!(
+        call(&mut system, &mut user, A, call::DUPLICATE, [0, 1, 0, 0]),
+        Error::NoMemory.code()
+    );
+}
