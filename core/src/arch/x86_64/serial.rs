@@ -22,7 +22,6 @@ pub struct Serial {
 
 impl Serial {
     pub fn com1() -> Self {
-        // SAFETY: the COM1 registers are I/O ports of a 16550 UART and never alias memory.
         let port = |offset| unsafe { Port::new(COM1 + offset) };
         let serial = Self {
             data: port(0),

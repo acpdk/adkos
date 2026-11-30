@@ -79,7 +79,6 @@ const fn index(virtual_address: u64, level: u32) -> usize {
 
 #[inline(never)]
 pub unsafe fn enter(root: u64, entry: u64, argument: u64) -> ! {
-    // SAFETY: the caller provides page tables that map this code, the kernel and its argument.
     unsafe {
         core::arch::asm!(
             "mov ecx, 0xc0000080",

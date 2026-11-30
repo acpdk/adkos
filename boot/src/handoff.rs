@@ -118,7 +118,6 @@ impl Handoff {
         };
         *info = BootInfo::new(memory_map, command_line, acpi_rsdp);
         let argument = virtual_of(core::ptr::from_ref(info));
-        // SAFETY: the address space maps the kernel, all physical memory and this code.
         unsafe { x86_64::enter(address_space.root(), entry, argument) }
     }
 }
