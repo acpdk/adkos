@@ -7,7 +7,7 @@ use crate::{BootError, Console};
 
 type KernelEntry = extern "sysv64" fn(*const BootInfo) -> !;
 
-pub fn start(firmware: Firmware, entry: u64) -> Status {
+pub fn start(firmware: Firmware, entry: usize) -> Status {
     let rsdp = firmware.acpi_rsdp();
     let (map, regions, info) = match reserve(&firmware) {
         Ok(reserved) => reserved,
@@ -23,25 +23,22 @@ pub fn start(firmware: Firmware, entry: u64) -> Status {
         Err(status) => return status,
     };
     let len = translate(&map, regions);
-    info[0] = BootInfo::new(
+    *info = BootInfo::new(
         RegionTable {
             address: regions.as_ptr() as u64,
             len: len as u64,
         },
         rsdp,
     );
-    let Ok(entry) = usize::try_from(entry) else {
-        return Status::LOAD_ERROR;
-    };
     // SAFETY: entry is the validated ELF entry point of the kernel copied into memory we own.
     let kernel = unsafe { core::mem::transmute::<usize, KernelEntry>(entry) };
-    kernel(&raw const info[0])
+    kernel(info)
 }
 
 type Reserved = (
     MemoryMap,
     &'static mut [MemoryRegion],
-    &'static mut [BootInfo],
+    &'static mut BootInfo,
 );
 
 fn reserve(firmware: &Firmware) -> Result<Reserved, Status> {
@@ -50,7 +47,8 @@ fn reserve(firmware: &Firmware) -> Result<Reserved, Status> {
         pages: 0,
         kind: MemoryKind::Reserved,
     };
-    let info = firmware.allocate_array(1, BootInfo::new(RegionTable { address: 0, len: 0 }, 0))?;
+    let info =
+        &mut firmware.allocate_array(1, BootInfo::new(RegionTable { address: 0, len: 0 }, 0))?[0];
     let map = firmware.memory_map_buffer()?;
     let regions = firmware.allocate_array(map.capacity(), empty)?;
     Ok((map, regions, info))

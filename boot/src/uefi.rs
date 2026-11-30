@@ -328,10 +328,11 @@ impl Firmware {
 
     pub fn read_file(&self, path: &str) -> Result<&'static [u8], Status> {
         let mut name = [0u16; 64];
-        for (slot, unit) in name.iter_mut().zip(path.encode_utf16()) {
-            *slot = unit;
+        let mut units = path.encode_utf16();
+        for slot in &mut name[..63] {
+            *slot = units.next().unwrap_or(0);
         }
-        if path.encode_utf16().count() >= name.len() {
+        if units.next().is_some() {
             return Err(Status::INVALID_PARAMETER);
         }
         let file = self.open(&name)?;

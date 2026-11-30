@@ -82,12 +82,12 @@ impl Machine {
     }
 
     pub fn interactive(self) -> Result {
-        run(&mut self.command()?)
+        run(&mut self.command("mon:stdio")?)
     }
 
     pub fn boot(self) -> Result<Session> {
         let mut child = self
-            .command()?
+            .command("stdio")?
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -107,7 +107,7 @@ impl Machine {
         })
     }
 
-    fn command(&self) -> Result<Command> {
+    fn command(&self, serial: &str) -> Result<Command> {
         let firmware = Firmware::locate()?;
         let variables = sibling(&self.esp, "ovmf-vars.fd");
         fs::write(&variables, fs::read(&firmware.variables)?)?;
@@ -121,7 +121,7 @@ impl Machine {
                 "-display",
                 "none",
                 "-serial",
-                "stdio",
+                serial,
             ])
             .args([
                 "-drive",
