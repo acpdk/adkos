@@ -292,7 +292,7 @@ impl System {
                 .audit(format_args!("process {id} denied widening handle {handle}"));
             return Err(Error::AccessDenied);
         }
-        self.grant(call.id, object, rights).ok_or(Error::BadHandle)
+        self.grant(call.id, object, rights).ok_or(Error::NoMemory)
     }
 
     fn close(&mut self, call: &mut Call<'_, impl UserAccess>, handle: u64) -> Result<u64, Error> {
@@ -380,7 +380,7 @@ impl System {
         }
         let process = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
         let slot = match message.handle {
-            Some(_) => Some(process.free_slot().ok_or(Error::AccessDenied)?),
+            Some(_) => Some(process.free_slot().ok_or(Error::NoMemory)?),
             None => None,
         };
         let value = slot.map_or(NO_HANDLE, |slot| slot as u64);
