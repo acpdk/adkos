@@ -544,7 +544,7 @@ impl System {
     fn records(&self, branch: Option<&str>, stats: Stats) -> Option<String> {
         let mut out = String::new();
         match branch {
-            None => out.push_str("name=proc\nname=sys\nname=dev\n"),
+            None => out.push_str("name=file\nname=proc\nname=sys\nname=dev\n"),
             Some("proc") => {
                 for (id, process) in &self.processes {
                     let handles = process.handles.iter().flatten().count();

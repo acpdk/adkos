@@ -45,6 +45,11 @@ test = false
 bench = false
 
 [[bin]]
+name = "files"
+test = false
+bench = false
+
+[[bin]]
 name = "shell"
 test = false
 bench = false
@@ -52,6 +57,7 @@ bench = false
 [dependencies]
 adkos-abi.workspace = true
 adkos-console.workspace = true
+adkos-fs.workspace = true
 adkos-shell.workspace = true
 
 [lints]

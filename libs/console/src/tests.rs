@@ -29,11 +29,11 @@ fn text_wraps_and_scrolls() {
     let mut grid = Grid::new(4, 2);
     let mut drawn = Vec::new();
     grid.write(b"abcdef\n", &mut |column, row, byte| {
-        drawn.push((column, row, byte))
+        drawn.push((column, row, byte));
     });
     assert_eq!(screen(&grid, &drawn), [b"ef  ", b"    "]);
     grid.write(b"gh\nij", &mut |column, row, byte| {
-        drawn.push((column, row, byte))
+        drawn.push((column, row, byte));
     });
     assert_eq!(screen(&grid, &drawn), [b"gh  ", b"ij  "]);
     assert_eq!(Grid::new(0, 1000).size(), (1, super::MAX_ROWS));

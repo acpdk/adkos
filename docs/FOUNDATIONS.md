@@ -340,6 +340,6 @@ adkos/
 4. Native ELF loader and the first native user-space program (done: position-independent programs loaded from the initrd with ASLR).
 5. Supervisor, device manager (ACPI, PCI) and the first user-space driver (serial), with crash-and-restart tests (started: PCI enumeration in the kernel; display, PS/2 keyboard, serial input and virtio block drivers run in user space through device and DMA handles; supervisor, interrupts to user space and restarts pending).
 6. Optional Linux personality module: run a static musl "hello world", then busybox.
-7. Device classes and first drivers: virtio-blk (driver done) with our own file system, virtio-net with our own TCP/IP stack, GOP framebuffer (done: text console on the GOP framebuffer).
+7. Device classes and first drivers: virtio-blk with our own file system (done: block service, `adkfs` and the `files` service), virtio-net with our own TCP/IP stack, GOP framebuffer (done: text console on the GOP framebuffer).
 8. Real-hardware standards: NVMe, AHCI, xHCI with HID and mass storage.
 9. Dynamic linking, glibc programs, second architecture (aarch64) with Devicetree discovery.

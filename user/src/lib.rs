@@ -156,6 +156,45 @@ impl Dma {
     }
 }
 
+#[derive(Debug)]
+pub struct Text<const N: usize> {
+    pub bytes: [u8; N],
+    pub len: usize,
+}
+
+impl<const N: usize> Text<N> {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            bytes: [0; N],
+            len: 0,
+        }
+    }
+
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+}
+
+impl<const N: usize> Default for Text<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> core::fmt::Write for Text<N> {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        let end = self.len + text.len();
+        self.bytes
+            .get_mut(self.len..end)
+            .ok_or(core::fmt::Error)?
+            .copy_from_slice(text.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
 pub fn barrier() {
     core::sync::atomic::fence(Ordering::SeqCst);
 }
@@ -210,6 +249,42 @@ impl Framebuffer {
         // SAFETY: the kernel mapped stride * height readable pixels at `base` for the life of the process, and the index is in bounds.
         self.pixel(x, y)
             .map(|pixel| unsafe { pixel.read_volatile() })
+    }
+}
+
+pub mod block {
+    pub const PROTOCOL: u32 = 4;
+    pub const READ: u32 = 0;
+    pub const WRITE: u32 = 1;
+    pub const SIZE: u32 = 2;
+    pub const DONE: u32 = 3;
+    pub const FAILED: u32 = 4;
+}
+
+pub mod file {
+    pub const PROTOCOL: u32 = 5;
+    pub const LIST: u32 = 0;
+    pub const GET: u32 = 1;
+    pub const NEW: u32 = 2;
+    pub const NEW_DIRECTORY: u32 = 3;
+    pub const SET: u32 = 4;
+    pub const REMOVE: u32 = 5;
+    pub const DONE: u32 = 6;
+    pub const FAILED: u32 = 7;
+}
+
+pub fn call_message<'a>(
+    handle: u64,
+    header: Header,
+    payload: &[u8],
+    reply: &'a mut [u8; MAX_MESSAGE],
+) -> Result<(u32, &'a [u8]), Error> {
+    send_message(handle, header, payload, None)?;
+    let (answer, payload, _) = wait_message(handle, reply)?;
+    if answer.protocol == header.protocol {
+        Ok((answer.method, payload))
+    } else {
+        Err(Error::WrongObject)
     }
 }
 

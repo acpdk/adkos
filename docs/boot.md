@@ -235,20 +235,38 @@ multi-function devices) and lists each function under `/dev` as
   contiguous frames, clears them, maps them writable and never executable at
   a random address, and returns their physical address too. They are freed
   with the process.
-- **Driver.** `block` sets up one virtqueue and sends read and write requests
-  of one sector each, polling the used ring. It reads sector 0 of its disk and
-  reports the size; only a disk whose first sector starts with
-  `adkos-scratch` gets a write and read-back test, so a real disk is never
-  written at boot. The device is reset before the driver exits, so it can no
-  longer reach the DMA memory that is freed with the process.
-
-The boot scenarios attach a 1 MiB scratch disk next to the boot disk; both
-drivers must report, and the scratch write must read back.
+- **Driver.** `block` sets up one virtqueue and sends requests of one sector
+  each, polling the used ring. It reports the size and the start of sector 0,
+  then serves the block protocol (4) on a channel: `size`, `read <sector>` and
+  `write <sector> <512 bytes>`, answered with `done` or `failed`. The device
+  is reset before the driver exits, so it can no longer reach the DMA memory
+  that is freed with the process.
 
 Not done yet: devices that are not legacy virtio, PCIe ECAM for extended
-configuration space, MSI interrupts, a block service for other processes, and
-an IOMMU. Without an IOMMU a driver with a DMA handle can make its device
+configuration space, MSI interrupts and an IOMMU. Without an IOMMU a driver with a DMA handle can make its device
 reach any memory, so DMA is only given to drivers.
+
+## File system
+
+`libs/fs` is our own file system on 512-byte blocks, tested on the host.
+Block 0 holds the magic `adkfs`, the size and the inode count, then come the
+free-block bitmap and the inode table. An inode takes 64 bytes: kind, size,
+13 direct blocks and one indirect block, so a file holds up to 70.5 KiB.
+A directory is a file of 32-byte entries (inode and a name of 1 to 27
+characters from `A-Z a-z 0-9 . _ -`); the root is inode 0. Writing replaces
+the whole content and frees the blocks it no longer needs; removing a
+directory needs it empty.
+
+The `files` process holds one channel to each block driver and one to the
+shell. It mounts the first disk with a file system, and formats a disk only
+when its first sector starts with `adkos-scratch`, so a real disk is never
+written by accident. It serves the file protocol (5): `list`, `get`, `new`,
+`new directory`, `set` and `remove`, each with a path relative to `/file`, a
+zero byte and the data. The answer is `done` with the records or content, or
+`failed` with the error name.
+
+The boot scenarios attach a 1 MiB scratch disk next to the boot disk: both
+block drivers must report and `files` must format the scratch disk.
 
 ## Shell
 
@@ -263,15 +281,19 @@ prints the records that come back, following [shell.md](shell.md).
   so it never holds a pointer and can cross a network later. A child is the
   record whose first field matches its name; anything else is "not found".
 - **Verbs.** `help`, `ls` and `get` (`get /sys/mem free` prints one field).
-  `help <path>` lists the fields of the records under a path.
+  `help <path>` lists the fields of the records under a path. Under `/file`
+  the shell asks the `files` service instead: `ls` lists a directory, `get`
+  prints a file, `new <path> [dir]` creates, `set <path> <text>` writes and
+  `rm <path>` removes. Writing anywhere else answers `ReadOnly`.
 - **Filters.** `where <field> <op> <value>` (`= != < > <= >=`, numbers compare
   as numbers), `sort <field> [desc]`, `pick <field>...`, `first <n>` and
   `count`, chained with `|`.
 
 The boot scenarios type a filtered `ls /proc` on the PS/2 keyboard through
 the QEMU monitor, then `help`, `get`, an unknown branch and an unknown verb on
-the serial line, and check every answer.
+the serial line, then create, write, read, list and remove files under
+`/file`, and check every answer.
 
-Not done yet: the other verbs and branches wait for the services behind them,
+Not done yet: `mv`, `run`, `watch`, `do` and the other branches wait for the services behind them,
 records print as `field=value` lines instead of tables, and `--json` and the
 other common options are not parsed.

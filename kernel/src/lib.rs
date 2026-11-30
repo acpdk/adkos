@@ -357,6 +357,7 @@ const DISPLAY: u32 = 7;
 const INPUT: u32 = 8;
 const SHELL: u32 = 9;
 const BLOCK: u32 = 10;
+const FILES: u32 = 14;
 const MAX_BLOCKS: usize = 4;
 const VIRTIO: u16 = 0x1af4;
 const VIRTIO_BLOCK: u16 = 0x1001;
@@ -388,7 +389,7 @@ fn start_drivers(
         .zip(BLOCK..)
         .map(|(ports, id)| (id, ports))
         .collect();
-    let mut drivers = Vec::from([(INPUT, "input"), (SHELL, "shell")]);
+    let mut drivers = Vec::from([(INPUT, "input"), (SHELL, "shell"), (FILES, "files")]);
     if display.is_some() {
         drivers.push((DISPLAY, "display"));
     }
@@ -399,6 +400,7 @@ fn start_drivers(
         .collect::<Result<Vec<_>, _>>()?;
     platform.system(&mut |system| {
         let [keys, reader] = system.channel();
+        let both = Rights::READ.with(Rights::WRITE);
         for &(id, _) in &drivers {
             system.create(id);
         }
@@ -406,12 +408,16 @@ fn start_drivers(
         let (keyboard, serial) = (ports(KEYBOARD_PORTS), ports(SERIAL_PORTS));
         system.register("keyboard", keyboard);
         system.register("serial", serial);
-        system.grant(INPUT, keyboard, Rights::READ.with(Rights::WRITE));
+        system.grant(INPUT, keyboard, both);
         system.grant(INPUT, serial, Rights::READ);
         system.grant(INPUT, keys, Rights::WRITE);
         system.grant(SHELL, reader, Rights::READ);
         system.grant(SHELL, Object::Console, Rights::WRITE);
         system.grant(SHELL, Object::Namespace, Rights::READ);
+        let [service, client] = system.channel();
+        system.grant(FILES, Object::Console, Rights::WRITE);
+        system.grant(FILES, service, both);
+        system.grant(SHELL, client, both);
         if let Some(display) = display {
             let [shown, text] = system.channel();
             system.register("display", Object::Display(display));
@@ -428,13 +434,17 @@ fn start_drivers(
             system.register("pci", Object::Pci(function));
         }
         for &(id, range) in &blocks {
-            system.grant(id, ports(range), Rights::READ.with(Rights::WRITE));
+            system.grant(id, ports(range), both);
             system.grant(id, Object::Dma, Rights::MAP);
             system.grant(id, Object::Console, Rights::WRITE);
+            let [disk, server] = system.channel();
+            system.grant(id, server, both);
+            system.grant(FILES, disk, both);
         }
     });
     for (&(id, _), image) in drivers.iter().zip(images) {
-        if !platform.start_process(id, image, 0) {
+        let argument = if id == FILES { blocks.len() as u64 } else { 0 };
+        if !platform.start_process(id, image, argument) {
             return Err(UserCheckError::NotStarted(id));
         }
     }
@@ -781,10 +791,11 @@ mod tests {
     };
 
     fn initrd() -> &'static [u8] {
-        let files: Vec<(&str, &[u8])> = ["hello", "fault", "ping", "pong", "input", "shell"]
-            .into_iter()
-            .map(|name| (name, name.as_bytes()))
-            .collect();
+        let files: Vec<(&str, &[u8])> =
+            ["hello", "fault", "ping", "pong", "input", "shell", "files"]
+                .into_iter()
+                .map(|name| (name, name.as_bytes()))
+                .collect();
         adkos_initrd::archive(&files).leak()
     }
 
@@ -824,7 +835,7 @@ mod tests {
              adkos: sleeping 4 ticks\n\
              adkos: woke after 4 ticks\n\
              adkos: threads ok count=16 cpus=3\n\
-             adkos: initrd files=6 hello=5 fault=5 ping=4 pong=4 input=5 shell=5\n\
+             adkos: initrd files=7 hello=5 fault=5 ping=4 pong=4 input=5 shell=5 files=5\n\
              adkos: process 1 code=0x200000000 stack=0x20000000000 exited code=0\n\
              adkos: process 2 code=0x300000000 stack=0x30000000000 killed page-fault code=0x5 address=0xffffffff80000000\n\
              adkos: process 3 code=0x400000000 stack=0x40000000000 killed general-protection code=0x0\n\

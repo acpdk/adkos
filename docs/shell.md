@@ -174,6 +174,7 @@ get /cap/audit | where denied = yes | first 20
 ## Status
 
 The first shell runs `help`, `ls` and `get` with every filter over `/proc`,
-`/sys` and `/dev`, answered by the kernel through a namespace handle (see
-[boot.md](boot.md#shell)). The other verbs and branches arrive as the services
+`/sys` and `/dev`, answered by the kernel through a namespace handle, and
+`ls`, `get`, `new`, `set` and `rm` over `/file`, answered by the `files`
+service (see [boot.md](boot.md#shell)). The other verbs and branches arrive as the services
 behind them exist.
