@@ -22,15 +22,16 @@ when developing real, complex software.
 
 ## Status
 
-Phase 7 of the [roadmap](docs/FOUNDATIONS.md#roadmap): our own UEFI loader
+Phase 8 of the [roadmap](docs/FOUNDATIONS.md#roadmap): our own UEFI loader
 boots the kernel on `x86_64` into its own address space (higher half kernel,
 physical memory window, W^X). The kernel owns a physical frame allocator,
 reports CPU exceptions on the serial port, reads ACPI to find CPUs and
 interrupt controllers, runs a calibrated local APIC timer and starts every
 other CPU with its own stack, GDT, TSS and timer. A kernel heap backs Rust's
 `alloc` collections on every CPU, and a preemptive scheduler runs kernel threads
-on all of them. Processes run in user mode in their own randomised address
-space, call the kernel through handles with audited rights, and a fault kills
+on all of them. Processes are loaded from an initrd and run in user mode in
+their own randomised address space. They call the kernel through handles with
+audited rights and talk over channels that can move handles, and a fault kills
 only the process. See
 [docs/boot.md](docs/boot.md).
 
@@ -55,12 +56,13 @@ somewhere unusual, set `ADKOS_OVMF_CODE` and `ADKOS_OVMF_VARS`.
 The boot scenarios start real QEMU machines and read their serial output: the
 system must boot and report the memory installed (128 MiB, 512 MiB and 5 GiB)
 and bring every CPU online (1, 2, 4 and 8), pass its frame, heap and thread
-checks (16 preempted threads spread over every CPU), run four user processes
-(one exits cleanly after exercising every syscall, three are killed for touching
-the kernel, running a privileged instruction and writing their own code) and
-sleep one real second on timer interrupts, also on a CPU without no-execute
-pages, with SMEP, SMAP and UMIP on, on a machine without ACPI (PIT fallback) and
-in x2APIC mode (skipped when the local QEMU cannot emulate it); the loader must
+checks (16 preempted threads spread over every CPU), run six user processes from
+the initrd at once (one exits cleanly after exercising every handle rule, three
+are killed for touching the kernel, running a privileged instruction and writing
+their own code, and two trade messages and a handle over a channel) and sleep
+one real second on timer interrupts, also on a CPU without no-execute pages,
+with SMEP, SMAP and UMIP on, on a machine without ACPI (PIT fallback) and in
+x2APIC mode (skipped when the local QEMU cannot emulate it); the loader must
 refuse a missing, foreign or truncated kernel; and a null dereference, a write
 to kernel code, executing kernel data and a stack overflow must each be caught
 and reported as the right CPU exception.
@@ -71,9 +73,12 @@ and reported as the right CPU exception.
 boot/           UEFI loader
 core/           unsafe core: entry, GDT, IDT, paging, serial; builds the kernel image
 kernel/         safe, architecture independent kernel: frame allocator, processes and handles, boot options
+libs/abi        system call numbers, rights and errors shared with user programs
 libs/acpi       ACPI table parser (RSDP, XSDT, MADT)
 libs/bootinfo   boot protocol shared by the loader and the kernel
 libs/elf        ELF executable parser
+libs/initrd     USTAR initrd reader and writer
+user/           user programs and their runtime
 xtask/          build, run in QEMU, test, lint
 ```
 

@@ -4,17 +4,24 @@ use std::process::Command;
 
 use crate::{Result, run};
 
-pub const HOST_PACKAGES: [&str; 5] = [
+pub const HOST_PACKAGES: [&str; 7] = [
+    "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
     "adkos-elf",
+    "adkos-initrd",
     "adkos-kernel",
     "xtask",
 ];
-pub const TARGET_PACKAGES: [(&str, &str); 2] = [
+pub const TARGET_PACKAGES: [(&str, &str); 3] = [
     (LOADER.package, LOADER.target),
     (KERNEL.package, KERNEL.target),
+    (USER_PACKAGE, KERNEL.target),
 ];
+
+const USER_PACKAGE: &str = "adkos-user";
+const USER_PROGRAMS: [&str; 4] = ["hello", "fault", "ping", "pong"];
+const USER_FLAGS: &str = "-C relocation-model=pie -C code-model=small -C strip=debuginfo";
 
 struct Artifact {
     package: &'static str,
@@ -39,6 +46,7 @@ const KERNEL: Artifact = Artifact {
 
 pub const KERNEL_PATH: &str = "adkos/kernel";
 pub const COMMAND_LINE_PATH: &str = "adkos/cmdline";
+pub const INITRD_PATH: &str = "adkos/initrd";
 
 #[derive(Debug, Clone, Copy)]
 pub enum Profile {
@@ -99,7 +107,39 @@ pub fn system(profile: Profile) -> Result<PathBuf> {
             .join(artifact.file);
         install(&built, &esp.join(artifact.destination))?;
     }
+    fs::write(esp.join(INITRD_PATH), initrd(profile)?)?;
     Ok(esp)
+}
+
+fn initrd(profile: Profile) -> Result<Vec<u8>> {
+    let target = target_directory().join("user");
+    let mut command = cargo();
+    command
+        .env("RUSTFLAGS", USER_FLAGS)
+        .env("CARGO_PROFILE_RELEASE_LTO", "false")
+        .args([
+            "build",
+            "--package",
+            USER_PACKAGE,
+            "--target",
+            KERNEL.target,
+        ])
+        .arg("--target-dir")
+        .arg(&target);
+    if let Profile::Release = profile {
+        command.arg("--release");
+    }
+    run(&mut command)?;
+    let built = target.join(KERNEL.target).join(profile.directory());
+    let programs = USER_PROGRAMS
+        .iter()
+        .map(|name| Ok((*name, fs::read(built.join(name))?)))
+        .collect::<Result<Vec<_>>>()?;
+    let files: Vec<(&str, &[u8])> = programs
+        .iter()
+        .map(|(name, data)| (*name, data.as_slice()))
+        .collect();
+    Ok(adkos_initrd::archive(&files))
 }
 
 pub fn install(source: &Path, destination: &Path) -> Result {

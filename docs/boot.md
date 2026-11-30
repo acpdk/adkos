@@ -134,8 +134,14 @@ root: all 256 kernel entries are created at boot, so a later kernel mapping is
 visible everywhere without copying. The scheduler loads the root and the TSS
 kernel stack of the next thread on every switch.
 
-- **Layout.** Code (read and execute) and a 16 KiB stack (read, write, never
-  execute) are placed at random pages (ASLR), from `RDRAND` when the CPU has a
+- **Programs.** User programs are position-independent ELF files (`user/`,
+  built with a tiny runtime) packed into a USTAR initrd that the loader reads
+  from `\adkos\initrd` and hands over in the boot information. Each segment
+  gets exactly its rights (code read and execute, data never execute) and the
+  `R_X86_64_RELATIVE` relocations are applied for the chosen base; any other
+  relocation or a relocation outside writable data is refused.
+- **Layout.** The image and a 16 KiB stack (read, write, never execute) are
+  placed at random pages (ASLR), from `RDRAND` when the CPU has a
   working one and from a mixed TSC otherwise. Nothing else is mapped, so a stack
   overflow or a stray pointer faults.
 - **Protections.** SMEP, SMAP and UMIP are turned on when the CPU reports them,
@@ -146,19 +152,31 @@ kernel stack of the next thread on every switch.
   number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and
   returns in `rax`; negative values are errors. Calls act on handles that
   carry rights: `exit`, `write`, `duplicate` (rights can only shrink),
-  `close` and `version`. Denied calls and bad handles are written to the
-  audit log. Every entry clears the alignment and direction flags, and every
+  `close`, `version`, `send`, `receive` and `yield` (a fourth argument goes
+  in `r10`). The numbers, rights and errors live in `libs/abi`, versioned.
+  Denied calls and bad handles are written to the audit log.
+- **IPC.** A channel has two ends, each a handle. `send` queues up to 4 KiB
+  and can move one handle with the `transfer` right to the other side, where
+  `receive` installs it; a full queue (64 messages) or an empty one answers
+  "would block", and a closed peer answers "peer closed". A channel and any
+  handles still in flight are freed when no handle to either end is left.
+  All processes and channels live in one table behind one lock for now. Every entry clears the alignment and direction flags, and every
   register is cleared before the first jump to user mode.
 - **Faults.** An exception raised in ring 3 kills only that process, and its
   pages and tables are freed. The CPU index lives in `IA32_KERNEL_GS_BASE`,
   which user code cannot change.
 
-The kernel checks it at boot with four processes: one exercises every
-syscall and handle rule and must exit with 0, and the others read kernel
-memory, run a privileged instruction and write their own code, and must each
-be killed with the right fault. All four must free as many frames as they used
-and get different code and stack addresses.
+The kernel checks it at boot by starting six processes from the initrd at the
+same time: `hello` exercises every handle rule and must exit with 0; three
+`fault` runs read kernel memory, run a privileged instruction and write their
+own code, and must each be killed with the right fault; `ping` lends `pong` a
+console handle over a channel and trades three messages with it, and both must
+exit with 0. Every process must free as many frames as it used, no process or
+channel may be left over, and all must get different code and stack
+addresses.
 
 Not done yet: user processes do not save FPU or SSE state (nothing uses it
-yet), a process that never exits keeps its thread, and the kernel image is not
-randomised (KASLR needs a relocatable kernel).
+yet), a process that never exits keeps its thread, waiting on a channel spins
+with `yield` instead of sleeping, read-only data after relocation stays
+writable, and the kernel image is not randomised (KASLR needs a relocatable
+kernel).

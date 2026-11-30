@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub const MAGIC: u64 = u64::from_le_bytes(*b"adkosBI\0");
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 pub const PAGE_SIZE: u64 = 4096;
 pub const PHYSICAL_OFFSET: u64 = 0xffff_8000_0000_0000;
 pub const MINIMUM_PHYSICAL_WINDOW: u64 = 1 << 32;
@@ -14,18 +14,20 @@ pub struct BootInfo {
     pub version: u32,
     pub memory_map: Span,
     pub command_line: Span,
+    pub initrd: Span,
     pub physical_offset: u64,
     pub acpi_rsdp: u64,
 }
 
 impl BootInfo {
     #[must_use]
-    pub const fn new(memory_map: Span, command_line: Span, acpi_rsdp: u64) -> Self {
+    pub const fn new(memory_map: Span, command_line: Span, initrd: Span, acpi_rsdp: u64) -> Self {
         Self {
             magic: MAGIC,
             version: VERSION,
             memory_map,
             command_line,
+            initrd,
             physical_offset: PHYSICAL_OFFSET,
             acpi_rsdp,
         }
@@ -156,7 +158,7 @@ mod tests {
 
     #[test]
     fn boot_info_reports_compatibility() {
-        let info = BootInfo::new(Span::default(), Span::default(), 0);
+        let info = BootInfo::new(Span::default(), Span::default(), Span::default(), 0);
         assert!(info.is_compatible());
         assert!(
             !BootInfo {

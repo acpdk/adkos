@@ -1,20 +1,16 @@
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
 use core::fmt;
 
-pub const SYSCALL_VERSION: u64 = 1;
-const MAX_WRITE: u64 = 4096;
+pub use adkos_abi::{Error, MAX_MESSAGE, NO_HANDLE, VERSION, call};
 
-pub mod call {
-    pub const EXIT: u64 = 0;
-    pub const WRITE: u64 = 1;
-    pub const DUPLICATE: u64 = 2;
-    pub const CLOSE: u64 = 3;
-    pub const VERSION: u64 = 4;
-}
+const MAX_HANDLES: usize = 256;
+const MAX_QUEUED: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Object {
     Console,
+    Channel { id: usize, end: usize },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,33 +18,27 @@ pub struct Rights(u64);
 
 impl Rights {
     pub const NONE: Self = Self(0);
-    pub const WRITE: Self = Self(1);
-    pub const DUPLICATE: Self = Self(2);
-    pub const ALL: Self = Self(3);
+    pub const WRITE: Self = Self(adkos_abi::rights::WRITE);
+    pub const READ: Self = Self(adkos_abi::rights::READ);
+    pub const DUPLICATE: Self = Self(adkos_abi::rights::DUPLICATE);
+    pub const TRANSFER: Self = Self(adkos_abi::rights::TRANSFER);
+    pub const ALL: Self = Self(adkos_abi::rights::ALL);
+
+    #[must_use]
+    pub const fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
 
     const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u64)]
-pub enum Error {
-    BadCall = 1,
-    BadHandle = 2,
-    AccessDenied = 3,
-    BadAddress = 4,
-}
-
-impl Error {
-    #[must_use]
-    pub const fn code(self) -> u64 {
-        (self as u64).wrapping_neg()
-    }
-}
+type Handle = (Object, Rights);
 
 pub trait UserAccess {
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>>;
+    fn write(&mut self, address: u64, bytes: &[u8]) -> bool;
     fn console(&mut self, process: u32, bytes: &[u8]);
     fn audit(&mut self, event: fmt::Arguments<'_>);
 }
@@ -57,45 +47,142 @@ pub trait UserAccess {
 pub enum Outcome {
     Return(u64),
     Exit(u64),
+    Yield,
 }
 
 #[derive(Debug)]
-pub struct Process {
-    id: u32,
-    handles: Vec<Option<(Object, Rights)>>,
+struct Message {
+    bytes: Vec<u8>,
+    handle: Option<Handle>,
+}
+
+#[derive(Debug, Default)]
+struct Channel {
+    inbox: [VecDeque<Message>; 2],
+    references: [usize; 2],
+}
+
+#[derive(Debug, Default)]
+struct Process {
+    handles: Vec<Option<Handle>>,
 }
 
 impl Process {
+    fn free_slot(&self) -> Option<usize> {
+        self.handles
+            .iter()
+            .position(Option::is_none)
+            .or_else(|| (self.handles.len() < MAX_HANDLES).then_some(self.handles.len()))
+    }
+
+    fn install(&mut self, slot: usize, handle: Handle) {
+        if slot == self.handles.len() {
+            self.handles.push(Some(handle));
+        } else if let Some(entry) = self.handles.get_mut(slot) {
+            *entry = Some(handle);
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct System {
+    processes: BTreeMap<u32, Process>,
+    channels: Vec<Option<Channel>>,
+    finished: BTreeMap<u32, crate::UserRun>,
+}
+
+struct Call<'a, U> {
+    id: u32,
+    user: &'a mut U,
+}
+
+impl System {
     #[must_use]
-    pub const fn new(id: u32) -> Self {
+    pub const fn new() -> Self {
         Self {
-            id,
-            handles: Vec::new(),
+            processes: BTreeMap::new(),
+            channels: Vec::new(),
+            finished: BTreeMap::new(),
         }
     }
 
-    #[must_use]
-    pub const fn id(&self) -> u32 {
-        self.id
+    pub fn create(&mut self, id: u32) -> bool {
+        if self.processes.contains_key(&id) {
+            return false;
+        }
+        self.processes.insert(id, Process::default());
+        true
     }
 
-    pub fn grant(&mut self, object: Object, rights: Rights) -> u64 {
-        self.handles.push(Some((object, rights)));
-        self.handles.len() as u64 - 1
+    pub fn grant(&mut self, id: u32, object: Object, rights: Rights) -> Option<u64> {
+        let process = self.processes.get_mut(&id)?;
+        let slot = process.free_slot()?;
+        process.install(slot, (object, rights));
+        self.retain(object);
+        Some(slot as u64)
+    }
+
+    pub fn channel(&mut self) -> [Object; 2] {
+        let id = self
+            .channels
+            .iter()
+            .position(Option::is_none)
+            .unwrap_or(self.channels.len());
+        if id == self.channels.len() {
+            self.channels.push(None);
+        }
+        self.channels[id] = Some(Channel::default());
+        [
+            Object::Channel { id, end: 0 },
+            Object::Channel { id, end: 1 },
+        ]
+    }
+
+    pub fn remove(&mut self, id: u32) {
+        if let Some(process) = self.processes.remove(&id) {
+            for (object, _) in process.handles.into_iter().flatten() {
+                self.release(object);
+            }
+        }
+    }
+
+    pub fn finish(&mut self, id: u32, run: crate::UserRun) {
+        self.remove(id);
+        self.finished.insert(id, run);
+    }
+
+    pub fn finished(&mut self, id: u32) -> Option<crate::UserRun> {
+        self.finished.remove(&id)
+    }
+
+    #[must_use]
+    pub fn live(&self) -> (usize, usize) {
+        (
+            self.processes.len(),
+            self.channels
+                .iter()
+                .filter(|channel| channel.is_some())
+                .count(),
+        )
     }
 
     pub fn syscall(
         &mut self,
+        id: u32,
         user: &mut impl UserAccess,
         number: u64,
-        [first, second, third]: [u64; 3],
+        [first, second, third, fourth]: [u64; 4],
     ) -> Outcome {
+        let mut call = Call { id, user };
         let result = match number {
             call::EXIT => return Outcome::Exit(first),
-            call::VERSION => Ok(SYSCALL_VERSION),
-            call::WRITE => self.write(user, first, second, third),
-            call::DUPLICATE => self.duplicate(user, first, Rights(second)),
-            call::CLOSE => self.close(user, first),
+            call::YIELD => return Outcome::Yield,
+            call::VERSION => Ok(VERSION),
+            call::WRITE => self.write(&mut call, first, second, third),
+            call::DUPLICATE => self.duplicate(&mut call, first, Rights(second)),
+            call::CLOSE => self.close(&mut call, first),
+            call::SEND => self.send(&mut call, first, second, third, fourth),
+            call::RECEIVE => self.receive(&mut call, first, second, third, fourth),
             _ => Err(Error::BadCall),
         };
         Outcome::Return(result.unwrap_or_else(Error::code))
@@ -103,17 +190,19 @@ impl Process {
 
     fn check(
         &self,
-        user: &mut impl UserAccess,
+        call: &mut Call<'_, impl UserAccess>,
         handle: u64,
         needed: Rights,
         operation: &str,
-    ) -> Result<(Object, Rights), Error> {
-        let id = self.id;
-        let Some(&Some((object, rights))) = usize::try_from(handle)
-            .ok()
-            .and_then(|index| self.handles.get(index))
+    ) -> Result<Handle, Error> {
+        let id = call.id;
+        let Some(&(object, rights)) = self
+            .processes
+            .get(&id)
+            .zip(usize::try_from(handle).ok())
+            .and_then(|(process, index)| process.handles.get(index)?.as_ref())
         else {
-            user.audit(format_args!(
+            call.user.audit(format_args!(
                 "process {id} used bad handle {handle} to {operation}"
             ));
             return Err(Error::BadHandle);
@@ -121,7 +210,7 @@ impl Process {
         if rights.contains(needed) {
             Ok((object, rights))
         } else {
-            user.audit(format_args!(
+            call.user.audit(format_args!(
                 "process {id} denied {operation} on handle {handle}"
             ));
             Err(Error::AccessDenied)
@@ -130,46 +219,182 @@ impl Process {
 
     fn write(
         &self,
-        user: &mut impl UserAccess,
+        call: &mut Call<'_, impl UserAccess>,
         handle: u64,
         address: u64,
         len: u64,
     ) -> Result<u64, Error> {
-        let (Object::Console, _) = self.check(user, handle, Rights::WRITE, "write")?;
-        let len = usize::try_from(len)
-            .ok()
-            .filter(|&len| len as u64 <= MAX_WRITE)
-            .ok_or(Error::BadAddress)?;
-        let bytes = user.read(address, len).ok_or(Error::BadAddress)?;
-        user.console(self.id, &bytes);
-        Ok(len as u64)
+        let (Object::Console, _) = self.check(call, handle, Rights::WRITE, "write")? else {
+            return Err(Error::WrongObject);
+        };
+        let bytes = read_message(call, address, len)?;
+        call.user.console(call.id, &bytes);
+        Ok(len)
     }
 
     fn duplicate(
         &mut self,
-        user: &mut impl UserAccess,
+        call: &mut Call<'_, impl UserAccess>,
         handle: u64,
         rights: Rights,
     ) -> Result<u64, Error> {
-        let (object, held) = self.check(user, handle, Rights::DUPLICATE, "duplicate")?;
+        let (object, held) = self.check(call, handle, Rights::DUPLICATE, "duplicate")?;
         if !held.contains(rights) {
-            let id = self.id;
-            user.audit(format_args!("process {id} denied widening handle {handle}"));
+            let id = call.id;
+            call.user
+                .audit(format_args!("process {id} denied widening handle {handle}"));
             return Err(Error::AccessDenied);
         }
-        Ok(self.grant(object, rights))
+        self.grant(call.id, object, rights).ok_or(Error::BadHandle)
     }
 
-    fn close(&mut self, user: &mut impl UserAccess, handle: u64) -> Result<u64, Error> {
-        self.check(user, handle, Rights::NONE, "close")?;
-        if let Some(slot) = usize::try_from(handle)
-            .ok()
-            .and_then(|index| self.handles.get_mut(index))
+    fn close(&mut self, call: &mut Call<'_, impl UserAccess>, handle: u64) -> Result<u64, Error> {
+        let (object, _) = self.take(call, handle, Rights::NONE, "close")?;
+        self.release(object);
+        Ok(0)
+    }
+
+    fn take(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        needed: Rights,
+        operation: &str,
+    ) -> Result<Handle, Error> {
+        let taken = self.check(call, handle, needed, operation)?;
+        if let Some(slot) = self
+            .processes
+            .get_mut(&call.id)
+            .zip(usize::try_from(handle).ok())
+            .and_then(|(process, index)| process.handles.get_mut(index))
         {
             *slot = None;
         }
-        Ok(0)
+        Ok(taken)
     }
+
+    fn send(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        address: u64,
+        len: u64,
+        transfer: u64,
+    ) -> Result<u64, Error> {
+        let (Object::Channel { id, end }, _) = self.check(call, handle, Rights::WRITE, "send")?
+        else {
+            return Err(Error::WrongObject);
+        };
+        let peer = 1 - end;
+        let channel = self.channels[id].as_ref().ok_or(Error::BadHandle)?;
+        if channel.references[peer] == 0 {
+            return Err(Error::PeerClosed);
+        }
+        if channel.inbox[peer].len() >= MAX_QUEUED {
+            return Err(Error::WouldBlock);
+        }
+        let bytes = read_message(call, address, len)?;
+        let handle = if transfer == NO_HANDLE {
+            None
+        } else {
+            if transfer == handle {
+                return Err(Error::AccessDenied);
+            }
+            Some(self.take(call, transfer, Rights::TRANSFER, "transfer")?)
+        };
+        if let Some(channel) = self.channels[id].as_mut() {
+            channel.inbox[peer].push_back(Message { bytes, handle });
+        }
+        Ok(len)
+    }
+
+    fn receive(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        address: u64,
+        capacity: u64,
+        received: u64,
+    ) -> Result<u64, Error> {
+        let (Object::Channel { id, end }, _) = self.check(call, handle, Rights::READ, "receive")?
+        else {
+            return Err(Error::WrongObject);
+        };
+        let channel = self.channels[id].as_ref().ok_or(Error::BadHandle)?;
+        let Some(message) = channel.inbox[end].front() else {
+            return Err(if channel.references[1 - end] == 0 {
+                Error::PeerClosed
+            } else {
+                Error::WouldBlock
+            });
+        };
+        if message.bytes.len() as u64 > capacity || !call.user.write(address, &message.bytes) {
+            return Err(Error::BadAddress);
+        }
+        let process = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
+        let slot = match message.handle {
+            Some(_) => Some(process.free_slot().ok_or(Error::AccessDenied)?),
+            None => None,
+        };
+        let value = slot.map_or(NO_HANDLE, |slot| slot as u64);
+        if !call.user.write(received, &value.to_le_bytes()) {
+            return Err(Error::BadAddress);
+        }
+        let message = self.channels[id]
+            .as_mut()
+            .and_then(|channel| channel.inbox[end].pop_front())
+            .ok_or(Error::WouldBlock)?;
+        if let (Some(handle), Some(slot), Some(process)) =
+            (message.handle, slot, self.processes.get_mut(&call.id))
+        {
+            process.install(slot, handle);
+        }
+        Ok(message.bytes.len() as u64)
+    }
+
+    fn retain(&mut self, object: Object) {
+        if let Object::Channel { id, end } = object
+            && let Some(Some(channel)) = self.channels.get_mut(id)
+        {
+            channel.references[end] += 1;
+        }
+    }
+
+    fn release(&mut self, object: Object) {
+        let mut pending = Vec::from([object]);
+        while let Some(object) = pending.pop() {
+            let Object::Channel { id, end } = object else {
+                continue;
+            };
+            let Some(Some(channel)) = self.channels.get_mut(id) else {
+                continue;
+            };
+            channel.references[end] = channel.references[end].saturating_sub(1);
+            if channel.references == [0, 0]
+                && let Some(channel) = self.channels[id].take()
+            {
+                pending.extend(
+                    channel
+                        .inbox
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|message| Some(message.handle?.0)),
+                );
+            }
+        }
+    }
+}
+
+fn read_message(
+    call: &mut Call<'_, impl UserAccess>,
+    address: u64,
+    len: u64,
+) -> Result<Vec<u8>, Error> {
+    usize::try_from(len)
+        .ok()
+        .filter(|&len| len <= MAX_MESSAGE)
+        .and_then(|len| call.user.read(address, len))
+        .ok_or(Error::BadAddress)
 }
 
 #[cfg(test)]

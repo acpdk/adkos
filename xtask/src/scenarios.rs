@@ -206,18 +206,34 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         .and_then(|rest| rest.split_whitespace().next())
         .unwrap_or_default();
     session.expect(&format!("adkos: threads ok count=16 cpus={online}"))?;
+    session.expect("adkos: initrd files=4 hello=")?;
+    for (id, outcome) in [
+        (1, "exited code=0"),
+        (2, "killed page-fault code=0x5 address=0xffffffff80000000"),
+        (3, "killed general-protection code=0x0"),
+        (4, "killed page-fault code=0x7 address="),
+        (5, "exited code=0"),
+        (6, "exited code=0"),
+    ] {
+        let line = session.expect(&format!("adkos: process {id} code="))?;
+        if !line.contains(outcome) {
+            return Err(format!("process {id} did not end with {outcome:?}: {line}").into());
+        }
+    }
+    session.expect("adkos: user mode ok processes=6 aslr=yes")?;
     for line in [
         "adkos: process 1 says hello from user mode",
         "adkos: audit process 1 denied duplicate on handle 1",
         "adkos: audit process 1 denied widening handle 2",
         "adkos: audit process 1 used bad handle 1 to write",
-        "exited code=0",
-        "killed page-fault code=0x5 address=0xffffffff80000000",
-        "killed general-protection code=0x0",
-        "killed page-fault code=0x7",
-        "adkos: user mode ok processes=4 aslr=yes",
+        "adkos: process 6 says pong got a console handle",
+        "adkos: audit process 5 used bad handle 2 to transfer",
+        "adkos: audit process 5 denied transfer on handle 2",
+        "adkos: process 5 says ping got 3 pongs",
     ] {
-        session.expect(line)?;
+        if session.saw(line).is_none() {
+            return Err(format!("missing {line:?}").into());
+        }
     }
     let slept = asleep.elapsed();
     if !SLEEP_RANGE.contains(&slept) {

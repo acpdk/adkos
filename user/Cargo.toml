@@ -1,0 +1,36 @@
+[package]
+name = "adkos-user"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+test = false
+bench = false
+
+[[bin]]
+name = "hello"
+test = false
+bench = false
+
+[[bin]]
+name = "fault"
+test = false
+bench = false
+
+[[bin]]
+name = "ping"
+test = false
+bench = false
+
+[[bin]]
+name = "pong"
+test = false
+bench = false
+
+[dependencies]
+adkos-abi.workspace = true
+
+[lints]
+workspace = true
