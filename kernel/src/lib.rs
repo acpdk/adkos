@@ -103,6 +103,7 @@ pub struct Boot<'a> {
     pub memory: &'a [MemoryRegion],
     pub command_line: &'a str,
     pub initrd: &'static [u8],
+    pub display: Option<process::Display>,
     pub hardware: Option<Hardware>,
 }
 
@@ -154,6 +155,14 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
             match check_user(platform, boot.initrd, deadline) {
                 Ok(count) => writeln!(platform, "adkos: user mode ok processes={count} aslr=yes")?,
                 Err(error) => writeln!(platform, "adkos: user mode check failed: {error:?}")?,
+            }
+            match start_drivers(platform, boot.initrd, boot.display) {
+                Ok(()) => writeln!(
+                    platform,
+                    "adkos: drivers started display={}",
+                    if boot.display.is_some() { "yes" } else { "no" }
+                )?,
+                Err(error) => writeln!(platform, "adkos: drivers failed: {error:?}")?,
             }
         }
         None => writeln!(platform, "adkos: no timer")?,
@@ -332,6 +341,68 @@ impl Expected {
     }
 }
 
+const DISPLAY: u32 = 7;
+const INPUT: u32 = 8;
+const TERMINAL: u32 = 9;
+const KEYBOARD_PORTS: (u16, u16) = (0x60, 5);
+const SERIAL_PORTS: (u16, u16) = (0x3f8, 6);
+
+fn program(initrd: &'static [u8], name: &'static str) -> Result<&'static [u8], UserCheckError> {
+    adkos_initrd::files(initrd)
+        .find_map(|file| match file {
+            Ok(file) if file.name == name => Some(Ok(file.data)),
+            Ok(_) => None,
+            Err(error) => Some(Err(UserCheckError::Initrd(error))),
+        })
+        .unwrap_or(Err(UserCheckError::MissingProgram(name)))
+}
+
+fn start_drivers(
+    platform: &mut impl Platform,
+    initrd: &'static [u8],
+    display: Option<process::Display>,
+) -> Result<(), UserCheckError> {
+    use process::{Object, Rights};
+    let mut drivers = Vec::from([(INPUT, "input"), (TERMINAL, "terminal")]);
+    if display.is_some() {
+        drivers.push((DISPLAY, "display"));
+    }
+    let images = drivers
+        .iter()
+        .map(|&(_, name)| program(initrd, name))
+        .collect::<Result<Vec<_>, _>>()?;
+    platform.system(&mut |system| {
+        let [keys, reader] = system.channel();
+        for &(id, _) in &drivers {
+            system.create(id);
+        }
+        let ports = |(base, count)| Object::Ports { base, count };
+        system.grant(
+            INPUT,
+            ports(KEYBOARD_PORTS),
+            Rights::READ.with(Rights::WRITE),
+        );
+        system.grant(INPUT, ports(SERIAL_PORTS), Rights::READ);
+        system.grant(INPUT, keys, Rights::WRITE);
+        system.grant(TERMINAL, reader, Rights::READ);
+        system.grant(TERMINAL, Object::Console, Rights::WRITE);
+        if let Some(display) = display {
+            system.grant(
+                DISPLAY,
+                Object::Display(display),
+                Rights::MAP.with(Rights::READ),
+            );
+            system.grant(DISPLAY, Object::Console, Rights::WRITE);
+        }
+    });
+    for (&(id, _), image) in drivers.iter().zip(images) {
+        if !platform.start_process(id, image, 0) {
+            return Err(UserCheckError::NotStarted(id));
+        }
+    }
+    Ok(())
+}
+
 fn check_user(
     platform: &mut impl Platform,
     initrd: &'static [u8],
@@ -345,16 +416,16 @@ fn check_user(
         let _ = write!(platform, " {}={}", file.name, file.data.len());
     }
     let _ = writeln!(platform);
-    let mut images = Vec::new();
-    for (_, name, _, _) in PROCESSES {
-        let file = files.iter().find(|file| file.name == name);
-        images.push(file.ok_or(UserCheckError::MissingProgram(name))?.data);
-    }
+    let images = PROCESSES
+        .iter()
+        .map(|&(_, name, _, _)| program(initrd, name))
+        .collect::<Result<Vec<_>, _>>()?;
     platform.system(&mut |system| {
         let [left, right] = system.channel();
         let both = process::Rights::READ.with(process::Rights::WRITE);
         for (id, ..) in PROCESSES {
             system.create(id);
+            system.watch(id);
             if id != PONG {
                 system.grant(id, process::Object::Console, process::Rights::ALL);
             }
@@ -660,7 +731,7 @@ mod tests {
     };
 
     fn initrd() -> &'static [u8] {
-        let files: Vec<(&str, &[u8])> = ["hello", "fault", "ping", "pong"]
+        let files: Vec<(&str, &[u8])> = ["hello", "fault", "ping", "pong", "input", "terminal"]
             .into_iter()
             .map(|name| (name, name.as_bytes()))
             .collect();
@@ -682,6 +753,7 @@ mod tests {
                 memory: &MEMORY,
                 command_line,
                 initrd: initrd(),
+                display: None,
                 hardware,
             },
         )
@@ -702,7 +774,7 @@ mod tests {
              adkos: sleeping 4 ticks\n\
              adkos: woke after 4 ticks\n\
              adkos: threads ok count=16 cpus=3\n\
-             adkos: initrd files=4 hello=5 fault=5 ping=4 pong=4\n\
+             adkos: initrd files=6 hello=5 fault=5 ping=4 pong=4 input=5 terminal=8\n\
              adkos: process 1 code=0x200000000 stack=0x20000000000 exited code=0\n\
              adkos: process 2 code=0x300000000 stack=0x30000000000 killed page-fault code=0x5 address=0xffffffff80000000\n\
              adkos: process 3 code=0x400000000 stack=0x40000000000 killed general-protection code=0x0\n\
@@ -710,6 +782,7 @@ mod tests {
              adkos: process 5 code=0x600000000 stack=0x60000000000 exited code=0\n\
              adkos: process 6 code=0x700000000 stack=0x70000000000 exited code=0\n\
              adkos: user mode ok processes=6 aslr=yes\n\
+             adkos: drivers started display=no\n\
              adkos: idle\n"
         );
     }

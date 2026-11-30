@@ -1,3 +1,4 @@
+use adkos_bootinfo::{Display, DisplayFormat};
 use core::ffi::c_void;
 use core::fmt;
 use core::ptr;
@@ -47,6 +48,12 @@ const SIMPLE_FILE_SYSTEM: Guid = Guid(
     0x6459,
     0x11d2,
     [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
+);
+const GRAPHICS_OUTPUT: Guid = Guid(
+    0x9042_a9de,
+    0x23dc,
+    0x4a38,
+    [0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a],
 );
 const ACPI_20_TABLE: Guid = Guid(
     0x8868_e871,
@@ -120,6 +127,40 @@ struct BootServicesTable {
     reserved: usize,
     protocol_lookup_and_image_services: [usize; 8],
     exit_boot_services: unsafe extern "efiapi" fn(Handle, usize) -> Status,
+    miscellaneous_and_driver_support: [usize; 10],
+    locate_protocol:
+        unsafe extern "efiapi" fn(*const Guid, *mut c_void, *mut *mut c_void) -> Status,
+}
+
+#[repr(C)]
+#[derive(Debug)]
+struct GraphicsOutput {
+    query_mode: usize,
+    set_mode: usize,
+    blt: usize,
+    mode: *const GraphicsMode,
+}
+
+#[repr(C)]
+#[derive(Debug)]
+struct GraphicsMode {
+    max_mode: u32,
+    mode: u32,
+    info: *const ModeInformation,
+    info_size: usize,
+    framebuffer_base: u64,
+    framebuffer_size: usize,
+}
+
+#[repr(C)]
+#[derive(Debug)]
+struct ModeInformation {
+    version: u32,
+    width: u32,
+    height: u32,
+    pixel_format: u32,
+    pixel_masks: [u32; 4],
+    pixels_per_scan_line: u32,
 }
 
 #[repr(C)]
@@ -279,6 +320,40 @@ impl Firmware {
         }
         // SAFETY: the console protocol comes from the system table and the buffer is null terminated UTF-16.
         unsafe { ((*console).output_string)(console, buffer.as_ptr()) };
+    }
+
+    pub fn display(&self) -> Display {
+        let mut interface = ptr::null_mut();
+        // SAFETY: the GUID is valid, no registration is passed and `interface` is a valid output location.
+        let status = unsafe {
+            (self.boot_services.locate_protocol)(
+                &GRAPHICS_OUTPUT,
+                ptr::null_mut(),
+                &raw mut interface,
+            )
+        };
+        let graphics = interface.cast::<GraphicsOutput>();
+        if status.result().is_err() || graphics.is_null() {
+            return Display::default();
+        }
+        // SAFETY: the firmware returned a graphics output protocol whose mode and mode information stay valid until boot services exit.
+        let (mode, info) = unsafe {
+            let mode = &*(*graphics).mode;
+            (mode, &*mode.info)
+        };
+        let format = match info.pixel_format {
+            0 => DisplayFormat::Rgb,
+            1 => DisplayFormat::Bgr,
+            _ => return Display::default(),
+        };
+        Display {
+            base: mode.framebuffer_base,
+            size: mode.framebuffer_size as u64,
+            width: info.width,
+            height: info.height,
+            stride: info.pixels_per_scan_line,
+            format: format as u32,
+        }
     }
 
     pub fn acpi_rsdp(&self) -> u64 {

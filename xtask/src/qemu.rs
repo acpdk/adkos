@@ -1,7 +1,8 @@
 use std::fmt::Write as _;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write as _};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
@@ -105,7 +106,7 @@ impl Machine {
     pub fn boot(self) -> Result<Session> {
         let mut child = self
             .command("stdio")?
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
@@ -117,6 +118,8 @@ impl Machine {
             forward(stderr, "qemu: ", sender);
         }
         Ok(Session {
+            input: child.stdin.take(),
+            monitor: sibling(&self.esp, "monitor"),
             child,
             lines,
             transcript: Vec::new(),
@@ -146,6 +149,15 @@ impl Machine {
                 "none",
                 "-serial",
                 serial,
+                "-vga",
+                "std",
+            ])
+            .args([
+                "-monitor",
+                &format!(
+                    "unix:{},server=on,wait=off",
+                    escape(&sibling(&self.esp, "monitor"))
+                ),
             ])
             .args([
                 "-drive",
@@ -226,6 +238,8 @@ pub fn printable(raw: &str) -> String {
 #[derive(Debug)]
 pub struct Session {
     child: Child,
+    input: Option<ChildStdin>,
+    monitor: PathBuf,
     lines: Receiver<String>,
     transcript: Vec<String>,
     deadline: Instant,
@@ -248,6 +262,36 @@ impl Session {
                 }
             }
         }
+    }
+
+    pub fn sees(&mut self, pattern: &str) -> Result<String> {
+        match self.saw(pattern) {
+            Some(line) => Ok(line.clone()),
+            None => self.expect(pattern),
+        }
+    }
+
+    pub fn type_serial(&mut self, text: &str) -> Result {
+        let input = self.input.as_mut().ok_or("QEMU has no serial input")?;
+        input.write_all(text.as_bytes())?;
+        input.flush()?;
+        Ok(())
+    }
+
+    pub fn press_keys(&self, text: &str) -> Result {
+        let mut monitor = UnixStream::connect(&self.monitor)?;
+        monitor.set_read_timeout(Some(Duration::from_secs(1)))?;
+        for key in text.chars() {
+            let name = match key {
+                '\n' => "ret".to_owned(),
+                ' ' => "spc".to_owned(),
+                key => key.to_string(),
+            };
+            writeln!(monitor, "sendkey {name}")?;
+        }
+        let mut reply = Vec::new();
+        let _ = monitor.read_to_end(&mut reply);
+        Ok(())
     }
 
     pub fn saw(&self, pattern: &str) -> Option<&String> {

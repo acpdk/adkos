@@ -1,7 +1,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 2;
+pub const VERSION: u64 = 3;
 pub const MAX_MESSAGE: usize = 4096;
 pub const NO_HANDLE: u64 = u64::MAX;
 
@@ -14,6 +14,10 @@ pub mod call {
     pub const SEND: u64 = 5;
     pub const RECEIVE: u64 = 6;
     pub const YIELD: u64 = 7;
+    pub const MAP: u64 = 8;
+    pub const DESCRIBE: u64 = 9;
+    pub const PORT_IN: u64 = 10;
+    pub const PORT_OUT: u64 = 11;
 }
 
 pub mod rights {
@@ -21,7 +25,8 @@ pub mod rights {
     pub const READ: u64 = 2;
     pub const DUPLICATE: u64 = 4;
     pub const TRANSFER: u64 = 8;
-    pub const ALL: u64 = 15;
+    pub const MAP: u64 = 16;
+    pub const ALL: u64 = 31;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,10 +39,11 @@ pub enum Error {
     WouldBlock = 5,
     PeerClosed = 6,
     WrongObject = 7,
+    NoMemory = 8,
 }
 
 impl Error {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::BadCall,
         Self::BadHandle,
         Self::AccessDenied,
@@ -45,6 +51,7 @@ impl Error {
         Self::WouldBlock,
         Self::PeerClosed,
         Self::WrongObject,
+        Self::NoMemory,
     ];
 
     #[must_use]
@@ -58,6 +65,12 @@ impl Error {
             None => Ok(value),
         }
     }
+}
+
+pub mod display {
+    pub const RGB: u64 = 1;
+    pub const BGR: u64 = 2;
+    pub const FIELDS: usize = 4;
 }
 
 pub mod message {

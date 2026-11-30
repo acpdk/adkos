@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub const MAGIC: u64 = u64::from_le_bytes(*b"adkosBI\0");
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 pub const PAGE_SIZE: u64 = 4096;
 pub const PHYSICAL_OFFSET: u64 = 0xffff_8000_0000_0000;
 pub const MINIMUM_PHYSICAL_WINDOW: u64 = 1 << 32;
@@ -15,19 +15,27 @@ pub struct BootInfo {
     pub memory_map: Span,
     pub command_line: Span,
     pub initrd: Span,
+    pub display: Display,
     pub physical_offset: u64,
     pub acpi_rsdp: u64,
 }
 
 impl BootInfo {
     #[must_use]
-    pub const fn new(memory_map: Span, command_line: Span, initrd: Span, acpi_rsdp: u64) -> Self {
+    pub const fn new(
+        memory_map: Span,
+        command_line: Span,
+        initrd: Span,
+        display: Display,
+        acpi_rsdp: u64,
+    ) -> Self {
         Self {
             magic: MAGIC,
             version: VERSION,
             memory_map,
             command_line,
             initrd,
+            display,
             physical_offset: PHYSICAL_OFFSET,
             acpi_rsdp,
         }
@@ -44,6 +52,49 @@ impl BootInfo {
 pub struct Span {
     pub address: u64,
     pub len: u64,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Display {
+    pub base: u64,
+    pub size: u64,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub format: u32,
+}
+
+impl Display {
+    pub const NONE: Self = Self {
+        base: 0,
+        size: 0,
+        width: 0,
+        height: 0,
+        stride: 0,
+        format: DisplayFormat::None as u32,
+    };
+
+    #[must_use]
+    pub fn is_usable(&self) -> bool {
+        self.format != DisplayFormat::None as u32
+            && self.width > 0
+            && self.height > 0
+            && self.stride >= self.width
+            && u64::from(self.stride)
+                .checked_mul(u64::from(self.height))
+                .and_then(|pixels| pixels.checked_mul(4))
+                .is_some_and(|bytes| bytes <= self.size)
+            && self.base.is_multiple_of(PAGE_SIZE)
+    }
+}
+
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayFormat {
+    None = 0,
+    Rgb = 1,
+    Bgr = 2,
 }
 
 #[repr(u32)]
@@ -158,7 +209,13 @@ mod tests {
 
     #[test]
     fn boot_info_reports_compatibility() {
-        let info = BootInfo::new(Span::default(), Span::default(), Span::default(), 0);
+        let info = BootInfo::new(
+            Span::default(),
+            Span::default(),
+            Span::default(),
+            Display::NONE,
+            0,
+        );
         assert!(info.is_compatible());
         assert!(
             !BootInfo {

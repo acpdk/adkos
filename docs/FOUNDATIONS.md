@@ -338,7 +338,7 @@ adkos/
 2. Physical and virtual memory, frame allocator, exceptions, ACPI discovery, local APIC timer, SMP start-up, kernel heap, preemptive SMP scheduler for kernel threads (done); then I/O APIC routing, IOMMU.
 3. Object manager, handles, channels, shared-memory rings, threads, scheduler, user mode (done: handles with audited rights, channels that move handles, user mode; shared-memory rings pending).
 4. Native ELF loader and the first native user-space program (done: position-independent programs loaded from the initrd with ASLR).
-5. Supervisor, device manager (ACPI, PCI) and the first user-space driver (serial), with crash-and-restart tests.
+5. Supervisor, device manager (ACPI, PCI) and the first user-space driver (serial), with crash-and-restart tests (started: display, PS/2 keyboard and serial input drivers run in user space through device handles; supervisor, interrupts to user space and restarts pending).
 6. Optional Linux personality module: run a static musl "hello world", then busybox.
 7. Device classes and first drivers: virtio-blk with our own file system, virtio-net with our own TCP/IP stack, GOP framebuffer.
 8. Real-hardware standards: NVMe, AHCI, xHCI with HID and mass storage.
