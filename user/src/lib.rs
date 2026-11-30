@@ -2,7 +2,8 @@
 
 use core::arch::asm;
 
-pub use adkos_abi::{Error, NO_HANDLE, VERSION, call, rights};
+pub use adkos_abi::message::Header;
+pub use adkos_abi::{Error, MAX_MESSAGE, NO_HANDLE, VERSION, call, rights};
 
 #[macro_export]
 macro_rules! entry {
@@ -81,6 +82,32 @@ pub fn wait(handle: u64, buffer: &mut [u8]) -> Result<(usize, Option<u64>), Erro
             result => return result,
         }
     }
+}
+
+pub mod echo {
+    pub const PROTOCOL: u32 = 1;
+    pub const LEND: u32 = 0;
+    pub const PING: u32 = 1;
+    pub const PONG: u32 = 2;
+}
+
+pub fn send_message(
+    handle: u64,
+    header: Header,
+    payload: &[u8],
+    transfer: Option<u64>,
+) -> Result<u64, Error> {
+    let mut buffer = [0; MAX_MESSAGE];
+    let len = header
+        .encode(payload, &mut buffer)
+        .ok_or(Error::BadAddress)?;
+    send(handle, &buffer[..len], transfer)
+}
+
+pub fn wait_message(handle: u64, buffer: &mut [u8]) -> Result<(Header, &[u8], Option<u64>), Error> {
+    let (len, received) = wait(handle, buffer)?;
+    let (header, payload) = Header::decode(&buffer[..len]).ok_or(Error::BadAddress)?;
+    Ok((header, payload, received))
 }
 
 pub fn yield_now() {
