@@ -1,0 +1,179 @@
+# The adkos shell
+
+This document explains why the adkos command line looks the way it does and how
+it must be built and extended. It is the contract for every future command: a
+new feature adds a branch, a field or a `do` action, never a new command.
+
+## Goals
+
+- **Few words, learned once.** Nine verbs cover every object in the system.
+  Knowing them is enough to manage files, processes, devices, the network and
+  updates.
+- **Structured data.** Commands exchange records, not text to be cut apart with
+  regular expressions.
+- **One namespace.** Everything the system exposes has a path, so the same
+  verbs, filters and help work everywhere.
+- **Safe by default.** The shell never holds more rights than the user gave it,
+  and it can hand a program even fewer.
+- **Discoverable.** `help` on any path tells what it holds and what can be done
+  with it.
+
+## What we take and what we leave
+
+| Source | Taken | Left out |
+| --- | --- | --- |
+| Unix shells | short names, pipes, paths, optional aliases (`cd`, `cat`, `ps`) | text as the only data type, hundreds of tools each with its own flags and output format, quoting traps |
+| PowerShell | objects in pipes, consistent verb set, common options such as `-WhatIf` | `Verb-Noun` explosion, long names, a large runtime |
+| Nushell | tables as the native data, `where` and `sort` on fields | a separate language for every task |
+| fish | sane defaults, good completion and suggestions, readable errors | features that only matter for interactive styling |
+| Plan 9 | everything is a named object in one tree, per-process namespaces | file-only interface that forces text parsing of control files |
+
+## Verbs
+
+| Verb | Meaning | Example |
+| --- | --- | --- |
+| `ls` | list the children of a path as records | `ls /proc` |
+| `get` | read an object or one of its fields | `get /sys/mem free` |
+| `set` | change a field | `set /proc/42 prio high` |
+| `new` | create an object | `new /user/ana` |
+| `rm` | remove an object | `rm /file/tmp/old.log` |
+| `mv` | move or rename | `mv /file/a.txt /file/b.txt` |
+| `run` | start a program as a new process | `run --cap /dev/usb backup` |
+| `watch` | stream changes of an object or a list | `watch /sys/temp` |
+| `do` | an action specific to one kind of object | `do /svc/usb restart` |
+
+Nine verbs is the full set. They map to the generic operations every kernel
+object supports through its handle: enumerate, read, write, create, destroy,
+rename, start, wait for events and invoke a typed method. `do` is the escape
+hatch for actions that are not one of the other eight, such as `format`, `ping`,
+`restart` or `rollback`, so the verb list never grows.
+
+## Branches
+
+The root holds ten branches. A path without a branch means `/file`.
+
+| Branch | Holds |
+| --- | --- |
+| `/file` | files and directories (the default) |
+| `/vol` | disks, mounts and snapshots |
+| `/proc` | processes and threads |
+| `/svc` | supervised services and drivers |
+| `/dev` | devices: `cpu`, `gpu`, `usb`, `disk`, `disp`, `input`, `audio` |
+| `/net` | interfaces, addresses, routes, connections |
+| `/user` | users, groups and their secrets |
+| `/cap` | rights, grants and the audit log |
+| `/sys` | `mem`, `power`, `temp`, `boot`, `log`, `time` |
+| `/pkg` | installed packages and updates |
+
+Branches are fixed by this document. Everything below them is described by the
+service that owns it.
+
+## Filters
+
+Filters take records in and give records out:
+
+- `where <field> <op> <value>` keeps matching records;
+- `sort <field> [desc]` orders them;
+- `pick <field>...` keeps only some fields;
+- `count` returns how many there are;
+- `first <n>` keeps the first records.
+
+```
+ls /proc | sort cpu desc | first 5
+ls /svc | where state = failed | pick name since
+ls /file/logs | where size > 10M | count
+```
+
+Output is rendered as a table when it reaches the terminal and as JSON with
+`--json`, so scripts never parse the human format.
+
+## Text
+
+Records cover most work, but files still hold text:
+
+- `find <text> [path]` searches inside files and returns matches as records
+  (`path`, `line`, `text`);
+- `edit <path>` opens the file in the built-in editor.
+
+## Help
+
+`help <path>` describes any object: its fields with their types and whether they
+can be set, its children and every `do` action with its arguments and the rights
+it needs. `help` with no path lists the verbs and branches. Completion uses the
+same description, so it is always in sync with the object.
+
+## Common options
+
+Every verb accepts the same options, with the same meaning:
+
+| Option | Meaning |
+| --- | --- |
+| `--json` | machine readable output |
+| `--all` | include hidden or inactive entries |
+| `--force` | skip the confirmation of a destructive step |
+| `--cap <path>...` | run with only these rights (see below) |
+| `--dry` | show what would change and change nothing |
+
+Destructive steps (`rm`, `do /vol/... format`, `do /sys/boot rollback`) ask for
+confirmation unless `--force` is given, and support `--dry`.
+
+## How it fits the kernel
+
+The shell is an ordinary user process. It holds handles, and every path it
+resolves becomes a handle that the owning service grants with some rights.
+
+- **Paths are names for handles.** Resolving `/svc/usb` asks the service
+  manager for a handle to that service. There is no global string lookup in the
+  kernel.
+- **Verbs are methods on handles.** Each verb is a versioned IPC message to the
+  object's owner: `ls` enumerates, `get` and `set` read and write fields, `do`
+  invokes a named method. Unknown methods or newer versions fail with a clear
+  error instead of undefined behaviour.
+- **Rights travel with handles.** A handle carries rights, and duplicating it
+  can only narrow them. `run --cap /dev/usb backup` gives the new process a
+  handle to `/dev/usb` and nothing else, so a compromised program cannot touch
+  the rest of the system.
+- **Everything is audited.** Denied operations and every use of `--force` are
+  written to `/cap/audit`, which the shell reads like any other branch.
+- **Records are typed.** Objects describe their fields (name, type, unit,
+  writable) once, and the shell, filters, completion and `help` all use that
+  description.
+
+## Rules for growing the shell
+
+1. **No new verbs.** If an operation does not fit `ls`, `get`, `set`, `new`,
+   `rm`, `mv`, `run` or `watch`, it is a `do` action on the object it affects.
+2. **No new commands.** A new feature is a new object, field or action under an
+   existing branch. Tools that do not fit are programs started with `run`.
+3. **New branches only by changing this document**, after showing that the
+   objects belong under none of the ten.
+4. **Every object describes itself**: fields with types and units, children,
+   actions with arguments, the rights each action needs and whether it is
+   destructive. Nothing is reachable without a description.
+5. **Actions are versioned.** Changing the arguments of an action adds a new
+   version; old callers keep working until the old version is retired.
+6. **Destructive actions** declare it, so the shell asks for confirmation and
+   supports `--dry`.
+7. **Names** are short, lower case, English words or common abbreviations
+   (`mem`, `temp`, `disp`), consistent across branches.
+8. **Aliases are optional.** Unix aliases (`cd`, `cat`, `ps`, `kill`) can be
+   turned on, and they only expand to the native verbs.
+
+## Examples
+
+```
+ls /proc | sort cpu | first 5
+set /proc/42 prio high
+do /svc/usb restart
+run --cap /dev/usb backup
+do /sys/boot rollback --dry
+watch /sys/temp | where value > 80
+get /cap/audit | where denied = yes | first 20
+```
+
+## Roadmap
+
+The shell arrives with phase 6 of the roadmap to a minimal console in
+[FOUNDATIONS.md](FOUNDATIONS.md): first `ls`, `get`, `run` and `help` over
+`/proc` and `/sys`, then the other verbs as the services behind each branch
+exist.
