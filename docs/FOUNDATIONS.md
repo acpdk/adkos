@@ -19,6 +19,7 @@ we do not copy code or graft pieces from other projects.
 
 ## Principles
 
+- **Maximum result with minimum code, well organized.** Every part must earn its place; one general mechanism beats many special cases.
 - **Own design, own code.** No third-party kernel code. External crates only for host tooling, and only when audited.
 - **Capabilities, not ambient authority.** A process can only touch what it was explicitly handed.
 - **Small trusted core.** All `unsafe` lives in one crate; everything else is safe Rust.
@@ -131,6 +132,10 @@ covers every compliant device from every vendor:
 | Network | virtio-net, CDC-ECM/NCM, then the most common Ethernet chips | Servers, VMs, USB adapters |
 | Audio | Intel HD Audio, USB Audio | Most PCs |
 | Power and platform | ACPI (power off, sleep, buttons, thermal), PSCI on ARM | Shutdown, reboot, basic power management |
+
+Devices without a common standard (accelerated GPUs, Wi-Fi, specific chips)
+get dedicated driver modules when needed. They plug in behind the same class
+traits, so nothing above them changes.
 
 ### Honest limits
 
