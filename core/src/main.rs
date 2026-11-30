@@ -26,6 +26,13 @@ fn allocate_frame() -> Option<u64> {
     Some(FRAMES.lock().as_mut()?.allocate()?.address())
 }
 
+fn free_frames() -> usize {
+    FRAMES
+        .lock()
+        .as_ref()
+        .map_or(0, FrameAllocator::free_frames)
+}
+
 struct Machine {
     serial: Serial,
     physical_offset: u64,

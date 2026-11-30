@@ -300,6 +300,10 @@ adkos/
 - Fuzzing of the syscall layers once they are usable.
 - Miri and model checking (Kani) on critical structures in `core`.
 - Benchmarks for syscall latency, context switch and I/O, tracked over time.
+- Every phase ends with an audit in the same pull request, run with exactly
+  this prompt, and the pull request summarizes what it found:
+
+  > Antes de continuar, realiza una auditoria completa en busca de errores, fallos de diseño o malas practicas y corrige los todos. Busca posibles optimizaciones de código para reducir su tamaño y legibilidad. Encuentra posibles mejoras de rendimiento y seguridad y aplicalas. Encuentra y elimina todo tipo de comentario. Es importante no entrar en bucle y solo aplicar aquello que realmente es viable y aporta al proyecto. Optimiza al máximo tu uso de tokens.
 
 ## Roadmap
 
