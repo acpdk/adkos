@@ -400,7 +400,10 @@ fn the_namespace_answers_records_by_path() {
         (result, String::from_utf8(reply).unwrap())
     };
     let answer = |text: &str| (text.len() as u64, String::from(text));
-    assert_eq!(query("/"), answer("name=proc\nname=sys\nname=dev\n"));
+    assert_eq!(
+        query("/"),
+        answer("name=file\nname=proc\nname=sys\nname=dev\n")
+    );
     assert_eq!(query("/proc"), answer("id=7 handles=2\n"));
     assert_eq!(query("proc/7/"), answer("id=7 handles=2"));
     assert_eq!(query("/sys/mem"), answer("name=mem free=512"));

@@ -5,14 +5,17 @@ use core::cmp::Ordering;
 use core::fmt::{self, Write};
 
 pub const MAX_RECORDS: usize = 64;
-pub const HELP: &str =
-    "verbs: help ls get\nbranches: /proc /sys /dev\nfilters: where sort pick count first\n";
+pub const HELP: &str = "verbs: help ls get new set rm\nbranches: /file /proc /sys /dev\nfilters: where sort pick count first\n";
+const FILES: &str = "/file";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verb {
     Help,
     Ls,
     Get,
+    New,
+    Set,
+    Remove,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +25,7 @@ pub enum Error {
     BadFilter,
     TooManyRecords,
     NoField,
+    ReadOnly,
     Output,
 }
 
@@ -37,10 +41,17 @@ pub struct Command<'a> {
     path: Option<&'a str>,
     field: Option<&'a str>,
     filters: Option<&'a str>,
+    text: &'a str,
 }
 
 impl<'a> Command<'a> {
     pub fn parse(line: &'a str) -> Result<Self, Error> {
+        let line = line.trim_start();
+        if let Some(rest) = line.strip_prefix("set ") {
+            let rest = rest.trim_start();
+            let (path, text) = rest.split_once(' ').unwrap_or((rest, ""));
+            return Self::writing(Verb::Set, path, None, text);
+        }
         let (head, filters) = line
             .split_once('|')
             .map_or((line, None), |(head, filters)| (head, Some(filters)));
@@ -49,29 +60,80 @@ impl<'a> Command<'a> {
             Some("help") => Verb::Help,
             Some("ls") => Verb::Ls,
             Some("get") => Verb::Get,
+            Some("new") => Verb::New,
+            Some("rm") => Verb::Remove,
             _ => return Err(Error::UnknownVerb),
         };
         let (path, field) = (words.next(), words.next());
         let valid = match verb {
             Verb::Get => path.is_some(),
+            Verb::New => path.is_some() && field.is_none_or(|kind| kind == "dir"),
+            Verb::Remove => path.is_some() && field.is_none(),
             _ => field.is_none(),
         };
         if !valid || words.next().is_some() {
             return Err(Error::BadArguments);
         }
-        Ok(Self {
+        match (verb, path) {
+            (Verb::New | Verb::Remove, Some(path)) if filters.is_none() => {
+                Self::writing(verb, path, field, "")
+            }
+            (Verb::New | Verb::Remove, _) => Err(Error::BadArguments),
+            _ => Ok(Self {
+                verb,
+                path,
+                field,
+                filters,
+                text: "",
+            }),
+        }
+    }
+
+    fn writing(
+        verb: Verb,
+        path: &'a str,
+        field: Option<&'a str>,
+        text: &'a str,
+    ) -> Result<Self, Error> {
+        if path.is_empty() {
+            return Err(Error::BadArguments);
+        }
+        let command = Self {
             verb,
-            path,
+            path: Some(path),
             field,
-            filters,
-        })
+            filters: None,
+            text,
+        };
+        command.file().map(|_| command).ok_or(Error::ReadOnly)
+    }
+
+    #[must_use]
+    pub fn file(&self) -> Option<&'a str> {
+        let rest = self.path?.strip_prefix(FILES)?;
+        match rest {
+            "" => Some("/"),
+            rest if rest.starts_with('/') => Some(rest),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn text(&self) -> &'a str {
+        self.text
+    }
+
+    #[must_use]
+    pub fn directory(&self) -> bool {
+        self.verb == Verb::New && self.field.is_some()
     }
 
     #[must_use]
     pub fn query(&self) -> Option<&'a str> {
         match self.verb {
             Verb::Ls => Some(self.path.unwrap_or("/")),
-            _ => self.path,
+            Verb::Help | Verb::Get => self.path,
+            Verb::New | Verb::Set | Verb::Remove => None,
         }
     }
 
@@ -82,8 +144,10 @@ impl<'a> Command<'a> {
             *lines.get_mut(len).ok_or(Error::TooManyRecords)? = line;
             len += 1;
         }
-        if self.verb == Verb::Help {
-            return help(lines.first().filter(|_| len > 0).copied(), out);
+        match self.verb {
+            Verb::Help => return help(lines.first().filter(|_| len > 0).copied(), out),
+            Verb::New | Verb::Set | Verb::Remove => return Ok(writeln!(out, "ok")?),
+            Verb::Ls | Verb::Get => {}
         }
         let mut pick = None;
         let mut stages = self

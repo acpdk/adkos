@@ -2,15 +2,19 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
-use core::fmt::{self, Write};
+use core::fmt::Write;
 
-use adkos_user::{Dma, Error, barrier, port_read, port_write, write, yield_now};
+use adkos_user::{
+    Dma, Error, Header, MAX_MESSAGE, Text, barrier, block, port_read, port_write, send_message,
+    wait_message, write, yield_now,
+};
 
 adkos_user::entry!(main);
 
 const DEVICE: u64 = 0;
 const MEMORY: u64 = 1;
 const CONSOLE: u64 = 2;
+const CLIENT: u64 = 3;
 const GUEST_FEATURES: u64 = 0x04;
 const QUEUE_ADDRESS: u64 = 0x08;
 const QUEUE_SIZE: u64 = 0x0c;
@@ -32,7 +36,6 @@ const HEADER: usize = 0;
 const RESULT: usize = 16;
 const DATA: usize = SECTOR;
 const POLLS: usize = 1 << 20;
-const SCRATCH: &[u8] = b"adkos-scratch";
 
 struct Queue {
     ring: Dma,
@@ -122,14 +125,14 @@ impl Queue {
 }
 
 fn main(_: u64) -> u64 {
-    let code = check();
+    let code = serve();
     if port_write(DEVICE, STATUS, 0, 1).is_err() {
         return 6;
     }
     code
 }
 
-fn check() -> u64 {
+fn serve() -> u64 {
     let Ok(mut queue) = Queue::open() else {
         return 1;
     };
@@ -143,52 +146,57 @@ fn check() -> u64 {
     if sectors == 0 || queue.request(READ, 0, &mut first).is_err() {
         return 3;
     }
-    let checked = if first.starts_with(SCRATCH) {
-        let mut pattern = [0; SECTOR];
-        for (byte, value) in pattern.iter_mut().zip((0..=u8::MAX).cycle()) {
-            *byte = value.wrapping_mul(7) ^ 0x5a;
-        }
-        let (mut written, mut back) = (pattern, [0; SECTOR]);
-        let last = sectors - 1;
-        if queue.request(WRITE, last, &mut written).is_err()
-            || queue.request(READ, last, &mut back).is_err()
-            || back != pattern
-        {
-            return 4;
-        }
-        "ok"
-    } else {
-        "skipped"
-    };
     let name = first
         .iter()
         .take_while(|byte| byte.is_ascii_graphic())
         .take(32)
         .count();
-    let mut line = Line([0; 96], 0);
+    let mut line = Text::<96>::new();
     let shown = core::str::from_utf8(&first[..name]).unwrap_or_default();
-    if write!(
-        line,
-        "block ok sectors={sectors} first={shown} write={checked}"
-    )
-    .is_err()
-        || write(CONSOLE, &line.0[..line.1]).is_err()
+    if write!(line, "block ok sectors={sectors} first={shown}").is_err()
+        || write(CONSOLE, line.as_bytes()).is_err()
     {
-        return 5;
+        return 4;
     }
-    0
-}
-
-struct Line([u8; 96], usize);
-
-impl fmt::Write for Line {
-    fn write_str(&mut self, text: &str) -> fmt::Result {
-        let end = self.1 + text.len();
-        self.0
-            .get_mut(self.1..end)
-            .ok_or(fmt::Error)?
-            .copy_from_slice(text.as_bytes());
-        self.1 = end;
-        Ok(())
+    let mut buffer = [0; MAX_MESSAGE];
+    loop {
+        let (method, payload) = match wait_message(CLIENT, &mut buffer) {
+            Ok((header, payload, None)) if header.protocol == block::PROTOCOL => {
+                (header.method, payload)
+            }
+            Err(Error::PeerClosed | Error::BadHandle) => return 0,
+            _ => return 5,
+        };
+        let sector = payload
+            .get(..8)
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(u64::from_le_bytes)
+            .filter(|&sector| sector < sectors);
+        let mut data = [0; SECTOR];
+        let len = match (method, sector, payload.get(8..)) {
+            (block::SIZE, _, _) => {
+                data[..8].copy_from_slice(&sectors.to_le_bytes());
+                Some(8)
+            }
+            (block::READ, Some(sector), _) => {
+                queue.request(READ, sector, &mut data).ok().map(|()| SECTOR)
+            }
+            (block::WRITE, Some(sector), Some(bytes)) if bytes.len() == SECTOR => {
+                data.copy_from_slice(bytes);
+                queue.request(WRITE, sector, &mut data).ok().map(|()| 0)
+            }
+            _ => None,
+        };
+        let header = Header {
+            protocol: block::PROTOCOL,
+            method: if len.is_some() {
+                block::DONE
+            } else {
+                block::FAILED
+            },
+        };
+        if send_message(CLIENT, header, &data[..len.unwrap_or(0)], None).is_err() {
+            return 0;
+        }
     }
 }

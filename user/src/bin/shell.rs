@@ -4,9 +4,10 @@
 
 use core::fmt::{self, Write};
 
-use adkos_shell::Command;
+use adkos_shell::{Command, Verb};
 use adkos_user::{
-    Error, Header, MAX_MESSAGE, input, query, screen, send_message, wait_message, write, yield_now,
+    Error, Header, MAX_MESSAGE, call_message, file, input, query, screen, send_message,
+    wait_message, write, yield_now,
 };
 
 adkos_user::entry!(main);
@@ -14,7 +15,8 @@ adkos_user::entry!(main);
 const INPUT: u64 = 0;
 const CONSOLE: u64 = 1;
 const NAMESPACE: u64 = 2;
-const SCREEN: u64 = 3;
+const FILES: u64 = 3;
+const SCREEN: u64 = 4;
 const LINE: usize = 80;
 const BACKSPACE: u8 = 0x08;
 
@@ -57,16 +59,57 @@ fn show(line: &[u8]) -> bool {
     }
 }
 
+fn files<'a>(
+    command: &Command<'_>,
+    path: &str,
+    reply: &'a mut [u8; MAX_MESSAGE],
+) -> Result<(u32, &'a [u8]), Error> {
+    let method = match command.verb {
+        Verb::Help | Verb::Ls => file::LIST,
+        Verb::Get => file::GET,
+        Verb::New if command.directory() => file::NEW_DIRECTORY,
+        Verb::New => file::NEW,
+        Verb::Set => file::SET,
+        Verb::Remove => file::REMOVE,
+    };
+    let text = command.text().as_bytes();
+    let mut payload = [0; LINE + 1];
+    let end = path.len() + 1 + text.len();
+    let request = payload.get_mut(..end).ok_or(Error::BadAddress)?;
+    request[..path.len()].copy_from_slice(path.as_bytes());
+    request[path.len() + 1..].copy_from_slice(text);
+    let header = Header {
+        protocol: file::PROTOCOL,
+        method,
+    };
+    call_message(FILES, header, request, reply)
+}
+
 fn execute(line: &str, reply: &mut [u8; MAX_MESSAGE], console: &mut Console) -> fmt::Result {
     let command = match Command::parse(line) {
         Ok(command) => command,
         Err(error) => return writeln!(console, "error: {error:?}"),
     };
-    let records = match command.query().map(|path| query(NAMESPACE, path, reply)) {
-        None => "",
-        Some(Ok(records)) => core::str::from_utf8(records).unwrap_or_default(),
-        Some(Err(error)) => return writeln!(console, "error: {error:?}"),
+    let records = match command.file().filter(|_| command.verb != Verb::Help) {
+        Some(path) => match files(&command, path, reply) {
+            Ok((file::DONE, bytes)) => core::str::from_utf8(bytes).unwrap_or_default(),
+            Ok((_, bytes)) => {
+                let reason = core::str::from_utf8(bytes).unwrap_or_default();
+                return writeln!(console, "error: {reason}");
+            }
+            Err(error) => return writeln!(console, "error: {error:?}"),
+        },
+        None => match command.query().map(|path| query(NAMESPACE, path, reply)) {
+            None => "",
+            Some(Ok(records)) => core::str::from_utf8(records).unwrap_or_default(),
+            Some(Err(error)) => return writeln!(console, "error: {error:?}"),
+        },
     };
+    if command.verb == Verb::Get && command.file().is_some() {
+        return records
+            .lines()
+            .try_for_each(|line| writeln!(console, "{line}"));
+    }
     match command.render(records, console) {
         Ok(()) => Ok(()),
         Err(adkos_shell::Error::Output) => Err(fmt::Error),

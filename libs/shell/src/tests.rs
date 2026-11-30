@@ -2,7 +2,7 @@ extern crate std;
 
 use std::string::String;
 
-use super::{Command, Error, HELP};
+use super::{Command, Error, HELP, Verb};
 
 const PROC: &str = "id=7 handles=2\nid=8 handles=3\nid=9 handles=3\nid=10 handles=1\n";
 const DEV: &str = "name=display kind=display width=1280\nname=serial kind=ports base=0x3f8\n";
@@ -22,7 +22,8 @@ fn commands_name_the_path_they_query() {
     assert_eq!(query("get /sys/mem free"), Ok(Some("/sys/mem")));
     assert_eq!(query(" help "), Ok(None));
     assert_eq!(query("help /dev"), Ok(Some("/dev")));
-    assert_eq!(query("rm /proc/9"), Err(Error::UnknownVerb));
+    assert_eq!(query("rm /proc/9"), Err(Error::ReadOnly));
+    assert_eq!(query("del /proc/9"), Err(Error::UnknownVerb));
     assert_eq!(query(""), Err(Error::UnknownVerb));
     for line in ["get", "ls /proc id", "help /a /b", "get /a b c"] {
         assert_eq!(query(line), Err(Error::BadArguments), "{line}");
@@ -86,4 +87,42 @@ fn get_reads_fields_and_help_describes_paths() {
     assert_eq!(run("help /proc", PROC).unwrap(), "fields: id handles\n");
     let many = "id=1\n".repeat(super::MAX_RECORDS + 1);
     assert_eq!(run("ls", &many), Err(Error::TooManyRecords));
+}
+
+#[test]
+fn file_commands_name_their_path_and_text() {
+    let parse = |line| {
+        Command::parse(line).map(|command| {
+            (
+                command.verb,
+                command.file(),
+                command.text(),
+                command.directory(),
+            )
+        })
+    };
+    assert_eq!(
+        parse("set /file/a.txt hello | world"),
+        Ok((Verb::Set, Some("/a.txt"), "hello | world", false))
+    );
+    assert_eq!(
+        parse("new /file/docs dir"),
+        Ok((Verb::New, Some("/docs"), "", true))
+    );
+    assert_eq!(
+        parse("rm /file/docs"),
+        Ok((Verb::Remove, Some("/docs"), "", false))
+    );
+    assert_eq!(parse("ls /file"), Ok((Verb::Ls, Some("/"), "", false)));
+    assert_eq!(parse("ls /filet"), Ok((Verb::Ls, None, "", false)));
+    for (line, error) in [
+        ("set /sys/mem 1", Error::ReadOnly),
+        ("new /file/x file", Error::BadArguments),
+        ("rm", Error::BadArguments),
+        ("rm /file/x | count", Error::BadArguments),
+        ("set ", Error::BadArguments),
+    ] {
+        assert_eq!(parse(line), Err(error), "{line}");
+    }
+    assert_eq!(run("set /file/a b", "").unwrap(), "ok\n");
 }

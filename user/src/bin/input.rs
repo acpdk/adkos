@@ -2,7 +2,7 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
-use adkos_user::{Header, input, port_in, send_message, yield_now};
+use adkos_user::{Error, Header, input, port_in, send_message, yield_now};
 
 adkos_user::entry!(main);
 
@@ -75,8 +75,12 @@ fn main(_: u64) -> u64 {
         let mut idle = true;
         for key in [keyboard(&mut shifted), serial()].into_iter().flatten() {
             idle = false;
-            if send_message(OUTPUT, header, &[key], None).is_err() {
-                return 1;
+            loop {
+                match send_message(OUTPUT, header, &[key], None) {
+                    Ok(_) => break,
+                    Err(Error::WouldBlock) => yield_now(),
+                    Err(_) => return 1,
+                }
             }
         }
         if idle {
