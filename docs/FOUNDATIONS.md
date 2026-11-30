@@ -22,7 +22,8 @@ we do not copy code or graft pieces from other projects.
 - **Maximum result with minimum code, well organized.** Every part must earn its place; one general mechanism beats many special cases.
 - **Own design, own code.** No third-party kernel code. External crates only for host tooling, and only when audited.
 - **Capabilities, not ambient authority.** A process can only touch what it was explicitly handed.
-- **Small trusted core.** All `unsafe` lives in one crate; everything else is safe Rust.
+- **Small trusted core.** All `unsafe` lives in one kernel crate; everything else is safe Rust.
+- **Faults stay contained.** Drivers and services run isolated and are restarted on failure; one crash never takes down the system.
 - **Asynchronous by default.** Kernel interfaces are queue-based and non-blocking; blocking is a userspace convenience.
 - **One uniform model.** Every resource is a typed object reached through a handle and a per-process namespace.
 - **Compatibility is a guest.** Foreign ABIs are layers translated onto the native model, never part of it.
@@ -38,6 +39,7 @@ we do not copy code or graft pieces from other projects.
 | Mach | Message passing and the idea of moving services out of the kernel | Heavy, slow IPC and the hybrid design that gave up its benefits |
 | L4 / seL4 | Minimal fast IPC, capability-based access control, formal verification of the core | Pushing every service into user space when it costs performance for little gain |
 | QNX | Real-time scheduling, message-passing services that can restart without a reboot | Proprietary, closed ecosystem |
+| MINIX 3 | Drivers as isolated processes, a reincarnation server that restarts them | Synchronous copying IPC that limits performance |
 | VMS / Windows NT | Object manager with handles and access control lists, layered drivers, subsystems hosting several ABIs, asynchronous I/O | Huge kernel surface, registry as a global mutable store, drivers running with full privilege |
 | BeOS | Pervasive threading, responsiveness, a file system with indexed metadata | Single user model and weak security |
 | Fuchsia | Capability handles everywhere, no global root, components with declared dependencies, updatable system | Complexity of the component framework and early churn |
@@ -46,19 +48,54 @@ we do not copy code or graft pieces from other projects.
 
 ## Architecture decisions
 
-### Kernel model: safe-core kernel
+### Kernel model: safe microkernel with isolated drivers
 
-The kernel runs in one address space for monolithic-level performance, split into two layers:
+Stability rule: **a failing driver or service must never bring the system down.**
+If a USB controller, a disk driver or the network stack crashes, it is restarted
+and the rest of the system keeps running.
 
-- `core`: the only crate allowed to use `unsafe`. It owns paging, physical memory,
-  interrupts, context switching, MMIO and port I/O, DMA and the boot handoff, and
-  exposes safe, sound abstractions.
-- Everything else (scheduler, object manager, file systems, network stack,
-  drivers, syscall layers) is safe Rust under `#![forbid(unsafe_code)]`.
+Rust alone does not guarantee this. Inside a shared kernel address space, safe
+Rust prevents memory corruption, but a driver can still panic, loop forever,
+deadlock, leak memory, or program a device to write anywhere with DMA. The only
+real fault boundary is a separate address space. So the kernel is split in two:
 
-Services that do not need kernel speed (for example, some drivers or network
-services) can move to user space later without changing their interfaces,
-because every interface is already message-based.
+- **Kernel (privileged, minimal)**: memory management, scheduler, IPC, handles
+  and capabilities, interrupt routing, IOMMU control, timers. All `unsafe` lives
+  in its `core` crate; the rest of the kernel is safe Rust.
+- **Everything else in user space, one process per component**: device drivers,
+  bus managers, file systems, network stack, compatibility personalities. Each
+  one is safe Rust with `#![forbid(unsafe_code)]` and holds handles only to the
+  resources it was given.
+
+Pieces that make this safe and fast:
+
+- **IOMMU**: each driver gets its own DMA domain, so a faulty driver or device
+  can only touch the buffers it was granted. Without an IOMMU (some boards),
+  drivers still run isolated, but DMA isolation is weaker and the system says so.
+- **Shared-memory queues**: drivers and clients talk through lock-free
+  submission and completion rings in shared memory, with batching. The kernel
+  is only involved to send notifications, not to copy data. This is the same
+  pattern as virtio and io_uring, and it keeps throughput close to an in-kernel
+  driver.
+- **Interrupts as messages**: the kernel turns a device interrupt into a
+  notification on a handle owned by that driver.
+- **Supervisor**: a user-space service starts every driver and service, watches
+  them (crash, timeout, watchdog heartbeat, memory limit) and restarts them with
+  backoff. A component that keeps failing is disabled and reported instead of
+  looping.
+- **State recovery**: on restart the supervisor resets the device (PCIe function
+  level reset, USB port reset), revokes the old handles and DMA mappings, and
+  starts a clean driver. The class layer re-submits requests that were in flight
+  (block reads and writes are idempotent; network packets may be retransmitted
+  by TCP). Long-lived state, such as open files or USB device lists, lives in the
+  client or the class layer, not in the driver, so a new driver instance can
+  rebuild it.
+
+What still cannot be survived: a bug in the kernel itself, which is why it stays
+small, in Rust and verified where possible; faults in the CPU, RAM or interrupt
+controller; and devices that hang the bus or have no way to reset. Losing the
+driver that holds the root file system pauses the system until it restarts,
+instead of crashing it.
 
 ### Native interface
 
@@ -92,10 +129,12 @@ on the one below:
    bring-up and per-CPU state, page tables, interrupt controller, timers,
    atomics and barriers, context switch, user entry and exit. Adding an
    architecture means implementing these traits and nothing else.
-2. **Platform discovery** (`kernel/platform`): turns firmware descriptions into
+2. **Platform discovery** (`services/devmgr`, in user space; the kernel only
+   reads what it needs to boot, such as CPUs and interrupt controllers): turns
+   firmware descriptions into
    one device tree. Sources are ACPI tables on PCs and servers, Devicetree on
    ARM and RISC-V boards, and bus enumeration (PCI Express, USB, virtio).
-   The rest of the kernel only sees the resulting tree, never the source.
+   The rest of the system only sees the resulting tree, never the source.
 3. **Bus drivers**: PCI Express, USB (xHCI), virtio and platform MMIO. They
    enumerate children, assign resources (MMIO ranges, interrupts, DMA windows)
    and match devices to drivers by standard identifiers (class codes, vendor and
@@ -112,11 +151,10 @@ Drivers implement a class trait. File systems, the network stack, the window
 system and the compatibility personalities only use class traits, so they work
 on any hardware that has a driver.
 
-Every driver runs in safe Rust with its own resource handles (its MMIO ranges,
-interrupts and DMA buffers only), guarded by the IOMMU where present, so a faulty
-driver cannot reach memory or devices it was not given. Drivers can be restarted
-without rebooting, and can later move to user space without changing their
-interface.
+Every driver is a user-space process in safe Rust with its own resource handles
+(its MMIO ranges, interrupts and DMA buffers only), guarded by the IOMMU, so a
+faulty driver cannot reach memory or devices it was not given, and the
+supervisor restarts it without a reboot.
 
 ### Drivers by standard, not by product
 
@@ -182,10 +220,12 @@ Fuchsia). It cannot make all hardware work by itself:
 ```
 adkos/
 ├── boot/           UEFI loader
-├── core/           unsafe core: arch, memory, interrupts, dma
-├── kernel/         safe kernel: objects, scheduler, ipc, vfs, net
+├── core/           unsafe core: arch, memory, interrupts, iommu
+├── kernel/         safe kernel: objects, handles, scheduler, ipc
+├── supervisor/     starts, watches and restarts user-space components
+├── services/       user-space services: device manager, vfs, net, ...
 ├── personalities/  compatibility layers (linux, ...)
-├── drivers/        safe drivers grouped by bus and class (pci, usb, virtio, nvme, ...)
+├── drivers/        user-space drivers grouped by bus and class (pci, usb, virtio, nvme, ...)
 ├── libs/           shared no_std crates
 ├── xtask/          build, image creation, run in QEMU, test
 ├── tests/          integration tests run inside QEMU
@@ -203,10 +243,11 @@ adkos/
 ## Roadmap
 
 1. Workspace, toolchain, CI and `cargo xtask run` booting our UEFI loader to a serial "hello" in QEMU (x86_64).
-2. Physical and virtual memory, allocator, interrupts, timer, SMP; ACPI and PCI discovery into the device tree.
-3. Object manager, handles, channels, threads, scheduler, user mode.
-4. Native ELF loader and the first native userspace program.
-5. Linux personality: run a static musl "hello world", then busybox.
-6. Device classes and first drivers: virtio-blk with our own file system, virtio-net with our own TCP/IP stack, GOP framebuffer.
-7. Real-hardware standards: NVMe, AHCI, xHCI with HID and mass storage.
-8. Dynamic linking, glibc programs, second architecture (aarch64) with Devicetree discovery.
+2. Physical and virtual memory, allocator, interrupts, timer, SMP, IOMMU.
+3. Object manager, handles, channels, shared-memory rings, threads, scheduler, user mode.
+4. Native ELF loader and the first native user-space program.
+5. Supervisor, device manager (ACPI, PCI) and the first user-space driver (serial), with crash-and-restart tests.
+6. Linux personality: run a static musl "hello world", then busybox.
+7. Device classes and first drivers: virtio-blk with our own file system, virtio-net with our own TCP/IP stack, GOP framebuffer.
+8. Real-hardware standards: NVMe, AHCI, xHCI with HID and mass storage.
+9. Dynamic linking, glibc programs, second architecture (aarch64) with Devicetree discovery.
