@@ -4,32 +4,59 @@ mod gdt;
 mod interrupts;
 mod port;
 mod serial;
+mod smp;
 
 use core::arch::asm;
 
 use adkos_kernel::Fault;
 pub use apic::{start_timer, ticks, wait_for_interrupt};
 pub use serial::Serial;
+pub use smp::{MAX_CPUS, start_processors};
 
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 const LOWER_HALF_ENTRIES: usize = 256;
 
+const GS_BASE: u32 = 0xc000_0101;
+
 pub fn init(physical_offset: u64) {
-    gdt::load();
+    gdt::load(0);
+    write_msr(GS_BASE, 0);
     interrupts::load();
     unmap_lower_half(physical_offset);
 }
 
 fn unmap_lower_half(physical_offset: u64) {
-    let root: u64;
-    unsafe { asm!("mov {}, cr3", out(reg) root, options(nomem, nostack, preserves_flags)) };
-    let table = core::ptr::with_exposed_provenance_mut::<[u64; 512]>(
-        (physical_offset + (root & ADDRESS)) as usize,
-    );
+    let root = root_table();
+    let table =
+        core::ptr::with_exposed_provenance_mut::<[u64; 512]>((physical_offset + root) as usize);
     unsafe {
         (&mut *table)[..LOWER_HALF_ENTRIES].fill(0);
         asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags));
     }
+}
+
+fn cpu() -> usize {
+    read_msr(GS_BASE) as usize
+}
+
+fn read_msr(msr: u32) -> u64 {
+    let (low, high): (u32, u32);
+    unsafe {
+        asm!("rdmsr", in("ecx") msr, out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags));
+    }
+    u64::from(high) << 32 | u64::from(low)
+}
+
+fn write_msr(msr: u32, value: u64) {
+    unsafe {
+        asm!("wrmsr", in("ecx") msr, in("eax") value as u32, in("edx") (value >> 32) as u32, options(nostack, preserves_flags));
+    }
+}
+
+fn root_table() -> u64 {
+    let root: u64;
+    unsafe { asm!("mov {}, cr3", out(reg) root, options(nomem, nostack, preserves_flags)) };
+    root & ADDRESS
 }
 
 fn fault_address() -> u64 {

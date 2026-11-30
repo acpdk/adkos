@@ -72,7 +72,15 @@ fn discover(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) -> Option
         physical_offset: machine.physical_offset,
         memory,
     };
-    let topology = adkos_acpi::topology(&firmware, rsdp).unwrap_or_else(|error| {
+    let mut processors = [0; arch::MAX_CPUS];
+    let mut listed = 0;
+    let topology = adkos_acpi::topology(&firmware, rsdp, |id| {
+        if let Some(slot) = processors.get_mut(listed) {
+            *slot = id;
+            listed += 1;
+        }
+    })
+    .unwrap_or_else(|error| {
         let _ = writeln!(machine, "adkos: acpi error {error:?}, assuming one cpu");
         Topology {
             processors: 1,
@@ -85,8 +93,14 @@ fn discover(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) -> Option
             let _ = writeln!(machine, "adkos: no timer: {reason}");
         })
         .ok()?;
+    let online = arch::start_processors(machine.physical_offset, memory, &processors[..listed])
+        .unwrap_or_else(|reason| {
+            let _ = writeln!(machine, "adkos: cannot start other cpus: {reason}");
+            1
+        });
     Some(Hardware {
         processors: topology.processors,
+        online: online as u32,
         io_apics: topology.io_apics,
         apic: timer.apic,
         clock: timer.clock,

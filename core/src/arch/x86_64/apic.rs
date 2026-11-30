@@ -1,12 +1,14 @@
 use core::arch::asm;
 use core::arch::x86_64::__cpuid;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use adkos_acpi::PmTimer;
 use adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW;
 
+use super::gdt::MAX_CPUS;
 use super::interrupts::{SPURIOUS_VECTOR, TIMER_VECTOR};
 use super::port::Port;
+use super::{cpu, read_msr, write_msr};
 
 const APIC_BASE: u32 = 0x1b;
 const GLOBAL_ENABLE: u64 = 1 << 11;
@@ -20,8 +22,15 @@ const TIMER: u32 = 0x320;
 const INITIAL_COUNT: u32 = 0x380;
 const CURRENT_COUNT: u32 = 0x390;
 const DIVIDE: u32 = 0x3e0;
+const ID: u32 = 0x20;
+const INTERRUPT_COMMAND: u32 = 0x300;
+const INTERRUPT_COMMAND_HIGH: u32 = 0x310;
+const DELIVERY_PENDING: u32 = 1 << 12;
+pub const INIT: u32 = 0x4500;
+pub const STARTUP: u32 = 0x4600;
 const SOFTWARE_ENABLE: u32 = 1 << 8;
 const PERIODIC: u32 = 1 << 17;
+const MASKED: u32 = 1 << 16;
 const DIVIDE_BY_16: u32 = 0b11;
 const CALIBRATION_HZ: u32 = 100;
 const MINIMUM_INPUT_HZ: u32 = 1_000_000;
@@ -39,7 +48,8 @@ const CHANNEL_2_ONE_SHOT: u8 = 0b1011_0000;
 
 static X2APIC: AtomicBool = AtomicBool::new(false);
 static REGISTERS: AtomicU64 = AtomicU64::new(0);
-static TICKS: AtomicU64 = AtomicU64::new(0);
+static PERIOD: AtomicU32 = AtomicU32::new(0);
+static TICKS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 
 #[derive(Debug, Clone, Copy)]
 pub struct Timer {
@@ -49,11 +59,15 @@ pub struct Timer {
 }
 
 pub fn ticks() -> u64 {
-    TICKS.load(Ordering::Relaxed)
+    cpu_ticks(0)
+}
+
+pub fn cpu_ticks(cpu: usize) -> u64 {
+    TICKS[cpu].load(Ordering::Relaxed)
 }
 
 pub extern "sysv64" fn tick() {
-    TICKS.fetch_add(1, Ordering::Relaxed);
+    TICKS[cpu()].fetch_add(1, Ordering::Relaxed);
     write(END_OF_INTERRUPT, 0);
 }
 
@@ -64,23 +78,76 @@ pub fn start_timer(
 ) -> Result<Timer, &'static str> {
     mask_legacy_pic();
     let apic = enable(physical_offset)?;
-    write(SPURIOUS, SOFTWARE_ENABLE | u32::from(SPURIOUS_VECTOR));
-    write(DIVIDE, DIVIDE_BY_16);
+    prepare();
     let (clock, per_calibration) = pm_timer
         .and_then(|timer| Some(("acpi-pm", calibrate_with_pm_timer(timer)?)))
         .or_else(|| Some(("pit", calibrate_with_pit()?)))
         .ok_or("calibration failed")?;
     let period = u64::from(per_calibration) * u64::from(CALIBRATION_HZ) / u64::from(hz.max(1));
-    write(TIMER, PERIODIC | u32::from(TIMER_VECTOR));
-    write(
-        INITIAL_COUNT,
+    PERIOD.store(
         u32::try_from(period.max(1)).unwrap_or(u32::MAX),
+        Ordering::Relaxed,
     );
+    start_periodic();
     Ok(Timer {
         apic,
         clock,
         input_hz: per_calibration.saturating_mul(CALIBRATION_HZ),
     })
+}
+
+pub fn start_local_timer() {
+    let mode = if X2APIC.load(Ordering::Relaxed) {
+        X2APIC_ENABLE
+    } else {
+        0
+    };
+    write_msr(APIC_BASE, read_msr(APIC_BASE) | GLOBAL_ENABLE | mode);
+    prepare();
+    start_periodic();
+}
+
+pub fn stop_local_timer() {
+    write(TIMER, MASKED | u32::from(TIMER_VECTOR));
+    write(INITIAL_COUNT, 0);
+}
+
+fn prepare() {
+    write(SPURIOUS, SOFTWARE_ENABLE | u32::from(SPURIOUS_VECTOR));
+    write(DIVIDE, DIVIDE_BY_16);
+}
+
+fn start_periodic() {
+    write(TIMER, PERIODIC | u32::from(TIMER_VECTOR));
+    write(INITIAL_COUNT, PERIOD.load(Ordering::Relaxed));
+}
+
+pub fn id() -> u32 {
+    if X2APIC.load(Ordering::Relaxed) {
+        read(ID)
+    } else {
+        read(ID) >> 24
+    }
+}
+
+pub fn addressable(id: u32) -> bool {
+    X2APIC.load(Ordering::Relaxed) || u8::try_from(id).is_ok()
+}
+
+pub fn send(destination: u32, command: u32) {
+    core::sync::atomic::fence(Ordering::SeqCst);
+    if X2APIC.load(Ordering::Relaxed) {
+        write_msr(
+            X2APIC_REGISTERS + INTERRUPT_COMMAND / 16,
+            u64::from(destination) << 32 | u64::from(command),
+        );
+    } else {
+        write(INTERRUPT_COMMAND_HIGH, destination << 24);
+        write(INTERRUPT_COMMAND, command);
+        while read(INTERRUPT_COMMAND) & DELIVERY_PENDING != 0 {
+            core::hint::spin_loop();
+        }
+    }
 }
 
 fn enable(physical_offset: u64) -> Result<&'static str, &'static str> {
@@ -161,20 +228,6 @@ fn register(offset: u32) -> *mut u32 {
     core::ptr::with_exposed_provenance_mut(
         (REGISTERS.load(Ordering::Relaxed) + u64::from(offset)) as usize,
     )
-}
-
-fn read_msr(msr: u32) -> u64 {
-    let (low, high): (u32, u32);
-    unsafe {
-        asm!("rdmsr", in("ecx") msr, out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags));
-    };
-    u64::from(high) << 32 | u64::from(low)
-}
-
-fn write_msr(msr: u32, value: u64) {
-    unsafe {
-        asm!("wrmsr", in("ecx") msr, in("eax") value as u32, in("edx") (value >> 32) as u32, options(nostack, preserves_flags));
-    }
 }
 
 pub fn wait_for_interrupt() {

@@ -8,7 +8,6 @@ const LOCAL_APIC: u8 = 0;
 const IO_APIC: u8 = 1;
 const LOCAL_X2APIC: u8 = 9;
 const ENABLED: u32 = 1;
-const ONLINE_CAPABLE: u32 = 2;
 const PM_TIMER_BLOCK: usize = 76;
 const FADT_FLAGS: usize = 112;
 const EXTENDED_PM_TIMER: usize = 208;
@@ -42,9 +41,13 @@ pub struct PmTimer {
     pub wide: bool,
 }
 
-pub fn topology(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Topology, Error> {
+pub fn topology(
+    memory: &impl PhysicalMemory,
+    rsdp: u64,
+    processor: impl FnMut(u32),
+) -> Result<Topology, Error> {
     let (madt, address) = find(memory, rsdp, *b"APIC")?.ok_or(Error::MissingMadt)?;
-    parse_madt(madt, address)
+    parse_madt(madt, address, processor)
 }
 
 pub fn pm_timer(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<PmTimer>, Error> {
@@ -133,7 +136,11 @@ fn table(
     Ok(Some(table))
 }
 
-fn parse_madt(madt: &[u8], address: u64) -> Result<Topology, Error> {
+fn parse_madt(
+    madt: &[u8],
+    address: u64,
+    mut processor: impl FnMut(u32),
+) -> Result<Topology, Error> {
     let mut topology = Topology {
         processors: 0,
         io_apics: 0,
@@ -145,19 +152,22 @@ fn parse_madt(madt: &[u8], address: u64) -> Result<Topology, Error> {
             .get(..len)
             .filter(|_| len >= 2)
             .ok_or(Error::Truncated(address))?;
-        match (kind, len) {
-            (LOCAL_APIC, 8..) if usable(u32_at(entry, 4)) => topology.processors += 1,
-            (LOCAL_X2APIC, 16..) if usable(u32_at(entry, 8)) => topology.processors += 1,
-            (IO_APIC, 12..) => topology.io_apics += 1,
-            _ => {}
+        let enabled = match (kind, len) {
+            (LOCAL_APIC, 8..) => Some((u32::from(entry[3]), u32_at(entry, 4))),
+            (LOCAL_X2APIC, 16..) => Some((u32_at(entry, 4), u32_at(entry, 8))),
+            (IO_APIC, 12..) => {
+                topology.io_apics += 1;
+                None
+            }
+            _ => None,
+        };
+        if let Some((id, _)) = enabled.filter(|(_, flags)| flags & ENABLED != 0) {
+            topology.processors += 1;
+            processor(id);
         }
         entries = &entries[len..];
     }
     Ok(topology)
-}
-
-const fn usable(flags: u32) -> bool {
-    flags & (ENABLED | ONLINE_CAPABLE) != 0
 }
 
 fn read(memory: &impl PhysicalMemory, address: u64, len: usize) -> Result<&[u8], Error> {

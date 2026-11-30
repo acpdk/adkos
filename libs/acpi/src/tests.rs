@@ -95,16 +95,22 @@ fn standard_madt() -> Vec<u8> {
     ])
 }
 
+fn topology(memory: &Memory, rsdp: u64) -> Result<Topology, Error> {
+    super::topology(memory, rsdp, |_| {})
+}
+
 #[test]
-fn counts_usable_processors_and_io_apics_through_the_xsdt() {
-    let topology = topology(&machine(2, standard_madt()), RSDP).unwrap();
+fn lists_enabled_processors_and_counts_io_apics_through_the_xsdt() {
+    let mut ids = Vec::new();
+    let topology = super::topology(&machine(2, standard_madt()), RSDP, |id| ids.push(id));
     assert_eq!(
         topology,
-        Topology {
-            processors: 3,
+        Ok(Topology {
+            processors: 2,
             io_apics: 1
-        }
+        })
     );
+    assert_eq!(ids, [0, 1]);
 }
 
 #[test]
@@ -113,7 +119,7 @@ fn falls_back_to_the_rsdt_on_acpi_1() {
         topology(&machine(0, standard_madt()), RSDP)
             .unwrap()
             .processors,
-        3
+        2
     );
 }
 
@@ -123,7 +129,9 @@ fn counts_x2apic_entries_and_requires_an_rsdp() {
     x2apic.extend_from_slice(&1u32.to_le_bytes());
     x2apic.extend_from_slice(&8u32.to_le_bytes());
     let memory = machine(2, madt(&[&x2apic]));
-    assert_eq!(topology(&memory, RSDP).unwrap().processors, 1);
+    let mut ids = Vec::new();
+    assert!(super::topology(&memory, RSDP, |id| ids.push(id)).is_ok());
+    assert_eq!(ids, [8]);
     assert_eq!(topology(&memory, 0), Err(Error::MissingRsdp));
 }
 
