@@ -3,19 +3,21 @@
 
 mod handoff;
 mod uefi;
+mod x86_64;
 
 use core::fmt::{self, Write};
 
 use adkos_elf::{Executable, Machine};
-use uefi::{Firmware, Handle, MemoryType, PAGE_SIZE, Placement, Status, SystemTable};
+use uefi::{Firmware, Handle, MemoryType, PAGE_SIZE, Status, SystemTable};
 
 const KERNEL_PATH: &str = "\\adkos\\kernel";
+const COMMAND_LINE_PATH: &str = "\\adkos\\cmdline";
 
 #[derive(Debug)]
 enum BootError {
     KernelUnreadable(Status),
     KernelInvalid(adkos_elf::Error),
-    KernelAddressTaken(u64, Status),
+    CommandLineUnreadable(Status),
     Firmware(Status),
 }
 
@@ -26,14 +28,28 @@ impl fmt::Display for BootError {
                 write!(formatter, "cannot read {KERNEL_PATH} ({status})")
             }
             Self::KernelInvalid(error) => write!(formatter, "invalid kernel image ({error:?})"),
-            Self::KernelAddressTaken(address, status) => {
-                write!(
-                    formatter,
-                    "kernel address {address:#x} unavailable ({status})"
-                )
+            Self::CommandLineUnreadable(status) => {
+                write!(formatter, "cannot read {COMMAND_LINE_PATH} ({status})")
             }
             Self::Firmware(status) => write!(formatter, "firmware call failed ({status})"),
         }
+    }
+}
+
+impl BootError {
+    const fn status(&self) -> Status {
+        match self {
+            Self::KernelUnreadable(status)
+            | Self::CommandLineUnreadable(status)
+            | Self::Firmware(status) => *status,
+            Self::KernelInvalid(_) => Status::LOAD_ERROR,
+        }
+    }
+}
+
+impl From<Status> for BootError {
+    fn from(status: Status) -> Self {
+        Self::Firmware(status)
     }
 }
 
@@ -46,6 +62,13 @@ impl Write for Console<'_> {
     }
 }
 
+#[derive(Debug)]
+struct Kernel {
+    executable: Executable<'static>,
+    base: u64,
+    physical: u64,
+}
+
 #[unsafe(export_name = "efi_main")]
 extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> Status {
     // SAFETY: the firmware calls this entry point with our image handle and its system table.
@@ -53,8 +76,12 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
         return Status::LOAD_ERROR;
     };
     let _ = writeln!(Console(&firmware), "adkos-boot: loading {KERNEL_PATH}");
-    match load_kernel(&firmware) {
-        Ok(entry) => handoff::start(firmware, entry),
+    let prepared = load_kernel(&firmware).and_then(|kernel| {
+        let command_line = read_command_line(&firmware)?;
+        handoff::prepare(&firmware, &kernel, command_line)
+    });
+    match prepared {
+        Ok(handoff) => handoff.start(firmware),
         Err(error) => {
             let _ = writeln!(Console(&firmware), "adkos-boot: error: {error}");
             error.status()
@@ -62,39 +89,38 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
     }
 }
 
-impl BootError {
-    fn status(&self) -> Status {
-        match self {
-            Self::KernelUnreadable(status)
-            | Self::KernelAddressTaken(_, status)
-            | Self::Firmware(status) => *status,
-            Self::KernelInvalid(_) => Status::LOAD_ERROR,
-        }
-    }
-}
-
-fn load_kernel(firmware: &Firmware) -> Result<usize, BootError> {
+fn load_kernel(firmware: &Firmware) -> Result<Kernel, BootError> {
     let file = firmware
         .read_file(KERNEL_PATH)
         .map_err(BootError::KernelUnreadable)?;
-    let kernel = Executable::parse(file, Machine::X86_64).map_err(BootError::KernelInvalid)?;
-    let (start, end) = kernel.span();
+    let executable = Executable::parse(file, Machine::X86_64).map_err(BootError::KernelInvalid)?;
+    let (start, end) = executable.span();
     let base = start - start % PAGE_SIZE as u64;
     let pages = to_usize(end - base)?.div_ceil(PAGE_SIZE);
-    let image = firmware
-        .allocate_pages(MemoryType::Kernel, Placement::At(base), pages)
-        .map_err(|status| BootError::KernelAddressTaken(base, status))?;
+    let image = firmware.allocate_pages(MemoryType::Kernel, pages)?;
     image.fill(0);
-    for segment in kernel.segments() {
+    for segment in executable.segments() {
         let offset = to_usize(segment.address - base)?;
         image[offset..offset + segment.data.len()].copy_from_slice(segment.data);
     }
+    let physical = image.as_ptr().addr() as u64;
     let _ = writeln!(
         Console(firmware),
-        "adkos-boot: kernel at {base:#x}..{end:#x}, entry {:#x}",
-        kernel.entry()
+        "adkos-boot: kernel at {physical:#x}, entry {:#x}",
+        executable.entry()
     );
-    to_usize(kernel.entry())
+    Ok(Kernel {
+        executable,
+        base,
+        physical,
+    })
+}
+
+fn read_command_line(firmware: &Firmware) -> Result<&'static [u8], BootError> {
+    match firmware.read_file(COMMAND_LINE_PATH) {
+        Err(Status::NOT_FOUND) => Ok(&[]),
+        result => result.map_err(BootError::CommandLineUnreadable),
+    }
 }
 
 fn to_usize(value: u64) -> Result<usize, BootError> {

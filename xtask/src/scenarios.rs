@@ -3,12 +3,12 @@ use std::path::{Path, PathBuf};
 use std::thread;
 
 use crate::Result;
-use crate::build::{self, KERNEL_PATH, Profile};
+use crate::build::{self, COMMAND_LINE_PATH, KERNEL_PATH, Profile};
 use crate::qemu::{Machine, Session};
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 5] = [
+const SCENARIOS: [(&str, Check); 9] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots_and_reports_memory(esp, 128)
     }),
@@ -21,6 +21,30 @@ const SCENARIOS: [(&str, Check); 5] = [
         rejects_kernel_that_is_not_elf,
     ),
     ("rejects_truncated_kernel", rejects_truncated_kernel),
+    ("null_dereference_faults", |esp| {
+        faults(
+            esp,
+            "null-deref",
+            &["exception page-fault code=0x0 ", " address=0x0"],
+        )
+    }),
+    ("kernel_code_is_read_only", |esp| {
+        faults(
+            esp,
+            "code-write",
+            &["exception page-fault code=0x3 ", " address=0xffffffff8"],
+        )
+    }),
+    ("kernel_data_is_not_executable", |esp| {
+        faults(
+            esp,
+            "data-execute",
+            &["exception page-fault code=0x11 ", " address=0xffffffff8"],
+        )
+    }),
+    ("stack_overflow_hits_the_guard_page", |esp| {
+        faults(esp, "stack-overflow", &["exception double-fault"])
+    }),
 ];
 
 const FIRMWARE_MEMORY_MIB: u64 = 16;
@@ -98,12 +122,15 @@ fn boot(esp: &Path, memory_mib: u32) -> Result<Session> {
 fn boots_and_reports_memory(esp: &Path, memory_mib: u32) -> Result {
     let mut session = boot(esp, memory_mib)?;
     session.expect("adkos-boot: loading \\adkos\\kernel")?;
-    session.expect("adkos-boot: kernel at 0x200000")?;
+    session.expect("adkos-boot: kernel at 0x")?;
     session.expect("adkos-boot: starting kernel")?;
     session.expect("adkos: hello from the kernel")?;
     let report = session.expect("adkos: memory usable=")?;
+    session.expect("adkos: frames free=")?;
+    session.expect("adkos: memory check ok")?;
     session.expect("adkos: idle")?;
     session.reject("panic")?;
+    session.reject("exception")?;
     let usable_mib =
         usable_kib(&report).ok_or_else(|| format!("unreadable report {report:?}"))? / 1024;
     let installed = u64::from(memory_mib);
@@ -141,6 +168,17 @@ fn rejects_truncated_kernel(esp: &Path) -> Result {
     let mut session = boot(esp, 128)?;
     session.expect("adkos-boot: error: invalid kernel image")?;
     session.reject("adkos: hello")
+}
+
+fn faults(esp: &Path, fault: &str, details: &[&str]) -> Result {
+    fs::write(esp.join(COMMAND_LINE_PATH), format!("fault={fault}\n"))?;
+    let mut session = boot(esp, 128)?;
+    session.expect(&format!("adkos: injecting fault fault={fault}"))?;
+    let report = session.expect("adkos: exception")?;
+    match details.iter().find(|detail| !report.contains(*detail)) {
+        Some(missing) => Err(format!("exception report {report:?} lacks {missing:?}").into()),
+        None => Ok(()),
+    }
 }
 
 fn usable_kib(report: &str) -> Option<u64> {

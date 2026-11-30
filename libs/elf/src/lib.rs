@@ -37,6 +37,7 @@ pub struct Segment<'a> {
     pub address: u64,
     pub data: &'a [u8],
     pub memory_size: u64,
+    pub writable: bool,
     pub executable: bool,
 }
 
@@ -157,13 +158,15 @@ impl<'a> Executable<'a> {
             .ok_or(Error::SegmentOutsideFile)?;
         let flags = u32_at(header, 4)?;
         let executable = flags & FLAG_EXECUTE != 0;
-        if executable && flags & FLAG_WRITE != 0 {
+        let writable = flags & FLAG_WRITE != 0;
+        if executable && writable {
             return Err(Error::WritableCode);
         }
         Ok(Some(Segment {
             address,
             data,
             memory_size,
+            writable,
             executable,
         }))
     }

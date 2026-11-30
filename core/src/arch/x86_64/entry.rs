@@ -1,9 +1,10 @@
 const STACK_SIZE: usize = 64 * 1024;
 
 #[repr(C, align(16))]
-struct Stack([u8; STACK_SIZE]);
+pub struct Stack<const N: usize>(pub [u8; N]);
 
-static mut BOOT_STACK: Stack = Stack([0; STACK_SIZE]);
+#[unsafe(link_section = ".stack")]
+static mut BOOT_STACK: Stack<STACK_SIZE> = Stack([0; STACK_SIZE]);
 
 core::arch::global_asm!(
     ".section .text.entry, \"ax\"",

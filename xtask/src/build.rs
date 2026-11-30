@@ -32,6 +32,7 @@ const KERNEL: Artifact = Artifact {
 };
 
 pub const KERNEL_PATH: &str = "adkos/kernel";
+pub const COMMAND_LINE_PATH: &str = "adkos/cmdline";
 
 #[derive(Debug, Clone, Copy)]
 pub enum Profile {
