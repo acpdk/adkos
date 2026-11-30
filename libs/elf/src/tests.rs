@@ -137,9 +137,9 @@ fn rejects_32_bit_and_big_endian_images() {
 }
 
 #[test]
-fn rejects_shared_objects_and_other_machines() {
+fn rejects_object_files_and_other_machines() {
     let mut shared = kernel_like();
-    shared[16] = 3;
+    shared[16] = 1;
     assert_eq!(
         Executable::parse(&shared, Machine::X86_64).unwrap_err(),
         Error::NotExecutable
@@ -229,4 +229,72 @@ fn rejects_segments_that_are_both_writable_and_executable() {
         Executable::parse(&bytes, Machine::X86_64).unwrap_err(),
         Error::WritableCode
     );
+}
+
+fn position_independent(kind: u64, target: u64) -> Vec<u8> {
+    let mut bytes = image(
+        0x10,
+        &[
+            load(CODE, 0x100, 0, 0x40, 0x40),
+            load(DATA, 0x140, 0x1000, 0x60, 0x100),
+            ProgramHeader {
+                kind: SEGMENT_DYNAMIC,
+                flags: 4,
+                offset: 0x140,
+                address: 0x1000,
+                file_size: 0x40,
+                memory_size: 0x40,
+            },
+        ],
+        0xa0,
+    );
+    bytes[16] = 3;
+    let words = [
+        TAG_RELOCATIONS,
+        0x1040,
+        TAG_RELOCATIONS_SIZE,
+        24,
+        TAG_RELOCATION_ENTRY,
+        24,
+        TAG_END,
+        0,
+        target,
+        kind,
+        0x10,
+    ];
+    for (index, word) in words.iter().enumerate() {
+        let at = 0x140 + index * 8;
+        bytes[at..at + 8].copy_from_slice(&word.to_le_bytes());
+    }
+    bytes
+}
+
+#[test]
+fn reads_relative_relocations_of_position_independent_executables() {
+    let bytes = position_independent(RELOCATION_RELATIVE, 0x1080);
+    let executable = Executable::parse(&bytes, Machine::X86_64).unwrap();
+    assert!(executable.relocatable());
+    assert_eq!(
+        executable.relocations().collect::<Vec<_>>(),
+        [(0x1080, 0x10)]
+    );
+    assert!(
+        !Executable::parse(&kernel_like(), Machine::X86_64)
+            .unwrap()
+            .relocatable()
+    );
+}
+
+#[test]
+fn rejects_other_relocations_and_targets_outside_writable_segments() {
+    for (kind, target) in [
+        (1, 0x1080),
+        (RELOCATION_RELATIVE, 0x10),
+        (RELOCATION_RELATIVE, 0x10fc),
+    ] {
+        assert_eq!(
+            Executable::parse(&position_independent(kind, target), Machine::X86_64).unwrap_err(),
+            Error::UnsupportedRelocation
+        );
+    }
 }

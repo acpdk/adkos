@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "adkos-abi"
+version = "0.1.0"
+
+[[package]]
 name = "adkos-acpi"
 version = "0.1.0"
 
@@ -24,6 +28,7 @@ version = "0.1.0"
 dependencies = [
  "adkos-acpi",
  "adkos-bootinfo",
+ "adkos-elf",
  "adkos-kernel",
 ]
 
@@ -32,12 +37,28 @@ name = "adkos-elf"
 version = "0.1.0"
 
 [[package]]
+name = "adkos-initrd"
+version = "0.1.0"
+
+[[package]]
 name = "adkos-kernel"
 version = "0.1.0"
 dependencies = [
+ "adkos-abi",
  "adkos-bootinfo",
+ "adkos-initrd",
+]
+
+[[package]]
+name = "adkos-user"
+version = "0.1.0"
+dependencies = [
+ "adkos-abi",
 ]
 
 [[package]]
 name = "xtask"
 version = "0.1.0"
+dependencies = [
+ "adkos-initrd",
+]

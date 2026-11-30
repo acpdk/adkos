@@ -18,6 +18,7 @@ pub struct Handoff {
     address_space: AddressSpace,
     entry: u64,
     command_line: Span,
+    initrd: Span,
     acpi_rsdp: u64,
 }
 
@@ -25,9 +26,12 @@ pub fn prepare(
     firmware: &Firmware,
     kernel: &Kernel,
     command_line: &'static [u8],
+    initrd: &'static [u8],
 ) -> Result<Handoff, BootError> {
-    let info =
-        &mut firmware.allocate_array(1, BootInfo::new(Span::default(), Span::default(), 0))?[0];
+    let info = &mut firmware.allocate_array(
+        1,
+        BootInfo::new(Span::default(), Span::default(), Span::default(), 0),
+    )?[0];
     let mut map = firmware.memory_map_buffer()?;
     let empty = MemoryRegion {
         start: 0,
@@ -58,10 +62,8 @@ pub fn prepare(
         info,
         address_space,
         entry: kernel.executable.entry(),
-        command_line: Span {
-            address: virtual_of(command_line.as_ptr()),
-            len: command_line.len() as u64,
-        },
+        command_line: span(command_line),
+        initrd: span(initrd),
         acpi_rsdp: firmware.acpi_rsdp(),
     })
 }
@@ -118,6 +120,7 @@ impl Handoff {
             address_space,
             entry,
             command_line,
+            initrd,
             acpi_rsdp,
         } = self;
         let map = match firmware.exit_boot_services(map) {
@@ -129,10 +132,17 @@ impl Handoff {
             address: virtual_of(regions.as_ptr()),
             len: len as u64,
         };
-        *info = BootInfo::new(memory_map, command_line, acpi_rsdp);
+        *info = BootInfo::new(memory_map, command_line, initrd, acpi_rsdp);
         let argument = virtual_of(core::ptr::from_ref(info));
         // SAFETY: boot services are gone and the address space maps the trampoline, the kernel image and the boot information.
         unsafe { x86_64::enter(address_space.root(), entry, argument) }
+    }
+}
+
+fn span(bytes: &[u8]) -> Span {
+    Span {
+        address: virtual_of(bytes.as_ptr()),
+        len: bytes.len() as u64,
     }
 }
 

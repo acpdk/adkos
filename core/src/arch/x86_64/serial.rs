@@ -22,18 +22,22 @@ pub struct Serial {
 
 impl Serial {
     pub fn com1() -> Self {
+        let serial = Self::attach();
+        serial.configure();
+        serial
+    }
+
+    pub fn attach() -> Self {
         // SAFETY: COM1 registers are only reached through this driver; writes to an absent port are ignored.
         let port = |offset| unsafe { Port::new(COM1 + offset) };
-        let serial = Self {
+        Self {
             data: port(0),
             interrupts: port(1),
             fifo: port(2),
             line_control: port(3),
             modem_control: port(4),
             line_status: port(5),
-        };
-        serial.configure();
-        serial
+        }
     }
 
     fn configure(&self) {

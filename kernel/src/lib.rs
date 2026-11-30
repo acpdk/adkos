@@ -49,14 +49,6 @@ impl Fault {
 pub type Work = Box<dyn FnOnce(usize) + Send>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Program {
-    Hello,
-    ReadKernel,
-    Privileged,
-    WriteCode,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UserOutcome {
     Exited(u64),
     Killed {
@@ -69,6 +61,7 @@ pub enum UserOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UserRun {
     pub code: u64,
+    pub size: u64,
     pub stack: u64,
     pub outcome: Option<UserOutcome>,
     pub frames: u64,
@@ -90,7 +83,8 @@ pub trait Platform: Write {
     fn inject(&mut self, fault: Fault) -> !;
     fn ticks(&self) -> u64;
     fn wait_for_interrupt(&mut self);
-    fn run_user(&mut self, program: Program, process: &mut process::Process) -> UserRun;
+    fn start_process(&mut self, id: u32, image: &'static [u8], argument: u64) -> bool;
+    fn system(&mut self, work: &mut dyn FnMut(&mut process::System));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +102,7 @@ pub struct Hardware {
 pub struct Boot<'a> {
     pub memory: &'a [MemoryRegion],
     pub command_line: &'a str,
+    pub initrd: &'static [u8],
     pub hardware: Option<Hardware>,
 }
 
@@ -156,7 +151,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 Ok(cpus) => writeln!(platform, "adkos: threads ok count={THREADS} cpus={cpus}")?,
                 Err(error) => writeln!(platform, "adkos: thread check failed: {error:?}")?,
             }
-            match check_user(platform) {
+            match check_user(platform, boot.initrd, deadline) {
                 Ok(count) => writeln!(platform, "adkos: user mode ok processes={count} aslr=yes")?,
                 Err(error) => writeln!(platform, "adkos: user mode check failed: {error:?}")?,
             }
@@ -269,93 +264,171 @@ enum HeapCheckError {
 #[derive(Debug)]
 #[expect(dead_code, reason = "the fields are only shown through Debug")]
 enum UserCheckError {
-    NotStarted(Program),
-    Unexpected(Program, UserOutcome),
-    LeakedFrames(Program, u64),
+    Initrd(adkos_initrd::Error),
+    MissingProgram(&'static str),
+    NotStarted(u32),
+    TimedOut(u32),
+    Unexpected(u32, Option<UserOutcome>),
+    LeakedFrames(u32, u64),
+    Leftovers(usize, usize),
     SameLayout,
 }
 
-fn check_user(platform: &mut impl Platform) -> Result<usize, UserCheckError> {
-    let programs = [
-        Program::Hello,
-        Program::ReadKernel,
-        Program::Privileged,
-        Program::WriteCode,
-    ];
-    let mut layouts = Vec::new();
-    for (id, program) in (1..).zip(programs) {
-        let mut process = process::Process::new(id);
-        process.grant(process::Object::Console, process::Rights::ALL);
-        let run = platform.run_user(program, &mut process);
-        let outcome = run.outcome.ok_or(UserCheckError::NotStarted(program))?;
+#[derive(Debug, Clone, Copy)]
+enum Expected {
+    Exit,
+    Fault(&'static str, u64, Option<u64>),
+    CodeWrite,
+}
+
+const PROCESSES: [(u32, &str, u64, Expected); 6] = [
+    (1, "hello", 0, Expected::Exit),
+    (
+        2,
+        "fault",
+        1,
+        Expected::Fault("page-fault", PAGE_FAULT_USER_READ, Some(KERNEL_ADDRESS)),
+    ),
+    (
+        3,
+        "fault",
+        2,
+        Expected::Fault("general-protection", 0, None),
+    ),
+    (4, "fault", 3, Expected::CodeWrite),
+    (PING, "ping", 0, Expected::Exit),
+    (PONG, "pong", 0, Expected::Exit),
+];
+const PING: u32 = 5;
+const PONG: u32 = 6;
+
+impl Expected {
+    fn matches(self, run: &UserRun) -> bool {
+        match (self, run.outcome) {
+            (Self::Exit, Some(UserOutcome::Exited(0))) => true,
+            (
+                Self::Fault(name, expected, at),
+                Some(UserOutcome::Killed {
+                    fault,
+                    code,
+                    address,
+                }),
+            ) => fault == name && code == expected && address == at,
+            (
+                Self::CodeWrite,
+                Some(UserOutcome::Killed {
+                    fault,
+                    code,
+                    address,
+                }),
+            ) => {
+                fault == "page-fault"
+                    && code == PAGE_FAULT_USER_WRITE
+                    && address
+                        .is_some_and(|address| (run.code..run.code + run.size).contains(&address))
+            }
+            _ => false,
+        }
+    }
+}
+
+fn check_user(
+    platform: &mut impl Platform,
+    initrd: &'static [u8],
+    timeout: u64,
+) -> Result<usize, UserCheckError> {
+    let files = adkos_initrd::files(initrd)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(UserCheckError::Initrd)?;
+    let _ = write!(platform, "adkos: initrd files={}", files.len());
+    for file in &files {
+        let _ = write!(platform, " {}={}", file.name, file.data.len());
+    }
+    let _ = writeln!(platform);
+    let mut images = Vec::new();
+    for (_, name, _, _) in PROCESSES {
+        let file = files.iter().find(|file| file.name == name);
+        images.push(file.ok_or(UserCheckError::MissingProgram(name))?.data);
+    }
+    platform.system(&mut |system| {
+        let [left, right] = system.channel();
+        let both = process::Rights::READ.with(process::Rights::WRITE);
+        for (id, ..) in PROCESSES {
+            system.create(id);
+            if id != PONG {
+                system.grant(id, process::Object::Console, process::Rights::ALL);
+            }
+        }
+        system.grant(PING, left, both);
+        system.grant(PONG, right, both);
+    });
+    for ((id, _, argument, _), image) in PROCESSES.iter().zip(images) {
+        if !platform.start_process(*id, image, *argument) {
+            return Err(UserCheckError::NotStarted(*id));
+        }
+    }
+    let mut runs: Vec<Option<UserRun>> = Vec::from([None; PROCESSES.len()]);
+    let start = platform.ticks();
+    while let Some(waiting) = runs.iter().position(Option::is_none) {
+        platform.system(&mut |system| {
+            for ((id, ..), run) in PROCESSES.iter().zip(runs.iter_mut()) {
+                if run.is_none() {
+                    *run = system.finished(*id);
+                }
+            }
+        });
+        if runs[waiting].is_some() {
+            continue;
+        }
+        if platform.ticks() - start > timeout {
+            return Err(UserCheckError::TimedOut(PROCESSES[waiting].0));
+        }
+        platform.yield_now();
+    }
+    let runs: Vec<UserRun> = runs.into_iter().flatten().collect();
+    for ((id, _, _, expected), run) in PROCESSES.iter().zip(&runs) {
         let _ = write!(
             platform,
             "adkos: process {id} code={:#x} stack={:#x} ",
             run.code, run.stack
         );
-        let _ = match outcome {
-            UserOutcome::Exited(code) => writeln!(platform, "exited code={code}"),
-            UserOutcome::Killed {
+        let _ = match run.outcome {
+            Some(UserOutcome::Exited(code)) => writeln!(platform, "exited code={code}"),
+            Some(UserOutcome::Killed {
                 fault,
                 code,
                 address: Some(address),
-            } => writeln!(
+            }) => writeln!(
                 platform,
                 "killed {fault} code={code:#x} address={address:#x}"
             ),
-            UserOutcome::Killed { fault, code, .. } => {
+            Some(UserOutcome::Killed { fault, code, .. }) => {
                 writeln!(platform, "killed {fault} code={code:#x}")
             }
+            None => writeln!(platform, "not loaded"),
         };
-        let expected = match (program, outcome) {
-            (Program::Hello, UserOutcome::Exited(0)) => true,
-            (
-                Program::ReadKernel,
-                UserOutcome::Killed {
-                    fault,
-                    code,
-                    address,
-                },
-            ) => {
-                fault == "page-fault"
-                    && code == PAGE_FAULT_USER_READ
-                    && address == Some(KERNEL_ADDRESS)
-            }
-            (Program::Privileged, UserOutcome::Killed { fault, code, .. }) => {
-                fault == "general-protection" && code == 0
-            }
-            (
-                Program::WriteCode,
-                UserOutcome::Killed {
-                    fault,
-                    code,
-                    address,
-                },
-            ) => {
-                fault == "page-fault"
-                    && code == PAGE_FAULT_USER_WRITE
-                    && address.map(|address| address & !(FRAME_SIZE as u64 - 1)) == Some(run.code)
-            }
-            _ => false,
-        };
-        if !expected {
-            return Err(UserCheckError::Unexpected(program, outcome));
+        if !expected.matches(run) {
+            return Err(UserCheckError::Unexpected(*id, run.outcome));
         }
         if run.frames != run.released {
             return Err(UserCheckError::LeakedFrames(
-                program,
+                *id,
                 run.frames.abs_diff(run.released),
             ));
         }
-        layouts.push((run.code, run.stack));
     }
-    let distinct = layouts.iter().enumerate().all(|(index, (code, stack))| {
-        layouts[index + 1..]
+    let mut live = (0, 0);
+    platform.system(&mut |system| live = system.live());
+    if live != (0, 0) {
+        return Err(UserCheckError::Leftovers(live.0, live.1));
+    }
+    let distinct = runs.iter().enumerate().all(|(index, run)| {
+        runs[index + 1..]
             .iter()
-            .all(|(other_code, other_stack)| code != other_code && stack != other_stack)
+            .all(|other| run.code != other.code && run.stack != other.stack)
     });
     distinct
-        .then_some(layouts.len())
+        .then_some(runs.len())
         .ok_or(UserCheckError::SameLayout)
 }
 
@@ -440,13 +513,16 @@ mod tests {
         heap_reads: std::cell::Cell<usize>,
         layouts: u64,
         user_flaw: Option<UserFlaw>,
+        system: process::System,
     }
 
     #[derive(Clone, Copy, PartialEq)]
     enum UserFlaw {
         FixedLayout,
         Leaking,
-        Wrong(Program),
+        Wrong(u32),
+        Lingering,
+        Hung,
     }
 
     const MEMORY: [MemoryRegion; 1] = [MemoryRegion {
@@ -534,7 +610,7 @@ mod tests {
             self.ticks += 1;
         }
 
-        fn run_user(&mut self, program: Program, _: &mut process::Process) -> UserRun {
+        fn start_process(&mut self, id: u32, _: &'static [u8], argument: u64) -> bool {
             if self.user_flaw != Some(UserFlaw::FixedLayout) {
                 self.layouts += 1;
             }
@@ -544,20 +620,32 @@ mod tests {
                 code,
                 address,
             };
-            let outcome = match program {
-                _ if self.user_flaw == Some(UserFlaw::Wrong(program)) => UserOutcome::Exited(1),
-                Program::Hello => UserOutcome::Exited(0),
-                Program::ReadKernel => killed("page-fault", 5, Some(KERNEL_ADDRESS)),
-                Program::Privileged => killed("general-protection", 0, None),
-                Program::WriteCode => killed("page-fault", 7, Some(code + 0x14e)),
+            let outcome = match (id, argument) {
+                _ if self.user_flaw == Some(UserFlaw::Wrong(id)) => UserOutcome::Exited(1),
+                (_, 1) => killed("page-fault", 5, Some(KERNEL_ADDRESS)),
+                (_, 2) => killed("general-protection", 0, None),
+                (_, 3) => killed("page-fault", 7, Some(code + 0x14e)),
+                _ => UserOutcome::Exited(0),
             };
-            UserRun {
+            let run = UserRun {
                 code,
+                size: 0x2000,
                 stack: code << 8,
                 outcome: Some(outcome),
                 frames: 9,
                 released: 9 - u64::from(self.user_flaw == Some(UserFlaw::Leaking)),
+            };
+            if self.user_flaw != Some(UserFlaw::Hung) || id != PONG {
+                self.system.finish(id, run);
             }
+            if self.user_flaw == Some(UserFlaw::Lingering) {
+                self.system.create(99);
+            }
+            true
+        }
+
+        fn system(&mut self, work: &mut dyn FnMut(&mut process::System)) {
+            work(&mut self.system);
         }
     }
 
@@ -570,6 +658,14 @@ mod tests {
         timer_hz: 4,
         timer_input_hz: 1000,
     };
+
+    fn initrd() -> &'static [u8] {
+        let files: Vec<(&str, &[u8])> = ["hello", "fault", "ping", "pong"]
+            .into_iter()
+            .map(|name| (name, name.as_bytes()))
+            .collect();
+        adkos_initrd::archive(&files).leak()
+    }
 
     fn boot(platform: &mut FakePlatform, command_line: &str) -> fmt::Result {
         boot_with(platform, command_line, Some(HARDWARE))
@@ -585,6 +681,7 @@ mod tests {
             Boot {
                 memory: &MEMORY,
                 command_line,
+                initrd: initrd(),
                 hardware,
             },
         )
@@ -605,36 +702,51 @@ mod tests {
              adkos: sleeping 4 ticks\n\
              adkos: woke after 4 ticks\n\
              adkos: threads ok count=16 cpus=3\n\
+             adkos: initrd files=4 hello=5 fault=5 ping=4 pong=4\n\
              adkos: process 1 code=0x200000000 stack=0x20000000000 exited code=0\n\
              adkos: process 2 code=0x300000000 stack=0x30000000000 killed page-fault code=0x5 address=0xffffffff80000000\n\
              adkos: process 3 code=0x400000000 stack=0x40000000000 killed general-protection code=0x0\n\
              adkos: process 4 code=0x500000000 stack=0x50000000000 killed page-fault code=0x7 address=0x50000014e\n\
-             adkos: user mode ok processes=4 aslr=yes\n\
+             adkos: process 5 code=0x600000000 stack=0x60000000000 exited code=0\n\
+             adkos: process 6 code=0x700000000 stack=0x70000000000 exited code=0\n\
+             adkos: user mode ok processes=6 aslr=yes\n\
              adkos: idle\n"
         );
     }
 
     #[test]
-    fn user_check_detects_wrong_outcomes_leaks_and_fixed_layouts() {
-        let mut platform = FakePlatform::new();
-        assert_eq!(check_user(&mut platform).unwrap(), 4);
-        platform.user_flaw = Some(UserFlaw::Wrong(Program::Privileged));
+    fn user_check_detects_wrong_outcomes_leaks_hangs_and_fixed_layouts() {
+        let check = |flaw| {
+            let mut platform = FakePlatform::new();
+            platform.user_flaw = flaw;
+            check_user(&mut platform, initrd(), 10)
+        };
+        assert_eq!(check(None).unwrap(), 6);
         assert!(matches!(
-            check_user(&mut platform),
-            Err(UserCheckError::Unexpected(
-                Program::Privileged,
-                UserOutcome::Exited(1)
-            ))
+            check(Some(UserFlaw::Wrong(3))),
+            Err(UserCheckError::Unexpected(3, Some(UserOutcome::Exited(1))))
         ));
-        platform.user_flaw = Some(UserFlaw::Leaking);
         assert!(matches!(
-            check_user(&mut platform),
-            Err(UserCheckError::LeakedFrames(Program::Hello, 1))
+            check(Some(UserFlaw::Leaking)),
+            Err(UserCheckError::LeakedFrames(1, 1))
         ));
-        platform.user_flaw = Some(UserFlaw::FixedLayout);
         assert!(matches!(
-            check_user(&mut platform),
+            check(Some(UserFlaw::FixedLayout)),
             Err(UserCheckError::SameLayout)
+        ));
+        assert!(matches!(
+            check(Some(UserFlaw::Hung)),
+            Err(UserCheckError::TimedOut(PONG))
+        ));
+        assert!(matches!(
+            check(Some(UserFlaw::Lingering)),
+            Err(UserCheckError::Leftovers(1, 0))
+        ));
+        let mut platform = FakePlatform::new();
+        let missing = adkos_initrd::archive(&[("hello", b"x")]).leak();
+        assert!(matches!(
+            check_user(&mut platform, missing, 10),
+            Err(UserCheckError::MissingProgram("fault"))
         ));
     }
 

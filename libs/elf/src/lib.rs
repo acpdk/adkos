@@ -8,7 +8,16 @@ const CLASS_64: u8 = 2;
 const LITTLE_ENDIAN: u8 = 1;
 const CURRENT_VERSION: u8 = 1;
 const TYPE_EXECUTABLE: u16 = 2;
+const TYPE_POSITION_INDEPENDENT: u16 = 3;
 const SEGMENT_LOAD: u32 = 1;
+const SEGMENT_DYNAMIC: u32 = 2;
+const DYNAMIC_ENTRY_SIZE: usize = 16;
+const TAG_END: u64 = 0;
+const TAG_RELOCATIONS: u64 = 7;
+const TAG_RELOCATIONS_SIZE: u64 = 8;
+const TAG_RELOCATION_ENTRY: u64 = 9;
+const RELOCATION_SIZE: usize = 24;
+const RELOCATION_RELATIVE: u64 = 8;
 const FLAG_EXECUTE: u32 = 1;
 const FLAG_WRITE: u32 = 2;
 
@@ -30,6 +39,7 @@ pub enum Error {
     WritableCode,
     NoLoadableSegment,
     EntryOutsideCode,
+    UnsupportedRelocation,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +72,7 @@ pub struct Executable<'a> {
     entry: u64,
     program_headers: usize,
     program_header_count: usize,
+    relocations: &'a [u8],
 }
 
 impl<'a> Executable<'a> {
@@ -73,7 +84,8 @@ impl<'a> Executable<'a> {
         if header[4] != CLASS_64 || header[5] != LITTLE_ENDIAN || header[6] != CURRENT_VERSION {
             return Err(Error::Unsupported);
         }
-        if u16_at(header, 16)? != TYPE_EXECUTABLE {
+        let kind = u16_at(header, 16)?;
+        if kind != TYPE_EXECUTABLE && kind != TYPE_POSITION_INDEPENDENT {
             return Err(Error::NotExecutable);
         }
         if u16_at(header, 18)? != machine as u16 {
@@ -82,13 +94,17 @@ impl<'a> Executable<'a> {
         if usize::from(u16_at(header, 54)?) != PROGRAM_HEADER_SIZE {
             return Err(Error::Unsupported);
         }
-        let executable = Self {
+        let mut executable = Self {
             data,
             entry: u64_at(header, 24)?,
             program_headers: usize_at(header, 32)?,
             program_header_count: usize::from(u16_at(header, 56)?),
+            relocations: &[],
         };
         executable.validate()?;
+        if kind == TYPE_POSITION_INDEPENDENT {
+            executable.relocations = executable.find_relocations()?;
+        }
         Ok(executable)
     }
 
@@ -99,6 +115,77 @@ impl<'a> Executable<'a> {
 
     pub fn segments(&self) -> impl Iterator<Item = Segment<'a>> + '_ {
         (0..self.program_header_count).filter_map(|index| self.segment(index).ok().flatten())
+    }
+
+    #[must_use]
+    pub fn relocatable(&self) -> bool {
+        u16_at(self.data, 16) == Ok(TYPE_POSITION_INDEPENDENT)
+    }
+
+    pub fn relocations(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        self.relocations
+            .chunks_exact(RELOCATION_SIZE)
+            .filter_map(|entry| Some((u64_at(entry, 0).ok()?, u64_at(entry, 16).ok()?)))
+    }
+
+    fn find_relocations(&self) -> Result<&'a [u8], Error> {
+        let Some(dynamic) = (0..self.program_header_count)
+            .filter_map(|index| self.header(index).ok())
+            .find(|header| u32_at(header, 0) == Ok(SEGMENT_DYNAMIC))
+        else {
+            return Ok(&[]);
+        };
+        let (offset, size) = (usize_at(dynamic, 8)?, usize_at(dynamic, 32)?);
+        let entries = offset
+            .checked_add(size)
+            .and_then(|end| self.data.get(offset..end))
+            .ok_or(Error::SegmentOutsideFile)?;
+        let (mut address, mut size, mut entry_size) = (0, 0, RELOCATION_SIZE as u64);
+        for entry in entries.chunks_exact(DYNAMIC_ENTRY_SIZE) {
+            let (tag, value) = (u64_at(entry, 0)?, u64_at(entry, 8)?);
+            match tag {
+                TAG_END => break,
+                TAG_RELOCATIONS => address = value,
+                TAG_RELOCATIONS_SIZE => size = value,
+                TAG_RELOCATION_ENTRY => entry_size = value,
+                _ => {}
+            }
+        }
+        if size == 0 {
+            return Ok(&[]);
+        }
+        if entry_size != RELOCATION_SIZE as u64 {
+            return Err(Error::UnsupportedRelocation);
+        }
+        let relocations = self
+            .file_bytes(address, size)
+            .ok_or(Error::SegmentOutsideFile)?;
+        let valid = relocations.len() % RELOCATION_SIZE == 0
+            && relocations.chunks_exact(RELOCATION_SIZE).all(|entry| {
+                u64_at(entry, 8) == Ok(RELOCATION_RELATIVE)
+                    && u64_at(entry, 0).is_ok_and(|target| {
+                        self.segments().any(|segment| {
+                            segment.writable
+                                && segment.contains(target)
+                                && target
+                                    .checked_add(8)
+                                    .is_some_and(|end| end <= segment.end())
+                        })
+                    })
+            });
+        if valid {
+            Ok(relocations)
+        } else {
+            Err(Error::UnsupportedRelocation)
+        }
+    }
+
+    fn file_bytes(&self, address: u64, len: u64) -> Option<&'a [u8]> {
+        self.segments().find_map(|segment| {
+            let start = usize::try_from(address.checked_sub(segment.address)?).ok()?;
+            let end = start.checked_add(usize::try_from(len).ok()?)?;
+            segment.data.get(start..end)
+        })
     }
 
     #[must_use]
@@ -133,15 +220,18 @@ impl<'a> Executable<'a> {
         }
     }
 
-    fn segment(&self, index: usize) -> Result<Option<Segment<'a>>, Error> {
+    fn header(&self, index: usize) -> Result<&'a [u8], Error> {
         let offset = index
             .checked_mul(PROGRAM_HEADER_SIZE)
             .and_then(|relative| relative.checked_add(self.program_headers))
             .ok_or(Error::Truncated)?;
-        let header = self
-            .data
+        self.data
             .get(offset..offset.saturating_add(PROGRAM_HEADER_SIZE))
-            .ok_or(Error::Truncated)?;
+            .ok_or(Error::Truncated)
+    }
+
+    fn segment(&self, index: usize) -> Result<Option<Segment<'a>>, Error> {
+        let header = self.header(index)?;
         if u32_at(header, 0)? != SEGMENT_LOAD {
             return Ok(None);
         }

@@ -17,7 +17,7 @@ pub use apic::{start_timer, ticks, wait_for_interrupt};
 pub use context::{enable_interrupts, initial_frame, switch};
 pub use serial::Serial;
 pub use smp::{MAX_CPUS, start_processors};
-pub use user::{AddressSpace, PAGE, enter_user, image, leave_user, set_kernel_stack, set_root};
+pub use user::{AddressSpace, PAGE, enter_user, leave_user, set_kernel_stack, set_root};
 
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 const LOWER_HALF_ENTRIES: usize = 256;

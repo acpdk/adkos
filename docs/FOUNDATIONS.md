@@ -27,11 +27,12 @@ with LLMs, and the project records what works and where they fall short.
 - **Maximum result with minimum code, well organized.** Every part must earn its place; one general mechanism beats many special cases.
 - **Own design, own code.** No third-party kernel code. External crates only for host tooling, and only when audited.
 - **Capabilities, not ambient authority.** A process can only touch what it was explicitly handed.
-- **Small trusted core.** All `unsafe` lives in one kernel crate and in the loader's firmware boundary; everything else is safe Rust.
+- **Small trusted core.** All `unsafe` lives in one kernel crate, the loader's firmware boundary and the user runtime's system call instruction; everything else is safe Rust.
 - **Faults stay contained.** Drivers and services run isolated and are restarted on failure; one crash never takes down the system.
 - **Asynchronous by default.** Kernel interfaces are queue-based and non-blocking; blocking is a userspace convenience.
 - **One uniform model.** Every resource is a typed object reached through a handle and a per-process namespace.
 - **Compatibility is a guest.** Foreign ABIs are layers translated onto the native model, never part of it.
+- **A base, not a product.** adkos is a profile-neutral base: the same system runs a headless server today and carries a desktop, or any other environment, tomorrow as ordinary programs on top. The base never assumes a profile; it exposes stable, generic, versioned interfaces (display, input, audio, power, storage, network) that upper layers build on without kernel changes.
 - **Measure before optimizing, verify before trusting.**
 
 ## Lessons from history
@@ -284,10 +285,10 @@ queues, drivers and user memory.
 ## Code conventions
 
 - **Language**: identifiers, crates, files, commits and docs in English.
-- **No comments**: code explains itself through names, types and small functions. The only exception is a `// SAFETY:` comment, required on every `unsafe` block and `unsafe impl` in `core` and `boot`, stating the invariants that make it sound; `clippy::undocumented_unsafe_blocks` enforces it.
+- **No comments**: code explains itself through names, types and small functions. The only exception is a `// SAFETY:` comment, required on every `unsafe` block and `unsafe impl` in `core`, `boot` and the user runtime, stating the invariants that make it sound; `clippy::undocumented_unsafe_blocks` enforces it.
 - **Formatting**: `rustfmt` with the repository config, enforced by `cargo xtask lint`.
 - **Lints**: `clippy::pedantic` denied by default, with explicit reviewed exceptions.
-- **Unsafe**: `#![forbid(unsafe_code)]` in every crate except `core` and `boot` (UEFI calls cannot be made safely).
+- **Unsafe**: `#![forbid(unsafe_code)]` in every crate except `core`, `boot` (UEFI calls cannot be made safely) and the user runtime library (`user/src/lib.rs`, which issues the system call instruction); user programs themselves forbid it.
 - **Errors**: no `unwrap`, `expect` or `panic!` outside boot invariants; typed errors that each personality maps to its own codes.
 - **Dependencies**: `no_std`, written in-house for the kernel; toolchain pinned in `rust-toolchain.toml`.
 - **Size**: small modules and functions, one responsibility per crate.
@@ -334,8 +335,8 @@ adkos/
 
 1. Workspace, toolchain, local checks (`cargo xtask lint` and `test`) and `cargo xtask run` booting our UEFI loader to a serial "hello" in QEMU (x86_64).
 2. Physical and virtual memory, frame allocator, exceptions, ACPI discovery, local APIC timer, SMP start-up, kernel heap, preemptive SMP scheduler for kernel threads (done); then I/O APIC routing, IOMMU.
-3. Object manager, handles, channels, shared-memory rings, threads, scheduler, user mode.
-4. Native ELF loader and the first native user-space program.
+3. Object manager, handles, channels, shared-memory rings, threads, scheduler, user mode (done: handles with audited rights, channels that move handles, user mode; shared-memory rings pending).
+4. Native ELF loader and the first native user-space program (done: position-independent programs loaded from the initrd with ASLR).
 5. Supervisor, device manager (ACPI, PCI) and the first user-space driver (serial), with crash-and-restart tests.
 6. Optional Linux personality module: run a static musl "hello world", then busybox.
 7. Device classes and first drivers: virtio-blk with our own file system, virtio-net with our own TCP/IP stack, GOP framebuffer.

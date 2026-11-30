@@ -6,6 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+adkos-abi.workspace = true
+adkos-initrd.workspace = true
 adkos-bootinfo.workspace = true
 
 [lints]

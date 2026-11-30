@@ -18,10 +18,8 @@ use core::ptr::with_exposed_provenance_mut;
 
 use adkos_acpi::{PhysicalMemory, Topology};
 use adkos_bootinfo::{BootInfo, MemoryRegion, Span};
-use adkos_kernel::process::Process;
-use adkos_kernel::{
-    Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform, Program, UserRun, Work,
-};
+use adkos_kernel::process::System;
+use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform, Work};
 use arch::{Serial, halt};
 
 #[global_allocator]
@@ -105,8 +103,12 @@ impl Platform for Machine {
         arch::wait_for_interrupt();
     }
 
-    fn run_user(&mut self, program: Program, process: &mut Process) -> UserRun {
-        user::run(&mut self.serial, program, process)
+    fn start_process(&mut self, id: u32, image: &'static [u8], argument: u64) -> bool {
+        user::spawn(id, image, argument)
+    }
+
+    fn system(&mut self, work: &mut dyn FnMut(&mut System)) {
+        work(&mut user::SYSTEM.lock());
     }
 }
 
@@ -222,6 +224,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         Boot {
             memory,
             command_line,
+            initrd: slice::<u8>(info.initrd),
             hardware,
         },
     );

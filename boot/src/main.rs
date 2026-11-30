@@ -12,12 +12,14 @@ use uefi::{Firmware, Handle, MemoryType, PAGE_SIZE, Status, SystemTable};
 
 const KERNEL_PATH: &str = "\\adkos\\kernel";
 const COMMAND_LINE_PATH: &str = "\\adkos\\cmdline";
+const INITRD_PATH: &str = "\\adkos\\initrd";
 
 #[derive(Debug)]
 enum BootError {
     KernelUnreadable(Status),
     KernelInvalid(adkos_elf::Error),
     CommandLineUnreadable(Status),
+    InitrdUnreadable(Status),
     Firmware(Status),
 }
 
@@ -31,6 +33,9 @@ impl fmt::Display for BootError {
             Self::CommandLineUnreadable(status) => {
                 write!(formatter, "cannot read {COMMAND_LINE_PATH} ({status})")
             }
+            Self::InitrdUnreadable(status) => {
+                write!(formatter, "cannot read {INITRD_PATH} ({status})")
+            }
             Self::Firmware(status) => write!(formatter, "firmware call failed ({status})"),
         }
     }
@@ -41,6 +46,7 @@ impl BootError {
         match self {
             Self::KernelUnreadable(status)
             | Self::CommandLineUnreadable(status)
+            | Self::InitrdUnreadable(status)
             | Self::Firmware(status) => *status,
             Self::KernelInvalid(_) => Status::LOAD_ERROR,
         }
@@ -77,8 +83,10 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
     };
     let _ = writeln!(Console(&firmware), "adkos-boot: loading {KERNEL_PATH}");
     let prepared = load_kernel(&firmware).and_then(|kernel| {
-        let command_line = read_command_line(&firmware)?;
-        handoff::prepare(&firmware, &kernel, command_line)
+        let command_line = read_optional(&firmware, COMMAND_LINE_PATH)
+            .map_err(BootError::CommandLineUnreadable)?;
+        let initrd = read_optional(&firmware, INITRD_PATH).map_err(BootError::InitrdUnreadable)?;
+        handoff::prepare(&firmware, &kernel, command_line, initrd)
     });
     match prepared {
         Ok(handoff) => handoff.start(firmware),
@@ -93,7 +101,15 @@ fn load_kernel(firmware: &Firmware) -> Result<Kernel, BootError> {
     let file = firmware
         .read_file(KERNEL_PATH)
         .map_err(BootError::KernelUnreadable)?;
-    let executable = Executable::parse(file, Machine::X86_64).map_err(BootError::KernelInvalid)?;
+    let executable = Executable::parse(file, Machine::X86_64)
+        .and_then(|executable| {
+            if executable.relocatable() {
+                Err(adkos_elf::Error::NotExecutable)
+            } else {
+                Ok(executable)
+            }
+        })
+        .map_err(BootError::KernelInvalid)?;
     let (start, end) = executable.span();
     let base = start - start % PAGE_SIZE as u64;
     let pages = to_usize(end - base)?.div_ceil(PAGE_SIZE);
@@ -116,10 +132,10 @@ fn load_kernel(firmware: &Firmware) -> Result<Kernel, BootError> {
     })
 }
 
-fn read_command_line(firmware: &Firmware) -> Result<&'static [u8], BootError> {
-    match firmware.read_file(COMMAND_LINE_PATH) {
+fn read_optional(firmware: &Firmware, path: &str) -> Result<&'static [u8], Status> {
+    match firmware.read_file(path) {
         Err(Status::NOT_FOUND) => Ok(&[]),
-        result => result.map_err(BootError::CommandLineUnreadable),
+        result => result,
     }
 }
 
