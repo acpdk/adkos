@@ -45,6 +45,8 @@ pub trait Platform: Write {
 pub struct Hardware {
     pub processors: u32,
     pub io_apics: u32,
+    pub apic: &'static str,
+    pub clock: &'static str,
     pub timer_hz: u32,
     pub timer_input_hz: u32,
 }
@@ -76,8 +78,13 @@ pub fn start(platform: &mut impl Platform, mut boot: Boot<'_>) -> fmt::Result {
         Some(hardware) => {
             writeln!(
                 platform,
-                "adkos: cpus={} io-apics={} timer={} Hz input={} Hz",
-                hardware.processors, hardware.io_apics, hardware.timer_hz, hardware.timer_input_hz
+                "adkos: cpus={} io-apics={} apic={} clock={} timer={} Hz input={} Hz",
+                hardware.processors,
+                hardware.io_apics,
+                hardware.apic,
+                hardware.clock,
+                hardware.timer_hz,
+                hardware.timer_input_hz
             )?;
             let ticks = u64::from(hardware.timer_hz);
             writeln!(platform, "adkos: sleeping {ticks} ticks")?;
@@ -204,6 +211,8 @@ mod tests {
     const HARDWARE: Hardware = Hardware {
         processors: 2,
         io_apics: 1,
+        apic: "x2apic",
+        clock: "acpi-pm",
         timer_hz: 4,
         timer_input_hz: 1000,
     };
@@ -246,7 +255,7 @@ mod tests {
              adkos: memory usable=1024 KiB reclaimable=0 KiB regions=1\n\
              adkos: frames free=255\n\
              adkos: memory check ok frames=8\n\
-             adkos: cpus=2 io-apics=1 timer=4 Hz input=1000 Hz\n\
+             adkos: cpus=2 io-apics=1 apic=x2apic clock=acpi-pm timer=4 Hz input=1000 Hz\n\
              adkos: sleeping 4 ticks\n\
              adkos: woke after 4 ticks\n\
              adkos: idle\n"

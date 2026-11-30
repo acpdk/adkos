@@ -6,10 +6,15 @@ const RSDP_V1: usize = 20;
 const RSDP_V2: usize = 36;
 const LOCAL_APIC: u8 = 0;
 const IO_APIC: u8 = 1;
-const LOCAL_APIC_OVERRIDE: u8 = 5;
 const LOCAL_X2APIC: u8 = 9;
 const ENABLED: u32 = 1;
 const ONLINE_CAPABLE: u32 = 2;
+const PM_TIMER_BLOCK: usize = 76;
+const FADT_FLAGS: usize = 112;
+const EXTENDED_PM_TIMER: usize = 208;
+const TIMER_32_BITS: u32 = 1 << 8;
+const HARDWARE_REDUCED: u32 = 1 << 20;
+const SYSTEM_IO: u8 = 1;
 
 pub trait PhysicalMemory {
     fn read(&self, address: u64, len: usize) -> Option<&[u8]>;
@@ -21,29 +26,71 @@ pub enum Error {
     BadSignature(u64),
     BadChecksum(u64),
     Truncated(u64),
+    MissingRsdp,
     MissingMadt,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Topology {
-    pub local_apic: u64,
     pub processors: u32,
     pub io_apics: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PmTimer {
+    pub port: u16,
+    pub wide: bool,
+}
+
 pub fn topology(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Topology, Error> {
+    let (madt, address) = find(memory, rsdp, *b"APIC")?.ok_or(Error::MissingMadt)?;
+    parse_madt(madt, address)
+}
+
+pub fn pm_timer(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<PmTimer>, Error> {
+    Ok(find(memory, rsdp, *b"FACP")?.and_then(|(fadt, _)| parse_fadt(fadt)))
+}
+
+fn find(
+    memory: &impl PhysicalMemory,
+    rsdp: u64,
+    signature: [u8; 4],
+) -> Result<Option<(&[u8], u64)>, Error> {
     for address in root_tables(memory, rsdp)? {
-        if let Some(madt) = table(memory, address, *b"APIC")? {
-            return parse_madt(madt, address);
+        if let Some(found) = table(memory, address, signature)? {
+            return Ok(Some((found, address)));
         }
     }
-    Err(Error::MissingMadt)
+    Ok(None)
+}
+
+fn parse_fadt(fadt: &[u8]) -> Option<PmTimer> {
+    let flags = u32_at(fadt, FADT_FLAGS);
+    if flags & HARDWARE_REDUCED != 0 {
+        return None;
+    }
+    let port = fadt
+        .get(EXTENDED_PM_TIMER..EXTENDED_PM_TIMER + 12)
+        .filter(|gas| gas[0] == SYSTEM_IO)
+        .map(|gas| u64_at(gas, 4))
+        .filter(|&port| port != 0)
+        .unwrap_or_else(|| u64::from(u32_at(fadt, PM_TIMER_BLOCK)));
+    u16::try_from(port)
+        .ok()
+        .filter(|&port| port != 0)
+        .map(|port| PmTimer {
+            port,
+            wide: flags & TIMER_32_BITS != 0,
+        })
 }
 
 fn root_tables(
     memory: &impl PhysicalMemory,
     rsdp: u64,
 ) -> Result<impl Iterator<Item = u64> + '_, Error> {
+    if rsdp == 0 {
+        return Err(Error::MissingRsdp);
+    }
     let pointer = read(memory, rsdp, RSDP_V1)?;
     if &pointer[..8] != b"RSD PTR " {
         return Err(Error::BadSignature(rsdp));
@@ -88,7 +135,6 @@ fn table(
 
 fn parse_madt(madt: &[u8], address: u64) -> Result<Topology, Error> {
     let mut topology = Topology {
-        local_apic: u64::from(u32_at(madt, HEADER)),
         processors: 0,
         io_apics: 0,
     };
@@ -103,7 +149,6 @@ fn parse_madt(madt: &[u8], address: u64) -> Result<Topology, Error> {
             (LOCAL_APIC, 8..) if usable(u32_at(entry, 4)) => topology.processors += 1,
             (LOCAL_X2APIC, 16..) if usable(u32_at(entry, 8)) => topology.processors += 1,
             (IO_APIC, 12..) => topology.io_apics += 1,
-            (LOCAL_APIC_OVERRIDE, 12..) => topology.local_apic = u64_at(entry, 4),
             _ => {}
         }
         entries = &entries[len..];

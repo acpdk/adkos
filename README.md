@@ -48,9 +48,11 @@ Add `--release` to `build`, `run` or `test` for an optimised build. If OVMF is
 somewhere unusual, set `ADKOS_OVMF_CODE` and `ADKOS_OVMF_VARS`.
 
 The boot scenarios start real QEMU machines and read their serial output: the
-system must boot and report the memory installed (128 and 512 MiB) and the
-CPUs present (1 and 4), pass its frame check and sleep one real second on timer
-interrupts; the loader must refuse a missing, foreign or truncated kernel;
+system must boot and report the memory installed (128 MiB, 512 MiB and 5 GiB)
+and the CPUs present (1 and 4), pass its frame check and sleep one real second
+on timer interrupts, also on a CPU without no-execute pages, on a machine
+without ACPI (PIT fallback) and in x2APIC mode (skipped when the local QEMU
+cannot emulate it); the loader must refuse a missing, foreign or truncated kernel;
 and a null dereference, a write to kernel code, executing kernel data and a
 stack overflow must each be caught and reported as the right CPU exception.
 

@@ -10,8 +10,8 @@ mod arch;
 use core::fmt::{self, Write};
 use core::ptr::with_exposed_provenance_mut;
 
-use adkos_acpi::PhysicalMemory;
-use adkos_bootinfo::{BootInfo, MINIMUM_PHYSICAL_WINDOW, MemoryRegion, Span};
+use adkos_acpi::{PhysicalMemory, Topology};
+use adkos_bootinfo::{BootInfo, MemoryRegion, Span};
 use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform};
 use arch::{Serial, halt};
 
@@ -72,30 +72,26 @@ fn discover(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) -> Option
         physical_offset: machine.physical_offset,
         memory,
     };
-    let topology = adkos_acpi::topology(&firmware, rsdp)
-        .inspect_err(|error| {
-            let _ = writeln!(machine, "adkos: acpi error {error:?}");
+    let topology = adkos_acpi::topology(&firmware, rsdp).unwrap_or_else(|error| {
+        let _ = writeln!(machine, "adkos: acpi error {error:?}, assuming one cpu");
+        Topology {
+            processors: 1,
+            io_apics: 0,
+        }
+    });
+    let pm_timer = adkos_acpi::pm_timer(&firmware, rsdp).ok().flatten();
+    let timer = arch::start_timer(machine.physical_offset, TIMER_HZ, pm_timer)
+        .inspect_err(|reason| {
+            let _ = writeln!(machine, "adkos: no timer: {reason}");
         })
         .ok()?;
-    if topology.local_apic >= MINIMUM_PHYSICAL_WINDOW {
-        let _ = writeln!(
-            machine,
-            "adkos: local APIC at {:#x} is not mapped",
-            topology.local_apic
-        );
-        return None;
-    }
-    let Some(timer_input_hz) =
-        arch::start_timer(machine.physical_offset + topology.local_apic, TIMER_HZ)
-    else {
-        let _ = writeln!(machine, "adkos: timer calibration failed");
-        return None;
-    };
     Some(Hardware {
         processors: topology.processors,
         io_apics: topology.io_apics,
+        apic: timer.apic,
+        clock: timer.clock,
         timer_hz: TIMER_HZ,
-        timer_input_hz,
+        timer_input_hz: timer.input_hz,
     })
 }
 

@@ -125,6 +125,28 @@ instead of crashing it.
 - Phase 1: `x86_64`. Phase 2: `aarch64`. Phase 3: `riscv64`.
 - Architecture-specific code lives only under `core/arch/<arch>`.
 
+### Real hardware first
+
+QEMU is a test bench, not the target. Every phase must be correct on real
+machines from the first boot, across as many of them as possible:
+
+- **Assume nothing optional exists.** No legacy PIT, no COM1, no PS/2, no
+  memory below 4 GiB, no specific interrupt controller mode. Each one is probed
+  and has a fallback.
+- **Ask the CPU.** Features such as NX, x2APIC, invariant TSC or large pages are
+  checked with CPUID before use; the system degrades instead of faulting.
+- **Distrust firmware.** ACPI tables and memory maps are parsed defensively,
+  checksums are verified, and a missing or broken table leaves a working system
+  with safe defaults (one CPU, PIT or ACPI PM timer) and a clear message.
+- **Prefer modern, keep a path for old.** x2APIC before xAPIC, ACPI PM timer
+  before PIT, UEFI GOP framebuffer as the console when there is no serial port.
+- **Map device memory as device memory.** MMIO is never cached and is only
+  mapped where the firmware or a bus says a device lives.
+- **Test a matrix, not a machine.** Boot scenarios cover several CPU models
+  (with and without x2APIC), memory sizes above and below 4 GiB, several CPU
+  counts and machines without ACPI. Real machines are tested from USB as soon
+  as each phase lands.
+
 ### Hardware model: generic parts
 
 The kernel never knows which machine it runs on. It sees a tree of generic

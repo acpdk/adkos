@@ -101,7 +101,6 @@ fn counts_usable_processors_and_io_apics_through_the_xsdt() {
     assert_eq!(
         topology,
         Topology {
-            local_apic: 0xfee0_0000,
             processors: 3,
             io_apics: 1
         }
@@ -119,15 +118,13 @@ fn falls_back_to_the_rsdt_on_acpi_1() {
 }
 
 #[test]
-fn honours_local_apic_address_overrides_and_x2apic_entries() {
-    let mut override_entry = std::vec![LOCAL_APIC_OVERRIDE, 12, 0, 0];
-    override_entry.extend_from_slice(&0x1_0000_0000u64.to_le_bytes());
+fn counts_x2apic_entries_and_requires_an_rsdp() {
     let mut x2apic = std::vec![LOCAL_X2APIC, 16, 0, 0, 8, 0, 0, 0];
     x2apic.extend_from_slice(&1u32.to_le_bytes());
     x2apic.extend_from_slice(&8u32.to_le_bytes());
-    let topology = topology(&machine(2, madt(&[&override_entry, &x2apic])), RSDP).unwrap();
-    assert_eq!(topology.local_apic, 0x1_0000_0000);
-    assert_eq!(topology.processors, 1);
+    let memory = machine(2, madt(&[&x2apic]));
+    assert_eq!(topology(&memory, RSDP).unwrap().processors, 1);
+    assert_eq!(topology(&memory, 0), Err(Error::MissingRsdp));
 }
 
 #[test]
@@ -154,4 +151,56 @@ fn rejects_truncated_madt_entries_and_missing_tables() {
         topology(&Memory::default(), RSDP),
         Err(Error::Unreadable(RSDP))
     );
+}
+
+fn fadt(legacy_port: u32, extended: Option<(u8, u64)>, flags: u32) -> Vec<u8> {
+    let mut body = std::vec![0; 244 - HEADER];
+    body[PM_TIMER_BLOCK - HEADER..][..4].copy_from_slice(&legacy_port.to_le_bytes());
+    body[FADT_FLAGS - HEADER..][..4].copy_from_slice(&flags.to_le_bytes());
+    if let Some((space, address)) = extended {
+        body[EXTENDED_PM_TIMER - HEADER] = space;
+        body[EXTENDED_PM_TIMER - HEADER + 4..][..8].copy_from_slice(&address.to_le_bytes());
+    }
+    sdt(*b"FACP", &body)
+}
+
+fn with_fadt(bytes: Vec<u8>) -> Memory {
+    let mut memory = machine(2, standard_madt());
+    memory.0.insert(FADT, bytes);
+    memory
+}
+
+#[test]
+fn finds_the_pm_timer_port_and_width() {
+    let timer = |bytes| pm_timer(&with_fadt(bytes), RSDP);
+    assert_eq!(
+        timer(fadt(0x608, None, TIMER_32_BITS)),
+        Ok(Some(PmTimer {
+            port: 0x608,
+            wide: true
+        }))
+    );
+    assert_eq!(
+        timer(fadt(0x408, Some((SYSTEM_IO, 0x508)), 0)),
+        Ok(Some(PmTimer {
+            port: 0x508,
+            wide: false
+        }))
+    );
+    assert_eq!(
+        timer(fadt(0x408, Some((0, 0xfed0_0000)), 0)),
+        Ok(Some(PmTimer {
+            port: 0x408,
+            wide: false
+        }))
+    );
+}
+
+#[test]
+fn reports_no_pm_timer_when_absent_or_hardware_reduced() {
+    let timer = |bytes| pm_timer(&with_fadt(bytes), RSDP);
+    assert_eq!(timer(fadt(0, None, 0)), Ok(None));
+    assert_eq!(timer(fadt(0x608, None, HARDWARE_REDUCED)), Ok(None));
+    assert_eq!(timer(fadt(0, Some((SYSTEM_IO, 0x1_0000)), 0)), Ok(None));
+    assert_eq!(pm_timer(&machine(2, standard_madt()), RSDP), Ok(None));
 }

@@ -21,4 +21,12 @@ impl Port {
         }
         value
     }
+
+    pub fn read_wide(self) -> u32 {
+        let value;
+        unsafe {
+            asm!("in eax, dx", out("eax") value, in("dx") self.0, options(nomem, nostack, preserves_flags));
+        }
+        value
+    }
 }

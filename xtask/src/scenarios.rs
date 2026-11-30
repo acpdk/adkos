@@ -1,8 +1,8 @@
-use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
+use std::{fmt, fs};
 
 use crate::Result;
 use crate::build::{self, COMMAND_LINE_PATH, KERNEL_PATH, Profile};
@@ -10,12 +10,44 @@ use crate::qemu::{Machine, Session};
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 9] = [
+const SCENARIOS: [(&str, Check); 13] = [
     ("boots_to_kernel_with_128_mib", |esp| {
-        boots_and_reports_memory(esp, 128, 1)
+        boots(
+            Machine::new(esp.to_path_buf()).memory(128),
+            "cpus=1 io-apics=1 apic=xapic clock=acpi-pm",
+        )
     }),
     ("boots_with_512_mib_and_4_cpus", |esp| {
-        boots_and_reports_memory(esp, 512, 4)
+        boots(
+            Machine::new(esp.to_path_buf()).memory(512).cpus(4),
+            "cpus=4 io-apics=1 apic=xapic clock=acpi-pm",
+        )
+    }),
+    ("uses_x2apic_when_the_cpu_has_it", |esp| {
+        boots(
+            Machine::new(esp.to_path_buf())
+                .cpus(2)
+                .option("-cpu", "max,+x2apic"),
+            "cpus=2 io-apics=1 apic=x2apic clock=acpi-pm",
+        )
+    }),
+    ("boots_on_a_cpu_without_no_execute", |esp| {
+        boots(
+            Machine::new(esp.to_path_buf()).option("-cpu", "qemu64,-nx"),
+            "cpus=1 io-apics=1 apic=xapic clock=acpi-pm",
+        )
+    }),
+    ("boots_with_memory_above_4_gib", |esp| {
+        boots(
+            Machine::new(esp.to_path_buf()).memory(5120),
+            "cpus=1 io-apics=1 apic=xapic clock=acpi-pm",
+        )
+    }),
+    ("boots_without_acpi", |esp| {
+        boots(
+            Machine::new(esp.to_path_buf()).option("-machine", "acpi=off"),
+            "cpus=1 io-apics=0 apic=xapic clock=pit",
+        )
     }),
     ("reports_missing_kernel", reports_missing_kernel),
     (
@@ -49,6 +81,17 @@ const SCENARIOS: [(&str, Check); 9] = [
     }),
 ];
 
+#[derive(Debug)]
+struct Skipped(String);
+
+impl fmt::Display for Skipped {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Skipped {}
+
 const FIRMWARE_MEMORY_MIB: u64 = 16;
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 
@@ -81,6 +124,7 @@ pub fn run_all(profile: Profile) -> Result {
     for (name, result) in &results {
         match result {
             Ok(()) => println!("scenario {name} ... ok"),
+            Err(error) if error.is::<Skipped>() => println!("scenario {name} ... skipped: {error}"),
             Err(error) => {
                 failed += 1;
                 println!("scenario {name} ... FAILED\n{error}");
@@ -122,19 +166,20 @@ fn boot(esp: &Path, memory_mib: u32) -> Result<Session> {
     Machine::new(esp.to_path_buf()).memory(memory_mib).boot()
 }
 
-fn boots_and_reports_memory(esp: &Path, memory_mib: u32, cpus: u32) -> Result {
-    let mut session = Machine::new(esp.to_path_buf())
-        .memory(memory_mib)
-        .cpus(cpus)
-        .boot()?;
+fn boots(machine: Machine, hardware: &str) -> Result {
+    let memory_mib = machine.memory_mib();
+    let mut session = machine.boot()?;
     session.expect("adkos-boot: loading \\adkos\\kernel")?;
     session.expect("adkos-boot: kernel at 0x")?;
     session.expect("adkos-boot: starting kernel")?;
     session.expect("adkos: hello from the kernel")?;
+    if let Some(warning) = session.saw("doesn't support requested feature") {
+        return Err(Box::new(Skipped(warning.clone())));
+    }
     let report = session.expect("adkos: memory usable=")?;
     session.expect("adkos: frames free=")?;
     session.expect("adkos: memory check ok")?;
-    session.expect(&format!("adkos: cpus={cpus} io-apics=1 timer=100 Hz"))?;
+    session.expect(&format!("adkos: {hardware} timer=100 Hz"))?;
     session.expect("adkos: sleeping 100 ticks")?;
     let asleep = Instant::now();
     session.expect("adkos: woke after 100 ticks")?;

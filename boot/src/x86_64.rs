@@ -4,7 +4,7 @@ pub type Table = [u64; 512];
 
 pub const PRESENT: u64 = 1;
 pub const WRITABLE: u64 = 1 << 1;
-pub const NO_EXECUTE: u64 = 1 << 63;
+const NO_EXECUTE: u64 = 1 << 63;
 const HUGE: u64 = 1 << 7;
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 const TABLE_SIZE: u64 = 4096;
@@ -77,14 +77,32 @@ const fn index(virtual_address: u64, level: u32) -> usize {
     ((virtual_address >> (12 + 9 * level)) & 511) as usize
 }
 
-#[inline(never)]
-pub unsafe fn enter(root: u64, entry: u64, argument: u64) -> ! {
+pub fn no_execute() -> u64 {
+    use core::arch::x86_64::__cpuid;
+    const EXTENDED_FEATURES: u32 = 0x8000_0001;
+    const NX: u32 = 1 << 20;
+    if __cpuid(0x8000_0000).eax < EXTENDED_FEATURES || __cpuid(EXTENDED_FEATURES).edx & NX == 0 {
+        return 0;
+    }
     unsafe {
         core::arch::asm!(
             "mov ecx, 0xc0000080",
             "rdmsr",
             "or eax, 1 << 11",
             "wrmsr",
+            out("ecx") _,
+            out("eax") _,
+            out("edx") _,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    NO_EXECUTE
+}
+
+#[inline(never)]
+pub unsafe fn enter(root: u64, entry: u64, argument: u64) -> ! {
+    unsafe {
+        core::arch::asm!(
             "mov rax, cr0",
             "or rax, 1 << 16",
             "mov cr0, rax",
