@@ -9,6 +9,10 @@ Every subsystem is our own design and our own code. We study the history of
 operating systems to keep what proved right and discard what proved wrong, and
 we do not copy code or graft pieces from other projects.
 
+adkos is also a personal experiment: it is built to test the limits of LLMs in
+software development. The design, the code and the documentation are developed
+with LLMs, and the project records what works and where they fall short.
+
 ## Goals
 
 1. **Security**: memory safety by construction, least privilege by default, a small audited trusted core.

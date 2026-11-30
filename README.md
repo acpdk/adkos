@@ -6,6 +6,9 @@ We want it fast, secure and stable, and able to make the most of whatever
 hardware it runs on. The plan is simple: learn from every OS that came before,
 keep what worked, drop what didn't, and write the rest ourselves.
 
+This is a personal experiment: adkos is being built to see how far LLMs can go
+when developing real, complex software.
+
 ## The idea in a few lines
 
 - **Small kernel, everything else isolated.** Drivers and services run on their
