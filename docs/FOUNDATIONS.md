@@ -79,11 +79,79 @@ because every interface is already message-based.
 - Phase 1: `x86_64`. Phase 2: `aarch64`. Phase 3: `riscv64`.
 - Architecture-specific code lives only under `core/arch/<arch>`.
 
-### Drivers
+### Hardware model: generic parts
 
-- virtio first (block, net, console, rng): it covers QEMU and most clouds.
-- Then NVMe, AHCI, xHCI and common network cards.
-- Drivers are safe-Rust components with a stable internal interface, using DMA and MMIO abstractions from `core`.
+The kernel never knows which machine it runs on. It sees a tree of generic
+parts (processors, memory, buses, storage, displays, input, network, USB) and
+talks to each one through a class interface. Four layers, each depending only
+on the one below:
+
+1. **Architecture layer** (`core/arch/<arch>`): the only place with
+   CPU-specific code. It exposes one trait set for every architecture: CPU
+   bring-up and per-CPU state, page tables, interrupt controller, timers,
+   atomics and barriers, context switch, user entry and exit. Adding an
+   architecture means implementing these traits and nothing else.
+2. **Platform discovery** (`kernel/platform`): turns firmware descriptions into
+   one device tree. Sources are ACPI tables on PCs and servers, Devicetree on
+   ARM and RISC-V boards, and bus enumeration (PCI Express, USB, virtio).
+   The rest of the kernel only sees the resulting tree, never the source.
+3. **Bus drivers**: PCI Express, USB (xHCI), virtio and platform MMIO. They
+   enumerate children, assign resources (MMIO ranges, interrupts, DMA windows)
+   and match devices to drivers by standard identifiers (class codes, vendor and
+   device IDs, compatible strings).
+4. **Device classes**: traits that define what a kind of device can do,
+   independent of who made it:
+   - `BlockDevice`: read, write, flush, discard, queue depth.
+   - `NetworkDevice`: send and receive queues, offloads, link state.
+   - `Display`: modes, framebuffers, page flip; `GpuDevice` later for acceleration.
+   - `InputDevice`: keys, pointers, touch, as normalized events.
+   - `AudioDevice`, `SerialPort`, `Clock`, `PowerSource`, `Sensor`.
+
+Drivers implement a class trait. File systems, the network stack, the window
+system and the compatibility personalities only use class traits, so they work
+on any hardware that has a driver.
+
+Every driver runs in safe Rust with its own resource handles (its MMIO ranges,
+interrupts and DMA buffers only), guarded by the IOMMU where present, so a faulty
+driver cannot reach memory or devices it was not given. Drivers can be restarted
+without rebooting, and can later move to user space without changing their
+interface.
+
+### Drivers by standard, not by product
+
+We write drivers for open hardware standards first, because one driver then
+covers every compliant device from every vendor:
+
+| Area | Standard | Covers |
+|---|---|---|
+| Virtual machines | virtio (block, net, console, rng, gpu, input) | QEMU, KVM, most clouds |
+| Storage | NVMe, AHCI (SATA) | Practically every SSD and disk sold in the last 15 years |
+| USB | xHCI host plus USB classes: HID, mass storage, CDC (network, serial), audio, video | Keyboards, mice, pen drives, many adapters and webcams |
+| Display | UEFI GOP framebuffer, then VESA and simple-framebuffer on Devicetree | Any GPU at its boot resolution, without acceleration |
+| Network | virtio-net, CDC-ECM/NCM, then the most common Ethernet chips | Servers, VMs, USB adapters |
+| Audio | Intel HD Audio, USB Audio | Most PCs |
+| Power and platform | ACPI (power off, sleep, buttons, thermal), PSCI on ARM | Shutdown, reboot, basic power management |
+
+### Honest limits
+
+The approach is sound and is the same idea every serious OS uses (NT, Linux,
+Fuchsia). It cannot make all hardware work by itself:
+
+- **GPUs**: there is no common standard for acceleration. Every vendor
+  (AMD, Intel, NVIDIA, Apple, ARM Mali, Qualcomm) needs its own large driver.
+  Without one, we get a GOP framebuffer: a working screen without 3D or video
+  decoding. Accelerated graphics will start with virtio-gpu in VMs, then one
+  documented vendor (AMD or Intel).
+- **Wi-Fi and Bluetooth**: chip-specific, often closed, and many need binary
+  firmware blobs.
+- **Firmware bugs**: ACPI tables and Devicetrees are often wrong. We need a
+  quirks table per machine and defensive parsing.
+- **ARM and RISC-V boards**: many have non-standard peripherals with poor
+  documentation.
+- **Laptop features**: fine-grained power saving, suspend, fingerprint readers,
+  special keys and webcams vary per model.
+- **Effort**: each standard driver (xHCI, NVMe, HD Audio) is weeks to months of
+  work. Real-hardware coverage grows slowly; VMs and servers come first.
 
 ### Memory and concurrency
 
@@ -112,7 +180,7 @@ adkos/
 ├── core/           unsafe core: arch, memory, interrupts, dma
 ├── kernel/         safe kernel: objects, scheduler, ipc, vfs, net
 ├── personalities/  compatibility layers (linux, ...)
-├── drivers/        safe drivers (virtio-*, nvme, ...)
+├── drivers/        safe drivers grouped by bus and class (pci, usb, virtio, nvme, ...)
 ├── libs/           shared no_std crates
 ├── xtask/          build, image creation, run in QEMU, test
 ├── tests/          integration tests run inside QEMU
@@ -130,9 +198,10 @@ adkos/
 ## Roadmap
 
 1. Workspace, toolchain, CI and `cargo xtask run` booting our UEFI loader to a serial "hello" in QEMU (x86_64).
-2. Physical and virtual memory, allocator, interrupts, timer, SMP.
+2. Physical and virtual memory, allocator, interrupts, timer, SMP; ACPI and PCI discovery into the device tree.
 3. Object manager, handles, channels, threads, scheduler, user mode.
 4. Native ELF loader and the first native userspace program.
 5. Linux personality: run a static musl "hello world", then busybox.
-6. virtio-blk with our own file system, virtio-net with our own TCP/IP stack.
-7. Dynamic linking, glibc programs, second architecture (aarch64).
+6. Device classes and first drivers: virtio-blk with our own file system, virtio-net with our own TCP/IP stack, GOP framebuffer.
+7. Real-hardware standards: NVMe, AHCI, xHCI with HID and mass storage.
+8. Dynamic linking, glibc programs, second architecture (aarch64) with Devicetree discovery.
