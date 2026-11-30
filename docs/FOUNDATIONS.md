@@ -112,16 +112,25 @@ instead of crashing it.
 - Each process has its own namespace built from the handles it was granted; there is no global root user.
 - System calls submit work to per-process submission and completion queues.
 
-### Compatibility: personality layers
+### Three levels with minimal interfaces
 
-- Foreign ABIs are implemented as personalities on top of the native interface, as NT hosted several subsystems.
-- First personality: Linux syscalls, written by us from the public ABI specification, so unmodified Linux binaries run.
+- **core** (privileged, unsafe), **kernel** (privileged, safe) and **user space** (isolated processes) are the only three levels.
+- Each boundary is a small, typed and verifiable interface: `core` exposes the `Platform` trait to `kernel`, `kernel` exposes versioned system calls on handles to user space. Nothing crosses a level except through these interfaces.
+- Interfaces between services are versioned: every IPC protocol carries a version, and a service states which versions it speaks, so components can be updated independently.
+- Every handle operation checks the rights carried by the handle, and grants, transfers and denials can be audited per process.
+
+### Compatibility: optional personality modules
+
+- The native interface is the only one the core system knows. Foreign ABIs are optional modules in user space, layered on top of it, as NT hosted several subsystems; none of them is part of the kernel or required to boot.
+- The first optional module will be Linux syscalls, written by us from the public ABI specification, so unmodified Linux binaries run.
 - Order of work: static musl binaries, busybox, dynamic linking, glibc programs, common servers.
 - Priorities come from measured usage (traces of target programs), not from the syscall table.
 
 ### Architectures and boot
 
 - Our own UEFI loader, written in Rust.
+- The loader is designed for A/B system images with automatic rollback: it boots the image marked good, tries a new one a limited number of times, and falls back when it does not confirm a healthy boot. Images are verified by signature before they run.
+- Secure Boot and a chain of trust from firmware to every component, signed and transactional updates, and automatic recovery come when there is a disk to hold images; the loader keeps room for them from now on.
 - Phase 1: `x86_64`. Phase 2: `aarch64`. Phase 3: `riscv64`.
 - Architecture-specific code lives only under `core/arch/<arch>`.
 
@@ -261,6 +270,13 @@ The system discovers what the machine has at boot and adapts to it:
   and fences. Programs submit work without knowing the vendor; vendor driver
   modules implement the class.
 
+- **Priorities**: the scheduler runs threads by priority classes (real time,
+  interactive, normal, background, idle) with time slices per class, and the
+  policy can be tuned without changing the mechanism.
+- **Energy, temperature and accelerators**: an energy policy weighs CPU and
+  memory load, GPU and accelerator use, power draw and temperature, once there
+  are drivers to measure them.
+
 Kernel concurrency rules: lock ordering enforced by types where possible, per-CPU
 data instead of shared data, lock-free rings on hot paths, and zero-copy between
 queues, drivers and user memory.
@@ -268,7 +284,7 @@ queues, drivers and user memory.
 ## Code conventions
 
 - **Language**: identifiers, crates, files, commits and docs in English.
-- **No comments**: none at all, `unsafe` blocks included. Code explains itself through names, types and small functions; each `unsafe` block stays minimal and its invariant lives in the surrounding types.
+- **No comments**: code explains itself through names, types and small functions. The only exception is a `// SAFETY:` comment, required on every `unsafe` block and `unsafe impl` in `core` and `boot`, stating the invariants that make it sound; `clippy::undocumented_unsafe_blocks` enforces it.
 - **Formatting**: `rustfmt` with the repository config, enforced by `cargo xtask lint`.
 - **Lints**: `clippy::pedantic` denied by default, with explicit reviewed exceptions.
 - **Unsafe**: `#![forbid(unsafe_code)]` in every crate except `core` and `boot` (UEFI calls cannot be made safely).
@@ -293,6 +309,13 @@ adkos/
 └── docs/
 ```
 
+## Security model
+
+- W^X everywhere: no page is writable and executable at once, in the kernel and in user space.
+- ASLR for user space and KASLR for the kernel arrive with user mode.
+- Process isolation by address space, capabilities and the IOMMU; no ambient authority.
+- Secrets and keys are kernel objects reached only through handles with explicit rights, never stored in plain files; a key service arrives with the drivers that need it.
+
 ## Quality and verification
 
 - Unit tests on the host for pure logic; integration tests inside QEMU, both run locally with `cargo xtask test`.
@@ -303,6 +326,8 @@ adkos/
 - Every phase ends with an audit in the same pull request, run with exactly
   this prompt, and the pull request summarizes what it found:
 
+  The `// SAFETY:` comments are not removed by this audit.
+
   > Antes de continuar, realiza una auditoria completa en busca de errores, fallos de diseño o malas practicas y corrige los todos. Busca posibles optimizaciones de código para reducir su tamaño y legibilidad. Encuentra posibles mejoras de rendimiento y seguridad y aplicalas. Encuentra y elimina todo tipo de comentario. Es importante no entrar en bucle y solo aplicar aquello que realmente es viable y aporta al proyecto. Optimiza al máximo tu uso de tokens.
 
 ## Roadmap
@@ -312,7 +337,7 @@ adkos/
 3. Object manager, handles, channels, shared-memory rings, threads, scheduler, user mode.
 4. Native ELF loader and the first native user-space program.
 5. Supervisor, device manager (ACPI, PCI) and the first user-space driver (serial), with crash-and-restart tests.
-6. Linux personality: run a static musl "hello world", then busybox.
+6. Optional Linux personality module: run a static musl "hello world", then busybox.
 7. Device classes and first drivers: virtio-blk with our own file system, virtio-net with our own TCP/IP stack, GOP framebuffer.
 8. Real-hardware standards: NVMe, AHCI, xHCI with HID and mass storage.
 9. Dynamic linking, glibc programs, second architecture (aarch64) with Devicetree discovery.

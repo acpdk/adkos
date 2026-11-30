@@ -162,6 +162,7 @@ fn enable(physical_offset: u64) -> Result<&'static str, &'static str> {
 }
 
 fn calibrate_with_pm_timer(timer: PmTimer) -> Option<u32> {
+    // SAFETY: the port comes from the ACPI FADT and only the PM timer is read from it.
     let port = unsafe { Port::new(timer.port) };
     let mask = if timer.wide { u32::MAX } else { PM_NARROW_MASK };
     let start = port.read_wide();
@@ -172,8 +173,11 @@ fn calibrate_with_pm_timer(timer: PmTimer) -> Option<u32> {
 }
 
 fn calibrate_with_pit() -> Option<u32> {
+    // SAFETY: port 0x61 controls the PIT gate on every PC; only the gate and speaker bits change.
     let gate = unsafe { Port::new(PIT_GATE) };
+    // SAFETY: the PIT command port only reprograms channel 2, which nothing else uses.
     let command = unsafe { Port::new(PIT_COMMAND) };
+    // SAFETY: the PIT channel 2 data port is only used for calibration.
     let channel = unsafe { Port::new(PIT_CHANNEL_2) };
     let [low, high, ..] = (PIT_FREQUENCY / CALIBRATION_HZ).to_le_bytes();
     let stopped = gate.read() & !(GATE_ENABLE | SPEAKER_ENABLE);
@@ -199,6 +203,7 @@ fn measure(mut done: impl FnMut() -> bool) -> Option<u32> {
 
 fn mask_legacy_pic() {
     for port in [0x21, 0xa1] {
+        // SAFETY: masking every line of the legacy PIC has no effect beyond silencing it.
         unsafe { Port::new(port) }.write(0xff);
     }
 }
@@ -207,6 +212,7 @@ fn write(offset: u32, value: u32) {
     if X2APIC.load(Ordering::Relaxed) {
         write_msr(X2APIC_REGISTERS + offset / 16, u64::from(value));
     } else {
+        // SAFETY: the local APIC registers are mapped through the physical window and each CPU sees its own.
         unsafe { register(offset).write_volatile(value) }
     }
 }
@@ -215,6 +221,7 @@ fn read(offset: u32) -> u32 {
     if X2APIC.load(Ordering::Relaxed) {
         read_msr(X2APIC_REGISTERS + offset / 16) as u32
     } else {
+        // SAFETY: the local APIC registers are mapped through the physical window and each CPU sees its own.
         unsafe { register(offset).read_volatile() }
     }
 }
@@ -226,5 +233,6 @@ fn register(offset: u32) -> *mut u32 {
 }
 
 pub fn wait_for_interrupt() {
+    // SAFETY: interrupt handlers are installed; enabling interrupts only around `hlt` keeps the rest of the kernel uninterrupted.
     unsafe { asm!("sti", "hlt", "cli", options(nomem, nostack)) }
 }

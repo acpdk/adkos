@@ -24,6 +24,7 @@ pub static HEAP: SpinLock<Heap> = SpinLock::new(Heap {
 
 pub struct KernelHeap;
 
+// SAFETY: blocks are only handed out once, each is at least as large and aligned as its layout, and the lists are guarded by a lock.
 unsafe impl GlobalAlloc for KernelHeap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let Some((class, size)) = class(layout) else {
@@ -34,6 +35,7 @@ unsafe impl GlobalAlloc for KernelHeap {
             return null_mut();
         }
         let block = heap.free[class];
+        // SAFETY: the block came from a free list, so it is mapped, unused and holds the next free block.
         heap.free[class] = unsafe { *with_exposed_provenance_mut::<usize>(block) };
         with_exposed_provenance_mut(block)
     }
@@ -79,6 +81,7 @@ impl Heap {
     }
 
     fn push(&mut self, class: usize, block: usize) {
+        // SAFETY: the block is mapped, at least 16 bytes long and owned by the heap.
         unsafe { *with_exposed_provenance_mut::<usize>(block) = self.free[class] };
         self.free[class] = block;
     }

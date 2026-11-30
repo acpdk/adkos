@@ -84,6 +84,7 @@ pub fn no_execute() -> u64 {
     if __cpuid(0x8000_0000).eax < EXTENDED_FEATURES || __cpuid(EXTENDED_FEATURES).edx & NX == 0 {
         return 0;
     }
+    // SAFETY: the caller passes a root table that maps the trampoline, the kernel and the argument, so execution continues at the entry.
     unsafe {
         core::arch::asm!(
             "mov ecx, 0xc0000080",
@@ -101,6 +102,7 @@ pub fn no_execute() -> u64 {
 
 #[inline(never)]
 pub unsafe fn enter(root: u64, entry: u64, argument: u64) -> ! {
+    // SAFETY: runs with interrupts disabled before the switch; the new tables map this code and the kernel entry.
     unsafe {
         core::arch::asm!(
             "mov rax, cr0",

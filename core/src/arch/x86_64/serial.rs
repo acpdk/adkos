@@ -22,6 +22,7 @@ pub struct Serial {
 
 impl Serial {
     pub fn com1() -> Self {
+        // SAFETY: COM1 registers are only reached through this driver; writes to an absent port are ignored.
         let port = |offset| unsafe { Port::new(COM1 + offset) };
         let serial = Self {
             data: port(0),

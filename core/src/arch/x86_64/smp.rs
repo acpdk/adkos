@@ -152,10 +152,12 @@ pub fn start_processors(
     let page = |index: u64| {
         with_exposed_provenance_mut::<[u64; 512]>((physical_offset + base + index * PAGE) as usize)
     };
+    // SAFETY: the low pages are usable memory below 1 MiB that nothing else owns, mapped through the physical window.
     let code = unsafe { &mut *page(0).cast::<[u8; PAGE as usize]>() };
     prepare(code, base, physical_offset, [page(1), page(2), page(3)])?;
     let mut arrived = 0;
     for (cpu, id) in (1..MAX_CPUS).zip(others) {
+        // SAFETY: taking the address of a static stack does not access it.
         let slot = unsafe { (&raw const STACKS[cpu]).addr() } as u64;
         if !unmap_page(slot) {
             return Err("kernel stacks are not mapped with 4 KiB pages");
@@ -192,11 +194,14 @@ fn prepare(
     [root, directory_pointers, directory]: [*mut [u64; 512]; 3],
 ) -> Result<(), &'static str> {
     let address = |symbol: &u8| core::ptr::from_ref(symbol).addr() as u64;
+    // SAFETY: only the address of the symbol is taken.
     let start = address(unsafe { &adkos_trampoline });
+    // SAFETY: only the address of the symbol is taken.
     let len = usize::try_from(address(unsafe { &adkos_trampoline_end }) - start)
         .ok()
         .filter(|&len| len as u64 <= PARAMETERS)
         .ok_or("startup code does not fit")?;
+    // SAFETY: the startup code lies between the two symbols in read-only memory.
     let source = unsafe { core::slice::from_raw_parts(&raw const adkos_trampoline, len) };
     code.fill(0);
     code[..len].copy_from_slice(source);
@@ -208,11 +213,13 @@ fn prepare(
     put(
         code,
         FAR_32,
+        // SAFETY: only the address of the symbol is taken.
         CODE_32 << 32 | (base + address(unsafe { &adkos_trampoline_protected }) - start),
     );
     put(
         code,
         FAR_64,
+        // SAFETY: only the address of the symbol is taken.
         CODE_64 << 32 | (base + address(unsafe { &adkos_trampoline_long }) - start),
     );
     put(code, TEMPORARY_ROOT, base + PAGE);
@@ -221,6 +228,7 @@ fn prepare(
         EXTENDED_FEATURES,
         LONG_MODE | (read_msr(EFER) & NO_EXECUTE_ENABLE),
     );
+    // SAFETY: only the address of the symbol is taken.
     put(code, ENTRY, address(unsafe { &adkos_processor_entry }));
     put(code, KERNEL_ROOT, root_table());
     for (index, descriptor) in DESCRIPTORS.iter().enumerate() {
@@ -228,6 +236,7 @@ fn prepare(
     }
     let kernel =
         with_exposed_provenance_mut::<[u64; 512]>((physical_offset + root_table()) as usize);
+    // SAFETY: the three tables are low pages owned by the startup code and the kernel root is mapped through the physical window.
     unsafe {
         let (root, kernel) = (&mut *root, &*kernel);
         root.fill(0);

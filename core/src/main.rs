@@ -50,6 +50,7 @@ impl Write for Machine {
 impl Platform for Machine {
     fn frame(&mut self, frame: &Frame) -> &mut [u8; FRAME_SIZE] {
         let address = self.direct_map::<[u8; FRAME_SIZE]>(frame.address());
+        // SAFETY: allocated frames are owned by the caller and mapped through the physical window.
         unsafe { &mut *address }
     }
 
@@ -112,6 +113,7 @@ impl PhysicalMemory for Firmware<'_> {
                 let pointer = core::ptr::with_exposed_provenance::<u8>(
                     (self.physical_offset + address) as usize,
                 );
+                // SAFETY: the range was checked to lie inside a region of the memory map, mapped through the physical window.
                 unsafe { core::slice::from_raw_parts(pointer, len) }
             })
     }
@@ -167,6 +169,7 @@ impl Machine {
 
 extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
     let mut serial = Serial::com1();
+    // SAFETY: the loader passes a valid pointer to the boot information, or null.
     let Some(info) = (unsafe { boot_info.as_ref() }).filter(|info| info.is_compatible()) else {
         let _ = writeln!(serial, "adkos: incompatible boot information");
         halt()
@@ -187,6 +190,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
     };
     let words = FrameAllocator::words(memory);
     let pointer = machine.direct_map::<u64>(storage.start);
+    // SAFETY: the storage range was reserved for the free map and is mapped through the physical window.
     let free_map = unsafe { core::slice::from_raw_parts_mut(pointer, words) };
     *FRAMES.lock() = Some(FrameAllocator::new(memory, free_map, &storage));
     let hardware = discover(&mut machine, memory, info.acpi_rsdp);
@@ -214,6 +218,7 @@ fn slice<T>(span: Span) -> &'static [T] {
     if len == 0 || pointer.is_null() || !pointer.is_aligned() {
         return &[];
     }
+    // SAFETY: the loader describes a valid, aligned and non-null array that outlives the kernel.
     unsafe { core::slice::from_raw_parts(pointer, len) }
 }
 

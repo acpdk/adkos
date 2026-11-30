@@ -141,6 +141,7 @@ const fn gate(handler: u64, stack: u8) -> [u64; 2] {
 pub fn load() {
     let stubs = (&raw const adkos_exception_stubs).addr() as u64;
     let table = &raw mut TABLE;
+    // SAFETY: the table is only written here, before any interrupt is enabled.
     unsafe {
         let entries = &mut *table;
         for (vector, entry) in entries[..EXCEPTIONS].iter_mut().enumerate() {
@@ -159,6 +160,7 @@ pub fn load() {
 }
 
 pub fn install() {
+    // SAFETY: the table is static and fully built before it is loaded.
     unsafe {
         let pointer = Pointer {
             limit: (size_of::<[[u64; 2]; 256]>() - 1) as u16,
