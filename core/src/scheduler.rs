@@ -41,6 +41,7 @@ static STACKS: SpinLock<Stacks> = SpinLock::new(Stacks {
 
 struct Queue(VecDeque<*mut Thread>);
 
+// SAFETY: the queue only holds threads that no CPU is running, and it is only used under its lock.
 unsafe impl Send for Queue {}
 
 static QUEUE: SpinLock<Queue> = SpinLock::new(Queue(VecDeque::new()));
@@ -61,6 +62,7 @@ struct Cpu {
 
 struct Cpus([UnsafeCell<Cpu>; MAX_CPUS]);
 
+// SAFETY: each CPU only touches its own entry, with interrupts disabled.
 unsafe impl Sync for Cpus {}
 
 static CPUS: Cpus = Cpus(
@@ -92,6 +94,7 @@ pub fn spawn(work: Work) -> bool {
         work: Some(work),
     }));
     let (frame, rsp) = arch::initial_frame(stack, thread.expose_provenance() as u64);
+    // SAFETY: the stack was just mapped for this thread and nothing else uses it yet.
     unsafe {
         core::slice::from_raw_parts_mut(
             with_exposed_provenance_mut::<u64>(rsp as usize),
@@ -135,6 +138,7 @@ pub fn preempt() {
 
 fn schedule(after: After) {
     let cpu = this_cpu();
+    // SAFETY: interrupts are disabled and only this CPU touches its entry.
     let (current, home) = unsafe {
         let home = &raw mut (*cpu).home;
         let current = (*cpu).current;
@@ -145,6 +149,7 @@ fn schedule(after: After) {
         None if after == After::Exit => home,
         None => return,
     };
+    // SAFETY: interrupts are disabled, `current` is running here and `next` was taken off the queue, so no other CPU uses either.
     unsafe {
         (*cpu).previous = current;
         (*cpu).after = if current == home { After::Keep } else { after };
@@ -156,6 +161,7 @@ fn schedule(after: After) {
 
 fn finish() {
     let cpu = this_cpu();
+    // SAFETY: interrupts are disabled and only this CPU touches its entry.
     let (previous, after) = unsafe {
         (
             core::mem::replace(&mut (*cpu).previous, null_mut()),
@@ -164,6 +170,7 @@ fn finish() {
     };
     match after {
         After::Requeue => QUEUE.lock().0.push_back(previous),
+        // SAFETY: the thread finished and was switched away from, so nothing references it.
         After::Exit => drop(unsafe { Box::from_raw(previous) }),
         After::Keep => {}
     }
@@ -171,6 +178,7 @@ fn finish() {
 
 pub extern "sysv64" fn thread_main(thread: *mut Thread) -> ! {
     finish();
+    // SAFETY: the thread was just started on this CPU and only it reads its work.
     let work = unsafe { (*thread).work.take() };
     arch::enable_interrupts();
     if let Some(work) = work {

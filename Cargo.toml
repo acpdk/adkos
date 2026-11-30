@@ -26,6 +26,8 @@ expect_used = "deny"
 panic = "deny"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
+undocumented_unsafe_blocks = "deny"
+missing_safety_doc = "deny"
 
 [profile.dev]
 panic = "abort"

@@ -71,6 +71,7 @@ struct Kernel {
 
 #[unsafe(export_name = "efi_main")]
 extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> Status {
+    // SAFETY: the firmware passes a valid image handle and system table to the entry point.
     let Some(firmware) = (unsafe { Firmware::new(image, system_table) }) else {
         return Status::LOAD_ERROR;
     };

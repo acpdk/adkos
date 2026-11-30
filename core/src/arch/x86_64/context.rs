@@ -36,6 +36,7 @@ const SAVED: usize = 6;
 const R12: usize = 3;
 
 pub unsafe fn switch(from: *mut u64, to: u64) {
+    // SAFETY: the caller guarantees that `from` is writable and `to` was saved by a switch or built by `initial_frame`.
     unsafe { adkos_switch(from, to) }
 }
 
@@ -47,5 +48,6 @@ pub fn initial_frame(top: u64, argument: u64) -> ([u64; SAVED + 1], u64) {
 }
 
 pub fn enable_interrupts() {
+    // SAFETY: interrupt handlers are installed before any thread enables interrupts.
     unsafe { core::arch::asm!("sti", options(nomem, nostack)) };
 }

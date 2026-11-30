@@ -49,12 +49,16 @@ static mut CPUS: [Cpu; MAX_CPUS] = [const {
 }; MAX_CPUS];
 
 pub fn load(cpu: usize) {
+    // SAFETY: `cpu` is below `MAX_CPUS` and each CPU only touches its own entry.
     let cpu = unsafe { &raw mut CPUS[cpu] };
+    // SAFETY: `cpu` points into the static array, so taking a field address is in bounds.
     let fault_stack_top = unsafe { (&raw const (*cpu).fault_stack) }.addr() + FAULT_STACK_SIZE;
+    // SAFETY: `cpu` points into the static array, so taking a field address is in bounds.
     let task_state = unsafe { (&raw const (*cpu).task_state) }.addr() as u64;
     let limit = size_of::<TaskState>() as u64 - 1;
     let low =
         limit | (task_state & 0xff_ffff) << 16 | 0x89 << 40 | ((task_state >> 24) & 0xff) << 56;
+    // SAFETY: only this CPU uses its entry, and the descriptors written here describe static memory that lives forever.
     unsafe {
         let cpu = &mut *cpu;
         cpu.task_state.interrupt_stacks[usize::from(DOUBLE_FAULT_STACK - 1)] =

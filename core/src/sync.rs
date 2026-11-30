@@ -9,6 +9,7 @@ pub struct SpinLock<T> {
     value: UnsafeCell<T>,
 }
 
+// SAFETY: the lock grants exclusive access to the value, so sharing it across CPUs is sound when `T` can move between them.
 unsafe impl<T: Send> Sync for SpinLock<T> {}
 
 impl<T> SpinLock<T> {
@@ -46,12 +47,14 @@ impl<T> Deref for Guard<'_, T> {
     type Target = T;
 
     fn deref(&self) -> &T {
+        // SAFETY: the guard proves the lock is held, so no other reference exists.
         unsafe { &*self.lock.value.get() }
     }
 }
 
 impl<T> DerefMut for Guard<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: the guard proves the lock is held, so no other reference exists.
         unsafe { &mut *self.lock.value.get() }
     }
 }

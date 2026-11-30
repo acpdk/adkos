@@ -42,6 +42,7 @@ fn unmap_lower_half(physical_offset: u64) {
     let root = root_table();
     let table =
         core::ptr::with_exposed_provenance_mut::<[u64; 512]>((physical_offset + root) as usize);
+    // SAFETY: the root table is mapped through the physical window and the lower half is no longer used once the kernel runs.
     unsafe {
         (&mut *table)[..LOWER_HALF_ENTRIES].fill(0);
         asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags));
@@ -54,6 +55,7 @@ pub fn cpu() -> usize {
 
 fn read_msr(msr: u32) -> u64 {
     let (low, high): (u32, u32);
+    // SAFETY: callers only read architectural MSRs that exist on every x86_64 CPU.
     unsafe {
         asm!("rdmsr", in("ecx") msr, out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags));
     }
@@ -61,6 +63,7 @@ fn read_msr(msr: u32) -> u64 {
 }
 
 fn write_msr(msr: u32, value: u64) {
+    // SAFETY: callers only write architectural MSRs with values that keep the CPU state valid.
     unsafe {
         asm!("wrmsr", in("ecx") msr, in("eax") value as u32, in("edx") (value >> 32) as u32, options(nostack, preserves_flags));
     }
@@ -68,6 +71,7 @@ fn write_msr(msr: u32, value: u64) {
 
 fn root_table() -> u64 {
     let root: u64;
+    // SAFETY: reading CR3 has no side effects.
     unsafe { asm!("mov {}, cr3", out(reg) root, options(nomem, nostack, preserves_flags)) };
     root & ADDRESS
 }
@@ -80,9 +84,11 @@ fn leaf(virtual_address: u64, mut allocate: impl FnMut() -> Option<u64>) -> Opti
     let slot = |level: u32| ((virtual_address >> (12 + 9 * level)) & 511) as usize;
     let mut physical = root_table();
     for level in (1..4).rev() {
+        // SAFETY: page tables are mapped through the physical window and only changed under the heap or stack locks.
         let entry = unsafe { &mut (*table(physical))[slot(level)] };
         if *entry & PRESENT == 0 {
             let child = allocate()?;
+            // SAFETY: `child` is a fresh frame owned by the caller and mapped through the physical window.
             unsafe { *table(child) = [0; 512] };
             *entry = child | PRESENT | WRITABLE;
         } else if *entry & HUGE != 0 {
@@ -90,6 +96,7 @@ fn leaf(virtual_address: u64, mut allocate: impl FnMut() -> Option<u64>) -> Opti
         }
         physical = *entry & ADDRESS;
     }
+    // SAFETY: the last level table is mapped through the physical window.
     Some(unsafe { &raw mut (*table(physical))[slot(0)] })
 }
 
@@ -97,6 +104,7 @@ pub fn map_page(virtual_address: u64, mut allocate: impl FnMut() -> Option<u64>)
     let Some(entry) = leaf(virtual_address, &mut allocate) else {
         return false;
     };
+    // SAFETY: `leaf` returns a valid entry of a mapped page table.
     if unsafe { *entry } & PRESENT == 0 {
         let Some(frame) = allocate() else {
             return false;
@@ -106,6 +114,7 @@ pub fn map_page(virtual_address: u64, mut allocate: impl FnMut() -> Option<u64>)
         } else {
             NO_EXECUTE
         };
+        // SAFETY: the entry is valid and the frame belongs to the caller from now on.
         unsafe { *entry = frame | PRESENT | WRITABLE | no_execute };
     }
     true
@@ -115,6 +124,7 @@ fn unmap_page(virtual_address: u64) -> bool {
     let Some(entry) = leaf(virtual_address, || None) else {
         return false;
     };
+    // SAFETY: the page is no longer used, and `invlpg` drops its stale translation.
     unsafe {
         *entry = 0;
         asm!("invlpg [{}]", in(reg) virtual_address, options(nostack, preserves_flags));
@@ -124,18 +134,21 @@ fn unmap_page(virtual_address: u64) -> bool {
 
 pub fn disable_interrupts() -> bool {
     let flags: u64;
+    // SAFETY: reading the flags and disabling interrupts has no other effect.
     unsafe { asm!("pushfq", "pop {}", "cli", out(reg) flags, options(nomem)) };
     flags & INTERRUPT_FLAG != 0
 }
 
 pub fn restore_interrupts(enabled: bool) {
     if enabled {
+        // SAFETY: interrupts were enabled before the matching `disable_interrupts`.
         unsafe { asm!("sti", options(nomem, nostack)) };
     }
 }
 
 fn fault_address() -> u64 {
     let address;
+    // SAFETY: reading CR2 has no side effects.
     unsafe { asm!("mov {}, cr2", out(reg) address, options(nomem, nostack, preserves_flags)) };
     address
 }
@@ -143,6 +156,7 @@ fn fault_address() -> u64 {
 static DATA_PAGE: [u8; 16] = [0xc3; 16];
 
 pub fn inject(fault: Fault) -> ! {
+    // SAFETY: each fault is raised on purpose and is caught by the exception handlers.
     unsafe {
         match fault {
             Fault::NullDereference => asm!("mov {}, qword ptr [0]", out(reg) _, options(nostack)),
@@ -158,6 +172,7 @@ pub fn inject(fault: Fault) -> ! {
 
 pub fn halt() -> ! {
     loop {
+        // SAFETY: halting with interrupts disabled stops this CPU for good.
         unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
     }
 }

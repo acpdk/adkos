@@ -243,7 +243,9 @@ pub struct Firmware {
 
 impl Firmware {
     pub unsafe fn new(image: Handle, system_table: *const SystemTable) -> Option<Self> {
+        // SAFETY: the firmware passes a valid system table pointer or null.
         let system_table = unsafe { system_table.as_ref()? };
+        // SAFETY: the system table holds a valid boot services pointer or null.
         let boot_services = unsafe { system_table.boot_services.as_ref()? };
         Some(Self {
             image,
@@ -275,6 +277,7 @@ impl Firmware {
         if console.is_null() {
             return;
         }
+        // SAFETY: the console protocol comes from the system table and the buffer is null terminated UTF-16.
         unsafe { ((*console).output_string)(console, buffer.as_ptr()) };
     }
 
@@ -282,6 +285,7 @@ impl Firmware {
         let tables = if self.system_table.configuration_table.is_null() {
             &[][..]
         } else {
+            // SAFETY: the firmware guarantees `configuration_table_len` entries at a non-null `configuration_table`.
             unsafe {
                 core::slice::from_raw_parts(
                     self.system_table.configuration_table,
@@ -301,6 +305,7 @@ impl Firmware {
         pages: usize,
     ) -> Result<&'static mut [u8], Status> {
         let mut address = 0;
+        // SAFETY: boot services are active and `address` is a valid output location.
         unsafe {
             (self.boot_services.allocate_pages)(
                 ALLOCATE_ANY_PAGES,
@@ -313,6 +318,7 @@ impl Firmware {
         let pointer = ptr::with_exposed_provenance_mut::<u8>(
             usize::try_from(address).map_err(|_| Status::LOAD_ERROR)?,
         );
+        // SAFETY: the firmware just allocated `pages` pages at `pointer` for the loader only.
         Ok(unsafe { core::slice::from_raw_parts_mut(pointer, pages * PAGE_SIZE) })
     }
 
@@ -327,25 +333,31 @@ impl Firmware {
         }
         let file = self.open(&name)?;
         let contents = self.read_all(file);
+        // SAFETY: `file` was opened by the firmware and is closed once.
         unsafe { ((*file).close)(file) };
         contents
     }
 
     fn open(&self, name: &[u16]) -> Result<*mut File, Status> {
         let image: *mut LoadedImage = self.protocol(self.image, &LOADED_IMAGE)?;
+        // SAFETY: `image` is the loaded image protocol returned by the firmware.
         let device = unsafe { (*image).device_handle };
         let file_system: *mut SimpleFileSystem = self.protocol(device, &SIMPLE_FILE_SYSTEM)?;
         let mut root = ptr::null_mut();
+        // SAFETY: `file_system` is a protocol interface returned by the firmware for this device.
         unsafe { ((*file_system).open_volume)(file_system, &raw mut root) }.result()?;
         let mut file = ptr::null_mut();
         let status =
+            // SAFETY: `root` is an open directory and `name` is null terminated UTF-16.
             unsafe { ((*root).open)(root, &raw mut file, name.as_ptr(), FILE_MODE_READ, 0) };
+        // SAFETY: `root` was opened above and is closed once.
         unsafe { ((*root).close)(root) };
         status.result().map(|()| file)
     }
 
     fn read_all(&self, file: *mut File) -> Result<&'static [u8], Status> {
         let mut size = 0;
+        // SAFETY: `file` is an open file and the outputs are valid locations.
         unsafe {
             ((*file).set_position)(file, END_OF_FILE).result()?;
             ((*file).get_position)(file, &raw mut size).result()?;
@@ -354,6 +366,7 @@ impl Firmware {
         let size = usize::try_from(size).map_err(|_| Status::LOAD_ERROR)?;
         let buffer = self.allocate_pages(MemoryType::LoaderData, size.div_ceil(PAGE_SIZE))?;
         let mut read = size;
+        // SAFETY: the buffer has room for `read` bytes, which the firmware never exceeds.
         unsafe { ((*file).read)(file, &raw mut read, buffer.as_mut_ptr()) }.result()?;
         if read == size {
             Ok(&buffer[..size])
@@ -364,6 +377,7 @@ impl Firmware {
 
     fn protocol<T>(&self, handle: Handle, guid: &Guid) -> Result<*mut T, Status> {
         let mut interface = ptr::null_mut();
+        // SAFETY: `handle` and `guid` are valid and `interface` is a valid output location.
         unsafe { (self.boot_services.handle_protocol)(handle, guid, &raw mut interface) }
             .result()?;
         Ok(interface.cast())
@@ -371,6 +385,7 @@ impl Firmware {
 
     pub fn memory_map_buffer(&self) -> Result<MemoryMap, Status> {
         let (mut size, mut key, mut descriptor_size, mut version) = (0, 0, 0, 0);
+        // SAFETY: a null buffer with size zero asks the firmware for the required size only.
         let status = unsafe {
             (self.boot_services.get_memory_map)(
                 &raw mut size,
@@ -395,6 +410,7 @@ impl Firmware {
 
     pub fn read_memory_map(&self, map: &mut MemoryMap) -> Result<usize, Status> {
         let (mut size, mut key, mut version) = (map.buffer.len(), 0, 0);
+        // SAFETY: the buffer is writable and `size` holds its length in bytes.
         unsafe {
             (self.boot_services.get_memory_map)(
                 &raw mut size,
@@ -413,6 +429,7 @@ impl Firmware {
         let mut last = Status::INVALID_PARAMETER;
         for _ in 0..3 {
             let key = self.read_memory_map(&mut map)?;
+            // SAFETY: `key` comes from the latest memory map read, as the specification requires.
             last = unsafe { (self.boot_services.exit_boot_services)(self.image, key) };
             if last == Status::SUCCESS {
                 return Ok(map);
@@ -436,8 +453,10 @@ impl Firmware {
         let memory = self.allocate_pages(MemoryType::LoaderData, pages)?;
         let base = memory.as_mut_ptr().cast::<T>();
         for index in 0..len {
+            // SAFETY: the allocation holds at least `len` values of `T`, aligned to a page.
             unsafe { base.add(index).write(value) };
         }
+        // SAFETY: every one of the `len` values was initialized above.
         Ok(unsafe { core::slice::from_raw_parts_mut(base, len) })
     }
 }

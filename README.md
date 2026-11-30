@@ -15,10 +15,10 @@ when developing real, complex software.
   own. If one crashes, it restarts, and the system keeps going.
 - **Hardware as generic parts.** CPU, storage, display, USB, network: one driver
   per standard covers every compliant device.
-- **Runs your software.** Compatibility layers let existing Linux programs run
-  unchanged.
+- **Runs your software.** Optional compatibility modules, layered above the
+  native system, will let existing Linux programs run unchanged.
 - **Safe by design.** Rust everywhere, with all `unsafe` code kept in one small,
-  audited place.
+  audited place, each block justified by a `// SAFETY:` comment.
 
 ## Status
 

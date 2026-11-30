@@ -131,6 +131,7 @@ impl Handoff {
         };
         *info = BootInfo::new(memory_map, command_line, acpi_rsdp);
         let argument = virtual_of(core::ptr::from_ref(info));
+        // SAFETY: boot services are gone and the address space maps the trampoline, the kernel image and the boot information.
         unsafe { x86_64::enter(address_space.root(), entry, argument) }
     }
 }
