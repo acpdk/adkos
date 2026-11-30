@@ -205,9 +205,19 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   logs there), polls both, translates PS/2 scancodes (set 1, US layout with
   shift) and sends each key over a channel to the shell.
 
+- **Text on screen.** After its self-test, `display` clears the framebuffer
+  and becomes the text console: it receives lines over a channel (screen
+  protocol) and draws them with an 8x8 font (`libs/console`, scaled 2x from
+  1024 pixels wide), wrapping long lines and scrolling. Scrolling redraws only
+  the cells that change. The shell sends every line it prints to the screen
+  as well as to the serial port.
+
+The boot scenarios take a QEMU screen dump after the shell session and compare
+every pixel of the twelve lines it printed with the font.
+
 Not done yet: drivers poll because interrupts are not routed to user space
-(that needs the I/O APIC), there is one keyboard layout, and the screen shows
-no text until the console has a font.
+(that needs the I/O APIC), there is one keyboard layout, the font covers
+printable ASCII only and there is no cursor or colour.
 
 ## Shell
 

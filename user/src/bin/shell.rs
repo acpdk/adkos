@@ -5,26 +5,32 @@
 use core::fmt::{self, Write};
 
 use adkos_shell::Command;
-use adkos_user::{MAX_MESSAGE, input, query, wait_message, write};
+use adkos_user::{
+    Error, Header, MAX_MESSAGE, input, query, screen, send_message, wait_message, write, yield_now,
+};
 
 adkos_user::entry!(main);
 
 const INPUT: u64 = 0;
 const CONSOLE: u64 = 1;
 const NAMESPACE: u64 = 2;
+const SCREEN: u64 = 3;
 const LINE: usize = 80;
 const BACKSPACE: u8 = 0x08;
 
 struct Console {
     line: [u8; 2 * LINE],
     len: usize,
+    screen: bool,
 }
 
 impl Write for Console {
     fn write_str(&mut self, text: &str) -> fmt::Result {
         for &byte in text.as_bytes() {
             if byte == b'\n' {
-                write(CONSOLE, &self.line[..self.len]).map_err(|_| fmt::Error)?;
+                let line = &self.line[..self.len];
+                write(CONSOLE, line).map_err(|_| fmt::Error)?;
+                self.screen = self.screen && show(line);
                 self.len = 0;
             } else if let Some(slot) = self.line.get_mut(self.len) {
                 *slot = byte;
@@ -32,6 +38,22 @@ impl Write for Console {
             }
         }
         Ok(())
+    }
+}
+
+fn show(line: &[u8]) -> bool {
+    let header = Header {
+        protocol: screen::PROTOCOL,
+        method: screen::TEXT,
+    };
+    let mut text = [0; 2 * LINE + 1];
+    text[..line.len()].copy_from_slice(line);
+    text[line.len()] = b'\n';
+    loop {
+        match send_message(SCREEN, header, &text[..=line.len()], None) {
+            Err(Error::WouldBlock) => yield_now(),
+            result => return result.is_ok(),
+        }
     }
 }
 
@@ -56,6 +78,7 @@ fn main(_: u64) -> u64 {
     let mut console = Console {
         line: [0; 2 * LINE],
         len: 0,
+        screen: true,
     };
     if writeln!(console, "shell ready, type help").is_err() {
         return 1;

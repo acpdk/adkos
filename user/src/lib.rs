@@ -152,6 +152,11 @@ impl Framebuffer {
     }
 }
 
+pub mod screen {
+    pub const PROTOCOL: u32 = 3;
+    pub const TEXT: u32 = 0;
+}
+
 pub mod echo {
     pub const PROTOCOL: u32 = 1;
     pub const LEND: u32 = 0;

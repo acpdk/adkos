@@ -387,13 +387,16 @@ fn start_drivers(
         system.grant(SHELL, Object::Console, Rights::WRITE);
         system.grant(SHELL, Object::Namespace, Rights::READ);
         if let Some(display) = display {
+            let [shown, text] = system.channel();
             system.register("display", Object::Display(display));
+            system.grant(SHELL, text, Rights::WRITE);
             system.grant(
                 DISPLAY,
                 Object::Display(display),
                 Rights::MAP.with(Rights::READ),
             );
             system.grant(DISPLAY, Object::Console, Rights::WRITE);
+            system.grant(DISPLAY, shown, Rights::READ);
         }
     });
     for (&(id, _), image) in drivers.iter().zip(images) {

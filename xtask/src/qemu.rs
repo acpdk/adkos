@@ -10,6 +10,8 @@ use std::{env, fs, thread};
 use crate::{Result, run};
 
 const SHIFT_HOLD_MS: u64 = 20;
+const SCREEN_TIMEOUT: Duration = Duration::from_secs(5);
+const SCREEN_POLL: Duration = Duration::from_millis(100);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
 
 const FIRMWARE_CANDIDATES: [(&str, &str); 6] = [
@@ -237,6 +239,37 @@ pub fn printable(raw: &str) -> String {
 }
 
 #[derive(Debug)]
+pub struct Screen {
+    width: usize,
+    pixels: Vec<u8>,
+}
+
+impl Screen {
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        let mut fields = bytes.splitn(5, u8::is_ascii_whitespace);
+        let mut number = || {
+            std::str::from_utf8(fields.next()?)
+                .ok()?
+                .parse::<usize>()
+                .ok()
+        };
+        if bytes.get(..2)? != b"P6" {
+            return None;
+        }
+        let _ = number();
+        let (width, height, depth) = (number()?, number()?, number()?);
+        let pixels = fields.next()?.to_vec();
+        (depth == 255 && pixels.len() == width * height * 3).then_some(Self { width, pixels })
+    }
+
+    pub fn lit(&self, x: usize, y: usize) -> bool {
+        self.pixels
+            .get((y * self.width + x) * 3..(y * self.width + x + 1) * 3)
+            .is_some_and(|pixel| pixel.iter().any(|&channel| channel > 0x80))
+    }
+}
+
+#[derive(Debug)]
 pub struct Session {
     child: Child,
     input: Option<ChildStdin>,
@@ -302,6 +335,21 @@ impl Session {
         let mut reply = Vec::new();
         let _ = monitor.read_to_end(&mut reply);
         Ok(())
+    }
+
+    pub fn screen(&self) -> Result<Screen> {
+        let path = self.monitor.with_extension("ppm");
+        let _ = fs::remove_file(&path);
+        let mut monitor = UnixStream::connect(&self.monitor)?;
+        writeln!(monitor, "screendump {}", path.display())?;
+        let deadline = Instant::now() + SCREEN_TIMEOUT;
+        while Instant::now() < deadline {
+            if let Some(screen) = fs::read(&path).ok().and_then(|bytes| Screen::parse(&bytes)) {
+                return Ok(screen);
+            }
+            thread::sleep(SCREEN_POLL);
+        }
+        Err(format!("no screen dump at {}", path.display()).into())
     }
 
     pub fn saw(&self, pattern: &str) -> Option<&String> {
