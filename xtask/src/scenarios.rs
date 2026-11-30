@@ -1,3 +1,4 @@
+use std::net::UdpSocket;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -105,6 +106,7 @@ impl std::error::Error for Skipped {}
 
 const FIRMWARE_MEMORY_MIB: u64 = 24;
 const SCREEN_ATTEMPTS: usize = 20;
+const ECHO_ATTEMPTS: usize = 20;
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 
 pub fn run_all(profile: Profile) -> Result {
@@ -207,7 +209,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         .and_then(|rest| rest.split_whitespace().next())
         .unwrap_or_default();
     session.expect(&format!("adkos: threads ok count=16 cpus={online}"))?;
-    session.expect("adkos: initrd files=9 hello=")?;
+    session.expect("adkos: initrd files=10 hello=")?;
     for (id, outcome) in [
         (1, "exited code=0"),
         (2, "killed page-fault code=0x5 address=0xffffffff80000000"),
@@ -240,13 +242,14 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     if !SLEEP_RANGE.contains(&slept) {
         return Err(format!("a 1 s sleep took {slept:?}").into());
     }
-    session.expect("adkos: drivers started display=yes blocks=2 pci=")?;
+    session.expect("adkos: drivers started display=yes blocks=2 net=yes pci=")?;
     session.sees("block ok sectors=2048 first=adkos-scratch")?;
     let mounted = session.sees("adkos: process 14 says files ok disk=")?;
     if !mounted.ends_with("blocks=2048 formatted=yes") {
         return Err(format!("unexpected mount {mounted:?}").into());
     }
     uses_the_console(&mut session)?;
+    uses_the_network(&mut session)?;
     session.sees("adkos: idle")?;
     session.reject("panic")?;
     session.reject("exception")?;
@@ -280,6 +283,7 @@ fn uses_the_console(session: &mut Session) -> Result {
     let lines = [
         "shell ready, type help",
         &format!("> {typed}"),
+        "id=15",
         "id=14",
         "id=11",
         "id=10",
@@ -310,7 +314,7 @@ fn uses_the_console(session: &mut Session) -> Result {
     ];
     session.sees(&format!("adkos: process 9 says {}", lines[0]))?;
     session.press_keys(&format!("{typed}\n"))?;
-    for line in &lines[1..7] {
+    for line in &lines[1..8] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
     session.type_serial("help /dev\rget /dev/display width\rls /net\rrm /\r")?;
@@ -320,11 +324,32 @@ fn uses_the_console(session: &mut Session) -> Result {
     session.type_serial(
         "ls /file/notes\rrm /file/notes\rrm /file/notes/a.txt\rls /file | pick name\r",
     )?;
-    for line in &lines[7..] {
+    for line in &lines[8..] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
     shows(session, scale, &lines)?;
     Ok(())
+}
+
+fn uses_the_network(session: &mut Session) -> Result {
+    session.sees(
+        "adkos: process 15 says net ok mac=52:54:00:12:34:56 ip=10.0.2.15 mask=255.255.255.0 router=10.0.2.2",
+    )?;
+    session.sees("adkos: process 15 says net neighbor 10.0.2.2 mac=52:55:0a:00:02:02")?;
+    let socket = UdpSocket::bind("127.0.0.1:0")?;
+    socket.set_read_timeout(Some(Duration::from_millis(500)))?;
+    let mut answer = [0; 64];
+    for _ in 0..ECHO_ATTEMPTS {
+        socket.send_to(b"hello adkos", ("127.0.0.1", session.echo_port))?;
+        if let Ok(len) = socket.recv(&mut answer) {
+            return if &answer[..len] == b"hello adkos" {
+                Ok(())
+            } else {
+                Err(format!("udp echo answered {:?}", &answer[..len]).into())
+            };
+        }
+    }
+    Err("no udp echo from the guest".into())
 }
 
 fn shows(session: &Session, scale: usize, lines: &[&str]) -> Result {

@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["boot", "core", "kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/elf", "libs/fs", "libs/initrd", "libs/shell", "user", "xtask"]
-default-members = ["kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/elf", "libs/fs", "libs/initrd", "libs/shell", "xtask"]
+members = ["boot", "core", "kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/elf", "libs/fs", "libs/initrd", "libs/net", "libs/shell", "user", "xtask"]
+default-members = ["kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/elf", "libs/fs", "libs/initrd", "libs/net", "libs/shell", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -16,6 +16,7 @@ adkos-bootinfo = { path = "libs/bootinfo" }
 adkos-console = { path = "libs/console" }
 adkos-elf = { path = "libs/elf" }
 adkos-fs = { path = "libs/fs" }
+adkos-net = { path = "libs/net" }
 adkos-initrd = { path = "libs/initrd" }
 adkos-shell = { path = "libs/shell" }
 adkos-kernel = { path = "kernel" }

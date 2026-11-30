@@ -1,0 +1,177 @@
+extern crate std;
+
+use std::vec::Vec;
+
+use super::{
+    ACK, Address, BOOTP, BROADCAST, COOKIE, ECHO_PORT, ETHERNET, Event, FRAME, IP, IPV4, Lease,
+    Mac, OFFER, Stack, UDP_DATA, checksum, ethernet, ipv4, option, parse_ipv4, parse_udp, udp,
+};
+
+const OWN: Mac = [0x52, 0x54, 0, 0x12, 0x34, 0x56];
+const ROUTER: Mac = [0x52, 0x55, 10, 0, 2, 2];
+const GIVEN: Address = [10, 0, 2, 15];
+const SERVER: Address = [10, 0, 2, 2];
+const ID: u32 = 0x1234_5678;
+
+fn frame(out: &[u8; FRAME], len: usize) -> Vec<u8> {
+    out[..len].to_vec()
+}
+
+fn udp_frame(route: (Address, Address), ports: (u16, u16), data: &[u8]) -> Vec<u8> {
+    let mut out = [0; FRAME];
+    out[UDP_DATA..UDP_DATA + data.len()].copy_from_slice(data);
+    ethernet(&mut out, OWN, ROUTER, IPV4);
+    let len = udp(&mut out, route, ports, data.len());
+    frame(&out, len)
+}
+
+fn reply(kind: u8, id: u32) -> Vec<u8> {
+    let mut body = std::vec![0; BOOTP];
+    body[..4].copy_from_slice(&[2, 1, 6, 0]);
+    body[4..8].copy_from_slice(&id.to_be_bytes());
+    body[16..20].copy_from_slice(&GIVEN);
+    body[28..34].copy_from_slice(&OWN);
+    body.extend(COOKIE);
+    body.extend([53, 1, kind, 54, 4]);
+    body.extend(SERVER);
+    body.extend([1, 4, 255, 255, 255, 0, 3, 4]);
+    body.extend(SERVER);
+    body.push(255);
+    udp_frame((SERVER, [255; 4]), (67, 68), &body)
+}
+
+fn dhcp_type(sent: &[u8]) -> Option<u8> {
+    let packet = parse_ipv4(&sent[ETHERNET..])?;
+    let (ports, body) = parse_udp(&packet)?;
+    assert_eq!(
+        (packet.source, packet.target, ports),
+        ([0; 4], [255; 4], (68, 67))
+    );
+    assert_eq!(sent[..6], BROADCAST);
+    option(&body[BOOTP + 4..], 53).map(|value| value[0])
+}
+
+fn bound() -> Stack {
+    let mut stack = Stack::new(OWN, ID);
+    let mut out = [0; FRAME];
+    stack.start(&mut out);
+    stack.receive(&reply(OFFER, ID), &mut out);
+    stack.receive(&reply(ACK, ID), &mut out);
+    assert!(stack.lease().is_some());
+    stack
+}
+
+#[test]
+fn checksum_matches_rfc_1071() {
+    assert_eq!(
+        checksum(&[0x00, 0x01, 0xf2, 0x03, 0xf4, 0xf5, 0xf6, 0xf7], 0),
+        0x220d
+    );
+    assert_eq!(checksum(&[0xff], 0), 0x00ff);
+}
+
+#[test]
+fn dhcp_discovers_requests_and_binds() {
+    let mut stack = Stack::new(OWN, ID);
+    let mut out = [0; FRAME];
+    let len = stack.start(&mut out);
+    assert_eq!(dhcp_type(&frame(&out, len)), Some(1));
+    assert_eq!(stack.receive(&reply(OFFER, ID + 1), &mut out), (0, None));
+    let (len, event) = stack.receive(&reply(OFFER, ID), &mut out);
+    assert_eq!((dhcp_type(&frame(&out, len)), event), (Some(3), None));
+    let packet = parse_ipv4(&out[ETHERNET..len]).unwrap();
+    let body = parse_udp(&packet).unwrap().1;
+    assert_eq!(option(&body[BOOTP + 4..], 50), Some(&GIVEN[..]));
+    let lease = Lease {
+        address: GIVEN,
+        mask: [255, 255, 255, 0],
+        router: SERVER,
+        server: SERVER,
+    };
+    assert_eq!(
+        stack.receive(&reply(ACK, ID), &mut out),
+        (0, Some(Event::Bound(lease)))
+    );
+    assert_eq!(stack.lease(), Some(lease));
+    assert_eq!(stack.receive(&reply(ACK, ID), &mut out), (0, None));
+}
+
+#[test]
+fn arp_answers_and_resolves() {
+    let stack = bound();
+    let mut out = [0; FRAME];
+    let len = stack.resolve(SERVER, &mut out);
+    let request = frame(&out, len);
+    assert_eq!(
+        (request[..6].to_vec(), &request[20..22]),
+        (BROADCAST.to_vec(), &[0, 1][..])
+    );
+    let mut answer = request.clone();
+    answer[..6].copy_from_slice(&OWN);
+    answer[6..12].copy_from_slice(&ROUTER);
+    answer[20..22].copy_from_slice(&[0, 2]);
+    answer[22..28].copy_from_slice(&ROUTER);
+    answer[28..32].copy_from_slice(&SERVER);
+    answer[32..38].copy_from_slice(&OWN);
+    answer[38..42].copy_from_slice(&GIVEN);
+    let mut stack = stack;
+    assert_eq!(
+        stack.receive(&answer, &mut out),
+        (0, Some(Event::Resolved(SERVER, ROUTER)))
+    );
+    answer[20..22].copy_from_slice(&[0, 1]);
+    let (len, event) = stack.receive(&answer, &mut out);
+    assert_eq!(
+        (len, event, &out[..6], &out[20..22]),
+        (42, None, &ROUTER[..], &[0, 2][..])
+    );
+    assert_eq!((&out[28..32], &out[38..42]), (&GIVEN[..], &SERVER[..]));
+    answer[38..42].copy_from_slice(&[10, 0, 2, 99]);
+    assert_eq!(stack.receive(&answer, &mut out), (0, None));
+}
+
+#[test]
+fn echoes_ping_and_udp() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    let mut ping = std::vec![8, 0, 0, 0, 0, 1, 0, 2, b'h', b'i'];
+    let check = checksum(&ping, 0);
+    ping[2..4].copy_from_slice(&check.to_be_bytes());
+    let mut request = [0; FRAME];
+    request[ETHERNET + IP..ETHERNET + IP + ping.len()].copy_from_slice(&ping);
+    ethernet(&mut request, OWN, ROUTER, IPV4);
+    let len = ipv4(&mut request, (SERVER, GIVEN), 1, ping.len());
+    let (sent, _) = stack.receive(&request[..len], &mut out);
+    let packet = parse_ipv4(&out[ETHERNET..sent]).unwrap();
+    assert_eq!(
+        (packet.source, packet.target, packet.payload[0]),
+        (GIVEN, SERVER, 0)
+    );
+    assert_eq!(
+        (checksum(packet.payload, 0), &packet.payload[8..]),
+        (0, &b"hi"[..])
+    );
+    request[ETHERNET + IP + 9] ^= 1;
+    assert_eq!(stack.receive(&request[..len], &mut out), (0, None));
+
+    let datagram = udp_frame((SERVER, GIVEN), (4000, ECHO_PORT), b"adkos");
+    let (sent, _) = stack.receive(&datagram, &mut out);
+    let packet = parse_ipv4(&out[ETHERNET..sent]).unwrap();
+    assert_eq!(
+        (packet.source, packet.target, &out[..6]),
+        (GIVEN, SERVER, &ROUTER[..])
+    );
+    assert_eq!(parse_udp(&packet), Some(((ECHO_PORT, 4000), &b"adkos"[..])));
+    let mut fragment = datagram.clone();
+    fragment[ETHERNET + 6] = 0x20;
+    fragment[ETHERNET + 10..ETHERNET + 12].fill(0);
+    let check = checksum(&fragment[ETHERNET..ETHERNET + IP], 0);
+    fragment[ETHERNET + 10..ETHERNET + 12].copy_from_slice(&check.to_be_bytes());
+    assert!(parse_ipv4(&fragment[ETHERNET..]).is_none());
+    assert_eq!(stack.receive(&fragment, &mut out), (0, None));
+    let mut corrupt = datagram;
+    corrupt[UDP_DATA] ^= 1;
+    assert_eq!(stack.receive(&corrupt, &mut out), (0, None));
+    let other = udp_frame((SERVER, [10, 0, 2, 16]), (4000, ECHO_PORT), b"adkos");
+    assert_eq!(stack.receive(&other, &mut out), (0, None));
+}

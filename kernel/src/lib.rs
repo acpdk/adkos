@@ -358,9 +358,11 @@ const INPUT: u32 = 8;
 const SHELL: u32 = 9;
 const BLOCK: u32 = 10;
 const FILES: u32 = 14;
+const NET: u32 = 15;
 const MAX_BLOCKS: usize = 4;
 const VIRTIO: u16 = 0x1af4;
 const VIRTIO_BLOCK: u16 = 0x1001;
+const VIRTIO_NET: u16 = 0x1000;
 const KEYBOARD_PORTS: (u16, u16) = (0x60, 5);
 const SERIAL_PORTS: (u16, u16) = (0x3f8, 6);
 
@@ -389,11 +391,18 @@ fn start_drivers(
         .zip(BLOCK..)
         .map(|(ports, id)| (id, ports))
         .collect();
+    let net = functions
+        .iter()
+        .filter(|pci| (pci.vendor, pci.id) == (VIRTIO, VIRTIO_NET))
+        .find_map(|pci| pci::claim_io(platform, pci));
     let mut drivers = Vec::from([(INPUT, "input"), (SHELL, "shell"), (FILES, "files")]);
     if display.is_some() {
         drivers.push((DISPLAY, "display"));
     }
     drivers.extend(blocks.iter().map(|&(id, _)| (id, "block")));
+    if net.is_some() {
+        drivers.push((NET, "net"));
+    }
     let images = drivers
         .iter()
         .map(|&(_, name)| program(initrd, name))
@@ -441,6 +450,11 @@ fn start_drivers(
             system.grant(id, server, both);
             system.grant(FILES, disk, both);
         }
+        if let Some(range) = net {
+            system.grant(NET, ports(range), both);
+            system.grant(NET, Object::Dma, Rights::MAP);
+            system.grant(NET, Object::Console, Rights::WRITE);
+        }
     });
     for (&(id, _), image) in drivers.iter().zip(images) {
         let argument = if id == FILES { blocks.len() as u64 } else { 0 };
@@ -450,9 +464,10 @@ fn start_drivers(
     }
     let answer = |present: bool| if present { "yes" } else { "no" };
     Ok(alloc::format!(
-        "display={} blocks={} pci={}",
+        "display={} blocks={} net={} pci={}",
         answer(display.is_some()),
         blocks.len(),
+        answer(net.is_some()),
         functions.len()
     ))
 }
@@ -843,7 +858,7 @@ mod tests {
              adkos: process 5 code=0x600000000 stack=0x60000000000 exited code=0\n\
              adkos: process 6 code=0x700000000 stack=0x70000000000 exited code=0\n\
              adkos: user mode ok processes=6 aslr=yes\n\
-             adkos: drivers started display=no blocks=0 pci=0\n\
+             adkos: drivers started display=no blocks=0 net=no pci=0\n\
              adkos: idle\n"
         );
     }
