@@ -34,7 +34,7 @@ pub struct Topology {
 pub fn topology(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Topology, Error> {
     for address in root_tables(memory, rsdp)? {
         if let Some(madt) = table(memory, address, *b"APIC")? {
-            return parse_madt(madt);
+            return parse_madt(madt, address);
         }
     }
     Err(Error::MissingMadt)
@@ -86,7 +86,7 @@ fn table(
     Ok(Some(table))
 }
 
-fn parse_madt(madt: &[u8]) -> Result<Topology, Error> {
+fn parse_madt(madt: &[u8], address: u64) -> Result<Topology, Error> {
     let mut topology = Topology {
         local_apic: u64::from(u32_at(madt, HEADER)),
         processors: 0,
@@ -98,7 +98,7 @@ fn parse_madt(madt: &[u8]) -> Result<Topology, Error> {
         let entry = entries
             .get(..len)
             .filter(|_| len >= 2)
-            .ok_or(Error::Truncated(0))?;
+            .ok_or(Error::Truncated(address))?;
         match (kind, len) {
             (LOCAL_APIC, 8..) if usable(u32_at(entry, 4)) => topology.processors += 1,
             (LOCAL_X2APIC, 16..) if usable(u32_at(entry, 8)) => topology.processors += 1,

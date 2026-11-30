@@ -145,7 +145,7 @@ fn rejects_truncated_madt_entries_and_missing_tables() {
     let broken = madt(&[&[LOCAL_APIC, 1]]);
     assert_eq!(
         topology(&machine(2, broken), RSDP),
-        Err(Error::Truncated(0))
+        Err(Error::Truncated(MADT))
     );
     let mut memory = machine(2, standard_madt());
     memory.0.remove(&MADT);

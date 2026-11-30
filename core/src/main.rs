@@ -11,7 +11,7 @@ use core::fmt::{self, Write};
 use core::ptr::with_exposed_provenance_mut;
 
 use adkos_acpi::PhysicalMemory;
-use adkos_bootinfo::{BootInfo, MemoryRegion, Span};
+use adkos_bootinfo::{BootInfo, MINIMUM_PHYSICAL_WINDOW, MemoryRegion, Span};
 use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform};
 use arch::{Serial, halt};
 
@@ -46,7 +46,6 @@ impl Platform for Machine {
 }
 
 const TIMER_HZ: u32 = 100;
-const DIRECTLY_MAPPED: u64 = 1 << 32;
 
 struct Firmware<'a> {
     physical_offset: u64,
@@ -78,7 +77,7 @@ fn discover(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) -> Option
             let _ = writeln!(machine, "adkos: acpi error {error:?}");
         })
         .ok()?;
-    if topology.local_apic >= DIRECTLY_MAPPED {
+    if topology.local_apic >= MINIMUM_PHYSICAL_WINDOW {
         let _ = writeln!(
             machine,
             "adkos: local APIC at {:#x} is not mapped",
@@ -86,7 +85,12 @@ fn discover(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) -> Option
         );
         return None;
     }
-    let timer_input_hz = arch::start_timer(machine.physical_offset + topology.local_apic, TIMER_HZ);
+    let Some(timer_input_hz) =
+        arch::start_timer(machine.physical_offset + topology.local_apic, TIMER_HZ)
+    else {
+        let _ = writeln!(machine, "adkos: timer calibration failed");
+        return None;
+    };
     Some(Hardware {
         processors: topology.processors,
         io_apics: topology.io_apics,
