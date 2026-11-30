@@ -90,3 +90,20 @@ double fault on that CPU's own fault stack. If a CPU does not arrive, no
 further CPUs are started, so a late arrival can never share a stack. The other
 CPUs halt until the scheduler exists.
 
+## Kernel heap
+
+`core` owns the frame allocator behind a spin lock that also disables
+interrupts, and provides the global allocator for Rust's `alloc` crate. The
+heap lives in its own virtual range starting at `0xffff_c000_0000_0000`. Every
+request is rounded up to a power of two (at least 16 bytes and at least its
+alignment) and served from a free list per size. An empty list is refilled by
+mapping fresh frames into the range with 4 KiB pages (read, write, no execute):
+a whole page split into blocks for sizes below 4 KiB, or one block aligned to
+its own size for larger ones. Freed blocks return to their list and are reused,
+so the mapped size stops growing once a workload has been served; frames are
+not yet returned to the frame allocator.
+
+The kernel checks it at boot: it builds a large vector, boxed arrays and a
+B-tree of vectors twice, verifies their contents, and fails unless the second
+run reuses the memory of the first without mapping more.
+

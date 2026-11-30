@@ -6,8 +6,8 @@ use adkos_bootinfo::{MemoryKind, MemoryRegion};
 
 pub use super::gdt::MAX_CPUS;
 use super::{
-    GS_BASE, apic, gdt, halt, interrupts, read_msr, root_table, unmap_page, wait_for_interrupt,
-    write_msr,
+    EFER, GS_BASE, NO_EXECUTE_ENABLE, apic, gdt, halt, interrupts, read_msr, root_table,
+    unmap_page, wait_for_interrupt, write_msr,
 };
 
 const PAGE: u64 = 4096;
@@ -32,9 +32,7 @@ const DESCRIPTORS: [u64; 4] = [
 ];
 const CODE_32: u64 = 0x08;
 const CODE_64: u64 = 0x18;
-const EFER: u32 = 0xc000_0080;
 const LONG_MODE: u64 = 1 << 8;
-const NO_EXECUTE: u64 = 1 << 11;
 const PRESENT_WRITABLE: u64 = 0b11;
 const HUGE: u64 = 1 << 7;
 const STACK_SIZE: usize = 16 * 1024;
@@ -159,7 +157,7 @@ pub fn start_processors(
     let mut arrived = 0;
     for (cpu, id) in (1..MAX_CPUS).zip(others) {
         let slot = unsafe { (&raw const STACKS[cpu]).addr() } as u64;
-        if !unmap_page(physical_offset, slot) {
+        if !unmap_page(slot) {
             return Err("kernel stacks are not mapped with 4 KiB pages");
         }
         put(code, STACK_TOP, slot + size_of::<GuardedStack>() as u64);
@@ -221,7 +219,7 @@ fn prepare(
     put(
         code,
         EXTENDED_FEATURES,
-        LONG_MODE | (read_msr(EFER) & NO_EXECUTE),
+        LONG_MODE | (read_msr(EFER) & NO_EXECUTE_ENABLE),
     );
     put(code, ENTRY, address(unsafe { &adkos_processor_entry }));
     put(code, KERNEL_ROOT, root_table());

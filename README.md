@@ -22,12 +22,13 @@ when developing real, complex software.
 
 ## Status
 
-Phase 4 of the [roadmap](docs/FOUNDATIONS.md#roadmap): our own UEFI loader
+Phase 5 of the [roadmap](docs/FOUNDATIONS.md#roadmap): our own UEFI loader
 boots the kernel on `x86_64` into its own address space (higher half kernel,
 physical memory window, W^X). The kernel owns a physical frame allocator,
 reports CPU exceptions on the serial port, reads ACPI to find CPUs and
 interrupt controllers, runs a calibrated local APIC timer and starts every
-other CPU with its own stack, GDT, TSS and timer. See
+other CPU with its own stack, GDT, TSS and timer. A kernel heap backs Rust's
+`alloc` collections on every CPU. See
 [docs/boot.md](docs/boot.md).
 
 ## Build and run
@@ -50,7 +51,7 @@ somewhere unusual, set `ADKOS_OVMF_CODE` and `ADKOS_OVMF_VARS`.
 
 The boot scenarios start real QEMU machines and read their serial output: the
 system must boot and report the memory installed (128 MiB, 512 MiB and 5 GiB)
-and bring every CPU online (1, 2, 4 and 8), pass its frame check and sleep one real second
+and bring every CPU online (1, 2, 4 and 8), pass its frame and heap checks and sleep one real second
 on timer interrupts, also on a CPU without no-execute pages, on a machine
 without ACPI (PIT fallback) and in x2APIC mode (skipped when the local QEMU
 cannot emulate it); the loader must refuse a missing, foreign or truncated kernel;

@@ -6,6 +6,8 @@
 )]
 
 mod arch;
+mod heap;
+mod sync;
 
 use core::fmt::{self, Write};
 use core::ptr::with_exposed_provenance_mut;
@@ -14,6 +16,15 @@ use adkos_acpi::{PhysicalMemory, Topology};
 use adkos_bootinfo::{BootInfo, MemoryRegion, Span};
 use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform};
 use arch::{Serial, halt};
+
+#[global_allocator]
+static KERNEL_HEAP: heap::KernelHeap = heap::KernelHeap;
+
+static FRAMES: sync::SpinLock<Option<FrameAllocator<'static>>> = sync::SpinLock::new(None);
+
+fn allocate_frame() -> Option<u64> {
+    Some(FRAMES.lock().as_mut()?.allocate()?.address())
+}
 
 struct Machine {
     serial: Serial,
@@ -30,6 +41,27 @@ impl Platform for Machine {
     fn frame(&mut self, frame: &Frame) -> &mut [u8; FRAME_SIZE] {
         let address = self.direct_map::<[u8; FRAME_SIZE]>(frame.address());
         unsafe { &mut *address }
+    }
+
+    fn allocate_frame(&mut self) -> Option<Frame> {
+        FRAMES.lock().as_mut()?.allocate()
+    }
+
+    fn free_frame(&mut self, frame: Frame) {
+        if let Some(frames) = FRAMES.lock().as_mut() {
+            frames.free(frame);
+        }
+    }
+
+    fn free_frames(&self) -> usize {
+        FRAMES
+            .lock()
+            .as_ref()
+            .map_or(0, FrameAllocator::free_frames)
+    }
+
+    fn heap_mapped(&self) -> usize {
+        heap::HEAP.lock().mapped()
     }
 
     fn inject(&mut self, fault: Fault) -> ! {
@@ -138,13 +170,12 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
     let words = FrameAllocator::words(memory);
     let pointer = machine.direct_map::<u64>(storage.start);
     let free_map = unsafe { core::slice::from_raw_parts_mut(pointer, words) };
-    let frames = FrameAllocator::new(memory, free_map, &storage);
+    *FRAMES.lock() = Some(FrameAllocator::new(memory, free_map, &storage));
     let hardware = discover(&mut machine, memory, info.acpi_rsdp);
     let _ = adkos_kernel::start(
         &mut machine,
         Boot {
             memory,
-            frames,
             command_line,
             hardware,
         },

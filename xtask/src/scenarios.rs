@@ -94,7 +94,7 @@ impl fmt::Display for Skipped {
 
 impl std::error::Error for Skipped {}
 
-const FIRMWARE_MEMORY_MIB: u64 = 16;
+const FIRMWARE_MEMORY_MIB: u64 = 24;
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 
 pub fn run_all(profile: Profile) -> Result {
@@ -181,6 +181,7 @@ fn boots(machine: Machine, hardware: &str) -> Result {
     let report = session.expect("adkos: memory usable=")?;
     session.expect("adkos: frames free=")?;
     session.expect("adkos: memory check ok")?;
+    session.expect("adkos: heap check ok")?;
     session.expect(&format!("adkos: {hardware} timer=100 Hz"))?;
     session.expect("adkos: sleeping 100 ticks")?;
     let asleep = Instant::now();
