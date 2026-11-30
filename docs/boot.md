@@ -268,6 +268,31 @@ zero byte and the data. The answer is `done` with the records or content, or
 The boot scenarios attach a 1 MiB scratch disk next to the boot disk: both
 block drivers must report and `files` must format the scratch disk.
 
+## Network
+
+For the first legacy virtio network device (`1af4:1000`) the kernel claims
+its I/O BAR and starts a `net` process with the ports, a DMA handle and the
+console. `net` reads the MAC address from the device, posts 16 receive
+buffers of 2 KiB and sends one frame at a time; both queues are polled. The
+virtqueue code (`adkos_user::virtio`) is shared with `block`.
+
+`libs/net` is our own stack, tested on the host. It checks every length and
+checksum before it trusts a byte, and drops IPv4 fragments.
+
+- **DHCP.** Discover, offer, request and acknowledgement; a refusal starts
+  again. The discover is resent while there is no lease.
+- **ARP.** Answers requests for the leased address and resolves the router.
+- **ICMP.** Answers echo requests.
+- **UDP.** Port 7 echoes every datagram back to its sender.
+
+`net` reports `net ok mac=... ip=... mask=... router=...` and then the
+router's MAC. The boot scenarios attach a QEMU user network that forwards a
+host UDP port to port 7, and expect the lease, the router and an echoed
+datagram sent from the host.
+
+Not done yet: TCP, interrupts instead of polling, lease renewal, a socket
+service for other processes, and other network cards.
+
 ## Shell
 
 The shell (`user/src/bin/shell.rs`, logic in `libs/shell`) is an ordinary

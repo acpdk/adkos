@@ -1,5 +1,6 @@
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write as _};
+use std::net::UdpSocket;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -105,12 +106,12 @@ impl Machine {
     }
 
     pub fn interactive(self) -> Result {
-        run(&mut self.command("mon:stdio")?)
+        run(&mut self.command("mon:stdio")?.0)
     }
 
     pub fn boot(self) -> Result<Session> {
-        let mut child = self
-            .command("stdio")?
+        let (mut command, echo_port) = self.command("stdio")?;
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -129,10 +130,12 @@ impl Machine {
             lines,
             transcript: Vec::new(),
             deadline: Instant::now() + BOOT_TIMEOUT,
+            echo_port,
         })
     }
 
-    fn command(&self, serial: &str) -> Result<Command> {
+    fn command(&self, serial: &str) -> Result<(Command, u16)> {
+        let echo_port = UdpSocket::bind("127.0.0.1:0")?.local_addr()?.port();
         let firmware = Firmware::locate()?;
         let variables = sibling(&self.esp, "ovmf-vars.fd");
         fs::write(&variables, fs::read(&firmware.variables)?)?;
@@ -191,8 +194,14 @@ impl Machine {
                 "-device",
                 "virtio-blk-pci,drive=scratch,disable-legacy=off",
             ])
+            .args([
+                "-netdev",
+                &format!("user,id=net,hostfwd=udp:127.0.0.1:{echo_port}-:7"),
+                "-device",
+                "virtio-net-pci,netdev=net,disable-legacy=off,romfile=",
+            ])
             .args(&self.options);
-        Ok(command)
+        Ok((command, echo_port))
     }
 }
 
@@ -288,6 +297,7 @@ pub struct Session {
     lines: Receiver<String>,
     transcript: Vec<String>,
     deadline: Instant,
+    pub echo_port: u16,
 }
 
 impl Session {

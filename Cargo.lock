@@ -58,6 +58,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "adkos-net"
+version = "0.1.0"
+
+[[package]]
 name = "adkos-shell"
 version = "0.1.0"
 
@@ -68,6 +72,7 @@ dependencies = [
  "adkos-abi",
  "adkos-console",
  "adkos-fs",
+ "adkos-net",
  "adkos-shell",
 ]
 

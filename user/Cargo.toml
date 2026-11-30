@@ -50,6 +50,11 @@ test = false
 bench = false
 
 [[bin]]
+name = "net"
+test = false
+bench = false
+
+[[bin]]
 name = "shell"
 test = false
 bench = false
@@ -58,6 +63,7 @@ bench = false
 adkos-abi.workspace = true
 adkos-console.workspace = true
 adkos-fs.workspace = true
+adkos-net.workspace = true
 adkos-shell.workspace = true
 
 [lints]
