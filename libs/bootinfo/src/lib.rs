@@ -5,6 +5,7 @@ pub const MAGIC: u64 = u64::from_le_bytes(*b"adkosBI\0");
 pub const VERSION: u32 = 2;
 pub const PAGE_SIZE: u64 = 4096;
 pub const PHYSICAL_OFFSET: u64 = 0xffff_8000_0000_0000;
+pub const MINIMUM_PHYSICAL_WINDOW: u64 = 1 << 32;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

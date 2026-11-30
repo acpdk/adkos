@@ -1,13 +1,14 @@
 use core::fmt::Write;
 
-use adkos_bootinfo::{BootInfo, MemoryKind, MemoryRegion, PHYSICAL_OFFSET, Span, normalize};
+use adkos_bootinfo::{
+    BootInfo, MINIMUM_PHYSICAL_WINDOW, MemoryKind, MemoryRegion, PHYSICAL_OFFSET, Span, normalize,
+};
 
 use crate::uefi::{Firmware, MemoryMap, MemoryType, Status};
 use crate::x86_64::{self, AddressSpace, LARGE_PAGE, NO_EXECUTE, PRESENT, Table, WRITABLE};
 use crate::{BootError, Console, Kernel};
 
 const GIB: u64 = 1 << 30;
-const IDENTITY_MAPPED_MINIMUM: u64 = 4 * GIB;
 
 #[derive(Debug)]
 pub struct Handoff {
@@ -38,7 +39,7 @@ pub fn prepare(
     let top = map
         .descriptors()
         .map(|descriptor| descriptor.start + descriptor.pages * 4096)
-        .fold(IDENTITY_MAPPED_MINIMUM, u64::max)
+        .fold(MINIMUM_PHYSICAL_WINDOW, u64::max)
         .next_multiple_of(GIB);
     let (start, end) = kernel.executable.span();
     let tables = 7 + top / GIB + (end - start).div_ceil(LARGE_PAGE) + 1;
