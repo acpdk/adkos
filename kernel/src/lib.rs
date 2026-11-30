@@ -15,6 +15,7 @@ pub use memory::{FRAME_SIZE, Frame, FrameAllocator, MemorySummary};
 
 const CHECKED_FRAMES: usize = 8;
 const HEAP_CHECK_ITEMS: u64 = 65_536;
+const IMPOSSIBLE_ALLOCATION: usize = 1 << 43;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
@@ -170,6 +171,7 @@ fn check_frames(platform: &mut impl Platform) -> Result<(), FrameCheckError> {
 enum HeapCheckError {
     Corrupted,
     Grew { before: usize, after: usize },
+    FailedAllocationKeptFrames,
 }
 
 fn check_heap(platform: &impl Platform) -> Result<usize, HeapCheckError> {
@@ -177,11 +179,18 @@ fn check_heap(platform: &impl Platform) -> Result<usize, HeapCheckError> {
     let before = platform.heap_mapped();
     exercise_heap()?;
     let after = platform.heap_mapped();
-    if after == before {
-        Ok(after)
-    } else {
-        Err(HeapCheckError::Grew { before, after })
+    if after != before {
+        return Err(HeapCheckError::Grew { before, after });
     }
+    let frames = platform.free_frames();
+    if Vec::<u8>::new()
+        .try_reserve_exact(IMPOSSIBLE_ALLOCATION)
+        .is_ok()
+        || platform.free_frames() != frames
+    {
+        return Err(HeapCheckError::FailedAllocationKeptFrames);
+    }
+    Ok(after)
 }
 
 fn exercise_heap() -> Result<(), HeapCheckError> {

@@ -60,6 +60,10 @@ impl Heap {
         else {
             return false;
         };
+        let pages = span / PAGE;
+        if crate::free_frames() < pages + pages.div_ceil(512) + 3 {
+            return false;
+        }
         if !(start..start + span as u64)
             .step_by(PAGE)
             .all(|page| arch::map_page(page, crate::allocate_frame))
