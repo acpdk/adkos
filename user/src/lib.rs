@@ -92,11 +92,72 @@ pub mod input {
 }
 
 pub fn port_in(handle: u64, offset: u64) -> Result<u8, Error> {
-    checked(call::PORT_IN, [handle, offset, 0, 0]).map(|value| value.to_le_bytes()[0])
+    port_read(handle, offset, 1).map(|value| value.to_le_bytes()[0])
 }
 
 pub fn port_out(handle: u64, offset: u64, value: u8) -> Result<u64, Error> {
-    checked(call::PORT_OUT, [handle, offset, u64::from(value), 0])
+    port_write(handle, offset, value.into(), 1)
+}
+
+pub fn port_read(handle: u64, offset: u64, width: u64) -> Result<u32, Error> {
+    let value = checked(call::PORT_IN, [handle, offset, width, 0])?;
+    u32::try_from(value).map_err(|_| Error::BadAddress)
+}
+
+pub fn port_write(handle: u64, offset: u64, value: u32, width: u64) -> Result<u64, Error> {
+    checked(call::PORT_OUT, [handle, offset, value.into(), width])
+}
+
+#[derive(Debug)]
+pub struct Dma {
+    base: *mut u8,
+    pub len: usize,
+    pub physical: u64,
+}
+
+impl Dma {
+    pub fn allocate(handle: u64, pages: u64) -> Result<Self, Error> {
+        let mut physical = 0_u64;
+        let address = checked(
+            call::MAP,
+            [handle, pages, (&raw mut physical).addr() as u64, 0],
+        )?;
+        Ok(Self {
+            base: core::ptr::with_exposed_provenance_mut(
+                usize::try_from(address).map_err(|_| Error::BadAddress)?,
+            ),
+            len: usize::try_from(pages * 4096).map_err(|_| Error::BadAddress)?,
+            physical,
+        })
+    }
+
+    #[must_use]
+    pub fn read<const N: usize>(&self, offset: usize) -> Option<[u8; N]> {
+        (offset.checked_add(N)? <= self.len).then(|| {
+            core::array::from_fn(|index| {
+                // SAFETY: the kernel mapped `len` writable bytes at `base` for the life of the process, only to this value, and the index is in bounds.
+                unsafe { self.base.add(offset + index).read_volatile() }
+            })
+        })
+    }
+
+    pub fn write(&mut self, offset: usize, bytes: &[u8]) -> bool {
+        if offset
+            .checked_add(bytes.len())
+            .is_none_or(|end| end > self.len)
+        {
+            return false;
+        }
+        for (index, &byte) in bytes.iter().enumerate() {
+            // SAFETY: the kernel mapped `len` writable bytes at `base` for the life of the process, only to this value, and the index is in bounds.
+            unsafe { self.base.add(offset + index).write_volatile(byte) };
+        }
+        true
+    }
+}
+
+pub fn barrier() {
+    core::sync::atomic::fence(Ordering::SeqCst);
 }
 
 #[derive(Debug)]

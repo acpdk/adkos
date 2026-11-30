@@ -153,7 +153,7 @@ kernel stack of the next thread on every switch.
   returns in `rax`; negative values are errors. Calls act on handles that
   carry rights: `exit`, `write`, `duplicate` (rights can only shrink),
   `close`, `version`, `send`, `receive`, `yield`, `map`, `describe`,
-  `port_in`, `port_out` and `query` (a fourth argument goes in `r10`). The numbers, rights and errors live in `libs/abi`, versioned.
+  `port_in`, `port_out` (1, 2 or 4 bytes) and `query` (a fourth argument goes in `r10`). The numbers, rights and errors live in `libs/abi`, versioned.
   Denied calls and bad handles are written to the audit log.
 - **IPC.** A channel has two ends, each a handle. `send` queues up to 4 KiB
   and can move one handle with the `transfer` right to the other side, where
@@ -218,6 +218,37 @@ every pixel of the twelve lines it printed with the font.
 Not done yet: drivers poll because interrupts are not routed to user space
 (that needs the I/O APIC), there is one keyboard layout, the font covers
 printable ASCII only and there is no cursor or colour.
+
+## PCI and disks
+
+At boot the kernel walks PCI configuration space through the legacy
+`0xcf8`/`0xcfc` ports (every bus, function 0 and the others of
+multi-function devices) and lists each function under `/dev` as
+`pci-BB:DD.F` with its vendor, id and class.
+
+- **Block driver.** For every legacy virtio block device (`1af4:1001`, up to
+  four) the kernel sizes its I/O BAR, turns on I/O decoding and bus mastering,
+  and starts a `block` process with a ports handle for that BAR, a DMA handle
+  and the console. Ports accept 1, 2 and 4 byte accesses, aligned and inside
+  the range.
+- **DMA memory.** `map` on a DMA handle allocates 1 to 16 physically
+  contiguous frames, clears them, maps them writable and never executable at
+  a random address, and returns their physical address too. They are freed
+  with the process.
+- **Driver.** `block` sets up one virtqueue and sends read and write requests
+  of one sector each, polling the used ring. It reads sector 0 of its disk and
+  reports the size; only a disk whose first sector starts with
+  `adkos-scratch` gets a write and read-back test, so a real disk is never
+  written at boot. The device is reset before the driver exits, so it can no
+  longer reach the DMA memory that is freed with the process.
+
+The boot scenarios attach a 1 MiB scratch disk next to the boot disk; both
+drivers must report, and the scratch write must read back.
+
+Not done yet: devices that are not legacy virtio, PCIe ECAM for extended
+configuration space, MSI interrupts, a block service for other processes, and
+an IOMMU. Without an IOMMU a driver with a DMA handle can make its device
+reach any memory, so DMA is only given to drivers.
 
 ## Shell
 

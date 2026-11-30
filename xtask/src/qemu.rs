@@ -10,6 +10,8 @@ use std::{env, fs, thread};
 use crate::{Result, run};
 
 const SHIFT_HOLD_MS: u64 = 20;
+const SCRATCH_SECTORS: usize = 2048;
+const SCRATCH_LABEL: &[u8] = b"adkos-scratch";
 const SCREEN_TIMEOUT: Duration = Duration::from_secs(5);
 const SCREEN_POLL: Duration = Duration::from_millis(100);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
@@ -179,6 +181,15 @@ impl Machine {
                     "if=virtio,format=raw,readonly=on,file=fat:{}",
                     escape(&self.esp)
                 ),
+            ])
+            .args([
+                "-drive",
+                &format!(
+                    "if=none,id=scratch,format=raw,file={}",
+                    escape(&scratch_disk(&self.esp)?)
+                ),
+                "-device",
+                "virtio-blk-pci,drive=scratch,disable-legacy=off",
             ])
             .args(&self.options);
         Ok(command)
@@ -380,6 +391,14 @@ impl Drop for Session {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+fn scratch_disk(esp: &Path) -> Result<PathBuf> {
+    let path = sibling(esp, "scratch.img");
+    let mut disk = vec![0; SCRATCH_SECTORS * 512];
+    disk[..SCRATCH_LABEL.len()].copy_from_slice(SCRATCH_LABEL);
+    fs::write(&path, disk)?;
+    Ok(path)
 }
 
 #[cfg(test)]

@@ -31,6 +31,10 @@ fn allocate_frame() -> Option<u64> {
     Some(FRAMES.lock().as_mut()?.allocate()?.address())
 }
 
+fn allocate_contiguous(pages: u32) -> Option<u64> {
+    FRAMES.lock().as_mut()?.allocate_contiguous(pages)
+}
+
 fn free_frame(address: u64) {
     if let Some(frames) = FRAMES.lock().as_mut() {
         frames.free_address(address);
@@ -45,6 +49,8 @@ fn free_frames() -> usize {
 }
 
 const LINE: usize = 256;
+const PCI_ADDRESS: u16 = 0xcf8;
+const PCI_DATA: u16 = 0xcfc;
 
 struct Machine {
     serial: Serial,
@@ -119,6 +125,16 @@ impl Platform for Machine {
 
     fn system(&mut self, work: &mut dyn FnMut(&mut System)) {
         work(&mut user::SYSTEM.lock());
+    }
+
+    fn pci_read(&mut self, address: u32) -> u32 {
+        arch::port_out(PCI_ADDRESS, address, 4);
+        arch::port_in(PCI_DATA, 4)
+    }
+
+    fn pci_write(&mut self, address: u32, value: u32) {
+        arch::port_out(PCI_ADDRESS, address, 4);
+        arch::port_out(PCI_DATA, value, 4);
     }
 }
 

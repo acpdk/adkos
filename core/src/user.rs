@@ -35,18 +35,26 @@ impl UserAccess for Access<'_> {
     }
 
     fn map_device(&mut self, physical: u64, size: u64) -> Option<u64> {
-        (0..8).map(|_| random_page(CODE_START)).find(|&address| {
-            self.space
-                .map_device(address, physical, size, crate::allocate_frame)
-        })
+        self.map_physical(physical, size, false)
     }
 
-    fn port_in(&mut self, port: u16) -> u8 {
-        arch::port_in(port)
+    fn map_memory(&mut self, pages: u64) -> Option<(u64, u64)> {
+        let physical = crate::allocate_contiguous(u32::try_from(pages).ok()?)?;
+        let address = self.map_physical(physical, pages * PAGE, true);
+        if address.is_none() {
+            for page in 0..pages {
+                crate::free_frame(physical + page * PAGE);
+            }
+        }
+        address.map(|address| (address, physical))
     }
 
-    fn port_out(&mut self, port: u16, value: u8) {
-        arch::port_out(port, value);
+    fn port_in(&mut self, port: u16, width: u8) -> u32 {
+        arch::port_in(port, width)
+    }
+
+    fn port_out(&mut self, port: u16, value: u32, width: u8) {
+        arch::port_out(port, value, width);
     }
 
     fn console(&mut self, process: u32, bytes: &[u8]) {
@@ -70,6 +78,15 @@ impl UserAccess for Access<'_> {
             free_kib: crate::free_frames() as u64 * (PAGE / 1024),
             ticks: arch::ticks(),
         }
+    }
+}
+
+impl Access<'_> {
+    fn map_physical(&mut self, physical: u64, size: u64, owned: bool) -> Option<u64> {
+        (0..8).map(|_| random_page(CODE_START)).find(|&address| {
+            self.space
+                .map_physical(address, physical, size, owned, crate::allocate_frame)
+        })
     }
 }
 
