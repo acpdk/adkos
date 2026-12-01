@@ -432,6 +432,8 @@ fn user(
         Account::Password => (accounts::PASSWORD, &[old, new.trim()]),
         Account::Get => (accounts::GET, &[request.item]),
         Account::Set => (accounts::SET, &[request.item, request.text]),
+        Account::Keep => (accounts::KEEP, &[request.item, request.text]),
+        Account::Recover => (accounts::RECOVER, &[old, new.trim()]),
     };
     let mut payload = Vec::from(request.name.as_bytes());
     for field in fields {

@@ -5,7 +5,10 @@ use core::cmp::Ordering;
 use core::fmt::{self, Write};
 
 pub const MAX_RECORDS: usize = 64;
-pub const HELP: &str = "verbs: help ls get new set rm mv run do\nbranches: /file /user /proc /sys /dev /net\nfilters: where sort pick count first\n";
+pub const HELP: &str = "verbs: help ls get new set keep rm mv run do
+branches: /file /user /proc /sys /dev /net
+filters: where sort pick count first
+";
 const FILES: &str = "/file";
 const USERS: &str = "/user/";
 
@@ -160,6 +163,8 @@ pub enum Account {
     Erase,
     Get,
     Set,
+    Keep,
+    Recover,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,6 +182,7 @@ impl Request<'_> {
             Account::Create => Some("create"),
             Account::Unlock => Some("unlock"),
             Account::Password => Some("password"),
+            Account::Recover => Some("recover"),
             _ => None,
         }
     }
@@ -196,6 +202,7 @@ pub fn account(line: &str) -> Option<Result<Request<'_>, Error>> {
     let (action, text) = match (verb, item.is_empty()) {
         ("get", false) if text.trim().is_empty() => (Account::Get, ""),
         ("set", false) => (Account::Set, text),
+        ("keep", false) => (Account::Keep, text),
         ("rm", false) if text.trim().is_empty() => (Account::Erase, ""),
         ("do", true) => {
             let text = text.trim();
@@ -206,12 +213,17 @@ pub fn account(line: &str) -> Option<Result<Request<'_>, Error>> {
                 ("unlock", false) => (Account::Unlock, password),
                 ("lock", true) => (Account::Lock, ""),
                 ("remove", true) => (Account::Remove, ""),
-                ("password", false)
+                (verb @ ("password" | "recover"), false)
                     if password
                         .split_once(' ')
                         .is_some_and(|(_, new)| !new.trim().is_empty()) =>
                 {
-                    (Account::Password, password)
+                    let action = if verb == "password" {
+                        Account::Password
+                    } else {
+                        Account::Recover
+                    };
+                    (action, password)
                 }
                 _ => return Some(Err(Error::BadArguments)),
             }

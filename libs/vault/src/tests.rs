@@ -61,3 +61,27 @@ fn files_have_their_own_key_and_detect_tampering_or_renaming() {
         sealed
     );
 }
+
+#[test]
+fn classes_have_their_own_keys_and_recovery_codes_are_grouped_hex() {
+    let user = random::<KEY>(9);
+    let (unlocked, kept) = (
+        class_key(&user, UNLOCKED),
+        class_key(&user, AFTER_FIRST_UNLOCK),
+    );
+    assert_ne!(unlocked, kept);
+    assert_ne!(unlocked, user);
+    let sealed = seal_file(&kept, "notes", &random(5), b"sync token");
+    assert_eq!(open_file(&unlocked, "notes", &sealed), None);
+    assert_eq!(
+        open_file(&kept, "notes", &sealed).as_deref(),
+        Some(&b"sync token"[..])
+    );
+    let code = recovery_code(&[0xab; RECOVERY]);
+    assert_eq!(&code[..10], b"abab-abab-");
+    assert_eq!(code.len(), 49);
+    assert!(
+        code.split(|&byte| byte == b'-')
+            .all(|group| group.len() == 4)
+    );
+}
