@@ -2,6 +2,7 @@ use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Write as _};
 use std::net::{TcpListener, UdpSocket};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -169,7 +170,7 @@ impl Machine {
         }
         Ok(Session {
             input: child.stdin.take(),
-            monitor: socket(&self.esp, "monitor"),
+            monitor: socket(&self.esp, "monitor")?,
             child,
             lines,
             transcript: Vec::new(),
@@ -213,7 +214,7 @@ impl Machine {
                 "-monitor",
                 &format!(
                     "unix:{},server=on,wait=off",
-                    escape(&socket(&self.esp, "monitor"))
+                    escape(&socket(&self.esp, "monitor")?)
                 ),
             ])
             .args([
@@ -246,7 +247,7 @@ impl Machine {
             .args(if self.tpm {
                 vec![
                     "-chardev".to_owned(),
-                    format!("socket,id=tpm,path={}", escape(&socket(&self.esp, "tpm.sock"))),
+                    format!("socket,id=tpm,path={}", escape(&socket(&self.esp, "tpm.sock")?)),
                     "-tpmdev".to_owned(),
                     "emulator,id=tpm0,chardev=tpm".to_owned(),
                     "-device".to_owned(),
@@ -270,7 +271,7 @@ impl Machine {
 
 fn start_tpm(esp: &Path) -> Result<Child> {
     let state = sibling(esp, "tpm");
-    let socket = socket(esp, "tpm.sock");
+    let socket = socket(esp, "tpm.sock")?;
     fs::create_dir_all(&state)?;
     let _ = fs::remove_file(&socket);
     let child = Command::new("swtpm")
@@ -318,11 +319,24 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
 
 /// A UNIX socket path for the machine booting `esp`. Socket paths must fit
 /// in `sun_path` (108 bytes), which a deep or spaced checkout overruns, so
-/// they live in the temporary directory under a name derived from `esp`.
-fn socket(esp: &Path, suffix: &str) -> PathBuf {
+/// they live in a private directory under the temporary one, named after
+/// the user that owns `esp`, under a name derived from `esp`.
+fn socket(esp: &Path, suffix: &str) -> Result<PathBuf> {
+    let owner = fs::metadata(esp)?.uid();
+    let directory = env::temp_dir().join(format!("adkos-{owner}"));
+    match fs::DirBuilder::new().mode(0o700).create(&directory) {
+        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+            return Err(error.into());
+        }
+        _ => {}
+    }
+    let found = fs::symlink_metadata(&directory)?;
+    if !found.is_dir() || found.uid() != owner || found.mode() & 0o077 != 0 {
+        return Err(format!("{} is not a private directory", directory.display()).into());
+    }
     let mut hasher = DefaultHasher::new();
     esp.hash(&mut hasher);
-    env::temp_dir().join(format!("adkos-{:016x}.{suffix}", hasher.finish()))
+    Ok(directory.join(format!("{:016x}.{suffix}", hasher.finish())))
 }
 
 /// Quotes a path as one HMP monitor argument, spaces included.
@@ -626,11 +640,14 @@ mod tests {
 
     #[test]
     fn sockets_stay_short_for_deep_paths_with_spaces() {
-        let deep = Path::new("/home/someone/My Projects/a very long directory name/adkos")
-            .join("target/esp/debug-scenario-name-that-is-long");
-        let path = socket(&deep, "monitor");
+        let root = env::temp_dir().join("adkos-socket-test a very long directory name");
+        let deep = root.join("with spaces and more nesting to overrun sun_path/esp");
+        fs::create_dir_all(&deep).unwrap();
+        let path = socket(&deep, "monitor").unwrap();
+        let other = socket(&root, "monitor").unwrap();
+        fs::remove_dir_all(&root).unwrap();
         assert!(path.as_os_str().len() < 108, "{}", path.display());
-        assert_ne!(path, socket(&deep.join("other"), "monitor"));
+        assert_ne!(path, other);
     }
 
     #[test]
