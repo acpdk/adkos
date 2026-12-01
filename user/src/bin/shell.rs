@@ -12,8 +12,8 @@ use adkos_shell::{
 };
 use adkos_user::{
     Ended, Error, FOREVER, Header, MAX_MESSAGE, Options, Quota, Text, account as accounts,
-    call_message, channel, clock, close, duplicate, file, input, load, query, receive, rights,
-    screen, send_message, sleep, socket, spawn, wait_any, wait_message, write,
+    call_message, call_message_handle, channel, clock, close, duplicate, file, input, load, query,
+    receive, rights, screen, send_message, sleep, socket, spawn, wait_any, wait_message, write,
 };
 
 adkos_user::entry!(main);
@@ -180,12 +180,16 @@ fn run(launched: &Launch<'_>, reply: &mut [u8; MAX_MESSAGE], console: &mut Conso
         if (header.protocol, header.method) == (socket::PROTOCOL, socket::OPEN) {
             lend(child.channel, launched.grant, reply);
         } else if header.protocol == file::PROTOCOL {
-            let (method, answer) = granted(launched.grant, header.method, &payload);
+            let (method, answer, handle) = granted(launched.grant, header.method, &payload);
             let header = Header {
                 protocol: file::PROTOCOL,
                 method,
             };
-            let _ = send_message(child.channel, header, &answer, None);
+            if send_message(child.channel, header, &answer, handle).is_err()
+                && let Some(handle) = handle
+            {
+                let _ = close(handle);
+            }
         }
     };
     child.close();
@@ -200,8 +204,8 @@ fn run(launched: &Launch<'_>, reply: &mut [u8; MAX_MESSAGE], console: &mut Conso
     }
 }
 
-fn granted(grant: Option<&str>, method: u32, payload: &[u8]) -> (u32, Vec<u8>) {
-    let denied = (file::FAILED, Vec::from(&b"Denied"[..]));
+fn granted(grant: Option<&str>, method: u32, payload: &[u8]) -> (u32, Vec<u8>, Option<u64>) {
+    let denied = (file::FAILED, Vec::from(&b"Denied"[..]), None);
     let (Some(path), Some((0, data))) = (grant, payload.split_first()) else {
         return denied;
     };
@@ -230,13 +234,13 @@ fn granted(grant: Option<&str>, method: u32, payload: &[u8]) -> (u32, Vec<u8>) {
             } else {
                 file::FAILED
             };
-            (method, bytes)
+            (method, bytes, None)
         })
     } else {
         let Some(path) = path.strip_prefix("/file") else {
             return denied;
         };
-        if ![file::GET, file::SET, file::WRITE].contains(&method) {
+        if ![file::GET, file::SET, file::WRITE, file::MAP].contains(&method) {
             return denied;
         }
         let request = [path.as_bytes(), &[0], data].concat();
@@ -244,10 +248,10 @@ fn granted(grant: Option<&str>, method: u32, payload: &[u8]) -> (u32, Vec<u8>) {
             protocol: file::PROTOCOL,
             method,
         };
-        call_message(FILES, header, &request, &mut reply)
+        call_message_handle(FILES, header, &request, &mut reply)
     };
     match answer {
-        Ok((method, bytes)) => (method, Vec::from(bytes)),
+        Ok((method, bytes, handle)) => (method, Vec::from(bytes), handle),
         Err(_) => denied,
     }
 }

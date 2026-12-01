@@ -10,8 +10,8 @@ use core::fmt::Write;
 use adkos_crypto::Xts;
 use adkos_fs::{BLOCK, Device, Error, Fs, Kind, MAX_BLOCKS};
 use adkos_user::{
-    FOREVER, Header, MAX_MESSAGE, Text, block, call_message, file, send_message, volume, wait_any,
-    wait_message, write,
+    FOREVER, Header, MAX_MESSAGE, MAX_SHARED_PAGES, Shared, Text, block, call_message, close,
+    duplicate, file, rights, send_message, volume, wait_any, wait_message, write,
 };
 
 adkos_user::entry!(main);
@@ -185,9 +185,72 @@ fn main(disks: u64) -> u64 {
     0
 }
 
+/// Read-only copies of files handed out by `MAP`, shared by every reader until a change.
+#[derive(Default)]
+struct Copies(Vec<(u32, u64)>);
+
+const COPIES: usize = 8;
+const PAGE: u64 = 4096;
+
+impl Copies {
+    fn hand_out(&mut self, fs: &mut Fs<Volume>, path: &str) -> Result<(u64, u64), Error> {
+        let (inode, kind, size) = fs.lookup(path)?;
+        if kind == Kind::Directory {
+            return Err(Error::IsDirectory);
+        }
+        let held = if let Some(&(_, handle)) = self.0.iter().find(|copy| copy.0 == inode) {
+            handle
+        } else {
+            let handle = Self::copy(fs, inode, size)?;
+            if self.0.len() == COPIES {
+                let (_, oldest) = self.0.remove(0);
+                let _ = close(oldest);
+            }
+            self.0.push((inode, handle));
+            handle
+        };
+        let read_only = rights::READ | rights::MAP | rights::DUPLICATE | rights::TRANSFER;
+        let handle = duplicate(held, read_only).map_err(|_| Error::Full)?;
+        Ok((handle, size))
+    }
+
+    fn copy(fs: &mut Fs<Volume>, inode: u32, size: u64) -> Result<u64, Error> {
+        let pages = size.div_ceil(PAGE).max(1);
+        if pages > MAX_SHARED_PAGES {
+            return Err(Error::TooLarge);
+        }
+        let (handle, shared) = Shared::create(pages).map_err(|_| Error::Full)?;
+        let mut chunk = [0; BODY];
+        let mut offset = 0;
+        while offset < size {
+            let read = match fs.read(inode, offset, &mut chunk) {
+                Ok(0) | Err(_) => {
+                    let _ = close(handle);
+                    return Err(Error::Device);
+                }
+                Ok(read) => read,
+            };
+            let at = usize::try_from(offset).unwrap_or(usize::MAX);
+            if shared.write_bytes(at, &chunk[..read]) != read {
+                let _ = close(handle);
+                return Err(Error::TooLarge);
+            }
+            offset += read as u64;
+        }
+        Ok(handle)
+    }
+
+    fn forget(&mut self) {
+        for (_, handle) in self.0.drain(..) {
+            let _ = close(handle);
+        }
+    }
+}
+
 fn serve(mut fs: Fs<Volume>, clients: [u64; 2]) -> u64 {
     let mut request = [0; MAX_MESSAGE];
     let mut reply = Reply::new();
+    let mut copies = Copies::default();
     loop {
         let Some(&client) = wait_any(&clients, FOREVER)
             .ok()
@@ -208,6 +271,7 @@ fn serve(mut fs: Fs<Volume>, clients: [u64; 2]) -> u64 {
                 (&payload[..at], &payload[at + 1..])
             });
         reply.len = 0;
+        let mut transfer = None;
         let result = core::str::from_utf8(path)
             .map_err(|_| Error::BadName)
             .and_then(|path| {
@@ -217,7 +281,18 @@ fn serve(mut fs: Fs<Volume>, clients: [u64; 2]) -> u64 {
                         == Some(PRIVATE.as_bytes())
                 };
                 let owned = private(path.as_bytes()) == (client == clients[1]);
-                if owned && (method != file::RENAME || private(data) == private(path.as_bytes())) {
+                if owned && method == file::MAP {
+                    let (handle, size) = copies.hand_out(&mut fs, path)?;
+                    transfer = Some(handle);
+                    reply.bytes[..8].copy_from_slice(&size.to_le_bytes());
+                    reply.len = 8;
+                    Ok(())
+                } else if owned
+                    && (method != file::RENAME || private(data) == private(path.as_bytes()))
+                {
+                    if ![file::LIST, file::GET].contains(&method) {
+                        copies.forget();
+                    }
                     handle(&mut fs, method, path, data, &mut reply)
                 } else {
                     Err(Error::Denied)
@@ -235,7 +310,7 @@ fn serve(mut fs: Fs<Volume>, clients: [u64; 2]) -> u64 {
             protocol: file::PROTOCOL,
             method: answer,
         };
-        if send_message(client, header, reply.as_bytes(), None).is_err() {
+        if send_message(client, header, reply.as_bytes(), transfer).is_err() {
             return 0;
         }
     }
