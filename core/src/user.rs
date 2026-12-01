@@ -8,7 +8,7 @@ use adkos_elf::{Executable, Machine};
 use adkos_kernel::process::{Image, Outcome, Pci, Stats, System, UserAccess};
 use adkos_kernel::{UserOutcome, UserRun};
 
-use crate::arch::{self, AddressSpace, PAGE, Serial};
+use crate::arch::{self, AddressSpace, LARGE, PAGE, Serial};
 use crate::scheduler::{self, UserThread};
 use crate::sync::SpinLock;
 
@@ -17,6 +17,7 @@ const STACK_START: u64 = 1 << 46;
 const MAX_IMAGE: u64 = 1 << 32;
 const REGION_PAGES: u64 = (STACK_START - CODE_START - MAX_IMAGE) / PAGE;
 const STACK_PAGES: u64 = 16;
+const _: () = assert!(LARGE / PAGE == adkos_kernel::LARGE_FRAMES as u64);
 
 pub static SYSTEM: SpinLock<System> = SpinLock::new(System::new());
 pub static OUTPUT: SpinLock<()> = SpinLock::new(());
@@ -24,6 +25,24 @@ pub static OUTPUT: SpinLock<()> = SpinLock::new(());
 struct Access<'a> {
     space: &'a mut AddressSpace,
     output: String,
+}
+
+impl Access<'_> {
+    /// Backs `address` with one large page when the CPU and free memory allow it.
+    fn map_large(&mut self, address: u64) -> bool {
+        let Some(physical) = crate::allocate_large() else {
+            return false;
+        };
+        let mapped = self
+            .space
+            .map_large(address, physical, crate::allocate_frame);
+        if !mapped {
+            for page in (0..LARGE).step_by(PAGE as usize) {
+                crate::free_frame(physical + page);
+            }
+        }
+        mapped
+    }
 }
 
 impl UserAccess for Access<'_> {
@@ -59,18 +78,30 @@ impl UserAccess for Access<'_> {
 
     fn map_heap(&mut self, pages: u64) -> Option<u64> {
         let size = pages.checked_mul(PAGE)?;
-        let start = (0..8).map(|_| random_page(CODE_START)).find(|&start| {
-            start
-                .checked_add(size)
-                .is_some_and(|end| self.space.free(start, end))
-        })?;
-        (0..pages)
-            .all(|page| {
-                self.space
-                    .map(start + page * PAGE, true, false, crate::allocate_frame)
-                    .is_some()
-            })
-            .then_some(start)
+        let align = if size >= LARGE { LARGE } else { PAGE };
+        let start = (0..8)
+            .map(|_| random_page(CODE_START).next_multiple_of(align))
+            .find(|&start| {
+                start
+                    .checked_add(size)
+                    .is_some_and(|end| self.space.free(start, end))
+            })?;
+        let end = start + size;
+        let mut address = start;
+        while address < end {
+            if address.is_multiple_of(LARGE) && end - address >= LARGE && self.map_large(address) {
+                address += LARGE;
+            } else if self
+                .space
+                .map(address, true, false, crate::allocate_frame)
+                .is_some()
+            {
+                address += PAGE;
+            } else {
+                return None;
+            }
+        }
+        Some(start)
     }
 
     fn port_in(&mut self, port: u16, width: u8) -> u32 {
@@ -265,6 +296,14 @@ fn run(id: u32, image: &[u8], argument: u64) -> UserRun {
     if let Some(pci) = SYSTEM.lock().device(id) {
         bus_master(&pci, false);
         crate::iommu::clear(&pci);
+    }
+    if space.large_pages() > 0 {
+        let _guard = OUTPUT.lock();
+        let _ = writeln!(
+            Serial::attach(),
+            "adkos: process {id} large-pages={}",
+            space.large_pages()
+        );
     }
     (run.frames, run.released) = space.release(crate::free_frame);
     run

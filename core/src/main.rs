@@ -37,6 +37,10 @@ fn allocate_contiguous(pages: u32) -> Option<u64> {
     FRAMES.lock().as_mut()?.allocate_contiguous(pages)
 }
 
+fn allocate_large() -> Option<u64> {
+    FRAMES.lock().as_mut()?.allocate_large()
+}
+
 fn free_frame(address: u64) {
     if let Some(frames) = FRAMES.lock().as_mut() {
         frames.free_address(address);

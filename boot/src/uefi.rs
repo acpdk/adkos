@@ -317,7 +317,7 @@ impl MemoryMap {
         self.buffer.len() / self.descriptor_size.max(1)
     }
 
-    pub fn descriptors(&self) -> impl Iterator<Item = MemoryDescriptor> + '_ {
+    pub fn descriptors(&self) -> impl Iterator<Item = MemoryDescriptor> + Clone + '_ {
         self.buffer[..self.size]
             .chunks_exact(self.descriptor_size)
             .filter_map(|raw| {

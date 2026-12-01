@@ -2,7 +2,7 @@ use core::fmt::Write;
 
 use adkos_bootinfo::{
     BootInfo, Display, MINIMUM_PHYSICAL_WINDOW, MemoryKind, MemoryRegion, PHYSICAL_OFFSET, Span,
-    normalize,
+    covers, normalize,
 };
 
 use crate::uefi::{Firmware, MemoryMap, MemoryType, Status};
@@ -64,7 +64,28 @@ pub fn prepare(
     if no_execute == 0 {
         let _ = writeln!(Console(firmware), "adkos-boot: CPU lacks no-execute pages");
     }
-    map_physical_memory(&mut address_space, top, no_execute)?;
+    let huge = {
+        let ram = map
+            .descriptors()
+            .filter(|descriptor| descriptor.kind != MemoryType::Other)
+            .map(|descriptor| {
+                descriptor.start
+                    ..descriptor
+                        .start
+                        .saturating_add(descriptor.pages.saturating_mul(4096))
+            });
+        map_physical_memory(
+            &mut address_space,
+            (top, x86_64::huge_pages()),
+            &ram,
+            no_execute,
+        )?
+    };
+    let _ = writeln!(
+        Console(firmware),
+        "adkos-boot: physical window {} GiB, {huge} in 1 GiB pages",
+        top / GIB
+    );
     map_kernel(&mut address_space, kernel, no_execute)?;
     map_trampoline(&mut address_space)?;
     Ok(Handoff {
@@ -81,20 +102,27 @@ pub fn prepare(
     })
 }
 
+/// Maps every gibibyte below `top`, with one 1 GiB page where the CPU allows it and RAM fills the
+/// whole gibibyte, so no page spans memory of different cache types; 2 MiB pages elsewhere.
 fn map_physical_memory(
     address_space: &mut AddressSpace,
-    top: u64,
+    (top, huge_pages): (u64, bool),
+    ram: &(impl Iterator<Item = core::ops::Range<u64>> + Clone),
     no_execute: u64,
-) -> Result<(), Status> {
-    for page in 0..top / LARGE_PAGE {
-        let physical = page * LARGE_PAGE;
-        address_space.map_large(
-            PHYSICAL_OFFSET + physical,
-            physical,
-            PRESENT | WRITABLE | no_execute,
-        )?;
+) -> Result<u64, Status> {
+    let flags = PRESENT | WRITABLE | no_execute;
+    let mut huge = 0;
+    for gibibyte in (0..top / GIB).map(|index| index * GIB) {
+        if huge_pages && covers(ram, &(gibibyte..gibibyte + GIB)) {
+            address_space.map_huge(PHYSICAL_OFFSET + gibibyte, gibibyte, flags)?;
+            huge += 1;
+            continue;
+        }
+        for physical in (0..GIB / LARGE_PAGE).map(|index| gibibyte + index * LARGE_PAGE) {
+            address_space.map_large(PHYSICAL_OFFSET + physical, physical, flags)?;
+        }
     }
-    Ok(())
+    Ok(huge)
 }
 
 fn map_trampoline(address_space: &mut AddressSpace) -> Result<(), Status> {

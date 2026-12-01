@@ -96,7 +96,7 @@ Not covered yet: per-user keys, and a TPM counter for the list version.
 
 | Virtual range | Maps | Rights |
 |---|---|---|
-| `0xffff_8000_0000_0000` + physical | All physical memory (at least 4 GiB), 2 MiB pages | read, write, no execute |
+| `0xffff_8000_0000_0000` + physical | All physical memory (at least 4 GiB): 1 GiB pages for each gibibyte that RAM fills entirely when the CPU has them (CPUID `pdpe1gb`), 2 MiB pages elsewhere, so no page spans memory of two cache types; the loader prints how many | read, write, no execute |
 | `0xffff_ffff_8000_0000` plus a random 2 MiB step inside 1 GiB (KASLR, from `RDRAND`; none without it) | Kernel segments, relocated by the loader, 4 KiB pages | per segment: code read and execute, rodata read, data read and write |
 | One unmapped page below the kernel stack | Guard: overflow raises a double fault on its own stack | none |
 | Lower half | The loader trampoline (read, execute) until the kernel unmaps the whole half, so null pointers fault | none after boot |
@@ -235,7 +235,12 @@ kernel stack of the next thread on every switch.
   gets it back when the program ends; asking for none gives a sixteenth of the
   free memory, never more than the parent has left. The shell grants one with
   `run <program> ... memory <MiB>`. No allocation may leave less than 8 MiB free for the
-  kernel. Going over is audited. The pages are
+  kernel. Going over is audited. An allocation of 2 MiB or more starts on a
+  2 MiB boundary, and each whole 2 MiB of it is one large page when the frame
+  allocator has 512 free frames aligned to their size; anything else, and
+  every page when no such run is free, is a 4 KiB page. A process that got
+  large pages is reported as `adkos: process <id> large-pages=<n>` when it
+  ends. The pages are
   freed with the process. The user runtime turns them into a global
   allocator (`libs/heap`, tested on the host): blocks of 16 to 2048 bytes
   come from per-size free lists carved out of 64 KiB chunks, and larger

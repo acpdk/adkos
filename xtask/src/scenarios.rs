@@ -76,7 +76,11 @@ const SCENARIOS: [(&str, Check); 23] = [
     }),
     ("boots_with_memory_above_4_gib", |esp| {
         boots(
-            Machine::new(esp.to_path_buf()).memory(5120).cpus(8).sata(),
+            Machine::new(esp.to_path_buf())
+                .memory(5120)
+                .cpus(8)
+                .option("-cpu", "max")
+                .sata(),
             "cpus=8 online=8 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
@@ -291,10 +295,15 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     } else {
         "block"
     };
+    let huge_pages = machine.uses("max") && memory_mib > 4096;
     let mut session = machine.boot()?;
     session.expect("adkos-boot: loading \\adkos\\kernel")?;
     session.expect("adkos-boot: kernel and initrd signatures verified (ed25519 + ml-dsa-65)")?;
     session.expect("adkos-boot: kernel at 0x")?;
+    let window = session.expect("adkos-boot: physical window ")?;
+    if huge_pages && window.contains(" 0 in 1 GiB pages") {
+        return Err(format!("no 1 GiB pages on a CPU that has them: {window:?}").into());
+    }
     session.expect("adkos-boot: starting kernel")?;
     session.expect(protections)?;
     session.expect("adkos: hello from the kernel")?;
@@ -330,6 +339,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         }
     }
     session.expect("adkos: user mode ok processes=6 aslr=yes")?;
+    session.sees("adkos: process 1 large-pages=1")?;
     for attempt in 1..=2 {
         session.sees(&format!("adkos: process 4 restarted {attempt} of 2"))?;
     }

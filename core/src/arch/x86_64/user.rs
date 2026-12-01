@@ -4,11 +4,13 @@ use core::sync::atomic::Ordering;
 
 use super::gdt::{USER_CODE, USER_DATA, kernel_stack_slot};
 use super::{
-    ADDRESS, KERNEL_ROOT, LOWER_HALF_ENTRIES, PRESENT, USER, WRITABLE, leaf, no_execute,
-    root_table, table,
+    ADDRESS, HUGE, KERNEL_ROOT, LOWER_HALF_ENTRIES, PRESENT, USER, WRITABLE, entry as table_entry,
+    leaf, no_execute, root_table, table,
 };
 
 pub const PAGE: u64 = 4096;
+/// One large page: 2 MiB, mapped by a page directory entry.
+pub const LARGE: u64 = 1 << 21;
 const USER_END: u64 = 1 << 47;
 const USER_FLAGS: u64 = 0x202;
 const DEVICE: u64 = 1 << 9;
@@ -119,6 +121,7 @@ pub fn set_kernel_stack(cpu: usize, top: u64) {
 pub struct AddressSpace {
     root: u64,
     allocated: u64,
+    large: u64,
 }
 
 impl AddressSpace {
@@ -133,11 +136,19 @@ impl AddressSpace {
             new[..LOWER_HALF_ENTRIES].fill(0);
             new[LOWER_HALF_ENTRIES..].copy_from_slice(&kernel[LOWER_HALF_ENTRIES..]);
         }
-        Some(Self { root, allocated: 1 })
+        Some(Self {
+            root,
+            allocated: 1,
+            large: 0,
+        })
     }
 
     pub const fn root(&self) -> u64 {
         self.root
+    }
+
+    pub const fn large_pages(&self) -> u64 {
+        self.large
     }
 
     pub fn map(
@@ -176,6 +187,46 @@ impl AddressSpace {
         }
     }
 
+    /// Maps the frames at `physical`, aligned to `LARGE` and handed to this space, as one writable large page.
+    pub fn map_large(
+        &mut self,
+        address: u64,
+        physical: u64,
+        mut allocate: impl FnMut() -> Option<u64>,
+    ) -> bool {
+        let fits = address
+            .checked_add(LARGE)
+            .is_some_and(|end| end <= USER_END)
+            && address.is_multiple_of(LARGE)
+            && physical.is_multiple_of(LARGE);
+        if !fits || !self.free(address, address + LARGE) {
+            return false;
+        }
+        let mut allocated = 0;
+        let entry = table_entry(self.root, address, 1, true, || {
+            let table = allocate()?;
+            allocated += 1;
+            Some(table)
+        });
+        self.allocated += allocated;
+        let Some(entry) = entry else {
+            return false;
+        };
+        // SAFETY: `entry` belongs to this space's page tables; the frames were handed to this space and are cleared through the physical window before the entry makes them reachable.
+        unsafe {
+            if *entry != 0 {
+                return false;
+            }
+            for page in (0..LARGE).step_by(PAGE as usize) {
+                (*table(physical + page)).fill(0);
+            }
+            *entry = physical | PRESENT | USER | WRITABLE | HUGE | no_execute();
+        }
+        self.allocated += LARGE / PAGE;
+        self.large += 1;
+        true
+    }
+
     pub fn read(&self, address: u64, len: usize) -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(len).ok()?;
@@ -211,9 +262,7 @@ impl AddressSpace {
         let walk = |visit: &mut dyn FnMut(u64, core::ops::Range<usize>)| {
             let mut cursor = address;
             while cursor < end {
-                let entry = leaf(self.root, cursor, false, || None)?;
-                // SAFETY: `leaf` returns a valid entry of this space's page tables.
-                let entry = unsafe { *entry };
+                let entry = translate(self.root, cursor)?;
                 if entry & needed != needed {
                     return None;
                 }
@@ -236,11 +285,9 @@ impl AddressSpace {
 
     pub fn free(&self, address: u64, end: u64) -> bool {
         end <= USER_END
-            && (address..end).step_by(PAGE as usize).all(|page| {
-                leaf(self.root, page, false, || None)
-                    // SAFETY: `leaf` returns a valid entry of this space's page tables.
-                    .is_none_or(|entry| unsafe { *entry } & PRESENT == 0)
-            })
+            && (address..end)
+                .step_by(PAGE as usize)
+                .all(|page| translate(self.root, page).is_none_or(|entry| entry & PRESENT == 0))
     }
 
     pub fn map_physical(
@@ -329,6 +376,20 @@ impl AddressSpace {
     }
 }
 
+/// The last-level entry that maps `address`, with a large page narrowed to the 4 KiB page inside it.
+fn translate(root: u64, address: u64) -> Option<u64> {
+    let directory = table_entry(root, address, 1, false, || None)?;
+    // SAFETY: `table_entry` returns a valid entry of this space's page tables.
+    let directory = unsafe { *directory };
+    if directory & (PRESENT | HUGE) == PRESENT | HUGE {
+        let frame = (directory & ADDRESS & !(LARGE - 1)) + (address % LARGE) / PAGE * PAGE;
+        return Some(frame | directory & (PRESENT | USER | WRITABLE));
+    }
+    let entry = leaf(root, address, false, || None)?;
+    // SAFETY: `leaf` returns a valid entry of this space's page tables.
+    Some(unsafe { *entry })
+}
+
 fn release(physical: u64, level: u32, free: &mut impl FnMut(u64)) -> u64 {
     let entries = if level == 3 { LOWER_HALF_ENTRIES } else { 512 };
     // SAFETY: page tables of a space that no CPU uses any more are mapped through the physical window.
@@ -341,6 +402,13 @@ fn release(physical: u64, level: u32, free: &mut impl FnMut(u64)) -> u64 {
             }
             free(entry & ADDRESS);
             1
+        } else if entry & HUGE != 0 {
+            let frames = 1 << (9 * level);
+            let first = entry & ADDRESS & !(frames * PAGE - 1);
+            for frame in 0..frames {
+                free(first + frame * PAGE);
+            }
+            frames
         } else {
             release(entry & ADDRESS, level - 1, free)
         };
