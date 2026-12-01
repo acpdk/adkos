@@ -624,3 +624,6 @@ mod tcp;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(kani)]
+mod proofs;

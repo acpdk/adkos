@@ -1,4 +1,4 @@
-use super::{MAX_SCOPE, parse_fadt, scope};
+use super::{MAX_SCOPE, parse_fadt, parse_madt, scope};
 
 #[kani::proof]
 #[kani::unwind(66)]
@@ -16,5 +16,18 @@ fn fadt_timer_ports_are_never_zero() {
     let len = kani::any_where(|len: &usize| *len <= 224);
     if let Some(timer) = parse_fadt(&table[..len]) {
         assert_ne!(timer.port, 0);
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(18)]
+fn hostile_madt_entries_never_overrun() {
+    let table: [u8; 68] = kani::any();
+    let len = kani::any_where(|len: &usize| *len <= 68);
+    let mut seen = 0u32;
+    if let Ok(topology) = parse_madt(&table[..len], 0, |_| seen += 1) {
+        assert_eq!(topology.processors, seen);
+        assert!(topology.processors as usize <= len.saturating_sub(44) / 8);
+        assert!(topology.io_apics as usize <= len.saturating_sub(44) / 12);
     }
 }

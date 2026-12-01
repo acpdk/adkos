@@ -66,7 +66,14 @@ fn test(profile: Profile) -> Result {
     scenarios::run_all(profile)
 }
 
-const VERIFIED: [&str; 4] = ["libs/ring", "libs/keys", "libs/initrd", "libs/acpi"];
+const VERIFIED: [&str; 6] = [
+    "libs/ring",
+    "libs/keys",
+    "libs/initrd",
+    "libs/acpi",
+    "libs/net",
+    "kernel",
+];
 
 fn verify() -> Result {
     for crate_path in VERIFIED {
