@@ -2,15 +2,20 @@ extern crate std;
 
 use std::vec::Vec;
 
-use super::{GLYPH, Grid, glyph, lit};
+use super::{GLYPH, Grid, Screen, glyph, lit};
 
-fn screen(grid: &Grid, drawn: &[(usize, usize, u8)]) -> Vec<Vec<u8>> {
-    let (columns, rows) = grid.size();
-    let mut screen = std::vec![std::vec![b' '; columns]; rows];
-    for &(column, row, byte) in drawn {
-        screen[row][column] = byte;
+struct Cells(Vec<Vec<u8>>);
+
+impl Screen for Cells {
+    fn draw(&mut self, column: usize, row: usize, byte: u8) {
+        self.0[row][column] = byte;
     }
-    screen
+
+    fn scroll(&mut self) {
+        let blank = std::vec![b' '; self.0[0].len()];
+        self.0.remove(0);
+        self.0.push(blank);
+    }
 }
 
 #[test]
@@ -27,14 +32,11 @@ fn glyphs_cover_printable_ascii_and_scale() {
 #[test]
 fn text_wraps_and_scrolls() {
     let mut grid = Grid::new(4, 2);
-    let mut drawn = Vec::new();
-    grid.write(b"abcdef\n", &mut |column, row, byte| {
-        drawn.push((column, row, byte));
-    });
-    assert_eq!(screen(&grid, &drawn), [b"ef  ", b"    "]);
-    grid.write(b"gh\nij", &mut |column, row, byte| {
-        drawn.push((column, row, byte));
-    });
-    assert_eq!(screen(&grid, &drawn), [b"gh  ", b"ij  "]);
+    let mut cells = Cells(std::vec![std::vec![b' '; 4]; 2]);
+    grid.write(b"abcdef\n", &mut cells);
+    assert_eq!(cells.0, [b"ef  ", b"    "]);
+    grid.write(b"gh\nij", &mut cells);
+    assert_eq!(cells.0, [b"gh  ", b"ij  "]);
+    assert_eq!(grid.cells[..8], *b"gh  ij  ");
     assert_eq!(Grid::new(0, 1000).size(), (1, super::MAX_ROWS));
 }

@@ -457,6 +457,8 @@ fn start_drivers(
         system.grant(FILES, Object::Console, Rights::WRITE);
         system.grant(FILES, service, both);
         system.grant(SHELL, client, both);
+        let [sockets, shell_sockets] = system.channel();
+        system.grant(SHELL, shell_sockets, both);
         if let Some(display) = display {
             let [shown, text] = system.channel();
             system.register("display", Object::Display(display));
@@ -487,6 +489,9 @@ fn start_drivers(
             let [own, peer] = system.channel();
             system.grant(id, own, both);
             system.grant(if id == NET { ECHO } else { FILES }, peer, both);
+            if id == NET {
+                system.grant(id, sockets, both);
+            }
         }
         for &(id, vector) in &interrupts {
             system.grant(id, Object::Interrupt { vector }, Rights::READ);

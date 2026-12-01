@@ -48,6 +48,7 @@ pub enum Event {
     Bound(Lease),
     Resolved(Address, Mac),
     Accepted(Address, u16),
+    Connected(Address, u16),
     Closed(Address, u16, usize),
 }
 
@@ -64,8 +65,8 @@ pub struct Stack {
     id: u32,
     phase: Phase,
     connections: [tcp::Connection; tcp::CONNECTIONS],
-    listening: [u16; SLOTS],
-    bound: [u16; SLOTS],
+    listening: [(u16, u8); SLOTS],
+    bound: [(u16, u8); SLOTS],
     datagrams: [Datagram; SLOTS],
     neighbors: [(Address, Mac); SLOTS],
     learned: usize,
@@ -90,15 +91,26 @@ impl Datagram {
     };
 }
 
-fn claim(ports: &mut [u16; SLOTS], port: u16) -> bool {
-    if port == 0 || ports.contains(&port) {
-        return port != 0;
+fn claim(ports: &mut [(u16, u8); SLOTS], owner: u8, port: u16) -> bool {
+    if port == 0 {
+        return false;
+    }
+    if let Some(&(_, holder)) = ports.iter().find(|slot| slot.0 == port) {
+        return holder == owner;
     }
     ports
         .iter_mut()
-        .find(|slot| **slot == 0)
-        .map(|slot| *slot = port)
+        .find(|slot| slot.0 == 0)
+        .map(|slot| *slot = (port, owner))
         .is_some()
+}
+
+fn held(ports: &[(u16, u8); SLOTS], owner: u8, port: u16) -> bool {
+    port != 0 && ports.contains(&(port, owner))
+}
+
+fn open(ports: &[(u16, u8); SLOTS], port: u16) -> bool {
+    port != 0 && ports.iter().any(|slot| slot.0 == port)
 }
 
 fn be16(data: &[u8], at: usize) -> Option<u16> {
@@ -222,8 +234,8 @@ impl Stack {
             id,
             phase: Phase::Discovering,
             connections: [const { tcp::Connection::FREE }; tcp::CONNECTIONS],
-            listening: [0; SLOTS],
-            bound: [0; SLOTS],
+            listening: [(0, 0); SLOTS],
+            bound: [(0, 0); SLOTS],
             datagrams: [Datagram::EMPTY; SLOTS],
             neighbors: [(ANY, [0; 6]); SLOTS],
             learned: 0,
@@ -295,11 +307,19 @@ impl Stack {
         }
     }
 
-    pub fn bind(&mut self, port: u16) -> bool {
-        claim(&mut self.bound, port)
+    pub fn bind(&mut self, owner: u8, port: u16) -> bool {
+        claim(&mut self.bound, owner, port)
     }
 
-    pub fn receive_from(&mut self, port: u16, buffer: &mut [u8]) -> Option<(Address, u16, usize)> {
+    pub fn receive_from(
+        &mut self,
+        owner: u8,
+        port: u16,
+        buffer: &mut [u8],
+    ) -> Option<(Address, u16, usize)> {
+        if !held(&self.bound, owner, port) {
+            return None;
+        }
         let slot = self
             .datagrams
             .iter_mut()
@@ -310,8 +330,24 @@ impl Stack {
         Some((slot.from.0, slot.from.1, len))
     }
 
+    fn route(&self, address: Address) -> Result<Mac, Address> {
+        let lease = self.lease().ok_or(ANY)?;
+        let local = address
+            .iter()
+            .zip(lease.address)
+            .zip(lease.mask)
+            .all(|((a, b), mask)| a & mask == b & mask);
+        let hop = if local { address } else { lease.router };
+        self.neighbors
+            .iter()
+            .find(|entry| entry.0 == hop && hop != ANY)
+            .map(|entry| entry.1)
+            .ok_or(hop)
+    }
+
     pub fn send_to(
         &self,
+        owner: u8,
         port: u16,
         (address, remote): (Address, u16),
         data: &[u8],
@@ -319,22 +355,14 @@ impl Stack {
     ) -> (bool, usize) {
         let Some(lease) = self
             .lease()
-            .filter(|_| self.bound.contains(&port) && data.len() <= DATAGRAM)
+            .filter(|_| held(&self.bound, owner, port) && data.len() <= DATAGRAM)
         else {
             return (false, 0);
         };
-        let local = address
-            .iter()
-            .zip(lease.address)
-            .zip(lease.mask)
-            .all(|((a, b), mask)| a & mask == b & mask);
-        let hop = if local { address } else { lease.router };
-        let Some(&(_, mac)) = self
-            .neighbors
-            .iter()
-            .find(|entry| entry.0 == hop && hop != ANY)
-        else {
-            return (false, self.resolve(hop, out));
+        let mac = match self.route(address) {
+            Ok(mac) => mac,
+            Err(ANY) => return (false, 0),
+            Err(hop) => return (false, self.resolve(hop, out)),
         };
         out[UDP_DATA..UDP_DATA + data.len()].copy_from_slice(data);
         ethernet(out, mac, self.mac, IPV4);
@@ -389,7 +417,7 @@ impl Stack {
                 };
                 match ports {
                     (DHCP_SERVER, DHCP_CLIENT) => self.on_dhcp(data, out),
-                    (from, port) if for_us && self.bound.contains(&port) => {
+                    (from, port) if for_us && open(&self.bound, port) => {
                         if let Some(slot) = self.datagrams.iter_mut().find(|slot| slot.len == 0) {
                             *slot = Datagram {
                                 port,

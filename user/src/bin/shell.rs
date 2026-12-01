@@ -7,10 +7,10 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
-use adkos_shell::{Command, Verb, launch};
+use adkos_shell::{Command, Peer, Verb, connection, launch};
 use adkos_user::{
-    Error, Header, MAX_MESSAGE, call_message, close, file, input, load, process, query, screen,
-    send_message, sleep, spawn, wait_message, write,
+    Error, Header, MAX_MESSAGE, call_message, clock, close, file, input, load, process, query,
+    screen, send_message, sleep, socket, spawn, wait_message, write,
 };
 
 adkos_user::entry!(main);
@@ -20,10 +20,13 @@ const CONSOLE: u64 = 1;
 const NAMESPACE: u64 = 2;
 const LAUNCHER: u64 = 3;
 const FILES: u64 = 4;
-const SCREEN: u64 = 5;
+const NET: u64 = 5;
+const SCREEN: u64 = 6;
 const LINE: usize = 80;
 const BACKSPACE: u8 = 0x08;
 const LARGEST: usize = 1 << 20;
+const PATIENCE: u64 = 5000;
+const POLL: u64 = 10;
 
 struct Console {
     line: [u8; 2 * LINE],
@@ -158,7 +161,100 @@ fn run(
     }
 }
 
+fn socket_call<'a>(
+    method: u32,
+    payload: &[u8],
+    reply: &'a mut [u8; MAX_MESSAGE],
+) -> Result<&'a [u8], Error> {
+    let header = Header {
+        protocol: socket::PROTOCOL,
+        method,
+    };
+    match call_message(NET, header, payload, reply)? {
+        (socket::DONE, answer) => Ok(answer),
+        _ => Err(Error::NotFound),
+    }
+}
+
+fn exchange(
+    (address, port): Peer,
+    text: &str,
+    reply: &mut [u8; MAX_MESSAGE],
+) -> Result<Vec<u8>, Error> {
+    let deadline = clock() + PATIENCE;
+    let mut request = Vec::from(port.to_le_bytes());
+    request.extend_from_slice(&address);
+    let id = loop {
+        match socket_call(socket::CONNECT, &request, reply) {
+            Ok(&[low, high]) => break [low, high],
+            Ok(_) => return Err(Error::BadAddress),
+            Err(Error::NotFound) if clock() < deadline => sleep(POLL),
+            Err(Error::NotFound) => return Err(Error::TimedOut),
+            Err(error) => return Err(error),
+        }
+    };
+    let result = talk(id, text, deadline, reply);
+    let _ = socket_call(socket::CLOSE, &id, reply);
+    result
+}
+
+fn talk(
+    id: [u8; 2],
+    text: &str,
+    deadline: u64,
+    reply: &mut [u8; MAX_MESSAGE],
+) -> Result<Vec<u8>, Error> {
+    let mut message = Vec::from(text.as_bytes());
+    message.push(b'\n');
+    let mut sent = 0;
+    while sent < message.len() {
+        let mut request = Vec::from(id);
+        request.extend_from_slice(&message[sent..]);
+        match socket_call(socket::WRITE, &request, reply) {
+            Ok(&[low, high]) => sent += usize::from(u16::from_le_bytes([low, high])),
+            Ok(_) => return Err(Error::BadAddress),
+            Err(Error::NotFound) => return Err(Error::PeerClosed),
+            Err(error) => return Err(error),
+        }
+        if clock() >= deadline {
+            return Err(Error::TimedOut);
+        }
+        if sent < message.len() {
+            sleep(POLL);
+        }
+    }
+    let mut received = Vec::new();
+    loop {
+        match socket_call(socket::READ, &id, reply) {
+            Ok([]) if clock() < deadline => sleep(POLL),
+            Ok([]) => return Err(Error::TimedOut),
+            Ok(bytes) if received.len() + bytes.len() <= LARGEST => {
+                received.extend_from_slice(bytes);
+            }
+            Ok(_) => return Err(Error::NoMemory),
+            Err(Error::NotFound) => return Ok(received),
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 fn execute(line: &str, reply: &mut [u8; MAX_MESSAGE], console: &mut Console) -> fmt::Result {
+    match connection(line) {
+        Some(Ok((peer, text))) => {
+            return match exchange(peer, text, reply) {
+                Ok(bytes) => {
+                    let text = core::str::from_utf8(&bytes).unwrap_or("<binary reply>");
+                    for line in text.lines() {
+                        writeln!(console, "{line}")?;
+                    }
+                    Ok(())
+                }
+                Err(error) => writeln!(console, "error: {error:?}"),
+            };
+        }
+        Some(Err(error)) => return writeln!(console, "error: {error:?}"),
+        None => {}
+    }
     match launch(line) {
         Some(Ok((name, argument))) => return run(name, argument, reply, console),
         Some(Err(error)) => return writeln!(console, "error: {error:?}"),

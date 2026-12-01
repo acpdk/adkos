@@ -1,5 +1,5 @@
 use std::io::{Read, Write};
-use std::net::{Shutdown, TcpStream, UdpSocket};
+use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -434,7 +434,8 @@ fn uses_the_network(session: &mut Session) -> Result {
             if &answer[..len] != b"hello adkos" {
                 return Err(format!("udp echo answered {:?}", &answer[..len]).into());
             }
-            return streams(session);
+            streams(session)?;
+            return connects_out(session);
         }
     }
     Err("no udp echo from the guest".into())
@@ -477,6 +478,34 @@ fn streams(session: &mut Session) -> Result {
     }
     session.sees("adkos: process 15 says net tcp 10.0.2.2:")?;
     session.sees(&format!(" closed received={STREAM_BYTES}"))?;
+    Ok(())
+}
+
+fn connects_out(session: &mut Session) -> Result {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let host = thread::spawn(move || -> std::io::Result<Vec<u8>> {
+        let (mut stream, _) = listener.accept()?;
+        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+        let mut asked = Vec::new();
+        let mut byte = [0];
+        while asked.last() != Some(&b'\n') && stream.read(&mut byte)? == 1 {
+            asked.push(byte[0]);
+        }
+        stream.write_all(b"hello from the host\n")?;
+        Ok(asked)
+    });
+    session.type_serial(&format!("do /net/tcp/10.0.2.2:{port} send hola adkos\r"))?;
+    session.sees(&format!(
+        "adkos: process 15 says net tcp 10.0.2.2:{port} connected"
+    ))?;
+    session.sees("adkos: process 9 says hello from the host")?;
+    let asked = host.join().map_err(|_| "host server panicked")??;
+    if asked != b"hola adkos\n" {
+        return Err(format!("the guest sent {asked:?}").into());
+    }
+    session.type_serial("do /net/tcp/10.0.2.2:1 send x\r")?;
+    session.sees("adkos: process 9 says error: PeerClosed")?;
     Ok(())
 }
 

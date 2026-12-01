@@ -2,7 +2,7 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
-use adkos_console::{GLYPH, Grid, lit};
+use adkos_console::{GLYPH, Grid, Screen, lit};
 use adkos_user::{Framebuffer, MAX_MESSAGE, display, screen, wait_message, write};
 
 adkos_user::entry!(main);
@@ -20,6 +20,32 @@ fn color(framebuffer: &Framebuffer, x: usize) -> u32 {
         rgb >> 16 & 0xff | rgb & 0xff00 | (rgb & 0xff) << 16
     } else {
         rgb
+    }
+}
+
+struct Cells<'a> {
+    framebuffer: &'a mut Framebuffer,
+    scale: usize,
+}
+
+impl Screen for Cells<'_> {
+    fn draw(&mut self, column: usize, row: usize, byte: u8) {
+        let cell = GLYPH * self.scale;
+        for y in 0..cell {
+            for x in 0..cell {
+                let color = if lit(byte, self.scale, x, y) {
+                    FOREGROUND
+                } else {
+                    0
+                };
+                self.framebuffer
+                    .set(column * cell + x, row * cell + y, color);
+            }
+        }
+    }
+
+    fn scroll(&mut self) {
+        self.framebuffer.scroll(GLYPH * self.scale);
     }
 }
 
@@ -59,18 +85,11 @@ fn main(_: u64) -> u64 {
             Ok((header, text, None))
                 if header.protocol == screen::PROTOCOL && header.method == screen::TEXT =>
             {
-                grid.write(text, &mut |column, row, byte| {
-                    for y in 0..cell {
-                        for x in 0..cell {
-                            let color = if lit(byte, scale, x, y) {
-                                FOREGROUND
-                            } else {
-                                0
-                            };
-                            framebuffer.set(column * cell + x, row * cell + y, color);
-                        }
-                    }
-                });
+                let mut cells = Cells {
+                    framebuffer: &mut framebuffer,
+                    scale,
+                };
+                grid.write(text, &mut cells);
             }
             _ => return 4,
         }
