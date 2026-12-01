@@ -260,7 +260,8 @@ kernel stack of the next thread on every switch.
   All processes and channels live in one table behind one lock for now.
   Messages start with a versioned header (format version, protocol, method,
   little-endian) and never carry pointers or local addresses, so a channel can
-  later be proxied to another machine unchanged. Every entry clears the alignment and direction flags, and every
+  later be proxied to another machine unchanged. Protocols are moving to the
+  IDL and its version 2 header, described in [wire.md](wire.md). Every entry clears the alignment and direction flags, and every
   register is cleared before the first jump to user mode.
 - **Faults.** An exception raised in ring 3 kills only that process, and its
   pages and tables are freed. The end of a process nobody waits for, such as

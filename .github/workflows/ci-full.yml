@@ -125,7 +125,7 @@ jobs:
       fail-fast: false
       # VERIFIED in xtask/src/main.rs; a unit test keeps the two in step.
       matrix:
-        crate: [libs/net, libs/acpi, libs/fs, libs/ring, kernel, libs/keys, libs/initrd, libs/bootinfo]
+        crate: [libs/net, libs/acpi, libs/fs, libs/ring, kernel, libs/keys, libs/initrd, libs/bootinfo, libs/wire]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

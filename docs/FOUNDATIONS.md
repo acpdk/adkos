@@ -385,8 +385,9 @@ adkos/
 ├── core/     unsafe core: arch, memory, interrupts, iommu; builds the kernel image
 ├── kernel/   safe kernel: objects, handles, scheduler, ipc, supervisor
 ├── user/     user runtime library and every user-space program: drivers, services, shell
-├── libs/     shared no_std crates (abi, acpi, fs, crypto, ...)
-├── xtask/    build, image creation, run in QEMU, test, boot scenarios
+├── libs/     shared no_std crates (abi, acpi, fs, crypto, wire, proto, ...)
+├── idl/      every system protocol in the IDL, and the registry of protocol identifiers
+├── xtask/    build, image creation, run in QEMU, test, boot scenarios, IDL generator
 └── docs/
 ```
 
@@ -448,9 +449,10 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 - Up to 8 VT-d units on PCI segment 0; requests from conventional PCI behind a bridge are not aliased to the bridge; if a unit with an explicit scope cannot start, devices no longer fall back to the include-all unit and only explicitly scoped devices are isolated; interrupt remapping only when every unit supports it and lists every I/O APIC, all device interrupts go to the boot processor, HPET is not remapped; AMD-Vi isolates DMA but does not remap interrupts or follow IVRS aliases, QEMU's AMD-Vi translates emulated devices only with dma-remap=on and logs page faults with a zero address, so its probe checks the faulting device but not the address; KASLR moves only the kernel image (about 9 bits), not the physical window, heap or stacks, and is off on CPUs without RDRAND.
 - NVMe with one I/O queue (one per CPU needs threads in user space); xHCI hubs only up to USB 2 (no SuperSpeed hubs, five tiers, eight devices), and mass storage only probed (capacity and first sector, read-only) and not mounted until files serves more than one volume; CRB TPMs only with buffers in the register page (not AMD firmware TPMs); the recovery key is shown once on the console and cannot be printed or replaced yet.
 - `unsafe` beyond the three allowed places: `libs/heap` (allocator free lists, 10 blocks) and the user runtime's DMA, shared-memory and allocator code (18 blocks). Every block carries a `// SAFETY:` comment enforced by clippy; none is proved.
-- Verification: Kani covers rings and the key list, the frame allocator's large runs, the loader's check that RAM fills a gibibyte, the `adkfs` journal (hostile descriptors and the crash order of a commit; directory leaves are too large for CBMC and are covered by tests), initrd, the FADT, DMAR, MADT and IVRS parsers, the IPv4, UDP, TCP, DHCP and DNS parsers, the kernel's handle rights check and the handle table on its own (`duplicate` with its expiry, `expire`, `close` and lending, with a bounded table). Kani found the short TCP header crash fixed in #69. Reference counting and channel collection through the whole `System` are covered only by tests and a 200,000-call system call fuzzer.
+- Verification: Kani covers rings and the key list, the frame allocator's large runs, the loader's check that RAM fills a gibibyte, the `adkfs` journal (hostile descriptors and the crash order of a commit; directory leaves are too large for CBMC and are covered by tests), initrd, the FADT, DMAR, MADT and IVRS parsers, the IPv4, UDP, TCP, DHCP and DNS parsers, the wire format decoder (`libs/wire`) on hostile bodies, the kernel's handle rights check and the handle table on its own (`duplicate` with its expiry, `expire`, `close` and lending, with a bounded table). Kani found the short TCP header crash fixed in #69. Reference counting and channel collection through the whole `System` are covered only by tests and a 200,000-call system call fuzzer.
 - Miri skips `fs`, `keys`, `sign`, `vault`, the kernel and the Argon2 test in `crypto`: their tests take minutes or do not finish under it (the kernel's `iommu` hang tests spin), and the user runtime's `unsafe` has no host tests.
 - Handle expiry: an expired handle is revoked at the first system call, from any process, at or after its deadline (the millisecond clock, in 10 ms ticks), not by a timer; mappings already made from an expired memory handle stay until the process ends.
+- Protocols: only `echo` is described in the IDL, and nothing uses its generated code yet; every other protocol still uses hand-written messages with the version 1 header of `libs/abi`. Handles in the IDL are untyped (no protocol or rights in the type), lane entries are not described in it yet, and no API level is frozen: everything is level 0 until the first public release.
 - Not yet tested on a physical machine.
 
 ## Roadmap
@@ -491,7 +493,7 @@ After the known debt and the base items below, in this order:
 ### Base, pending
 
 1. Bulk driver traffic: lanes already carry block and socket traffic, disk requests move up to a page, and `files` caches whole pages; batched system calls in the user runtime, several requests in flight per client and multiple queues per device remain. NVMe queues per CPU wait for threads in user space, since today one single-threaded driver serves one client.
-2. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later.
+2. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later. (started: the format in [wire.md](wire.md), its runtime `libs/wire`, and `cargo xtask idl`, which generates `libs/proto` and is checked by `ci-fast`; protocols move to it one at a time, then the device classes.)
 3. Memory: a quota granted as a capability for every process, including the services started at boot, large pages for DMA buffers and huge pages reserved at boot, read-only file mappings shared from the page cache, and memory pressure notifications before a process is stopped.
 4. `adkfs` on top of the page cache.
 5. Complete DMA and address isolation: AMD-Vi interrupt remapping, and KASLR for the physical window, heap and stacks.

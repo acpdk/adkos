@@ -17,6 +17,8 @@ libfuzzer-sys = "0.4"
 adkos-abi = { path = "../libs/abi" }
 adkos-fs = { path = "../libs/fs" }
 adkos-net = { path = "../libs/net" }
+adkos-proto = { path = "../libs/proto" }
+adkos-wire = { path = "../libs/wire" }
 
 [profile.release]
 debug = 1
@@ -45,6 +47,13 @@ bench = false
 [[bin]]
 name = "fs_image"
 path = "fuzz_targets/fs_image.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire_echo"
+path = "fuzz_targets/wire_echo.rs"
 test = false
 doc = false
 bench = false
