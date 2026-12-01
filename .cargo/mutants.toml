@@ -37,4 +37,12 @@ exclude_re = [
     "^libs/acpi/src/lib\\.rs:147:72: replace \\| with \\^ in scope$",
     # acpi: u32_at already gives 0 past the end and TPM_FIFO is not 0.
     "^libs/acpi/src/lib\\.rs:170:45: replace \\+ with - in tpm$",
+    # Two handles or words packed as low | high << 32 share no bits.
+    "^libs/abi/src/lib\\.rs:165:32: replace \\| with \\^ in process::Start::word$",
+    "^kernel/src/process\\.rs:520:16: replace \\| with \\^ in System::pair$",
+    "^kernel/src/process\\.rs:1418:29: replace \\| with \\^ in System::launch$",
+    # The free-id search then runs through four billion ids: a hang, not a
+    # silent change, which cargo mutants can only report as a timeout.
+    "^kernel/src/process\\.rs:1344:24: delete ! in System::launch$",
+    "^kernel/src/process\\.rs:1344:60: delete ! in System::launch$",
 ]

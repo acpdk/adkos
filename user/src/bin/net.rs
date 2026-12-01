@@ -12,8 +12,9 @@ use adkos_net::{
     dns::{self, Answer, LONGEST},
 };
 use adkos_user::{
-    Dma, Error, Header, MAX_MESSAGE, Text, clock, close, entropy, pause, port_in, receive,
-    send_message, socket,
+    Dma, Error, Header, MAX_MESSAGE, Text, clock, close, entropy,
+    lane::{self, Lane},
+    pause, port_in, receive, send_message, socket,
     virtio::{self, DEVICE_WRITES, Queue},
     wait_any, write, yield_now,
 };
@@ -222,6 +223,8 @@ fn run(interrupts: bool) -> Result<(), Error> {
             channel,
             owner,
             pending: None,
+            lane: None,
+            carried: false,
         })
         .collect();
     let mut issued = SHELL;
@@ -332,13 +335,16 @@ impl Deferred {
     }
 }
 
-fn respond(client: u64, answer: Option<usize>, reply: &[u8]) {
+fn respond(client: &Client, answer: Option<usize>, reply: &[u8]) {
     let (method, len) = answer.map_or((socket::FAILED, 0), |len| (socket::DONE, len));
     let header = Header {
         protocol: socket::PROTOCOL,
         method,
     };
-    let _ = send_message(client, header, &reply[..len], None);
+    let _ = match client.lane.as_ref().filter(|_| client.carried) {
+        Some(lane) => lane.send(client.channel, header, &reply[..len]),
+        None => send_message(client.channel, header, &reply[..len], None).map(drop),
+    };
 }
 
 fn settle(clients: &mut [Client], net: &mut Net<'_>) {
@@ -355,7 +361,7 @@ fn settle(clients: &mut [Client], net: &mut Net<'_>) {
         );
         if wait.ready(answer) || clock() >= wait.deadline {
             client.pending = None;
-            respond(client.channel, answer, &reply);
+            respond(client, answer, &reply);
         }
     }
 }
@@ -364,6 +370,8 @@ struct Client {
     channel: u64,
     owner: Owner,
     pending: Option<Deferred>,
+    lane: Option<Lane>,
+    carried: bool,
 }
 
 enum Served {
@@ -404,8 +412,25 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
             return Served::Busy;
         }
     };
-    let Some((header, payload)) =
-        Header::decode(&request[..len]).filter(|(header, _)| header.protocol == socket::PROTOCOL)
+    let mut message = [0; MAX_MESSAGE];
+    let (decoded, carried) = match (Header::decode(&request[..len]), moved) {
+        (Some((header, _)), Some(memory))
+            if header == lane::header(lane::OPEN) && clients[index].lane.is_none() =>
+        {
+            clients[index].lane = Lane::accept(memory).ok();
+            return Served::Busy;
+        }
+        (Some((header, _)), None) if Lane::is_kick(header) => (
+            clients[index]
+                .lane
+                .as_ref()
+                .and_then(|lane| lane.take(&mut message)),
+            true,
+        ),
+        (decoded, _) => (decoded, false),
+    };
+    clients[index].carried = carried;
+    let Some((header, payload)) = decoded.filter(|(header, _)| header.protocol == socket::PROTOCOL)
     else {
         if let Some(moved) = moved {
             let _ = close(moved);
@@ -425,6 +450,8 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
                 channel: moved,
                 owner: child,
                 pending: None,
+                lane: None,
+                carried: false,
             });
             Some(0)
         }
@@ -441,7 +468,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
         },
         (method, None) => net.answer(owner, method, payload, &mut reply),
     };
-    respond(channel, answer, &reply);
+    respond(&clients[index], answer, &reply);
     Served::Busy
 }
 
