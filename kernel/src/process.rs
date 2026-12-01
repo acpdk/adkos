@@ -8,7 +8,7 @@ use adkos_abi::message::{HEADER_SIZE, Header};
 use adkos_abi::process::{Launch, Start};
 pub use adkos_abi::{
     Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_IMAGE, MAX_MAPPINGS, MAX_MESSAGE,
-    MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call, queue,
+    MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call, pressure, queue,
 };
 
 mod handles;
@@ -21,6 +21,21 @@ const LAUNCH_SHARE: u64 = 4;
 const PAGE_BYTES: u64 = 4096;
 const USER_END: u64 = 1 << 47;
 pub const UNBOUNDED: u64 = u64::MAX;
+
+/// The pressure a process feels with `used` of its `budget` pages taken and `free` pages left in the system.
+#[must_use]
+pub fn pressure_level(used: u64, budget: u64, free: u64) -> u64 {
+    let share = |parts: u64, whole: u64| {
+        budget != UNBOUNDED && used.saturating_mul(whole) >= budget.saturating_mul(parts)
+    };
+    if share(15, 16) || free < 2 * RESERVE_PAGES {
+        pressure::CRITICAL
+    } else if share(3, 4) || free < 4 * RESERVE_PAGES {
+        pressure::LOW
+    } else {
+        pressure::NONE
+    }
+}
 const RUNNABLE: [&str; 4] = ["hello", "fault", "shout", "fetch"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +52,7 @@ pub enum Object {
     Launcher,
     Registers { base: u64, size: u64 },
     Process { id: usize },
+    Pressure { id: u32, serial: u64 },
 }
 
 #[derive(Debug, Clone)]
@@ -174,6 +190,7 @@ struct Process {
     serial: u64,
     mapped: Vec<usize>,
     queue: Option<u64>,
+    seen: BTreeMap<u64, u64>,
 }
 
 #[derive(Debug)]
@@ -262,6 +279,7 @@ impl System {
                 serial: self.serial,
                 mapped: Vec::new(),
                 queue: None,
+                seen: BTreeMap::new(),
             },
         );
         true
@@ -381,7 +399,14 @@ impl System {
             self.repay(launched.parent, launched.lent);
         }
         self.doomed.remove(&id);
+        let serial = self.processes.get(&id).map(|process| process.serial);
         self.remove(id);
+        if let Some(serial) = serial {
+            for process in self.processes.values_mut() {
+                process.seen.remove(&serial);
+            }
+            self.notify(Object::Pressure { id, serial });
+        }
         self.supervised.remove(&id);
         self.finished
             .get_mut(&id)
@@ -526,6 +551,7 @@ impl System {
             call::LOAD => self.load(&mut call, first, second, third, fourth),
             call::CHANNEL => self.pair(&mut call),
             call::KILL => self.kill(&mut call, first),
+            call::PRESSURE => self.pressure(&mut call, first),
             call::WAIT => match self.wait(&mut call, first, second, third) {
                 Ok(Some(index)) => Ok(index),
                 Ok(None) => return Outcome::Block(third),
@@ -772,7 +798,10 @@ impl System {
             let (object, _) = self.check(call, u64::from_le_bytes(handle), Rights::READ, "wait")?;
             if !matches!(
                 object,
-                Object::Channel { .. } | Object::Interrupt { .. } | Object::Process { .. }
+                Object::Channel { .. }
+                    | Object::Interrupt { .. }
+                    | Object::Process { .. }
+                    | Object::Pressure { .. }
             ) {
                 return Err(Error::WrongObject);
             }
@@ -799,6 +828,10 @@ impl System {
             }),
             Object::Interrupt { vector } => call.user.interrupted(vector),
             Object::Process { id } => self.exit(id).is_none_or(|exit| exit.report.is_some()),
+            Object::Pressure { id, serial } => {
+                let free = call.user.stats().free_kib / 4;
+                self.raised(call.id, (id, serial), free)
+            }
             _ => false,
         }
     }
@@ -826,6 +859,20 @@ impl System {
     ) -> Result<u64, Error> {
         let (id, end) = match self.check(call, handle, Rights::READ, "receive")? {
             (Object::Channel { id, end }, _) => (id, end),
+            (Object::Pressure { id, serial }, _) => {
+                let free = call.user.stats().free_kib / 4;
+                let level = self.level((id, serial), free).ok_or(Error::PeerClosed)?;
+                if capacity < 8
+                    || !call.user.write(address, &level.to_le_bytes())
+                    || !call.user.write(received, &NO_HANDLE.to_le_bytes())
+                {
+                    return Err(Error::BadAddress);
+                }
+                if let Some(process) = self.processes.get_mut(&call.id) {
+                    process.seen.insert(serial, level);
+                }
+                return Ok(8);
+            }
             (Object::Process { id }, _) => {
                 let report = self
                     .exit(id)
@@ -1006,7 +1053,66 @@ impl System {
             return Err(Error::NoMemory);
         }
         process.used = used;
+        self.wake_pressure(free.saturating_sub(pages));
         Ok(())
+    }
+
+    fn pressure(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+    ) -> Result<u64, Error> {
+        let target = if handle == NO_HANDLE {
+            call.id
+        } else {
+            let (Object::Process { id }, _) = self.check(call, handle, Rights::READ, "pressure")?
+            else {
+                return Err(Error::WrongObject);
+            };
+            self.exit(id)
+                .and_then(|exit| exit.child)
+                .ok_or(Error::PeerClosed)?
+        };
+        let serial = self.processes.get(&target).ok_or(Error::PeerClosed)?.serial;
+        let rights = Rights::READ.with(Rights::DUPLICATE).with(Rights::TRANSFER);
+        self.grant(call.id, Object::Pressure { id: target, serial }, rights)
+            .ok_or(Error::NoMemory)
+    }
+
+    fn level(&self, (id, serial): (u32, u64), free: u64) -> Option<u64> {
+        let process = self
+            .processes
+            .get(&id)
+            .filter(|process| process.serial == serial)?;
+        Some(pressure_level(process.used, process.budget, free))
+    }
+
+    fn raised(&self, waiter: u32, target: (u32, u64), free: u64) -> bool {
+        let seen = self
+            .processes
+            .get(&waiter)
+            .and_then(|process| process.seen.get(&target.1))
+            .copied()
+            .unwrap_or(pressure::NONE);
+        self.level(target, free).is_none_or(|level| level > seen)
+    }
+
+    fn wake_pressure(&mut self, free: u64) {
+        let woken = self
+            .waiting
+            .iter()
+            .filter(|&(&waiter, objects)| {
+                objects.iter().any(|&object| match object {
+                    Object::Pressure { id, serial } => self.raised(waiter, (id, serial), free),
+                    _ => false,
+                })
+            })
+            .map(|(&id, _)| id)
+            .collect::<Vec<_>>();
+        for id in woken {
+            self.waiting.remove(&id);
+            self.wakes.push(id);
+        }
     }
 
     fn refund(&mut self, id: u32, pages: u64) {
