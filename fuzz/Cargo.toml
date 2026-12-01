@@ -18,6 +18,7 @@ adkos-abi = { path = "../libs/abi" }
 adkos-fs = { path = "../libs/fs" }
 adkos-net = { path = "../libs/net" }
 adkos-proto = { path = "../libs/proto" }
+adkos-ring = { path = "../libs/ring" }
 adkos-wire = { path = "../libs/wire" }
 
 [profile.release]
@@ -54,6 +55,13 @@ bench = false
 [[bin]]
 name = "wire_echo"
 path = "fuzz_targets/wire_echo.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ring_ops"
+path = "fuzz_targets/ring_ops.rs"
 test = false
 doc = false
 bench = false
