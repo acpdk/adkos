@@ -374,6 +374,9 @@ const VIRTIO: u16 = 0x1af4;
 const VIRTIO_BLOCK: u16 = 0x1001;
 const VIRTIO_NET: u16 = 0x1000;
 const NVME_CLASS: u16 = 0x0108;
+const NVME_BAR: u8 = 0x10;
+const AHCI_CLASS: u16 = 0x0106;
+const AHCI_BAR: u8 = 0x24;
 const KEYBOARD_PORTS: (u16, u16) = (0x60, 5);
 const SERIAL_PORTS: (u16, u16) = (0x3f8, 6);
 
@@ -413,9 +416,10 @@ fn start_drivers(
     if display.is_some() {
         drivers.push((DISPLAY, "display"));
     }
-    drivers.extend(hardware.iter().map(|&(id, object, _)| {
-        let program = match object {
-            Object::Registers { .. } => "nvme",
+    drivers.extend(hardware.iter().map(|&(id, _, pci)| {
+        let program = match pci.class {
+            NVME_CLASS => "nvme",
+            AHCI_CLASS => "ahci",
             _ if id == NET => "net",
             _ => "block",
         };
@@ -513,16 +517,18 @@ fn hardware(
             .into_iter()
             .map(|(range, pci)| (ports(range), pci))
             .collect();
-    let nvme = functions
-        .iter()
-        .filter(|pci| pci.class == NVME_CLASS)
-        .filter_map(|pci| {
-            let (base, size) = pci::claim_memory(platform, pci)?;
-            Some((Object::Registers { base, size }, *pci))
-        })
-        .take(MAX_BLOCKS - disks.len())
-        .collect::<Vec<_>>();
-    disks.extend(nvme);
+    for (class, bar) in [(NVME_CLASS, NVME_BAR), (AHCI_CLASS, AHCI_BAR)] {
+        let found = functions
+            .iter()
+            .filter(|pci| pci.class == class)
+            .filter_map(|pci| {
+                let (base, size) = pci::claim_memory(platform, pci, bar)?;
+                Some((Object::Registers { base, size }, *pci))
+            })
+            .take(MAX_BLOCKS - disks.len())
+            .collect::<Vec<_>>();
+        disks.extend(found);
+    }
     let mut hardware: Vec<Driven> = disks
         .into_iter()
         .zip(BLOCK..)
@@ -1189,14 +1195,21 @@ mod tests {
             platform.masks.insert(at(offset), mask);
         }
         assert_eq!(
-            pci::claim_memory(&mut platform, &pci),
+            pci::claim_memory(&mut platform, &pci, NVME_BAR),
             Some((0x1_febd_0000, 0x4000))
         );
         assert_eq!(platform.config[&at(0x04)], 0x0000_0006);
         assert_eq!(platform.config[&at(0x10)], 0xfebd_0004);
         platform.config.insert(at(0x10), 0xc001);
-        assert_eq!(pci::claim_memory(&mut platform, &pci), None);
+        assert_eq!(pci::claim_memory(&mut platform, &pci, NVME_BAR), None);
         platform.config.insert(at(0x10), 0);
-        assert_eq!(pci::claim_memory(&mut platform, &pci), None);
+        assert_eq!(pci::claim_memory(&mut platform, &pci, NVME_BAR), None);
+        platform.config.insert(at(0x24), 0xfebd_5000);
+        platform.masks.insert(at(0x24), 0xffff_f000);
+        assert_eq!(
+            pci::claim_memory(&mut platform, &pci, AHCI_BAR),
+            Some((0xfebd_5000, 0x1000))
+        );
+        assert_eq!(pci::claim_memory(&mut platform, &pci, 0x28), None);
     }
 }

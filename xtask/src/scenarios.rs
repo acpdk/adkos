@@ -52,7 +52,7 @@ const SCENARIOS: [(&str, Check); 15] = [
     }),
     ("boots_with_memory_above_4_gib", |esp| {
         boots(
-            Machine::new(esp.to_path_buf()).memory(5120).cpus(8),
+            Machine::new(esp.to_path_buf()).memory(5120).cpus(8).sata(),
             "cpus=8 online=8 io-apics=1 apic=xapic clock=acpi-pm",
         )
     }),
@@ -202,6 +202,8 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     let iommu = machine.uses("intel-iommu");
     let disk = if machine.uses("nvme") {
         "nvme"
+    } else if machine.uses("ide-hd") {
+        "ahci"
     } else {
         "block"
     };
@@ -228,7 +230,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         .and_then(|rest| rest.split_whitespace().next())
         .unwrap_or_default();
     session.expect(&format!("adkos: threads ok count=16 cpus={online}"))?;
-    session.expect("adkos: initrd files=12 hello=")?;
+    session.expect("adkos: initrd files=13 hello=")?;
     for (id, outcome) in [
         (1, "exited code=0"),
         (2, "killed page-fault code=0x5 address=0xffffffff80000000"),
@@ -286,18 +288,22 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
 }
 
 fn starts_drivers(session: &mut Session, iommu: bool, disk: &str) -> Result {
-    let started = session.expect("adkos: drivers started display=yes blocks=2 net=yes pci=")?;
-    if !started.ends_with(" interrupts=3") {
+    let blocks = 2;
+    let started = session.expect(&format!(
+        "adkos: drivers started display=yes blocks={blocks} net=yes pci="
+    ))?;
+    let interrupts = if disk == "ahci" { 2 } else { 3 };
+    if !started.ends_with(&format!(" interrupts={interrupts}")) {
         return Err(format!("drivers lack interrupts: {started:?}").into());
     }
     let isolated = if iommu {
         session.sees("adkos: iommu units=1 active=yes")?;
         session.sees("adkos: iommu mapped dma=yes stray dma blocked=yes")?;
-        " isolated=3 "
+        blocks + 1
     } else {
-        " isolated=0 "
+        0
     };
-    if !started.contains(isolated) {
+    if !started.contains(&format!(" isolated={isolated} ")) {
         return Err(format!("drivers not isolated as expected: {started:?}").into());
     }
     session.sees(&format!("{disk} ok sectors=2048 first=adkos-scratch"))?;

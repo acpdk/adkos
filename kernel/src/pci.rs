@@ -9,6 +9,7 @@ const COMMAND: u8 = 0x04;
 const CLASS: u8 = 0x08;
 const HEADER: u8 = 0x0c;
 const BAR0: u8 = 0x10;
+const LAST_BAR: u8 = 0x24;
 const ABSENT: u16 = 0xffff;
 const MULTIFUNCTION: u32 = 0x80 << 16;
 const IO_BAR: u32 = 1;
@@ -103,12 +104,12 @@ pub fn claim_io(platform: &mut impl Platform, pci: &Pci) -> Option<(u16, u16)> {
     Some((base, count))
 }
 
-pub fn claim_memory(platform: &mut impl Platform, pci: &Pci) -> Option<(u64, u64)> {
-    let low = read(platform, pci, BAR0);
-    if low & IO_BAR != 0 {
+pub fn claim_memory(platform: &mut impl Platform, pci: &Pci, bar: u8) -> Option<(u64, u64)> {
+    let low = read(platform, pci, bar);
+    if low & IO_BAR != 0 || !(BAR0..=LAST_BAR).contains(&bar) {
         return None;
     }
-    let wide = low & 0b110 == MEMORY_64;
+    let wide = low & 0b110 == MEMORY_64 && bar < LAST_BAR;
     let command = read(platform, pci, COMMAND) & 0xffff;
     platform.pci_write(address(pci, COMMAND), command & !(MEMORY_SPACE | IO_SPACE));
     let mut size = |offset: u8| {
@@ -118,8 +119,8 @@ pub fn claim_memory(platform: &mut impl Platform, pci: &Pci) -> Option<(u64, u64
         platform.pci_write(address(pci, offset), value);
         (value, mask)
     };
-    let (_, low_mask) = size(BAR0);
-    let (high, high_mask) = if wide { size(BAR0 + 4) } else { (0, u32::MAX) };
+    let (_, low_mask) = size(bar);
+    let (high, high_mask) = if wide { size(bar + 4) } else { (0, u32::MAX) };
     let base = u64::from(high) << 32 | u64::from(low & !0xf);
     let mask = u64::from(high_mask) << 32 | u64::from(low_mask & !0xf);
     let size = mask.wrapping_neg();

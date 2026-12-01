@@ -106,6 +106,14 @@ impl Machine {
         self.options.contains(&value) || self.scratch.starts_with(value)
     }
 
+    pub fn sata(self) -> Self {
+        Self {
+            scratch: "ide-hd,drive=scratch,bus=sata.0",
+            ..self
+        }
+        .option("-device", "ahci,id=sata")
+    }
+
     pub fn nvme(self) -> Self {
         Self {
             scratch: "nvme,drive=scratch,serial=adkos",
@@ -201,15 +209,6 @@ impl Machine {
                 ),
             ])
             .args([
-                "-drive",
-                &format!(
-                    "if=none,id=scratch,format=raw,file={}",
-                    escape(&scratch_disk(&self.esp)?)
-                ),
-                "-device",
-                self.scratch,
-            ])
-            .args([
                 "-netdev",
                 &format!(
                     "user,id=net,hostfwd=udp:127.0.0.1:{echo_port}-:7,hostfwd=tcp:127.0.0.1:{stream_port}-:7"
@@ -217,7 +216,16 @@ impl Machine {
                 "-device",
                 "virtio-net-pci,netdev=net,disable-legacy=off,romfile=",
             ])
-            .args(&self.options);
+            .args(&self.options)
+            .args([
+                "-drive",
+                &format!(
+                    "if=none,id=scratch,format=raw,file={}",
+                    escape(&scratch_disk(&self.esp)?)
+                ),
+                "-device",
+                self.scratch,
+            ]);
         Ok((command, [echo_port, stream_port]))
     }
 }

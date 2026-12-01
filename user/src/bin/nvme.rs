@@ -210,11 +210,7 @@ impl Controller {
         let limit = clock() + LIMIT;
         while clock() < limit {
             let entry = queue.completions + usize::from(queue.head) * COMPLETION;
-            let status = self
-                .memory
-                .read::<4>(entry + 12)
-                .map(u32::from_le_bytes)
-                .ok_or(Error::BadAddress)?;
+            let status = self.memory.word(entry + 12).ok_or(Error::BadAddress)?;
             if (status >> 16 & 1 == 1) != queue.phase {
                 pause(self.line, PAUSE);
                 continue;
