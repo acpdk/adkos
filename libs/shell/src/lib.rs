@@ -5,7 +5,7 @@ use core::cmp::Ordering;
 use core::fmt::{self, Write};
 
 pub const MAX_RECORDS: usize = 64;
-pub const HELP: &str = "verbs: help ls get new set rm run do\nbranches: /file /user /proc /sys /dev /net\nfilters: where sort pick count first\n";
+pub const HELP: &str = "verbs: help ls get new set rm mv run do\nbranches: /file /user /proc /sys /dev /net\nfilters: where sort pick count first\n";
 const FILES: &str = "/file";
 const USERS: &str = "/user/";
 
@@ -17,6 +17,7 @@ pub enum Verb {
     New,
     Set,
     Remove,
+    Move,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,6 +262,7 @@ impl<'a> Command<'a> {
             Some("get") => Verb::Get,
             Some("new") => Verb::New,
             Some("rm") => Verb::Remove,
+            Some("mv") => Verb::Move,
             _ => return Err(Error::UnknownVerb),
         };
         let (path, field) = (words.next(), words.next());
@@ -268,6 +270,7 @@ impl<'a> Command<'a> {
             Verb::Get => path.is_some(),
             Verb::New => path.is_some() && field.is_none_or(|kind| kind == "dir"),
             Verb::Remove => path.is_some() && field.is_none(),
+            Verb::Move => path.is_some() && field.is_some(),
             _ => field.is_none(),
         };
         if !valid || words.next().is_some() {
@@ -277,7 +280,14 @@ impl<'a> Command<'a> {
             (Verb::New | Verb::Remove, Some(path)) if filters.is_none() => {
                 Self::writing(verb, path, field, "")
             }
-            (Verb::New | Verb::Remove, _) => Err(Error::BadArguments),
+            (Verb::Move, Some(path)) if filters.is_none() => {
+                let target = field
+                    .and_then(|target| target.strip_prefix(FILES))
+                    .filter(|target| target.starts_with('/'))
+                    .ok_or(Error::ReadOnly)?;
+                Self::writing(verb, path, None, target)
+            }
+            (Verb::New | Verb::Remove | Verb::Move, _) => Err(Error::BadArguments),
             _ => Ok(Self {
                 verb,
                 path,
@@ -332,7 +342,7 @@ impl<'a> Command<'a> {
         match self.verb {
             Verb::Ls => Some(self.path.unwrap_or("/")),
             Verb::Help | Verb::Get => self.path,
-            Verb::New | Verb::Set | Verb::Remove => None,
+            Verb::New | Verb::Set | Verb::Remove | Verb::Move => None,
         }
     }
 
@@ -345,7 +355,9 @@ impl<'a> Command<'a> {
         }
         match self.verb {
             Verb::Help => return help(lines.first().filter(|_| len > 0).copied(), out),
-            Verb::New | Verb::Set | Verb::Remove => return Ok(writeln!(out, "ok")?),
+            Verb::New | Verb::Set | Verb::Remove | Verb::Move => {
+                return Ok(writeln!(out, "ok")?);
+            }
             Verb::Ls | Verb::Get => {}
         }
         let mut pick = None;
