@@ -104,7 +104,15 @@ fn random_system_calls_never_panic_or_leak() {
     let mut system = System::new();
     system.programs(&[], None);
     for id in [a, b] {
-        system.create(id);
+        system.create(
+            id,
+            Quota {
+                pages: UNBOUNDED,
+                handles: 256,
+                messages: 64,
+                programs: 16,
+            },
+        );
         system.grant(id, Object::Console, Rights::ALL);
     }
     let [one, other] = system.channel();

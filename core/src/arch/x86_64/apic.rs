@@ -67,7 +67,7 @@ pub fn cpu_ticks(cpu: usize) -> u64 {
     TICKS[cpu].load(Ordering::Relaxed)
 }
 
-pub extern "sysv64" fn tick() {
+pub extern "sysv64" fn tick(frame: *const u64) {
     TICKS[cpu()].fetch_add(1, Ordering::Relaxed);
     if crate::scheduler::idle() {
         IDLE[cpu()].fetch_add(1, Ordering::Relaxed);
@@ -77,6 +77,10 @@ pub extern "sysv64" fn tick() {
         crate::scheduler::expire(crate::clock());
     }
     crate::scheduler::preempt();
+    // SAFETY: the timer stub passes the stack pointer below the nine registers it saved, so the code segment the CPU pushed is ten words above it.
+    if unsafe { frame.add(10).read() } & 3 == 3 {
+        crate::user::stop_if_killed();
+    }
 }
 
 pub fn usage() -> (u64, u64) {

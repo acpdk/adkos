@@ -340,6 +340,12 @@ const PROCESSES: [(u32, &str, u64, Expected); 6] = [
 const FAULT_RESTARTED: u32 = 4;
 const FAULT_RESTARTS: u8 = 2;
 const DRIVER_RESTARTS: u8 = 3;
+const SERVICE: process::Quota = process::Quota {
+    pages: process::UNBOUNDED,
+    handles: 1024,
+    messages: 256,
+    programs: 64,
+};
 const PING: u32 = 5;
 const PONG: u32 = 6;
 
@@ -463,7 +469,7 @@ fn start_drivers(
         let [keys, reader] = system.channel();
         let both = Rights::READ.with(Rights::WRITE);
         for &(id, _) in &drivers {
-            system.create(id);
+            system.create(id, SERVICE);
         }
         terminal(system, keys, reader);
         system.programs(initrd, program_keys);
@@ -548,7 +554,7 @@ fn terminal(system: &mut process::System, keys: process::Object, reader: process
     system.grant(INPUT, serial, Rights::READ);
     system.grant(INPUT, keys, Rights::WRITE);
     system.grant(SHELL, reader, Rights::READ);
-    system.grant(SHELL, Object::Console, Rights::WRITE);
+    system.grant(SHELL, Object::Console, Rights::ALL);
     system.grant(SHELL, Object::Namespace, Rights::READ);
     system.grant(SHELL, Object::Launcher, Rights::WRITE);
 }
@@ -721,7 +727,7 @@ fn check_user(
         let [left, right] = system.channel();
         let both = process::Rights::READ.with(process::Rights::WRITE);
         for (id, ..) in PROCESSES {
-            system.create(id);
+            system.create(id, SERVICE);
             system.watch(id);
             if id != PONG {
                 system.grant(id, process::Object::Console, process::Rights::ALL);
@@ -1015,7 +1021,7 @@ mod tests {
                 self.system.finish(id, run);
             }
             if self.user_flaw == Some(UserFlaw::Lingering) {
-                self.system.create(99);
+                self.system.create(99, SERVICE);
             }
             true
         }
