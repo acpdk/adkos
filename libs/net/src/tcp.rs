@@ -6,9 +6,9 @@ use super::{
 pub const PROTOCOL: u8 = 6;
 pub const CONNECTIONS: usize = 4;
 pub const RETRANSMIT: u64 = 1000;
-const PORT: u16 = super::ECHO_PORT;
+pub const BUFFER: usize = 1536;
+const LINGER: u64 = 30 * RETRANSMIT;
 const MSS: usize = 1460;
-const BUFFER: usize = 2048;
 const RETRIES: u8 = 8;
 const HEADER: usize = 20;
 const FIN: u8 = 1;
@@ -22,48 +22,67 @@ enum State {
     Free,
     SynReceived,
     Established,
+    CloseWait,
     LastAck,
+    FinWait,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Closed;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Connection {
     state: State,
+    generation: u8,
+    accepted: bool,
+    fin_sent: bool,
     mac: Mac,
     address: Address,
     port: u16,
+    local: u16,
     unacked: u32,
     next: u32,
     expected: u32,
     pending: [u8; BUFFER],
     len: usize,
+    incoming: [u8; BUFFER],
+    filled: usize,
+    advertised: usize,
     sent_at: u64,
     retries: u8,
-    echoed: usize,
+    received: usize,
 }
 
 impl Connection {
     pub const FREE: Self = Self {
         state: State::Free,
+        generation: 0,
+        accepted: false,
+        fin_sent: false,
         mac: [0; 6],
         address: [0; 4],
         port: 0,
+        local: 0,
         unacked: 0,
         next: 0,
         expected: 0,
         pending: [0; BUFFER],
         len: 0,
+        incoming: [0; BUFFER],
+        filled: 0,
+        advertised: 0,
         sent_at: 0,
         retries: 0,
-        echoed: 0,
+        received: 0,
     };
 
-    fn window(&self) -> u16 {
-        u16::try_from(BUFFER - self.len).unwrap_or(0)
+    fn free(&mut self) -> Event {
+        self.state = State::Free;
+        Event::Closed(self.address, self.port, self.received)
     }
 
-    fn closed(&mut self) -> Event {
-        self.state = State::Free;
-        Event::Closed(self.address, self.port, self.echoed)
+    fn handle(&self, index: usize) -> u16 {
+        u16::from(self.generation) << 8 | u16::try_from(index).unwrap_or(0)
     }
 }
 
@@ -146,24 +165,29 @@ struct Local {
 impl Local {
     fn send(
         &self,
-        connection: &Connection,
+        connection: &mut Connection,
         seq: u32,
         flags: u8,
-        data: &[u8],
+        data: (usize, usize),
         out: &mut [u8; FRAME],
     ) -> usize {
+        connection.advertised = BUFFER - connection.filled;
         let reply = Reply {
             mac: connection.mac,
             route: (self.address, connection.address),
-            ports: (PORT, connection.port),
+            ports: (connection.local, connection.port),
             seq,
             ack: connection.expected,
             flags,
-            window: connection.window(),
-            data,
+            window: u16::try_from(connection.advertised).unwrap_or(0),
+            data: &connection.pending[data.0..data.1],
         };
         emit(self.mac, &reply, out)
     }
+}
+
+fn count(bytes: usize) -> u32 {
+    u32::try_from(bytes).unwrap_or(0)
 }
 
 impl Stack {
@@ -174,33 +198,158 @@ impl Stack {
         }
     }
 
+    fn connection(&mut self, handle: u16) -> Option<&mut Connection> {
+        let [index, generation] = handle.to_le_bytes();
+        self.connections
+            .get_mut(usize::from(index))
+            .filter(|connection| connection.generation == generation && connection.accepted)
+    }
+
+    pub fn listen(&mut self, port: u16) -> bool {
+        super::claim(&mut self.listening, port)
+    }
+
+    pub fn accept(&mut self, port: u16) -> Option<(u16, Address, u16)> {
+        let (index, connection) = self.connections.iter_mut().enumerate().find(|(_, c)| {
+            c.local == port
+                && !c.accepted
+                && matches!(c.state, State::Established | State::CloseWait)
+        })?;
+        connection.accepted = true;
+        Some((
+            connection.handle(index),
+            connection.address,
+            connection.port,
+        ))
+    }
+
+    pub fn read(
+        &mut self,
+        handle: u16,
+        buffer: &mut [u8],
+        out: &mut [u8; FRAME],
+    ) -> (Result<usize, Closed>, usize) {
+        let local = self.local();
+        let Some(connection) = self.connection(handle) else {
+            return (Err(Closed), 0);
+        };
+        let taken = connection.filled.min(buffer.len());
+        if taken == 0 {
+            let ended = matches!(
+                connection.state,
+                State::Free | State::CloseWait | State::LastAck
+            );
+            return (if ended { Err(Closed) } else { Ok(0) }, 0);
+        }
+        buffer[..taken].copy_from_slice(&connection.incoming[..taken]);
+        connection.incoming.copy_within(taken..connection.filled, 0);
+        connection.filled -= taken;
+        let opened = connection.advertised < MSS && BUFFER - connection.filled >= MSS;
+        let sent = if opened && connection.state != State::Free {
+            local.send(connection, connection.next, ACK, (0, 0), out)
+        } else {
+            0
+        };
+        (Ok(taken), sent)
+    }
+
+    pub fn write(
+        &mut self,
+        handle: u16,
+        data: &[u8],
+        out: &mut [u8; FRAME],
+    ) -> (Result<usize, Closed>, usize) {
+        let (local, now) = (self.local(), self.now);
+        let Some(connection) = self.connection(handle) else {
+            return (Err(Closed), 0);
+        };
+        if !matches!(connection.state, State::Established | State::CloseWait) {
+            return (Err(Closed), 0);
+        }
+        let start = connection.len;
+        let taken = data.len().min(BUFFER - start).min(MSS);
+        if taken == 0 {
+            return (Ok(0), 0);
+        }
+        connection.pending[start..start + taken].copy_from_slice(&data[..taken]);
+        connection.len += taken;
+        if connection.next == connection.unacked {
+            connection.sent_at = now;
+        }
+        let seq = connection.next;
+        connection.next = seq.wrapping_add(count(taken));
+        let sent = local.send(connection, seq, ACK | PSH, (start, start + taken), out);
+        (Ok(taken), sent)
+    }
+
+    pub fn close(&mut self, handle: u16, out: &mut [u8; FRAME]) -> (usize, Option<Event>) {
+        let (local, now) = (self.local(), self.now);
+        let Some(connection) = self.connection(handle) else {
+            return (0, None);
+        };
+        connection.accepted = false;
+        let state = match connection.state {
+            State::Established => State::FinWait,
+            State::CloseWait => State::LastAck,
+            State::Free => return (0, None),
+            _ => {
+                let seq = connection.next;
+                let sent = local.send(connection, seq, RST, (0, 0), out);
+                return (sent, Some(connection.free()));
+            }
+        };
+        connection.state = state;
+        connection.fin_sent = true;
+        if connection.next == connection.unacked {
+            connection.sent_at = now;
+        }
+        let seq = connection.next;
+        connection.next = seq.wrapping_add(1);
+        (
+            local.send(
+                connection,
+                seq,
+                ACK | FIN,
+                (connection.len, connection.len),
+                out,
+            ),
+            None,
+        )
+    }
+
     pub fn tick(&mut self, now: u64, out: &mut [u8; FRAME]) -> (usize, Option<Event>) {
         self.now = now;
         let local = self.local();
-        let Some(index) = self.connections.iter().position(|connection| {
-            connection.state != State::Free
-                && connection.next != connection.unacked
-                && now.wrapping_sub(connection.sent_at) >= RETRANSMIT
-        }) else {
-            return (0, None);
-        };
-        let connection = &mut self.connections[index];
-        if connection.retries >= RETRIES {
-            return (0, Some(connection.closed()));
+        for connection in &mut self.connections {
+            let waiting = now.wrapping_sub(connection.sent_at);
+            if connection.state == State::Free {
+                continue;
+            }
+            if connection.next == connection.unacked {
+                if connection.state == State::FinWait && !connection.accepted && waiting >= LINGER {
+                    return (0, Some(connection.free()));
+                }
+                continue;
+            }
+            if waiting < RETRANSMIT {
+                continue;
+            }
+            if connection.retries >= RETRIES {
+                return (0, Some(connection.free()));
+            }
+            connection.retries += 1;
+            connection.sent_at = now;
+            let len = connection.len.min(MSS);
+            let mut flags = ACK;
+            if connection.state == State::SynReceived {
+                flags |= SYN;
+            } else if connection.fin_sent && len == connection.len {
+                flags |= FIN;
+            }
+            let seq = connection.unacked;
+            return (local.send(connection, seq, flags, (0, len), out), None);
         }
-        connection.retries += 1;
-        connection.sent_at = now;
-        let (seq, len) = (connection.unacked, connection.len.min(MSS));
-        let mut flags = ACK;
-        if connection.state == State::SynReceived {
-            flags |= SYN;
-        } else if connection.state == State::LastAck && len == connection.len {
-            flags |= FIN;
-        }
-        (
-            local.send(connection, seq, flags, &connection.pending[..len], out),
-            None,
-        )
+        (0, None)
     }
 
     pub(crate) fn on_tcp(
@@ -214,7 +363,7 @@ impl Stack {
         };
         let found = self.connections.iter().position(|connection| {
             connection.state != State::Free
-                && segment.local == PORT
+                && connection.local == segment.local
                 && (connection.address, connection.port) == (packet.source, segment.port)
         });
         if let Some(index) = found {
@@ -223,24 +372,26 @@ impl Stack {
         let free = self
             .connections
             .iter()
-            .position(|connection| connection.state == State::Free);
+            .position(|connection| connection.state == State::Free && !connection.accepted);
+        let listening = self.listening.contains(&segment.local) && segment.local != 0;
         match free {
-            Some(index) if segment.local == PORT && segment.flags & (SYN | ACK | RST) == SYN => {
-                let start = self.seed;
-                self.connections[index] = Connection {
+            Some(index) if listening && segment.flags & (SYN | ACK | RST) == SYN => {
+                let (start, local) = (self.seed, self.local());
+                let connection = &mut self.connections[index];
+                *connection = Connection {
                     state: State::SynReceived,
+                    generation: connection.generation.wrapping_add(1),
                     mac,
                     address: packet.source,
                     port: segment.port,
+                    local: segment.local,
                     unacked: start,
                     next: start.wrapping_add(1),
                     expected: segment.seq.wrapping_add(1),
                     sent_at: self.now,
                     ..Connection::FREE
                 };
-                let sent = self
-                    .local()
-                    .send(&self.connections[index], start, SYN | ACK, &[], out);
+                let sent = local.send(connection, start, SYN | ACK, (0, 0), out);
                 (sent, Some(Event::Accepted(packet.source, segment.port)))
             }
             _ => (self.reset(mac, packet, &segment, out), None),
@@ -257,7 +408,7 @@ impl Stack {
         if segment.flags & RST != 0 {
             return 0;
         }
-        let used = u32::try_from(segment.data.len()).unwrap_or(0)
+        let used = count(segment.data.len())
             + u32::from(segment.flags & SYN != 0)
             + u32::from(segment.flags & FIN != 0);
         let (seq, ack, flags) = if segment.flags & ACK == 0 {
@@ -287,21 +438,16 @@ impl Stack {
         let (now, local) = (self.now, self.local());
         let connection = &mut self.connections[index];
         if segment.flags & RST != 0 {
-            let event = (segment.seq == connection.expected).then(|| connection.closed());
+            let event = (segment.seq == connection.expected).then(|| connection.free());
             return (0, event);
         }
         if segment.flags & SYN != 0 {
-            let flags = if connection.state == State::SynReceived {
-                SYN | ACK
+            let (seq, flags) = if connection.state == State::SynReceived {
+                (connection.unacked, SYN | ACK)
             } else {
-                ACK
+                (connection.next, ACK)
             };
-            let seq = if flags & SYN == 0 {
-                connection.next
-            } else {
-                connection.unacked
-            };
-            return (local.send(connection, seq, flags, &[], out), None);
+            return (local.send(connection, seq, flags, (0, 0), out), None);
         }
         if segment.flags & ACK == 0 {
             return (0, None);
@@ -309,12 +455,15 @@ impl Stack {
         let acked = segment.ack.wrapping_sub(connection.unacked);
         if acked > connection.next.wrapping_sub(connection.unacked) {
             let seq = connection.next;
-            return (local.send(connection, seq, ACK, &[], out), None);
+            return (local.send(connection, seq, ACK, (0, 0), out), None);
         }
         if acked > 0 {
             let mut bytes = usize::try_from(acked).unwrap_or(usize::MAX);
             if connection.state == State::SynReceived {
                 connection.state = State::Established;
+                bytes -= 1;
+            }
+            if connection.fin_sent && segment.ack == connection.next {
                 bytes -= 1;
             }
             let bytes = bytes.min(connection.len);
@@ -324,42 +473,37 @@ impl Stack {
             connection.retries = 0;
             connection.sent_at = now;
             if connection.state == State::LastAck && connection.unacked == connection.next {
-                return (0, Some(connection.closed()));
+                return (0, Some(connection.free()));
             }
         }
         let fin = segment.flags & FIN != 0;
         if segment.data.is_empty() && !fin {
             return (0, None);
         }
-        if segment.seq != connection.expected || connection.state != State::Established {
+        let open = matches!(connection.state, State::Established | State::FinWait);
+        if segment.seq != connection.expected || !open {
             let seq = connection.next;
-            return (local.send(connection, seq, ACK, &[], out), None);
+            return (local.send(connection, seq, ACK, (0, 0), out), None);
         }
-        let start = connection.len;
-        let taken = segment.data.len().min(BUFFER - start);
-        connection.pending[start..start + taken].copy_from_slice(&segment.data[..taken]);
-        connection.len += taken;
-        connection.echoed += taken;
-        connection.expected = connection
-            .expected
-            .wrapping_add(u32::try_from(taken).unwrap_or(0));
-        let mut flags = if taken > 0 { ACK | PSH } else { ACK };
-        let seq = connection.next;
-        let mut used = taken;
+        let taken = segment.data.len().min(BUFFER - connection.filled);
+        let filled = connection.filled;
+        connection.incoming[filled..filled + taken].copy_from_slice(&segment.data[..taken]);
+        connection.filled += taken;
+        connection.received += taken;
+        connection.expected = connection.expected.wrapping_add(count(taken));
+        let mut event = None;
         if fin && taken == segment.data.len() {
             connection.expected = connection.expected.wrapping_add(1);
-            connection.state = State::LastAck;
-            flags |= FIN;
-            used += 1;
+            if connection.state == State::FinWait {
+                let seq = connection.next;
+                let sent = local.send(connection, seq, ACK, (0, 0), out);
+                event = Some(connection.free());
+                return (sent, event);
+            }
+            connection.state = State::CloseWait;
         }
-        if connection.next == connection.unacked {
-            connection.sent_at = now;
-        }
-        connection.next = connection
-            .next
-            .wrapping_add(u32::try_from(used).unwrap_or(0));
-        let data = &connection.pending[start..start + taken];
-        (local.send(connection, seq, flags, data, out), None)
+        let seq = connection.next;
+        (local.send(connection, seq, ACK, (0, 0), out), event)
     }
 }
 

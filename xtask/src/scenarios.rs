@@ -211,7 +211,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         .and_then(|rest| rest.split_whitespace().next())
         .unwrap_or_default();
     session.expect(&format!("adkos: threads ok count=16 cpus={online}"))?;
-    session.expect("adkos: initrd files=10 hello=")?;
+    session.expect("adkos: initrd files=11 hello=")?;
     for (id, outcome) in [
         (1, "exited code=0"),
         (2, "killed page-fault code=0x5 address=0xffffffff80000000"),
@@ -285,6 +285,7 @@ fn uses_the_console(session: &mut Session) -> Result {
     let lines = [
         "shell ready, type help",
         &format!("> {typed}"),
+        "id=16",
         "id=15",
         "id=14",
         "id=11",
@@ -316,7 +317,7 @@ fn uses_the_console(session: &mut Session) -> Result {
     ];
     session.sees(&format!("adkos: process 9 says {}", lines[0]))?;
     session.press_keys(&format!("{typed}\n"))?;
-    for line in &lines[1..8] {
+    for line in &lines[1..9] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
     session.type_serial("help /dev\rget /dev/display width\rls /net\rrm /\r")?;
@@ -326,7 +327,7 @@ fn uses_the_console(session: &mut Session) -> Result {
     session.type_serial(
         "ls /file/notes\rrm /file/notes\rrm /file/notes/a.txt\rls /file | pick name\r",
     )?;
-    for line in &lines[8..] {
+    for line in &lines[9..] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
     shows(session, scale, &lines)?;
@@ -338,6 +339,7 @@ fn uses_the_network(session: &mut Session) -> Result {
         "adkos: process 15 says net ok mac=52:54:00:12:34:56 ip=10.0.2.15 mask=255.255.255.0 router=10.0.2.2",
     )?;
     session.sees("adkos: process 15 says net neighbor 10.0.2.2 mac=52:55:0a:00:02:02")?;
+    session.sees("adkos: process 16 says echo listening on tcp and udp port 7")?;
     let socket = UdpSocket::bind("127.0.0.1:0")?;
     socket.set_read_timeout(Some(Duration::from_millis(500)))?;
     let mut answer = [0; 64];
@@ -365,7 +367,7 @@ fn streams(session: &mut Session) -> Result {
         return Err(format!("tcp echo returned {} of {STREAM_BYTES} bytes", echoed.len()).into());
     }
     session.sees("adkos: process 15 says net tcp 10.0.2.2:")?;
-    session.sees(&format!(" closed echoed={STREAM_BYTES}"))?;
+    session.sees(&format!(" closed received={STREAM_BYTES}"))?;
     Ok(())
 }
 

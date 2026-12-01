@@ -2,8 +2,9 @@
 #![forbid(unsafe_code)]
 
 pub const FRAME: usize = 1514;
-pub use tcp::RETRANSMIT;
-pub const ECHO_PORT: u16 = 7;
+pub use tcp::{BUFFER, Closed, RETRANSMIT};
+pub const DATAGRAM: usize = FRAME - UDP_DATA;
+const SLOTS: usize = 4;
 pub const BROADCAST: Mac = [0xff; 6];
 
 pub type Mac = [u8; 6];
@@ -61,8 +62,41 @@ pub struct Stack {
     id: u32,
     phase: Phase,
     connections: [tcp::Connection; tcp::CONNECTIONS],
+    listening: [u16; SLOTS],
+    bound: [u16; SLOTS],
+    datagrams: [Datagram; SLOTS],
+    neighbors: [(Address, Mac); SLOTS],
+    learned: usize,
     now: u64,
     seed: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Datagram {
+    port: u16,
+    from: (Address, u16),
+    len: usize,
+    data: [u8; DATAGRAM],
+}
+
+impl Datagram {
+    const EMPTY: Self = Self {
+        port: 0,
+        from: (ANY, 0),
+        len: 0,
+        data: [0; DATAGRAM],
+    };
+}
+
+fn claim(ports: &mut [u16; SLOTS], port: u16) -> bool {
+    if port == 0 || ports.contains(&port) {
+        return false;
+    }
+    ports
+        .iter_mut()
+        .find(|slot| **slot == 0)
+        .map(|slot| *slot = port)
+        .is_some()
 }
 
 fn be16(data: &[u8], at: usize) -> Option<u16> {
@@ -186,6 +220,11 @@ impl Stack {
             id,
             phase: Phase::Discovering,
             connections: [tcp::Connection::FREE; tcp::CONNECTIONS],
+            listening: [0; SLOTS],
+            bound: [0; SLOTS],
+            datagrams: [Datagram::EMPTY; SLOTS],
+            neighbors: [(ANY, [0; 6]); SLOTS],
+            learned: 0,
             now: 0,
             seed: id | 1,
         }
@@ -245,7 +284,65 @@ impl Stack {
         ETHERNET + 28
     }
 
-    fn on_arp(&self, body: &[u8], out: &mut [u8; FRAME]) -> (usize, Option<Event>) {
+    fn learn(&mut self, address: Address, mac: Mac) {
+        if let Some(entry) = self.neighbors.iter_mut().find(|entry| entry.0 == address) {
+            entry.1 = mac;
+        } else {
+            self.neighbors[self.learned % SLOTS] = (address, mac);
+            self.learned = self.learned.wrapping_add(1);
+        }
+    }
+
+    pub fn bind(&mut self, port: u16) -> bool {
+        claim(&mut self.bound, port)
+    }
+
+    pub fn receive_from(&mut self, port: u16, buffer: &mut [u8]) -> Option<(Address, u16, usize)> {
+        let slot = self
+            .datagrams
+            .iter_mut()
+            .find(|slot| slot.len > 0 && slot.port == port)?;
+        let len = slot.len.min(buffer.len());
+        buffer[..len].copy_from_slice(&slot.data[..len]);
+        slot.len = 0;
+        Some((slot.from.0, slot.from.1, len))
+    }
+
+    pub fn send_to(
+        &self,
+        port: u16,
+        (address, remote): (Address, u16),
+        data: &[u8],
+        out: &mut [u8; FRAME],
+    ) -> (bool, usize) {
+        let Some(lease) = self
+            .lease()
+            .filter(|_| self.bound.contains(&port) && data.len() <= DATAGRAM)
+        else {
+            return (false, 0);
+        };
+        let local = address
+            .iter()
+            .zip(lease.address)
+            .zip(lease.mask)
+            .all(|((a, b), mask)| a & mask == b & mask);
+        let hop = if local { address } else { lease.router };
+        let Some(&(_, mac)) = self
+            .neighbors
+            .iter()
+            .find(|entry| entry.0 == hop && hop != ANY)
+        else {
+            return (false, self.resolve(hop, out));
+        };
+        out[UDP_DATA..UDP_DATA + data.len()].copy_from_slice(data);
+        ethernet(out, mac, self.mac, IPV4);
+        (
+            true,
+            udp(out, (lease.address, address), (port, remote), data.len()),
+        )
+    }
+
+    fn on_arp(&mut self, body: &[u8], out: &mut [u8; FRAME]) -> (usize, Option<Event>) {
         let (Some(header), Some(operation), Some(mac), Some(sender), Some(target)) = (
             take::<6>(body, 0),
             be16(body, 6),
@@ -258,6 +355,9 @@ impl Stack {
         let Some(lease) = self.lease().filter(|_| header == [0, 1, 8, 0, 6, 4]) else {
             return (0, None);
         };
+        if target == lease.address {
+            self.learn(sender, mac);
+        }
         match operation {
             1 if target == lease.address => {
                 (self.arp(out, 2, (mac, mac), (lease.address, sender)), None)
@@ -275,6 +375,9 @@ impl Stack {
     ) -> (usize, Option<Event>) {
         let own = self.lease().map(|lease| lease.address);
         let for_us = Some(packet.target) == own;
+        if for_us {
+            self.learn(packet.source, source);
+        }
         match packet.protocol {
             ICMP if for_us => (self.on_echo(source, packet, out), None),
             tcp::PROTOCOL if for_us => self.on_tcp(source, packet, out),
@@ -284,18 +387,17 @@ impl Stack {
                 };
                 match ports {
                     (DHCP_SERVER, DHCP_CLIENT) => self.on_dhcp(data, out),
-                    (from, ECHO_PORT) if for_us => {
-                        out[UDP_DATA..UDP_DATA + data.len()].copy_from_slice(data);
-                        ethernet(out, source, self.mac, IPV4);
-                        (
-                            udp(
-                                out,
-                                (packet.target, packet.source),
-                                (ECHO_PORT, from),
-                                data.len(),
-                            ),
-                            None,
-                        )
+                    (from, port) if for_us && self.bound.contains(&port) => {
+                        if let Some(slot) = self.datagrams.iter_mut().find(|slot| slot.len == 0) {
+                            *slot = Datagram {
+                                port,
+                                from: (packet.source, from),
+                                len: data.len(),
+                                ..Datagram::EMPTY
+                            };
+                            slot.data[..data.len()].copy_from_slice(data);
+                        }
+                        (0, None)
                     }
                     _ => (0, None),
                 }

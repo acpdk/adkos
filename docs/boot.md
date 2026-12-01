@@ -289,28 +289,42 @@ checksum before it trusts a byte, and drops IPv4 fragments.
   again. The discover is resent while there is no lease.
 - **ARP.** Answers requests for the leased address and resolves the router.
 - **ICMP.** Answers echo requests.
-- **UDP.** Port 7 echoes every datagram back to its sender.
-- **TCP.** Port 7 also echoes over TCP, with up to four connections. A
-  connection walks through SYN received, established and last ACK: it
-  acknowledges in-order data, answers out-of-order or duplicate segments with
-  the expected sequence number, advertises the room left in its 2 KiB buffer,
-  and answers a FIN with its own once everything is sent. Unacknowledged data,
-  SYN and FIN are sent again after a timeout, up to eight times, and then the
-  connection is dropped. Segments for unknown connections get a reset.
+- **UDP.** A bound port keeps up to four waiting datagrams; anything else is
+  dropped. Sending looks up the next hop (the address itself inside the
+  subnet, otherwise the router) in a small neighbor cache learned from ARP and
+  incoming packets, and sends an ARP request first when it is missing.
+- **TCP.** Listening ports accept up to four connections, each with a
+  1.5 KiB receive buffer (the advertised window) and a 1.5 KiB send buffer.
+  The stack acknowledges in-order data, answers out-of-order or duplicate
+  segments with the expected sequence number, and sends a window update when
+  reading opens room for a full segment. Either side may close first. Unacked
+  data, SYN and FIN are sent again after one second, up to eight times, and
+  then the connection is dropped. Segments for unknown connections get a
+  reset, and a reset only counts when its sequence number is the expected one.
 
-`net` reports `net ok mac=... ip=... mask=... router=...` and then the
-router's MAC, and logs every TCP connection it accepts and closes. The boot
-scenarios attach a QEMU user network that forwards a host UDP and a host TCP
-port to port 7. They expect the lease, the router, an echoed datagram, and
-10 000 bytes sent over TCP to come back intact before the connection closes.
+**Sockets.** `net` serves the socket protocol (6) on a channel, one request
+and one answer at a time: `listen`, `accept`, `read`, `write` and `close` for
+TCP, and `bind`, `receive from` and `send to` for UDP. A connection is named
+by its slot and a generation number, so a stale name never reaches a newer
+connection. Nothing is pushed to the client: it asks, and an empty answer
+means nothing is waiting yet.
+
+The `echo` program is the first client. It listens on TCP and UDP port 7 and
+sends every byte back. `net` reports `net ok mac=... ip=... mask=...
+router=...`, then the router's MAC, and logs every TCP connection it accepts
+and closes. The boot scenarios attach a QEMU user network that forwards a
+host UDP and a host TCP port to port 7. They expect the lease, the router, an
+echoed datagram, and 10 000 bytes sent over TCP to come back intact before
+the connection closes.
 
 Timeouts use the `clock` call (one second before a retransmission, two
 seconds between DHCP discovers), and DHCP transaction ids and initial
 sequence numbers come from `entropy`.
 
 Not done yet: interrupts instead of polling, the peer's receive window,
-round-trip estimates, outgoing connections,
-lease renewal, a socket service for other processes, and other network cards.
+round-trip estimates, outgoing connections, larger buffers (they live on the
+driver's stack until user space has a heap), more than one socket client,
+lease renewal, and other network cards.
 
 ## Shell
 

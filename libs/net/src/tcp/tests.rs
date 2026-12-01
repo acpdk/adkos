@@ -1,12 +1,17 @@
 extern crate std;
 
-use super::{ACK, FIN, PSH, RETRANSMIT, RETRIES, RST, Reply, SYN, Segment, emit, parse};
+use std::vec::Vec;
+
+use super::{
+    ACK, BUFFER, Closed, FIN, PSH, RETRANSMIT, RETRIES, RST, Reply, SYN, Segment, emit, parse,
+};
 use crate::tests::{GIVEN, OWN, ROUTER, SERVER, bound};
 use crate::{ETHERNET, Event, FRAME, Stack, parse_ipv4};
 
 const PEER: u16 = 5000;
+const WINDOW: u32 = 1536;
 
-type Answer = (u32, u32, u8, std::vec::Vec<u8>);
+type Answer = (u32, u32, u8, Vec<u8>);
 
 fn segment(port: u16, seq: u32, ack: u32, flags: u8, data: &[u8]) -> [u8; FRAME] {
     let mut frame = [0; FRAME];
@@ -25,6 +30,9 @@ fn segment(port: u16, seq: u32, ack: u32, flags: u8, data: &[u8]) -> [u8; FRAME]
 }
 
 fn answer(out: &[u8; FRAME], len: usize) -> Option<Answer> {
+    if len == 0 {
+        return None;
+    }
     let packet = parse_ipv4(&out[ETHERNET..len])?;
     assert_eq!(
         (packet.source, packet.target, &out[..6]),
@@ -35,10 +43,9 @@ fn answer(out: &[u8; FRAME], len: usize) -> Option<Answer> {
         ack,
         flags,
         data,
-        port,
         local,
+        ..
     } = parse(&packet)?;
-    assert!(port == super::PORT || flags & RST != 0);
     assert_eq!(local, PEER);
     Some((seq, ack, flags, data.to_vec()))
 }
@@ -46,37 +53,56 @@ fn answer(out: &[u8; FRAME], len: usize) -> Option<Answer> {
 fn send(stack: &mut Stack, frame: &[u8; FRAME]) -> (Option<Answer>, Option<Event>) {
     let mut out = [0; FRAME];
     let (len, event) = stack.receive(frame, &mut out);
-    ((len > 0).then(|| answer(&out, len)).flatten(), event)
+    (answer(&out, len), event)
 }
 
-fn open(stack: &mut Stack) -> u32 {
+fn open(stack: &mut Stack) -> (u16, u32) {
+    assert!(stack.listen(7));
     let (reply, event) = send(stack, &segment(7, 100, 0, SYN, &[]));
     assert_eq!(event, Some(Event::Accepted(SERVER, PEER)));
     let (start, ack, flags, _) = reply.unwrap();
     assert_eq!((ack, flags), (101, SYN | ACK));
+    assert_eq!(stack.accept(7), None);
     assert_eq!(
         send(stack, &segment(7, 101, start + 1, ACK, &[])),
         (None, None)
     );
-    start + 1
+    let (handle, address, port) = stack.accept(7).unwrap();
+    assert_eq!((address, port, stack.accept(7)), (SERVER, PEER, None));
+    (handle, start + 1)
 }
 
 #[test]
-fn echoes_and_closes() {
+fn reads_writes_and_closes_after_the_peer() {
     let mut stack = bound();
-    let next = open(&mut stack);
+    let mut out = [0; FRAME];
+    let (handle, next) = open(&mut stack);
     let (reply, _) = send(&mut stack, &segment(7, 101, next, ACK | PSH, b"hello"));
-    assert_eq!(reply, Some((next, 106, ACK | PSH, b"hello".to_vec())));
+    assert_eq!(reply, Some((next, 106, ACK, Vec::new())));
     let (reply, _) = send(&mut stack, &segment(7, 101, next, ACK | PSH, b"hello"));
-    assert_eq!(reply, Some((next + 5, 106, ACK, std::vec![])));
+    assert_eq!(reply, Some((next, 106, ACK, Vec::new())));
+    let mut buffer = [0; 16];
+    assert_eq!(stack.read(handle, &mut buffer, &mut out), (Ok(5), 0));
+    assert_eq!(&buffer[..5], b"hello");
+    assert_eq!(stack.read(handle, &mut buffer, &mut out), (Ok(0), 0));
+    let (written, len) = stack.write(handle, b"world", &mut out);
     assert_eq!(
-        send(&mut stack, &segment(7, 106, next + 5, ACK, &[])),
-        (None, None)
+        (written, answer(&out, len)),
+        (Ok(5), Some((next, 106, ACK | PSH, b"world".to_vec())))
     );
-    let (reply, _) = send(&mut stack, &segment(7, 106, next + 5, ACK | FIN, &[]));
-    assert_eq!(reply, Some((next + 5, 107, ACK | FIN, std::vec![])));
+    assert_eq!(
+        send(&mut stack, &segment(7, 106, next + 5, ACK | FIN, &[])).0,
+        Some((next + 5, 107, ACK, Vec::new()))
+    );
+    assert_eq!(stack.read(handle, &mut buffer, &mut out), (Err(Closed), 0));
+    let (len, event) = stack.close(handle, &mut out);
+    assert_eq!(
+        (answer(&out, len), event),
+        (Some((next + 5, 107, ACK | FIN, Vec::new())), None)
+    );
     let closed = send(&mut stack, &segment(7, 107, next + 6, ACK, &[]));
     assert_eq!(closed, (None, Some(Event::Closed(SERVER, PEER, 5))));
+    assert_eq!(stack.write(handle, b"x", &mut out), (Err(Closed), 0));
     let (reply, _) = send(&mut stack, &segment(7, 107, next + 6, ACK, b"late"));
     assert_eq!(
         reply.map(|(seq, _, flags, _)| (seq, flags)),
@@ -85,9 +111,44 @@ fn echoes_and_closes() {
 }
 
 #[test]
+fn closes_first_and_fills_the_window() {
+    assert_eq!(usize::try_from(WINDOW), Ok(BUFFER));
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    let (handle, next) = open(&mut stack);
+    let data = [7; 1400];
+    let mut seq = 101;
+    for _ in 0..2 {
+        send(&mut stack, &segment(7, seq, next, ACK, &data));
+        seq += 1400;
+    }
+    let (reply, _) = send(&mut stack, &segment(7, seq, next, ACK, &data));
+    assert_eq!(reply.map(|reply| reply.1), Some(101 + WINDOW));
+    let mut buffer = [0; BUFFER];
+    let (read, len) = stack.read(handle, &mut buffer, &mut out);
+    assert_eq!(read, Ok(BUFFER));
+    assert_eq!(
+        out[ETHERNET + 20 + 14..ETHERNET + 20 + 16],
+        u16::try_from(BUFFER).unwrap().to_be_bytes()
+    );
+    assert!(len > 0);
+    let (len, _) = stack.close(handle, &mut out);
+    assert_eq!(answer(&out, len).map(|reply| reply.2), Some(ACK | FIN));
+    assert_eq!(
+        send(
+            &mut stack,
+            &segment(7, 101 + WINDOW, next + 1, ACK | FIN, &[])
+        )
+        .1,
+        Some(Event::Closed(SERVER, PEER, BUFFER))
+    );
+}
+
+#[test]
 fn retransmits_then_gives_up() {
     let mut stack = bound();
     let mut out = [0; FRAME];
+    stack.listen(7);
     let (reply, _) = send(&mut stack, &segment(7, 100, 0, SYN, &[]));
     let start = reply.unwrap().0;
     assert_eq!(stack.tick(RETRANSMIT - 1, &mut out), (0, None));
@@ -105,19 +166,27 @@ fn retransmits_then_gives_up() {
 #[test]
 fn rejects_bad_segments() {
     let mut stack = bound();
+    let mut out = [0; FRAME];
     let (reply, _) = send(&mut stack, &segment(80, 100, 0, SYN, &[]));
-    assert_eq!(reply, Some((0, 101, RST | ACK, std::vec![])));
+    assert_eq!(reply, Some((0, 101, RST | ACK, Vec::new())));
     let mut corrupt = segment(7, 100, 0, SYN, &[]);
     corrupt[ETHERNET + 20 + 4] ^= 1;
     assert_eq!(send(&mut stack, &corrupt), (None, None));
-    let next = open(&mut stack);
+    let (handle, next) = open(&mut stack);
     let (reply, _) = send(&mut stack, &segment(7, 150, next, ACK, b"later"));
-    assert_eq!(reply, Some((next, 101, ACK, std::vec![])));
+    assert_eq!(reply, Some((next, 101, ACK, Vec::new())));
     let (reply, _) = send(&mut stack, &segment(7, 101, next + 9, ACK, &[1]));
-    assert_eq!(reply, Some((next, 101, ACK, std::vec![])));
+    assert_eq!(reply, Some((next, 101, ACK, Vec::new())));
     assert_eq!(send(&mut stack, &segment(7, 99, 0, RST, &[])), (None, None));
     assert_eq!(
         send(&mut stack, &segment(7, 101, 0, RST, &[])),
         (None, Some(Event::Closed(SERVER, PEER, 0)))
     );
+    let mut buffer = [0; 4];
+    assert_eq!(stack.read(handle, &mut buffer, &mut out), (Err(Closed), 0));
+    assert_eq!(
+        stack.read(handle ^ 0x100, &mut buffer, &mut out),
+        (Err(Closed), 0)
+    );
+    assert_eq!(stack.close(handle, &mut out), (0, None));
 }

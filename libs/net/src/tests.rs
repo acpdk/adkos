@@ -3,8 +3,8 @@ extern crate std;
 use std::vec::Vec;
 
 use super::{
-    ACK, Address, BOOTP, BROADCAST, COOKIE, ECHO_PORT, ETHERNET, Event, FRAME, IP, IPV4, Lease,
-    Mac, OFFER, Stack, UDP_DATA, checksum, ethernet, ipv4, option, parse_ipv4, parse_udp, udp,
+    ACK, Address, BOOTP, BROADCAST, COOKIE, ETHERNET, Event, FRAME, IP, IPV4, Lease, Mac, OFFER,
+    Stack, UDP_DATA, checksum, ethernet, ipv4, option, parse_ipv4, parse_udp, udp,
 };
 
 pub(crate) const OWN: Mac = [0x52, 0x54, 0, 0x12, 0x34, 0x56];
@@ -154,14 +154,30 @@ fn echoes_ping_and_udp() {
     request[ETHERNET + IP + 9] ^= 1;
     assert_eq!(stack.receive(&request[..len], &mut out), (0, None));
 
-    let datagram = udp_frame((SERVER, GIVEN), (4000, ECHO_PORT), b"adkos");
-    let (sent, _) = stack.receive(&datagram, &mut out);
-    let packet = parse_ipv4(&out[ETHERNET..sent]).unwrap();
+    let datagram = udp_frame((SERVER, GIVEN), (4000, 7), b"adkos");
+    assert_eq!(stack.receive(&datagram, &mut out), (0, None));
+    let mut buffer = [0; 16];
+    assert_eq!(stack.receive_from(7, &mut buffer), None);
+    assert!(stack.bind(7) && !stack.bind(7) && !stack.bind(0));
+    assert_eq!(stack.receive(&datagram, &mut out), (0, None));
+    assert_eq!(stack.receive_from(7, &mut buffer), Some((SERVER, 4000, 5)));
+    assert_eq!(&buffer[..5], b"adkos");
+    assert_eq!(stack.receive_from(7, &mut buffer), None);
+    let (sent, len) = stack.send_to(7, (SERVER, 4000), b"back", &mut out);
+    let packet = parse_ipv4(&out[ETHERNET..len]).unwrap();
     assert_eq!(
-        (packet.source, packet.target, &out[..6]),
-        (GIVEN, SERVER, &ROUTER[..])
+        (sent, packet.source, packet.target, &out[..6]),
+        (true, GIVEN, SERVER, &ROUTER[..])
     );
-    assert_eq!(parse_udp(&packet), Some(((ECHO_PORT, 4000), &b"adkos"[..])));
+    assert_eq!(parse_udp(&packet), Some(((7, 4000), &b"back"[..])));
+    let (sent, len) = stack.send_to(7, ([10, 0, 2, 9], 4000), b"x", &mut out);
+    assert_eq!(
+        (sent, len, &out[..6], &out[38..42]),
+        (false, 42, &BROADCAST[..], &[10, 0, 2, 9][..])
+    );
+    let (sent, _) = stack.send_to(7, ([8, 8, 8, 8], 53), b"x", &mut out);
+    assert!(sent);
+    assert_eq!(stack.send_to(9, (SERVER, 4000), b"x", &mut out), (false, 0));
     let mut fragment = datagram.clone();
     fragment[ETHERNET + 6] = 0x20;
     fragment[ETHERNET + 10..ETHERNET + 12].fill(0);
@@ -171,7 +187,8 @@ fn echoes_ping_and_udp() {
     assert_eq!(stack.receive(&fragment, &mut out), (0, None));
     let mut corrupt = datagram;
     corrupt[UDP_DATA] ^= 1;
-    assert_eq!(stack.receive(&corrupt, &mut out), (0, None));
-    let other = udp_frame((SERVER, [10, 0, 2, 16]), (4000, ECHO_PORT), b"adkos");
-    assert_eq!(stack.receive(&other, &mut out), (0, None));
+    stack.receive(&corrupt, &mut out);
+    let other = udp_frame((SERVER, [10, 0, 2, 16]), (4000, 7), b"adkos");
+    stack.receive(&other, &mut out);
+    assert_eq!(stack.receive_from(7, &mut buffer), None);
 }
