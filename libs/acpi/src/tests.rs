@@ -316,21 +316,33 @@ fn remapping_units_list_their_registers_and_devices() {
     );
 }
 
-fn tpm2(method: u32) -> Vec<u8> {
+fn tpm2(method: u32, control: u64) -> Vec<u8> {
     let mut body = std::vec![0; 52 - HEADER];
     body[TPM_START_METHOD - HEADER..].copy_from_slice(&method.to_le_bytes());
+    body[4..12].copy_from_slice(&control.to_le_bytes());
     sdt(*b"TPM2", &body)
 }
 
 #[test]
-fn finds_a_fifo_tpm_and_ignores_other_interfaces() {
+fn finds_fifo_and_crb_tpms_and_ignores_other_interfaces() {
     let with = |bytes| {
         let mut memory = machine(2, standard_madt());
         memory.0.insert(FADT, bytes);
         tpm(&memory, RSDP)
     };
-    assert_eq!(with(tpm2(TPM_FIFO)), Ok(Some(TPM_REGISTERS)));
-    assert_eq!(with(tpm2(7)), Ok(None));
+    let fifo = Tpm {
+        base: TPM_REGISTERS,
+        crb: false,
+    };
+    assert_eq!(with(tpm2(TPM_FIFO, 0)), Ok(Some(fifo)));
+    let crb = Tpm {
+        base: 0xfed4_0000,
+        crb: true,
+    };
+    assert_eq!(with(tpm2(7, 0xfed4_0040)), Ok(Some(crb)));
+    assert_eq!(with(tpm2(7, 0xfed4_0080)), Ok(None));
+    assert_eq!(with(tpm2(8, 0xfed4_0040)), Ok(None));
+    assert_eq!(with(tpm2(7, 0x7fff_0040)), Ok(None));
     assert_eq!(tpm(&machine(2, standard_madt()), RSDP), Ok(None));
 }
 

@@ -30,6 +30,9 @@ const IVRS_BLOCKS: usize = 48;
 const MAX_AMD_UNITS: usize = 8;
 const TPM_START_METHOD: usize = 48;
 const TPM_FIFO: u32 = 6;
+const TPM_CRB: u32 = 7;
+const TPM_CONTROL_AREA: usize = 40;
+const CRB_CONTROL: u64 = 0x40;
 pub const TPM_REGISTERS: u64 = 0xfed4_0000;
 
 pub trait PhysicalMemory {
@@ -307,12 +310,31 @@ pub fn pm_timer(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<PmTime
     Ok(find(memory, rsdp, *b"FACP")?.and_then(|(fadt, _)| parse_fadt(fadt)))
 }
 
-pub fn tpm(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<u64>, Error> {
-    Ok(find(memory, rsdp, *b"TPM2")?
-        .filter(|(table, _)| {
-            table.len() >= TPM_START_METHOD + 4 && u32_at(table, TPM_START_METHOD) == TPM_FIFO
-        })
-        .map(|_| TPM_REGISTERS))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tpm {
+    pub base: u64,
+    pub crb: bool,
+}
+
+pub fn tpm(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<Tpm>, Error> {
+    Ok(find(memory, rsdp, *b"TPM2")?.and_then(|(table, _)| {
+        if table.len() < TPM_START_METHOD + 4 {
+            return None;
+        }
+        match u32_at(table, TPM_START_METHOD) {
+            TPM_FIFO => Some(Tpm {
+                base: TPM_REGISTERS,
+                crb: false,
+            }),
+            TPM_CRB => Some(u64_at(table, TPM_CONTROL_AREA))
+                .filter(|&control| control == TPM_REGISTERS + CRB_CONTROL)
+                .map(|control| Tpm {
+                    base: control - CRB_CONTROL,
+                    crb: true,
+                }),
+            _ => None,
+        }
+    }))
 }
 
 fn find(

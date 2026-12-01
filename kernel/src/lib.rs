@@ -109,7 +109,7 @@ pub struct Hardware {
     pub clock: &'static str,
     pub timer_hz: u32,
     pub timer_input_hz: u32,
-    pub tpm: Option<u64>,
+    pub tpm: Option<(u64, bool)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -436,7 +436,7 @@ fn start_drivers(
     initrd: &'static [u8],
     display: Option<process::Display>,
     program_keys: Option<adkos_keys::List<'static>>,
-    tpm: Option<u64>,
+    tpm: Option<(u64, bool)>,
 ) -> Result<String, UserCheckError> {
     use process::{Object, Rights};
     let functions = pci::enumerate(platform);
@@ -524,7 +524,10 @@ fn start_drivers(
             system.supervise(id, device, DRIVER_RESTARTS);
         }
     });
-    let arguments = [(FILES, blocks as u64), (USERS, u64::from(tpm.is_some()))];
+    let arguments = [
+        (FILES, blocks as u64),
+        (USERS, tpm.map_or(0, |(_, crb)| 1 + u64::from(crb))),
+    ];
     launch(platform, &drivers, images, &arguments, &interrupts)?;
     Ok(summary(
         display.is_some(),
@@ -550,7 +553,7 @@ fn terminal(system: &mut process::System, keys: process::Object, reader: process
     system.grant(SHELL, Object::Launcher, Rights::WRITE);
 }
 
-fn users(system: &mut process::System, tpm: Option<u64>) -> process::Object {
+fn users(system: &mut process::System, tpm: Option<(u64, bool)>) -> process::Object {
     use process::{Object, Rights};
     let both = Rights::READ.with(Rights::WRITE);
     let [accounts, shell_accounts] = system.channel();
@@ -559,7 +562,7 @@ fn users(system: &mut process::System, tpm: Option<u64>) -> process::Object {
     system.grant(USERS, Object::Console, Rights::WRITE);
     system.grant(USERS, accounts, both);
     system.grant(USERS, vault, both);
-    if let Some(base) = tpm {
+    if let Some((base, _)) = tpm {
         let registers = Object::Registers {
             base,
             size: TPM_SIZE,
@@ -1148,7 +1151,8 @@ mod tests {
             platform.launched.into_iter().find(|entry| entry.0 == USERS)
         };
         assert_eq!(users(None), Some((USERS, 0)));
-        assert_eq!(users(Some(0xfed4_0000)), Some((USERS, 1)));
+        assert_eq!(users(Some((0xfed4_0000, false))), Some((USERS, 1)));
+        assert_eq!(users(Some((0xfed4_0000, true))), Some((USERS, 2)));
     }
 
     #[test]

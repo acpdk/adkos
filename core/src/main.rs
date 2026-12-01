@@ -313,7 +313,10 @@ fn discover(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) -> Option
     });
     *ROUTING.lock() = Some(topology);
     let pm_timer = adkos_acpi::pm_timer(&firmware, rsdp).ok().flatten();
-    let tpm = adkos_acpi::tpm(&firmware, rsdp).ok().flatten();
+    let tpm = adkos_acpi::tpm(&firmware, rsdp)
+        .ok()
+        .flatten()
+        .map(|tpm| (tpm.base, tpm.crb));
     let (mut units, mut started) = (0, 0);
     let _ = adkos_acpi::remapping(&firmware, rsdp, |unit| {
         units += 1;

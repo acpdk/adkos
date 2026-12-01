@@ -17,7 +17,7 @@ const AMD_IOMMU: &str = "amd-iommu";
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 20] = [
+const SCENARIOS: [(&str, Check); 21] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -92,6 +92,10 @@ const SCENARIOS: [(&str, Check); 20] = [
     (
         "keeps_users_encrypted_with_a_tpm",
         keeps_users_encrypted_with_a_tpm,
+    ),
+    (
+        "keeps_users_sealed_with_a_crb_tpm",
+        keeps_users_sealed_with_a_crb_tpm,
     ),
     (
         "rotates_and_revokes_signing_keys",
@@ -694,6 +698,21 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
     session.sees("adkos: process 17 says xhci first key")?;
     session.sees("adkos: process 9 says > get /sys/mem free")?;
     session.reject("panic")
+}
+
+fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return Err(Box::new(Skipped("swtpm is not installed".to_owned())));
+    }
+    let mut session = Machine::new(esp.to_path_buf()).crb_tpm().boot()?;
+    session.sees("adkos: process 18 says users ok tpm=yes")?;
+    session.sees("adkos: process 9 says shell ready")?;
+    session.type_serial("do /user/ana create hunter2\ryes\rset /user/ana/notes top secret\r")?;
+    session.type_serial("do /user/ana lock\rdo /user/ana unlock hunter2\rget /user/ana/notes\r")?;
+    for line in ["created ana", "locked ana", "unlocked ana", "top secret"] {
+        session.expect(&format!("adkos: process 9 says {line}"))?;
+    }
+    Ok(())
 }
 
 fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
