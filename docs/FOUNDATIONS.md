@@ -5,7 +5,9 @@ Status: the reference for every design decision. Changes go through a reviewed p
 ## Vision
 
 A general-purpose operating system designed and written from scratch in Rust.
-Every subsystem is our own design and our own code. We study the history of
+The project builds the base: the kernel, its stable interfaces and the drivers
+needed to boot and test it. Apps, services, the desktop and most drivers are
+built on top of it as ordinary isolated programs. Every subsystem is our own design and our own code. We study the history of
 operating systems to keep what proved right and discard what proved wrong, and
 we do not copy code or graft pieces from other projects.
 
@@ -172,8 +174,8 @@ on the one below:
    enumerate children, assign resources (MMIO ranges, interrupts, DMA windows)
    and match devices to drivers by standard identifiers (class codes, vendor and
    device IDs, compatible strings).
-4. **Device classes**: traits that define what a kind of device can do,
-   independent of who made it:
+4. **Device classes**: versioned protocols, defined in the IDL (base item 2),
+   that state what a kind of device can do, independent of who made it:
    - `BlockDevice`: read, write, flush, discard, queue depth.
    - `NetworkDevice`: send and receive queues, offloads, link state.
    - `Display`: modes, framebuffers, page flip; `GpuDevice` later for acceleration.
@@ -181,9 +183,10 @@ on the one below:
    - `AudioDevice`, `SerialPort`, `Clock`, `PowerSource`, `Sensor`.
    - `ComputeDevice`: buffers, command queues and fences for GPUs and accelerators.
 
-Drivers implement a class trait. File systems, the network stack, the window
-system and the apps only use class traits, so they work
-on any hardware that has a driver.
+Drivers serve a class protocol. File systems, the network stack, the window
+system and the apps only speak class protocols, so they work on any hardware
+that has a driver. Every class is defined in the base from the start, even
+before any driver serves it, so later drivers fit without redesign.
 
 Every driver is a user-space process in safe Rust with its own resource handles
 (its MMIO ranges, interrupts and DMA buffers only), guarded by the IOMMU, so a
@@ -213,9 +216,13 @@ covers every compliant device from every vendor:
 | Audio | Intel HD Audio, USB Audio | Most PCs |
 | Power and platform | ACPI with our own AML interpreter (power off, sleep, buttons, thermal, battery), UEFI runtime services (reset, variables, clock), PSCI on ARM | Shutdown, reboot, firmware settings, time, basic power management |
 
-Devices without a common standard (accelerated GPUs, Wi-Fi) get chip-specific
-drivers only when their documentation is public. They plug in behind the same
-class traits, so nothing above them changes. The order of this work is in
+The base ships only the drivers needed to boot, store, connect and test it on
+most PCs and VMs, all of them open standards: virtio, NVMe, AHCI, xHCI with
+HID and mass storage, the GOP framebuffer, the documented Ethernet families
+above, ACPI, the IOMMU and the TPM. The rest of the table, chip-specific
+drivers (accelerated GPUs, Wi-Fi) and any closed or undocumented device are
+built on top, as isolated driver processes behind the same class protocols, so
+nothing in the base or above them changes. The order of this work is in
 [Priorities](#priorities).
 
 ### Servers and virtual machines
@@ -284,8 +291,8 @@ The system discovers what the machine has at boot and adapts to it:
   shared locks.
 - **Compute class**: GPUs and accelerators (NPUs, DSPs, crypto engines) are
   exposed through a generic `ComputeDevice` class: memory buffers, command queues,
-  and fences. Programs submit work without knowing the vendor; vendor driver
-  modules implement the class.
+  and fences. Programs submit work without knowing the vendor; vendor drivers
+  serve the class.
 
 - **Priorities**: the scheduler runs threads by priority classes (real time,
   interactive, normal, background, idle) with time slices per class, and the
@@ -419,7 +426,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 ## Quality and verification
 
 - Unit tests on the host for pure logic; integration tests inside QEMU, both run locally with `cargo xtask test`.
-- Fuzzing of the system call layer and Kani proofs on rings and parsers in CI; Miri on `core`. The plan for deeper proofs is roadmap item 7.
+- Fuzzing of the system call layer, Kani proofs on rings, parsers and handles, Miri on the shared libraries' tests, a 96 % line coverage floor and mutation testing, in the CI tiers of the README. The plan for deeper proofs is roadmap item 7.
 - Benchmarks for syscall latency, context switch and I/O, tracked over time.
 - Every phase ends with an audit in the same pull request, and the pull
   request summarizes what it found. The audit looks for bugs, design flaws and
@@ -433,16 +440,15 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 
 Fixed limits and shortcuts that the base still carries. Each one is removed, or replaced by a limit granted as a capability, before new features are added.
 
-- Per-process memory: services started at boot are unbounded above an 8 MiB reserve; heap pages are only returned when the process ends; allocations of 1024 pages, 16 DMA pages, 256 shared pages and 64 mappings per call (`libs/abi`).
+- Per-process memory: a parent lends each program it launches a page budget out of its own, but services started at boot are unbounded above an 8 MiB reserve; heap pages are only returned when the process ends; allocations of 1024 pages, 16 DMA pages, 256 shared pages and 64 mappings per call (`libs/abi`).
 - Quotas: handles, queued messages and launched programs are quotas a parent lends out of its own when it launches a program (`Quota` in `libs/abi`), returned when the child ends; boot services start with 1024 handles, 256 messages and 64 programs. A wait covers up to the caller's handle quota. Messages over 4 KiB are copied by the kernel and charged to the sender's memory budget until received; zero-copy transfer of large messages waits for unmapping shared memory. `kill` takes effect at the target's next system call or timer tick in user mode.
 - Program images up to 1 MiB; 64 CPUs; 4 I/O APICs.
 - `adkfs`: volumes up to 128 PiB (48-bit block numbers); directory tries use an unkeyed 64-bit hash, so 16 levels of colliding names end in `Full`, and emptied leaves are kept; free inodes are searched linearly from a cursor; the Kani proof of directory leaf parsing times out in CBMC and is pending (tests cover it). The `files` service moves one message (about 4 KiB) per request and has no write-at method, so large files are written from the host only.
 - The user runtime submits one call per `submit` and does not batch yet; block traffic between `files` and the disk drivers, and socket traffic between programs and the network service, travel on lanes (`user::lane`: two shared-memory rings per client, with an empty channel message as the doorbell); disk requests carry one 512-byte sector; the shell's own socket calls and every message that moves a handle still use channel messages. A ring producer that stops after reserving space stalls the consumer at that message.
-- One VT-d remapping unit, no interrupt remapping, no AMD-Vi; no KASLR.
 - Up to 8 VT-d units on PCI segment 0; requests from conventional PCI behind a bridge are not aliased to the bridge; if a unit with an explicit scope cannot start, devices no longer fall back to the include-all unit and only explicitly scoped devices are isolated; interrupt remapping only when every unit supports it and lists every I/O APIC, all device interrupts go to the boot processor, HPET is not remapped; AMD-Vi isolates DMA but does not remap interrupts or follow IVRS aliases, QEMU's AMD-Vi translates emulated devices only with dma-remap=on and logs page faults with a zero address, so its probe checks the faulting device but not the address; KASLR moves only the kernel image (about 9 bits), not the physical window, heap or stacks, and is off on CPUs without RDRAND.
 - NVMe with one I/O queue; xHCI hubs only up to USB 2 (no SuperSpeed hubs, five tiers, eight devices), and mass storage only probed (capacity and first sector, read-only) and not mounted until files serves more than one volume; CRB TPMs only with buffers in the register page (not AMD firmware TPMs); the recovery key is shown once on the console and cannot be printed or replaced yet.
 - `unsafe` beyond the three allowed places: `libs/heap` (allocator free lists, 10 blocks) and the user runtime's DMA, shared-memory and allocator code (18 blocks). Every block carries a `// SAFETY:` comment enforced by clippy; none is proved.
-- Verification: Kani covers rings and the key list, the `adkfs` journal (hostile descriptors and the crash order of a commit; directory leaves are too large for CBMC and are covered by tests), initrd, the FADT, DMAR and MADT parsers, the IPv4, UDP, TCP, DHCP and DNS parsers, the kernel's handle rights check and the handle table on its own (`duplicate`, `close` and lending, with a bounded table). Kani found the short TCP header crash fixed in #69. Reference counting and channel collection through the whole `System` are covered only by tests and a 200,000-call system call fuzzer.
+- Verification: Kani covers rings and the key list, the `adkfs` journal (hostile descriptors and the crash order of a commit; directory leaves are too large for CBMC and are covered by tests), initrd, the FADT, DMAR, MADT and IVRS parsers, the IPv4, UDP, TCP, DHCP and DNS parsers, the kernel's handle rights check and the handle table on its own (`duplicate`, `close` and lending, with a bounded table). Kani found the short TCP header crash fixed in #69. Reference counting and channel collection through the whole `System` are covered only by tests and a 200,000-call system call fuzzer.
 - Miri skips `fs`, `keys`, `sign`, `vault`, the kernel and the Argon2 test in `crypto`: their tests take minutes or do not finish under it (the kernel's `iommu` hang tests spin), and the user runtime's `unsafe` has no host tests.
 - Not yet tested on a physical machine.
 
@@ -475,17 +481,17 @@ After the known debt and the base items below, in this order:
 
 - **Boot and tooling**: workspace, `cargo xtask lint`, `test` and `run`, our UEFI loader, boot scenarios across CPU models.
 - **Kernel core**: physical and virtual memory, frame allocator, exceptions, ACPI discovery, local APIC timer, SMP start-up, kernel heap, preemptive SMP scheduler, I/O APIC routing, MSI and MSI-X.
-- **Objects and user mode**: handles with audited rights, channels that move handles, blocking waits, shared memory with reference-counted frames and multi-producer rings, user mode, position-independent ELF programs from the initrd with ASLR.
+- **Objects and user mode**: handles with audited rights, channels that move handles, blocking waits, system calls through a per-process submission and completion queue, quotas of pages, handles, messages and programs lent by the parent, lanes (two shared-memory rings per client) for block and socket traffic, shared memory with reference-counted frames and multi-producer rings, user mode, position-independent ELF programs from the initrd with ASLR.
 - **Drivers in user space**: supervisor that restarts crashed drivers and stops their DMA while they are down; Intel VT-d with one DMA domain per driver across several remapping units, with endpoint and bridge scopes, queued invalidation and interrupt remapping that checks each interrupt's source; AMD-Vi with one DMA domain per driver from the IVRS device ranges; PCI enumeration; display, PS/2 and serial input, virtio block and net, NVMe, AHCI with MSI, xHCI with USB 2 hubs, a USB keyboard and bulk-only mass storage probing.
 - **Storage and network**: `adkfs` v2 with a write-ahead journal, 64-bit block numbers, names up to 255 bytes, directories indexed by a hash trie, atomic `rename` (`mv`), replacing writes of any size spread over several transactions and swapped in atomically, a block cache and crash-safe removal of large files, and the `files` service; Ethernet, ARP, IPv4, ICMP, UDP, DHCP, TCP, DNS and a socket service open to any program, with outgoing connections.
 - **Verification**: Kani proofs for rings and parsers, fuzzing of system calls (with unreachable channels freed), a user library for writing programs.
-- **Security**: hybrid Ed25519 + ML-DSA-65 image signatures verified at boot, key rotation and revocation, measured boot, encrypted users bound to the TPM, disk encryption, password attempt limits, sessions, powerbox and trusted confirmation.
+- **Security**: hybrid Ed25519 + ML-DSA-65 image signatures verified at boot, key rotation and revocation, measured boot, KASLR for the kernel image, TPM through the FIFO and CRB interfaces, encrypted users bound to the TPM, disk encryption, password attempt limits, sessions, powerbox and trusted confirmation.
 
 ### Base, pending
 
-1. Bulk driver traffic on shared-memory rings, multiple queues per device and a page cache.
+1. Bulk driver traffic: lanes already carry block and socket traffic; batched system calls in the user runtime, multiple queues per device and a page cache remain.
 2. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later.
-3. Memory: a quota granted as a capability instead of a fixed per-process limit, large pages (2 MiB and 1 GiB), read-only file mappings shared from the page cache, and memory pressure notifications before a process is stopped.
+3. Memory: a quota granted as a capability for every process, including the services started at boot, large pages (2 MiB and 1 GiB), read-only file mappings shared from the page cache, and memory pressure notifications before a process is stopped.
 4. Attenuated, time-limited handles: a process can pass another a narrower right that expires.
 5. `adkfs` on top of the page cache.
 6. Complete DMA and address isolation: AMD-Vi interrupt remapping, and KASLR for the physical window, heap and stacks.
