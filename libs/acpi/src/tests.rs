@@ -334,6 +334,56 @@ fn finds_a_fifo_tpm_and_ignores_other_interfaces() {
     assert_eq!(tpm(&machine(2, standard_madt()), RSDP), Ok(None));
 }
 
+fn ivhd(kind: u8, base: u64, devices: &[u8]) -> Vec<u8> {
+    let header = if kind == 0x10 { 24 } else { 40 };
+    let mut block = std::vec![0; header];
+    block[0] = kind;
+    block[2..4].copy_from_slice(&u16::try_from(header + devices.len()).unwrap().to_le_bytes());
+    block[8..16].copy_from_slice(&base.to_le_bytes());
+    block.extend_from_slice(devices);
+    block
+}
+
+#[test]
+fn amd_units_list_their_device_ranges_once() {
+    let devices = [
+        2, 0x10, 0, 0, 3, 0x00, 1, 0, 4, 0xff, 1, 0, 0x42, 0x08, 0, 0, 0, 0x20, 0, 0, 0x48, 0, 0,
+        0, 0, 0xa0, 0, 1, 0x99, 0, 0,
+    ];
+    let mut body = std::vec![0; 12];
+    body.extend(ivhd(0x10, 0xfeb8_0000, &[1, 0, 0, 0]));
+    body.extend(ivhd(0x11, 0xfeb8_0000, &devices));
+    body.extend(ivhd(0x10, 0xfeb9_0000, &[4, 0, 0, 0]));
+    let mut memory = machine(2, standard_madt());
+    memory.0.insert(FADT, sdt(*b"IVRS", &body));
+    let mut units = Vec::new();
+    assert_eq!(
+        amd_remapping(&memory, RSDP, |unit| units.push(unit)),
+        Ok(true)
+    );
+    assert_eq!(units.len(), 2);
+    assert_eq!((units[0].base, units[0].kind), (0xfeb8_0000, 0x11));
+    let ranges: Vec<_> = units[0].ranges.iter().flatten().copied().collect();
+    assert_eq!(
+        ranges,
+        [(0x10, 0x10), (0x100, 0x1ff), (0x08, 0x08), (0x20, 0x20)]
+    );
+    assert!(units[1].ranges.iter().all(Option::is_none));
+    assert_eq!(
+        amd_remapping(&machine(2, standard_madt()), RSDP, |_| {}),
+        Ok(false)
+    );
+    let mut broken = ivhd(0x10, 0, &[]);
+    broken[2] = 200;
+    let mut body = std::vec![0; 12];
+    body.extend(broken);
+    memory.0.insert(FADT, sdt(*b"IVRS", &body));
+    assert_eq!(
+        amd_remapping(&memory, RSDP, |_| {}),
+        Err(Error::Truncated(FADT))
+    );
+}
+
 #[test]
 fn only_full_hardware_units_are_reported() {
     let mut reserved = unit(0, 0xfed9_2000, &[]);

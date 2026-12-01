@@ -98,6 +98,16 @@ impl<'a> FrameAllocator<'a> {
     }
 
     pub fn allocate_contiguous(&mut self, count: u32) -> Option<u64> {
+        if count >= u64::BITS && count.is_multiple_of(u64::BITS) {
+            let words = (count / u64::BITS) as usize;
+            let first = self
+                .free_map
+                .windows(words)
+                .position(|run| run.iter().all(|&bits| bits == u64::MAX))?;
+            self.free_map[first..first + words].fill(0);
+            self.free -= count as usize;
+            return Some(first as u64 * BITS * PAGE_SIZE);
+        }
         if !(1..u64::BITS).contains(&count) {
             return None;
         }
@@ -248,6 +258,15 @@ mod tests {
                 allocator.free_address(address);
             }
             assert_eq!(allocator.allocate_contiguous(0), None);
+            assert_eq!(allocator.allocate_contiguous(65), None);
+            let free = allocator.free_frames();
+            let run = allocator.allocate_contiguous(512).unwrap();
+            assert_eq!(run % (64 * PAGE_SIZE), 0);
+            assert_eq!(allocator.free_frames(), free - 512);
+            assert!(
+                core::iter::from_fn(|| allocator.allocate())
+                    .all(|frame| !(run..run + 512 * PAGE_SIZE).contains(&frame.address()))
+            );
             assert_eq!(allocator.allocate_contiguous(64), None);
         });
     }
