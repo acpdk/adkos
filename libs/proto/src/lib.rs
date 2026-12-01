@@ -3,9 +3,16 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod audio;
+pub mod clock;
+pub mod compute;
+pub mod device;
 pub mod echo;
+pub mod power_source;
 #[cfg(test)]
 pub mod sample;
+pub mod sensor;
+pub mod serial;
 
 #[cfg(test)]
 mod tests;

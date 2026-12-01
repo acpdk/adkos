@@ -77,10 +77,12 @@ adkos-hid.workspace = true
 adkos-fs.workspace = true
 adkos-heap.workspace = true
 adkos-net.workspace = true
+adkos-proto.workspace = true
 adkos-ring.workspace = true
 adkos-shell.workspace = true
 adkos-tpm.workspace = true
 adkos-vault.workspace = true
+adkos-wire.workspace = true
 
 [lints]
 workspace = true

@@ -12,7 +12,7 @@ pub const MAX_NAME: usize = 255;
 pub const MAX_BLOCKS: u64 = 1 << 48;
 pub const MAX_FILE: u64 = 1 << 56;
 
-const MAGIC: [u8; 8] = *b"adkfs\0\0\x04";
+const MAGIC: [u8; 8] = *b"adkfs\0\0\x05";
 const JOURNAL_MAGIC: [u8; 8] = *b"adkjrnl\x02";
 const JOURNAL_START: u64 = 1;
 const DESCRIPTORS: u64 = 4;
@@ -35,6 +35,7 @@ const ROOT: u32 = 0;
 const FREE: u8 = 0;
 const ORPHAN: u8 = 3;
 const ORPHANS: usize = 28;
+const KEY: usize = 32;
 const PAGE_BLOCKS: usize = 8;
 const PAGES: usize = 64;
 const RESERVE: usize = 8;
@@ -198,6 +199,7 @@ pub struct Fs<D> {
     blocks: u64,
     inodes: u32,
     journal: u64,
+    key: [u64; 2],
     pending: BTreeMap<u64, [u8; BLOCK]>,
     cache: Vec<Page>,
     cursor: u64,
@@ -211,7 +213,15 @@ pub struct Fs<D> {
 type Result<T> = core::result::Result<T, Error>;
 
 impl<D: Device> Fs<D> {
+    /// Formats with an all-zero directory hash key; see [`Fs::format_with_key`].
     pub fn format(device: D, blocks: u64) -> Result<Self> {
+        Self::format_with_key(device, blocks, [0; 16])
+    }
+
+    /// Formats a volume whose directory tries hash names with SipHash-2-4 under `key`.
+    /// The key is kept in the superblock; a random one stops whoever can create names
+    /// from choosing them to collide and filling a directory's trie.
+    pub fn format_with_key(device: D, blocks: u64, key: [u8; 16]) -> Result<Self> {
         if blocks > MAX_BLOCKS {
             return Err(Error::TooLarge);
         }
@@ -220,7 +230,8 @@ impl<D: Device> Fs<D> {
             .next_multiple_of(INODES_PER_BLOCK)
             .max(INODES_PER_BLOCK);
         let journal = (blocks / 8).min(DESCRIPTORS + MAX_TRANSACTION as u64);
-        let mut fs = Self::new(device, blocks, inodes, journal);
+        let key = [long(&key, 0), long(&key, 8)];
+        let mut fs = Self::new(device, blocks, inodes, journal, key);
         fs.journaling = false;
         if journal < DESCRIPTORS + MIN_TRANSACTION || fs.data_start() + 1 >= blocks {
             return Err(Error::Full);
@@ -240,6 +251,8 @@ impl<D: Device> Fs<D> {
         first[8..16].copy_from_slice(&blocks.to_le_bytes());
         first[16..20].copy_from_slice(&inodes.to_le_bytes());
         first[20..28].copy_from_slice(&journal.to_le_bytes());
+        first[KEY..KEY + 8].copy_from_slice(&fs.key[0].to_le_bytes());
+        first[KEY + 8..KEY + 16].copy_from_slice(&fs.key[1].to_le_bytes());
         fs.put(0, &first)?;
         fs.journaling = true;
         Ok(fs)
@@ -261,7 +274,8 @@ impl<D: Device> Fs<D> {
         if inodes < INODES_PER_BLOCK || !journal_fits || blocks > MAX_BLOCKS {
             return Err(Error::Corrupt);
         }
-        let mut fs = Self::new(device, blocks, inodes, journal);
+        let key = [long(&first, KEY), long(&first, KEY + 8)];
+        let mut fs = Self::new(device, blocks, inodes, journal, key);
         if fs.data_start() >= blocks {
             return Err(Error::Corrupt);
         }
@@ -270,12 +284,13 @@ impl<D: Device> Fs<D> {
         Ok(fs)
     }
 
-    fn new(device: D, blocks: u64, inodes: u32, journal: u64) -> Self {
+    fn new(device: D, blocks: u64, inodes: u32, journal: u64, key: [u64; 2]) -> Self {
         Self {
             device,
             blocks,
             inodes,
             journal,
+            key,
             pending: BTreeMap::new(),
             cache: (0..PAGES)
                 .map(|_| Page {
@@ -659,7 +674,7 @@ impl<D: Device> Fs<D> {
         if node.size == 0 {
             return Ok(None);
         }
-        let key = hash(name);
+        let key = hash(self.key, name);
         let mut block = 0;
         for level in 0..=LEVELS {
             let data = self.node(directory, block)?;
@@ -685,7 +700,7 @@ impl<D: Device> Fs<D> {
     /// Adds an entry to the directory's hash trie: a full leaf becomes an inner node
     /// whose 16 children split its entries by the next four bits of their hashes.
     fn insert(&mut self, directory: u32, name: &str, inode: u32) -> Result<()> {
-        let key = hash(name);
+        let key = hash(self.key, name);
         let mut entry = [0; ENTRY_HEADER + MAX_NAME];
         entry[..4].copy_from_slice(&inode.to_le_bytes());
         entry[4] = u8::try_from(name.len()).map_err(|_| Error::BadName)?;
@@ -723,7 +738,7 @@ impl<D: Device> Fs<D> {
             let mut groups: BTreeMap<usize, Vec<&[u8]>> = BTreeMap::new();
             for (at, _, child_name) in entries(&data)? {
                 groups
-                    .entry(nibble(hash(child_name), level))
+                    .entry(nibble(hash(self.key, child_name), level))
                     .or_default()
                     .push(&data[at..at + ENTRY_HEADER + child_name.len()]);
             }
@@ -1262,10 +1277,47 @@ fn valid_name(name: &str) -> bool {
             .all(|c| c != '/' && !c.is_whitespace() && !c.is_control())
 }
 
-fn hash(name: &str) -> u64 {
-    name.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    })
+/// SipHash-2-4 of `name` under the volume's key.
+fn hash(key: [u64; 2], name: &str) -> u64 {
+    fn round(v: &mut [u64; 4]) {
+        v[0] = v[0].wrapping_add(v[1]);
+        v[1] = v[1].rotate_left(13) ^ v[0];
+        v[0] = v[0].rotate_left(32);
+        v[2] = v[2].wrapping_add(v[3]);
+        v[3] = v[3].rotate_left(16) ^ v[2];
+        v[0] = v[0].wrapping_add(v[3]);
+        v[3] = v[3].rotate_left(21) ^ v[0];
+        v[2] = v[2].wrapping_add(v[1]);
+        v[1] = v[1].rotate_left(17) ^ v[2];
+        v[2] = v[2].rotate_left(32);
+    }
+    fn compress(v: &mut [u64; 4], m: u64, rounds: usize) {
+        v[3] ^= m;
+        for _ in 0..rounds {
+            round(v);
+        }
+        v[0] ^= m;
+    }
+    let mut v = [
+        key[0] ^ 0x736f_6d65_7073_6575,
+        key[1] ^ 0x646f_7261_6e64_6f6d,
+        key[0] ^ 0x6c79_6765_6e65_7261,
+        key[1] ^ 0x7465_6462_7974_6573,
+    ];
+    let bytes = name.as_bytes();
+    let mut chunks = bytes.chunks_exact(8);
+    for chunk in &mut chunks {
+        compress(&mut v, long(chunk, 0), 2);
+    }
+    let mut last = [0; 8];
+    last[..chunks.remainder().len()].copy_from_slice(chunks.remainder());
+    last[7] = bytes.len().to_le_bytes()[0];
+    compress(&mut v, u64::from_le_bytes(last), 2);
+    v[2] ^= 0xff;
+    for _ in 0..4 {
+        round(&mut v);
+    }
+    v[0] ^ v[1] ^ v[2] ^ v[3]
 }
 
 fn nibble(hash: u64, level: u32) -> usize {

@@ -416,13 +416,16 @@ key repeat, and keyboards that only speak the report protocol.
 
 ## File system
 
-`libs/fs` is our own file system (`adkfs` v2, format 4) on 512-byte blocks
+`libs/fs` is our own file system (`adkfs` v2, format 5) on 512-byte blocks
 with 64-bit block numbers, tested on the host. Block 0 holds the magic, the
-size, the inode count and the journal length, then come the journal, the
+size, the inode count, the journal length, the head of the orphan list and
+the 128-bit key of the directory hash, then come the journal, the
 free-block bitmap and the inode table. An inode takes 128 bytes and maps its
 data with extents, five inline and the rest in chained extent blocks. A
-directory is a hash trie of 16-way nodes over leaves of names up to 255 bytes;
-the root is inode 0. Writing replaces the whole content, spread over several
+directory is a hash trie of 16-way nodes over leaves of names up to 255 bytes,
+indexed by SipHash-2-4 of the name under the volume's key (`files` draws it from `entropy`;
+`Fs::format` uses an all-zero key); the root is inode 0. Format 5 is not
+compatible with format 4, whose hash had no key: older volumes are refused. Writing replaces the whole content, spread over several
 transactions and swapped in atomically; writing at an offset extends or
 changes part of a file; `rename` is atomic; removing a directory needs it
 empty, and large removals survive a crash through an orphan list. A cache of
@@ -510,7 +513,9 @@ The shell talks to `users` over the account protocol (8):
 `set /user/<name>/<file> <text>` and
 `get /user/<name>/<file>`. It echoes those lines with the password replaced by
 `***`. Every boot scenario expects `users ok tpm=no`; the
-`keeps_users_encrypted_with_a_tpm` scenario (skipped without swtpm) attaches a
+`keeps_users_encrypted_with_a_tpm` scenario (skipped without swtpm, except in
+CI, which installs it and sets `ADKOS_REQUIRE_TOOLS` so that a missing tool
+fails the run) attaches a
 `tpm-tis` backed by swtpm and a blank scratch disk, expects the measurement,
 an encrypted format and `users ok tpm=yes`, creates a user, stores a note,
 locks, fails with a wrong password, unlocks, reads the note back, checks that
@@ -525,8 +530,11 @@ The shell is the session: it holds the only channels to `files` and `users`,
 and every program it starts gets just the console and a channel back to the
 shell (handle 1). `run <program> [number] with <path>` is the powerbox: the
 person picks one file under `/file` or `/user/<name>`, and the shell answers
-`get` and `set` from that child (file protocol with an empty path) for that
-file only, and `write` too for a file under `/file`; any request that names a path, or comes from a child given no file,
+`get`, `set` and `write` from that child (file protocol with an empty path)
+for that file only; for a file under `/user/<name>` it turns them into the
+account protocol's `GET`, `SET` and `WRITE`, and `users` opens the sealed
+file, writes at the offset (at most its size, at most 256 bytes in all) and
+seals it again in the same class; any request that names a path, or comes from a child given no file,
 answers `Denied`. `shout`, an allowed program, tries another path, then
 reads its file, writes it back in capitals and appends `!` with `write_at`; the boot scenarios run it on
 `/file/shout.txt`, and the TPM scenario on an encrypted note.

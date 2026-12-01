@@ -164,6 +164,7 @@ impl Writer<'_> {
         if !events.is_empty() {
             self.dispatch("Event", "Event", &events);
         }
+        self.tests();
     }
 
     fn lifetime(borrows: bool) -> (&'static str, &'static str) {
@@ -539,3 +540,295 @@ impl Writer<'_> {
         self.out.push_str("        }\n    }\n}\n\n");
     }
 }
+
+/// Tests generated with each protocol: every type, value and message
+/// round-trips at the first and the latest level, and what a level lacks is
+/// refused there.
+impl Writer<'_> {
+    /// The highest `@since` anywhere in the protocol.
+    fn latest(&self) -> u64 {
+        let mut levels = Vec::new();
+        for decl in &self.protocol.decls {
+            match decl {
+                Decl::Enum { members, .. } => {
+                    levels.extend(members.iter().map(|member| member.since));
+                }
+                Decl::Struct { fields, .. } => {
+                    levels.extend(fields.iter().map(|field| field.since));
+                }
+                Decl::Union { variants, .. } => {
+                    levels.extend(variants.iter().map(|variant| variant.since));
+                }
+                Decl::Method(method) => {
+                    levels.push(method.since);
+                    let fields = method.params.iter().chain(method.reply.iter().flatten());
+                    levels.extend(fields.map(|field| field.since));
+                }
+                Decl::Const { .. } => {}
+            }
+        }
+        levels
+            .into_iter()
+            .flatten()
+            .fold(self.protocol.since, u64::max)
+    }
+
+    /// A default value of a struct with these fields.
+    fn default(name: &str, fields: &[Field]) -> String {
+        if fields.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{name}::default()")
+        }
+    }
+
+    /// `if level >= N {` for something added later, or nothing.
+    fn guard(&self, since: Option<u64>) -> (String, &'static str) {
+        match self.later(since) {
+            Some(level) => (format!("if level >= {level} {{ "), " }"),
+            None => (String::new(), ""),
+        }
+    }
+
+    fn tests(&mut self) {
+        let latest = self.latest();
+        let _ = writeln!(
+            self.out,
+            "#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    const LATEST: u32 = {latest};\n\n{ROUND_TRIP}\n    #[test]\n    fn every_value_round_trips_at_the_first_and_latest_level() {{\n        for level in [SINCE, LATEST] {{"
+        );
+        let mut refused = String::new();
+        let protocol = self.protocol;
+        for decl in &protocol.decls {
+            self.test_decl(decl, &mut refused);
+        }
+        self.out.push_str("        }\n    }\n\n");
+        if refused.contains("later!") {
+            self.out.push_str(LATER);
+        }
+        if !refused.is_empty() {
+            let _ = writeln!(
+                self.out,
+                "    #[test]\n    fn what_a_level_lacks_is_refused_there() {{\n{refused}    }}\n"
+            );
+        }
+        for (name, event) in [("Request", false), ("Event", true)] {
+            let chosen: Vec<&Method> = methods(protocol)
+                .filter(|method| method.event == event)
+                .collect();
+            if !chosen.is_empty() {
+                self.dispatch_test(name, event, &chosen);
+            }
+        }
+        self.out.push_str("}\n");
+    }
+
+    /// Round trips of one declaration into the test body, and what earlier
+    /// levels must refuse into `refused`.
+    fn test_decl(&mut self, decl: &Decl, refused: &mut String) {
+        match decl {
+            Decl::Struct { name, fields, .. } => {
+                let _ = writeln!(
+                    self.out,
+                    "            round_trip!({}, level);",
+                    Self::default(name, fields)
+                );
+            }
+            Decl::Enum {
+                name,
+                base,
+                members,
+                bits: false,
+                ..
+            } => {
+                self.test_enum(name, *base, members, refused);
+            }
+            Decl::Enum {
+                name,
+                base,
+                members,
+                bits: true,
+                ..
+            } => {
+                self.test_bits(name, *base, members, refused);
+            }
+            Decl::Union { name, variants, .. } => {
+                for variant in variants {
+                    let (open, close) = self.guard(variant.since);
+                    let value = format!(
+                        "{name}::{}(<{}>::default())",
+                        camel(&variant.name),
+                        self.ty(&variant.ty).replace("'a", "'_")
+                    );
+                    let _ = writeln!(
+                        self.out,
+                        "            {open}round_trip!({value}, level);{close}"
+                    );
+                    if self.later(variant.since).is_some() {
+                        let _ = writeln!(
+                            refused,
+                            "        later!({value}, wire::Error::Level, wire::Error::Tag);"
+                        );
+                    }
+                }
+                let _ = writeln!(
+                    refused,
+                    "        assert_eq!(wire::decode::<{name}>(&u32::MAX.to_le_bytes(), &[], LATEST), Err(wire::Error::Tag));"
+                );
+            }
+            Decl::Method(method) => {
+                let (open, close) = self.guard(method.since);
+                let camel = camel(&method.name);
+                let suffix = if method.event { "Event" } else { "Request" };
+                let mut values = vec![Self::default(&format!("{camel}{suffix}"), &method.params)];
+                if let Some(reply) = &method.reply {
+                    values.push(Self::default(&format!("{camel}Response"), reply));
+                }
+                for value in values {
+                    let _ = writeln!(
+                        self.out,
+                        "            {open}round_trip!({value}, level);{close}"
+                    );
+                }
+            }
+            Decl::Const { .. } => {}
+        }
+    }
+
+    fn test_enum(
+        &mut self,
+        name: &str,
+        base: Scalar,
+        members: &[super::parse::Member],
+        refused: &mut String,
+    ) {
+        for member in members {
+            let (open, close) = self.guard(member.since);
+            let value = format!("{name}::{}", camel(&member.name));
+            let _ = writeln!(
+                self.out,
+                "            {open}round_trip!({value}, level);{close}"
+            );
+            if self.later(member.since).is_some() {
+                let _ = writeln!(
+                    refused,
+                    "        later!({value}, wire::Error::Level, wire::Error::Enum);"
+                );
+            }
+        }
+        let max = base.unsigned_max().unwrap_or(0);
+        if let Some(unused) =
+            (0..=max.min(1 << 16)).find(|value| members.iter().all(|member| member.value != *value))
+        {
+            let base = base.rust();
+            let _ = writeln!(
+                refused,
+                "        assert_eq!({name}::from_value({}), None);\n        assert_eq!(wire::decode::<{name}>(&{}_{base}.to_le_bytes(), &[], LATEST), Err(wire::Error::Enum));",
+                literal(unused),
+                literal(unused)
+            );
+        }
+    }
+
+    fn test_bits(
+        &mut self,
+        name: &str,
+        base: Scalar,
+        members: &[super::parse::Member],
+        refused: &mut String,
+    ) {
+        let _ = writeln!(
+            self.out,
+            "            round_trip!({name}({name}::ALL.0 & !{name}::later(level).0), level);"
+        );
+        let all = members.iter().fold(0, |all, member| all | member.value);
+        let _ = writeln!(
+            refused,
+            "        assert!({name}::ALL.contains({name}::default().union({name}::ALL)));"
+        );
+        if let Some(bit) = (0..base.size() * 8)
+            .map(|bit| 1_u64 << bit)
+            .find(|bit| all & bit == 0)
+        {
+            let _ = writeln!(
+                refused,
+                "        assert_eq!(wire::encode(&{name}({}), LATEST, &mut [0; 8], &mut []), Err(wire::Error::Enum));",
+                literal(bit)
+            );
+        }
+        for member in members
+            .iter()
+            .filter(|member| self.later(member.since).is_some())
+        {
+            let _ = writeln!(
+                refused,
+                "        later!({name}::{}, wire::Error::Enum, wire::Error::Enum);",
+                member.name.to_uppercase()
+            );
+        }
+    }
+
+    fn dispatch_test(&mut self, name: &str, event: bool, chosen: &[&Method]) {
+        let suffix = if event { "Event" } else { "Request" };
+        let (transaction, other) = if event {
+            ("", "Request")
+        } else {
+            ("7, ", "Response")
+        };
+        let value = |method: &Method| {
+            let camel = camel(&method.name);
+            format!(
+                "{name}::{camel}({})",
+                Self::default(&format!("{camel}{suffix}"), &method.params)
+            )
+        };
+        let list: Vec<String> = chosen.iter().map(|method| value(method)).collect();
+        let _ = writeln!(
+            self.out,
+            "    #[test]\n    fn every_{lower}_decodes_by_its_ordinal() {{\n        let messages = [{list}];\n        for message in messages {{\n            let mut bytes = [0; wire::MAX_MESSAGE];\n            let mut handles = [0; wire::MAX_HANDLES];\n            let (len, count) = message.encode({transaction}LATEST, &mut bytes, &mut handles).unwrap();\n            let (header, body) = wire::Header::decode(&bytes[..len]).unwrap();\n            let handles = &handles[..count];\n            assert_eq!(header.method, message.method());\n            assert_eq!({name}::decode(&header, body, handles, LATEST), Ok(message));\n            let unknown = wire::Header {{ method: wire::CONTROL, ..header }};\n            assert_eq!({name}::decode(&unknown, body, handles, LATEST), Err(wire::Error::Method));\n            let wrong = wire::Header {{ kind: wire::Kind::{other}, ..header }};\n            assert_eq!({name}::decode(&wrong, body, handles, LATEST), Err(wire::Error::Header));\n        }}",
+            lower = name.to_lowercase(),
+            list = list.join(", ")
+        );
+        let later: Vec<String> = chosen
+            .iter()
+            .filter(|method| self.later(method.since).is_some())
+            .map(|method| value(method))
+            .collect();
+        for message in later {
+            let _ = writeln!(
+                self.out,
+                "        {{\n        let message = {message};\n        let mut bytes = [0; wire::MAX_MESSAGE];\n        let mut handles = [0; wire::MAX_HANDLES];\n        assert_eq!(message.encode({transaction}SINCE, &mut bytes, &mut handles), Err(wire::Error::Level));\n        let (len, count) = message.encode({transaction}LATEST, &mut bytes, &mut handles).unwrap();\n        let (header, body) = wire::Header::decode(&bytes[..len]).unwrap();\n        assert_eq!({name}::decode(&header, body, &handles[..count], SINCE), Err(wire::Error::Method));\n        }}"
+            );
+        }
+        self.out.push_str("    }\n");
+    }
+}
+
+const ROUND_TRIP: &str = "    macro_rules! round_trip {
+        ($value:expr, $level:expr) => {{
+            let value = $value;
+            let mut bytes = [0; wire::MAX_MESSAGE];
+            let mut handles = [0; wire::MAX_HANDLES];
+            let (len, count) = wire::encode(&value, $level, &mut bytes, &mut handles).unwrap();
+            assert_eq!(wire::decode(&bytes[..len], &handles[..count], $level), Ok(value));
+        }};
+    }
+";
+
+const LATER: &str = "    /// Refused when encoded at the first level, and when decoded there after
+    /// being encoded at the latest.
+    macro_rules! later {
+        ($value:expr, $encode:expr, $decode:expr) => {{
+            fn like<T>(_: &T, result: Result<T, wire::Error>) -> Option<wire::Error> {
+                result.err()
+            }
+            let value = $value;
+            let mut bytes = [0; wire::MAX_MESSAGE];
+            let mut handles = [0; wire::MAX_HANDLES];
+            assert_eq!(wire::encode(&value, SINCE, &mut bytes, &mut handles), Err($encode));
+            let (len, count) = wire::encode(&value, LATEST, &mut bytes, &mut handles).unwrap();
+            let decoded = wire::decode(&bytes[..len], &handles[..count], SINCE);
+            assert_eq!(like(&value, decoded), Some($decode));
+        }};
+    }
+
+";

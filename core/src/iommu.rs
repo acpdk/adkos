@@ -2,11 +2,10 @@ use core::fmt::Write;
 use core::ptr::with_exposed_provenance_mut;
 
 use alloc::vec::Vec;
-use core::ops::RangeInclusive;
-use core::sync::atomic::{AtomicBool, Ordering};
 
 use adkos_acpi::{AmdUnit, RemappingUnit, ScopeKind};
 use adkos_kernel::amd_iommu::AmdIommu;
+use adkos_kernel::iommu::topology::{self, Bridge, Lost, Scope};
 use adkos_kernel::iommu::{Error, Hardware, Iommu};
 use adkos_kernel::process::Pci;
 
@@ -35,7 +34,7 @@ const AMD_REGISTERS: u64 = 0x4000;
 const PCI_ADDRESS: u16 = 0xcf8;
 const PCI_DATA: u16 = 0xcfc;
 const HEADER_TYPE: u8 = 0x0c;
-const BRIDGE_BUSES: u8 = 0x18;
+const MULTIFUNCTION: u32 = 0x80 << 16;
 
 pub struct Unit {
     base: u64,
@@ -75,6 +74,13 @@ impl Engine {
         }
     }
 
+    fn alias(&mut self, unit: &mut Unit, source: u16, alias: u16) -> Result<(), Error> {
+        match self {
+            Self::Intel(iommu) => iommu.alias(unit, source, alias),
+            Self::Amd(_) => Err(Error::Unsupported),
+        }
+    }
+
     fn clear(&mut self, unit: &mut Unit, source: u16) -> Result<(), Error> {
         match self {
             Self::Intel(iommu) => iommu.clear(unit, source),
@@ -101,19 +107,21 @@ struct Remapper {
     engine: Engine,
     unit: Unit,
     all: bool,
-    devices: Vec<u16>,
-    ranges: Vec<RangeInclusive<u16>>,
+    scope: Scope,
     io_apics: Vec<(u8, u16)>,
 }
 
-impl Remapper {
-    fn covers(&self, source: u16) -> bool {
-        self.devices.contains(&source) || self.ranges.iter().any(|range| range.contains(&source))
-    }
+struct State {
+    units: Vec<Remapper>,
+    lost: Lost,
+    bridges: Option<Vec<Bridge>>,
 }
 
-static IOMMU: SpinLock<Vec<Remapper>> = SpinLock::new(Vec::new());
-static PARTIAL: AtomicBool = AtomicBool::new(false);
+static IOMMU: SpinLock<State> = SpinLock::new(State {
+    units: Vec::new(),
+    lost: Lost::new(),
+    bridges: None,
+});
 
 fn config(source: u16, offset: u8) -> u32 {
     arch::port_out(
@@ -124,19 +132,32 @@ fn config(source: u16, offset: u8) -> u32 {
     arch::port_in(PCI_DATA, 4)
 }
 
-fn bridge_buses(bridge: u16) -> Option<RangeInclusive<u8>> {
-    let is_bridge =
-        config(bridge, 0) & 0xffff != 0xffff && config(bridge, HEADER_TYPE) >> 16 & 0x7f == 1;
-    let [_, secondary, subordinate, _] = config(bridge, BRIDGE_BUSES).to_le_bytes();
-    (is_bridge && secondary != 0 && secondary <= subordinate).then_some(secondary..=subordinate)
+fn bridge(source: u16) -> Option<Bridge> {
+    Bridge::read(source, |offset| config(source, offset))
 }
 
-fn owner(units: &mut [Remapper], source: u16) -> Option<&mut Remapper> {
-    let explicit = units.iter().position(|remapper| remapper.covers(source));
-    let index = explicit.or_else(|| {
-        let complete = !PARTIAL.load(Ordering::Relaxed);
-        units.iter().position(|remapper| complete && remapper.all)
-    })?;
+fn bridges() -> Vec<Bridge> {
+    let mut found = Vec::new();
+    for bus in 0..=u16::from(u8::MAX) {
+        for device in 0..32 {
+            let first = bus << 8 | device << 3;
+            if config(first, 0) & 0xffff == 0xffff {
+                continue;
+            }
+            let functions = if config(first, HEADER_TYPE) & MULTIFUNCTION == 0 {
+                1
+            } else {
+                8
+            };
+            found.extend((first..first + functions).filter_map(bridge));
+        }
+    }
+    found
+}
+
+fn owner<'a>(units: &'a mut [Remapper], lost: &Lost, source: u16) -> Option<&'a mut Remapper> {
+    let scopes = units.iter().map(|remapper| (&remapper.scope, remapper.all));
+    let index = topology::owner(source, scopes, lost)?;
     units.get_mut(index)
 }
 
@@ -208,8 +229,8 @@ fn usable(units: &[Remapper], segment: u16, base: u64, size: u64) -> bool {
 }
 
 pub fn start_amd(scope: &AmdUnit) -> bool {
-    let mut units = IOMMU.lock();
-    if !usable(&units, scope.segment, scope.base, AMD_REGISTERS) {
+    let units = &mut IOMMU.lock().units;
+    if !usable(units, scope.segment, scope.base, AMD_REGISTERS) {
         return false;
     }
     let mut unit = Unit { base: scope.base };
@@ -220,67 +241,82 @@ pub fn start_amd(scope: &AmdUnit) -> bool {
         engine: Engine::Amd(iommu),
         unit,
         all: false,
-        devices: Vec::new(),
-        ranges: scope
-            .ranges
-            .iter()
-            .flatten()
-            .map(|&(first, last)| first..=last)
-            .collect(),
+        scope: Scope {
+            devices: Vec::new(),
+            ranges: scope
+                .ranges
+                .iter()
+                .flatten()
+                .map(|&(first, last)| first..=last)
+                .collect(),
+        },
         io_apics: Vec::new(),
     });
     true
 }
 
 pub fn start(scope: &RemappingUnit) -> bool {
-    let started = start_unit(scope);
-    if !started && scope.segment == 0 && !scope.all {
-        PARTIAL.store(true, Ordering::Relaxed);
+    let (devices, io_apics, complete) = resolve(scope);
+    let mut state = IOMMU.lock();
+    let Err(devices) = start_unit(&mut state.units, scope, devices, io_apics) else {
+        return true;
+    };
+    if scope.segment == 0 && !scope.all {
+        state.lost.add(complete.then_some(devices));
     }
-    started
+    false
 }
 
-fn start_unit(scope: &RemappingUnit) -> bool {
-    let base = scope.base;
-    let mut units = IOMMU.lock();
-    if !usable(&units, scope.segment, base, PAGE) {
-        return false;
-    }
-    let mut unit = Unit { base };
-    let Ok(iommu) = Iommu::new(&mut unit) else {
-        return false;
-    };
-    let (mut devices, mut ranges, mut io_apics) = (Vec::new(), Vec::new(), Vec::new());
+fn resolve(scope: &RemappingUnit) -> (Scope, Vec<(u8, u16)>, bool) {
+    let (mut devices, mut io_apics, mut complete) = (Scope::new(), Vec::new(), true);
     for device in scope.scopes.iter().flatten() {
-        let Some(source) = device.source(|bridge| bridge_buses(bridge).map(|range| *range.start()))
-        else {
+        let Some(source) = device.source(|at| bridge(at).map(|found| found.secondary)) else {
+            complete = false;
             continue;
         };
         match device.kind {
-            ScopeKind::Endpoint => devices.push(source),
+            ScopeKind::Endpoint => devices.devices.push(source),
             ScopeKind::Bridge => {
-                devices.push(source);
-                ranges.extend(bridge_buses(source).map(|buses| {
-                    u16::from(*buses.start()) << 8..=u16::from(*buses.end()) << 8 | 0xff
-                }));
+                if let Some(found) = bridge(source) {
+                    devices.add_bridge(&found);
+                } else {
+                    devices.devices.push(source);
+                    complete = false;
+                }
             }
             ScopeKind::IoApic(id) => io_apics.push((id, source)),
             ScopeKind::Hpet(_) => {}
         }
     }
+    (devices, io_apics, complete)
+}
+
+fn start_unit(
+    units: &mut Vec<Remapper>,
+    scope: &RemappingUnit,
+    devices: Scope,
+    io_apics: Vec<(u8, u16)>,
+) -> Result<(), Scope> {
+    let base = scope.base;
+    if !usable(units, scope.segment, base, PAGE) {
+        return Err(devices);
+    }
+    let mut unit = Unit { base };
+    let Ok(iommu) = Iommu::new(&mut unit) else {
+        return Err(devices);
+    };
     units.push(Remapper {
         engine: Engine::Intel(iommu),
         unit,
         all: scope.all,
-        devices,
-        ranges,
+        scope: devices,
         io_apics,
     });
-    true
+    Ok(())
 }
 
 pub fn start_remapping(io_apics: impl Iterator<Item = u8>) -> bool {
-    let mut units = IOMMU.lock();
+    let units = &mut IOMMU.lock().units;
     let x2apic = arch::x2apic();
     let mut io_apics = io_apics;
     let listed = io_apics.all(|id| {
@@ -321,8 +357,8 @@ fn remap(
 }
 
 pub fn message_address(pci: &Pci, vector: u8) -> Option<u64> {
-    let mut units = IOMMU.lock();
-    let handle = match owner(&mut units, source(pci)) {
+    let State { units, lost, .. } = &mut *IOMMU.lock();
+    let handle = match owner(units, lost, source(pci)) {
         Some(remapper) => remap(remapper, source(pci), vector, false).ok()?,
         None => None,
     };
@@ -332,7 +368,7 @@ pub fn message_address(pci: &Pci, vector: u8) -> Option<u64> {
 }
 
 pub fn io_apic_entry(id: u8, vector: u8, level: bool) -> Option<u64> {
-    let mut units = IOMMU.lock();
+    let units = &mut IOMMU.lock().units;
     let found = units.iter().enumerate().find_map(|(at, remapper)| {
         let &(_, source) = remapper.io_apics.iter().find(|&&(apic, _)| apic == id)?;
         Some((at, source))
@@ -351,15 +387,31 @@ pub const fn source(pci: &Pci) -> u16 {
 }
 
 pub fn isolate(pci: &Pci) -> bool {
-    let mut units = IOMMU.lock();
-    let Some(Remapper { engine, unit, .. }) = owner(&mut units, source(pci)) else {
+    let State {
+        units,
+        lost,
+        bridges,
+    } = &mut *IOMMU.lock();
+    let source = source(pci);
+    let Some(Remapper { engine, unit, .. }) = owner(units, lost, source) else {
         return false;
     };
-    engine.attach(unit, source(pci)).is_ok() && engine.enable(unit).is_ok()
+    let aliases = match engine {
+        Engine::Intel(_) => topology::aliases(source, bridges.get_or_insert_with(self::bridges)),
+        Engine::Amd(_) => Some(Vec::new()),
+    };
+    aliases.is_some_and(|aliases| {
+        engine.attach(unit, source).is_ok()
+            && aliases
+                .into_iter()
+                .all(|alias| engine.alias(unit, source, alias).is_ok())
+            && engine.enable(unit).is_ok()
+    })
 }
 
 fn with_domain<T>(pci: &Pci, action: impl FnOnce(&mut Engine, &mut Unit) -> T) -> Option<T> {
-    owner(&mut IOMMU.lock(), source(pci)).map(|Remapper { engine, unit, .. }| action(engine, unit))
+    let State { units, lost, .. } = &mut *IOMMU.lock();
+    owner(units, lost, source(pci)).map(|Remapper { engine, unit, .. }| action(engine, unit))
 }
 
 pub fn map(pci: &Pci, physical: u64, pages: u64) -> bool {
