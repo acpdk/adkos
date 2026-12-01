@@ -158,8 +158,8 @@ impl Platform for Machine {
                 None => self.pci_read(address),
             }
         })?;
-        if let Err(step) = allowed {
-            let _ = writeln!(self, "adkos: iommu probe failed at {step}");
+        if let Err((step, value)) = allowed {
+            let _ = writeln!(self, "adkos: iommu probe failed at {step} value={value:#x}");
         }
         Some((allowed.is_ok(), blocked))
     }
