@@ -60,7 +60,10 @@ jobs:
           save-cache: ${{ env.SAVE_CACHE }}
           qemu: "true"
           tools: ""
+      # Every scenario must run here: a missing tool fails instead of skipping.
       - run: cargo xtask scenarios ${{ matrix.profile == 'release' && '--release' || '' }}
+        env:
+          ADKOS_NO_SKIP: "1"
 
   coverage:
     runs-on: ubuntu-latest

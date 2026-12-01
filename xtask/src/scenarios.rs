@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
-use std::{fmt, fs};
+use std::{env, fmt, fs};
 
 use crate::Result;
 use crate::build::{self, COMMAND_LINE_PATH, KERNEL_PATH, Profile};
@@ -212,11 +212,15 @@ pub fn run_all(profile: Profile) -> Result {
             )
         })
         .collect();
+    // CI sets ADKOS_NO_SKIP so that a scenario cannot pass there by being skipped.
+    let strict = env::var_os("ADKOS_NO_SKIP").is_some();
     let mut failed = 0;
     for (name, result) in &results {
         match result {
             Ok(()) => println!("scenario {name} ... ok"),
-            Err(error) if error.is::<Skipped>() => println!("scenario {name} ... skipped: {error}"),
+            Err(error) if error.is::<Skipped>() && !strict => {
+                println!("scenario {name} ... skipped: {error}");
+            }
             Err(error) => {
                 failed += 1;
                 println!("scenario {name} ... FAILED\n{error}");
@@ -887,7 +891,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     session.expect("says shout wrote its file")?;
     for line in [
         "exited code=0",
-        "TOP SECRET",
+        "TOP SECRET!",
         "erased notes",
         "error: not found",
         "confirm: remove user ana? type yes",

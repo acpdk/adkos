@@ -210,13 +210,33 @@ fn granted(grant: Option<&str>, method: u32, payload: &[u8]) -> (u32, Vec<u8>) {
         let Some((name, item)) = rest.split_once('/') else {
             return denied;
         };
-        let (method, text) = match (method, core::str::from_utf8(data)) {
-            (file::GET, _) => (accounts::GET, None),
-            (file::SET, Ok(text)) => (accounts::SET, Some(text)),
+        let mut skip = 0;
+        let mut at = None;
+        let (method, text) = match method {
+            file::GET => {
+                let Some(offset) = read_offset(data).and_then(|o| usize::try_from(o).ok()) else {
+                    return denied;
+                };
+                skip = offset;
+                (accounts::GET, None)
+            }
+            file::SET => (accounts::SET, Some(data)),
+            file::WRITE => {
+                let Some((offset, bytes)) = data.split_first_chunk::<8>() else {
+                    return denied;
+                };
+                at = Some(alloc::format!("{}", u64::from_le_bytes(*offset)));
+                (accounts::WRITE, Some(bytes))
+            }
             _ => return denied,
         };
+        let text = match text.map(core::str::from_utf8) {
+            Some(Ok(text)) if !text.contains('\0') => Some(text),
+            Some(_) => return denied,
+            None => None,
+        };
         let mut request = Vec::from(name.as_bytes());
-        for field in [Some(item), text].into_iter().flatten() {
+        for field in [Some(item), at.as_deref(), text].into_iter().flatten() {
             request.push(0);
             request.extend_from_slice(field.as_bytes());
         }
@@ -224,13 +244,15 @@ fn granted(grant: Option<&str>, method: u32, payload: &[u8]) -> (u32, Vec<u8>) {
             protocol: accounts::PROTOCOL,
             method,
         };
-        call_message(USERS, header, &request, &mut reply).map(|(method, bytes)| {
-            let method = if method == accounts::DONE {
-                file::DONE
-            } else {
-                file::FAILED
-            };
-            (method, bytes)
+        call_message(USERS, header, &request, &mut reply).map(|(answer, bytes)| {
+            match (answer == accounts::DONE, method == accounts::GET) {
+                (true, true) => match bytes.get(skip..) {
+                    Some(tail) => (file::DONE, tail),
+                    None => (file::FAILED, &b"TooLarge"[..]),
+                },
+                (true, false) => (file::DONE, bytes),
+                (false, _) => (file::FAILED, bytes),
+            }
         })
     } else {
         let Some(path) = path.strip_prefix("/file") else {
@@ -249,6 +271,15 @@ fn granted(grant: Option<&str>, method: u32, payload: &[u8]) -> (u32, Vec<u8>) {
     match answer {
         Ok((method, bytes)) => (method, Vec::from(bytes)),
         Err(_) => denied,
+    }
+}
+
+/// The offset of a GET: none, a u32 or a u64, little endian, as files takes it.
+fn read_offset(data: &[u8]) -> Option<u64> {
+    match data {
+        [] => Some(0),
+        [a, b, c, d] => Some(u64::from(u32::from_le_bytes([*a, *b, *c, *d]))),
+        long => long.try_into().ok().map(u64::from_le_bytes),
     }
 }
 

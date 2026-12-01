@@ -22,7 +22,7 @@ stopped with `kill`, and the parent channel.
 |---|---|
 | `say!(...)` | writes a formatted line to the console |
 | `file::read()`, `file::write(bytes)` | read and replace the file lent with `with /file/...` or `with /user/<name>/...` |
-| `file::read_at(offset)`, `file::write_at(offset, bytes)` | read up to one message from `offset`, or write any length there in 2 KiB pieces (not atomic across pieces), on a file lent from `/file` |
+| `file::read_at(offset)`, `file::write_at(offset, bytes)` | read up to one message from `offset`, or write any length there in 2 KiB pieces (not atomic across pieces); a file lent from `/user/<name>` holds at most 256 bytes and must stay UTF-8 text without NUL bytes |
 | `Network::ask()` | asks for the network lent with `with /net`; refused otherwise |
 | `network.resolve(name)` | resolves a name through DNS |
 | `network.connect(address, port)` | opens a TCP stream, closed when dropped |
