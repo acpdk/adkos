@@ -26,41 +26,16 @@ const PRIVATE: &str = "users";
 const CRYPT: &[u8] = b"adkos-crypt\0";
 const KEY: usize = 64;
 
-struct Disk(u64);
-
-impl Disk {
-    fn call(&self, method: u32, payload: &[u8], answer: &mut [u8]) -> bool {
-        let mut reply = [0; MAX_MESSAGE];
-        let header = Header {
-            protocol: block::PROTOCOL,
-            method,
-        };
-        match call_message(self.0, header, payload, &mut reply) {
-            Ok((block::DONE, bytes)) if bytes.len() == answer.len() => {
-                answer.copy_from_slice(bytes);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    fn sectors(&self) -> Option<u64> {
-        let mut size = [0; 8];
-        self.call(block::SIZE, &[], &mut size)
-            .then(|| u64::from_le_bytes(size))
-    }
-}
+struct Disk(block::Client);
 
 impl Device for Disk {
     fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool {
-        self.call(block::READ, &block.to_le_bytes(), data)
+        self.0.transfer(false, block, data)
     }
 
     fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
-        let mut request = [0; 8 + BLOCK];
-        request[..8].copy_from_slice(&block.to_le_bytes());
-        request[8..].copy_from_slice(data);
-        self.call(block::WRITE, &request, &mut [])
+        let mut copy = *data;
+        self.0.transfer(true, block, &mut copy)
     }
 }
 
@@ -139,9 +114,12 @@ fn main(disks: u64) -> u64 {
     let clients = [SHELL, users];
     let mut asked = false;
     for index in 0..disks.min(MAX_DISKS) {
-        let mut disk = Disk(FIRST_DISK + index);
+        let Ok(client) = block::Client::open(FIRST_DISK + index) else {
+            continue;
+        };
+        let mut disk = Disk(client);
         let mut first = [0; BLOCK];
-        let (Some(sectors), true) = (disk.sectors(), disk.read(0, &mut first)) else {
+        let (Some(sectors), true) = (disk.0.sectors(), disk.read(0, &mut first)) else {
             continue;
         };
         let encrypted = first.starts_with(SCRATCH) || first.starts_with(CRYPT);
