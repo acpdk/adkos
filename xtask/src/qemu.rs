@@ -546,7 +546,7 @@ fn scratch_disk(esp: &Path, blank: bool) -> Result<PathBuf> {
             .create(name, adkos_fs::Kind::File)
             .map_err(fs_error)?;
         for (index, chunk) in bytes.chunks(FILE_CHUNK).enumerate() {
-            let offset = u32::try_from(index * FILE_CHUNK)?;
+            let offset = u64::try_from(index * FILE_CHUNK)?;
             volume.write_at(inode, offset, chunk).map_err(fs_error)?;
         }
     }

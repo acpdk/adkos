@@ -351,7 +351,7 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 - Per-process memory: budgets are set by the kernel (services unbounded above an 8 MiB reserve, launched programs 1/16 of free memory) rather than granted as a capability the parent chooses; heap pages are only returned when the process ends; allocations of 1024 pages, 16 DMA pages, 256 shared pages and 64 mappings per call (`libs/abi`).
 - Per process: 256 handles, 64 queued messages, 16 launched programs; messages up to 4 KiB; waits on 16 handles at most (`kernel/src/process.rs`, `libs/abi`).
 - Program images up to 1 MiB; 64 CPUs; 4 I/O APICs.
-- `adkfs`: files up to 8 MiB through double-indirect blocks, names up to 27 bytes.
+- `adkfs`: names up to 27 bytes; volumes up to 2 TiB (32-bit block numbers); a replacing write fits one journal transaction (about 120 KiB, larger files are written in parts); directories and free inodes are searched linearly.
 - System calls are direct, not queue-based; bulk driver traffic does not use rings yet; rings are single-producer.
 - Network: 16 TCP connections and 16 ports in all, 4 of each per program; 8 datagram buffers; `write_all` still retries while the send window is full.
 - One VT-d remapping unit, no interrupt remapping, no AMD-Vi; no KASLR.
@@ -368,7 +368,7 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 - **Kernel core**: physical and virtual memory, frame allocator, exceptions, ACPI discovery, local APIC timer, SMP start-up, kernel heap, preemptive SMP scheduler, I/O APIC routing, MSI and MSI-X.
 - **Objects and user mode**: handles with audited rights, channels that move handles, blocking waits, shared memory with reference-counted frames and single-producer rings, user mode, position-independent ELF programs from the initrd with ASLR.
 - **Drivers in user space**: supervisor that restarts crashed drivers and stops their DMA while they are down; Intel VT-d with one DMA domain per driver (one remapping unit); PCI enumeration; display, PS/2 and serial input, virtio block and net, NVMe, AHCI with MSI, xHCI with a USB keyboard.
-- **Storage and network**: `adkfs` with a write-ahead journal and the `files` service; Ethernet, ARP, IPv4, ICMP, UDP, DHCP, TCP, DNS and a socket service open to any program, with outgoing connections.
+- **Storage and network**: `adkfs` with a write-ahead journal, extents up to 2 TiB per file, a block cache and crash-safe removal of large files and the `files` service; Ethernet, ARP, IPv4, ICMP, UDP, DHCP, TCP, DNS and a socket service open to any program, with outgoing connections.
 - **Verification**: Kani proofs for rings and parsers, fuzzing of system calls (with unreachable channels freed), a user library for writing programs.
 - **Security**: hybrid Ed25519 + ML-DSA-65 image signatures verified at boot, key rotation and revocation, measured boot, encrypted users bound to the TPM, disk encryption, password attempt limits, sessions, powerbox and trusted confirmation.
 
@@ -378,7 +378,7 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 2. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later.
 3. Memory: a quota granted as a capability instead of a fixed per-process limit, large pages (2 MiB and 1 GiB), read-only file mappings shared from the page cache, and memory pressure notifications before a process is stopped.
 4. Attenuated, time-limited handles: a process can pass another a narrower right that expires.
-5. `adkfs` for large files through extents, on top of the page cache.
+5. `adkfs` on top of the page cache.
 6. Complete DMA and address isolation: several VT-d units, bridge scopes, interrupt remapping, AMD-Vi, and KASLR.
 7. Deeper verification: Kani on handle rights. Later, once the kernel design stops changing, Verus for the frame allocator, page tables and IOMMU mappings, as Atmosphere and Asterinas do, and Aeneas with Lean for cryptography and parsers that need full proofs. Creusot and Prusti are not used, being less mature for kernel code. The whole kernel is out of reach (seL4 took about 20 person-years for 9,000 lines designed for the proof); drivers, hardware and configuration stay outside the proofs.
 8. Real hardware: xHCI hubs and mass storage, and every phase tested on a physical machine.

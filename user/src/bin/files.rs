@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use adkos_crypto::Xts;
-use adkos_fs::{BLOCK, Device, Error, Fs, Kind};
+use adkos_fs::{BLOCK, Device, Error, Fs, Kind, MAX_BLOCKS};
 use adkos_user::{
     FOREVER, Header, MAX_MESSAGE, Text, block, call_message, file, send_message, volume, wait_any,
     wait_message, write,
@@ -131,7 +131,7 @@ fn open(users: u64, disk: Disk, first: &[u8; BLOCK], sectors: u64) -> Option<Fs<
         .get_mut(CRYPT.len() + 2..CRYPT.len() + 2 + sealed.len())?
         .copy_from_slice(sealed);
     volume.disk.write(0, &header).then_some(())?;
-    Fs::format(volume, sectors - 1).ok()
+    Fs::format(volume, (sectors - 1).min(MAX_BLOCKS)).ok()
 }
 
 fn main(disks: u64) -> u64 {
@@ -284,7 +284,7 @@ fn handle(
             }
             let offset = match data {
                 [] => 0,
-                [a, b, c, d] => u32::from_le_bytes([*a, *b, *c, *d]),
+                [a, b, c, d] => u64::from(u32::from_le_bytes([*a, *b, *c, *d])),
                 _ => return Err(Error::BadName),
             };
             if offset > size {
