@@ -3,6 +3,7 @@ use core::ptr::with_exposed_provenance_mut;
 
 use alloc::vec::Vec;
 use core::ops::RangeInclusive;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use adkos_acpi::{RemappingUnit, ScopeKind};
 use adkos_kernel::iommu::{Error, Hardware, Iommu};
@@ -53,6 +54,7 @@ impl Remapper {
 }
 
 static IOMMU: SpinLock<Vec<Remapper>> = SpinLock::new(Vec::new());
+static PARTIAL: AtomicBool = AtomicBool::new(false);
 
 fn config(source: u16, offset: u8) -> u32 {
     arch::port_out(
@@ -72,7 +74,10 @@ fn bridge_buses(bridge: u16) -> Option<RangeInclusive<u8>> {
 
 fn owner(units: &mut [Remapper], source: u16) -> Option<&mut Remapper> {
     let explicit = units.iter().position(|remapper| remapper.covers(source));
-    let index = explicit.or_else(|| units.iter().position(|remapper| remapper.all))?;
+    let index = explicit.or_else(|| {
+        let complete = !PARTIAL.load(Ordering::Relaxed);
+        units.iter().position(|remapper| complete && remapper.all)
+    })?;
     units.get_mut(index)
 }
 
@@ -131,6 +136,14 @@ impl Hardware for Unit {
 }
 
 pub fn start(scope: &RemappingUnit) -> bool {
+    let started = start_unit(scope);
+    if !started && scope.segment == 0 && !scope.all {
+        PARTIAL.store(true, Ordering::Relaxed);
+    }
+    started
+}
+
+fn start_unit(scope: &RemappingUnit) -> bool {
     let base = scope.base;
     let mut units = IOMMU.lock();
     if scope.segment != 0
