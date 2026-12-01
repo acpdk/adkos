@@ -111,7 +111,7 @@ instead of crashing it.
 ### Native interface
 
 - Every resource is a kernel object (process, thread, memory region, channel, file, device).
-- Access is through handles that carry rights, can be duplicated with fewer rights and passed over channels.
+- Access is through handles that carry rights, can be duplicated with fewer rights and an expiry, and passed over channels; a copy never outlives the handle it comes from.
 - Each process has its own namespace built from the handles it was granted; there is no global root user.
 - System calls go through a per-process submission and completion queue in a page the process names with `queue`; `submit` runs up to 32 entries in order, and only `queue`, `submit` and `exit` enter the kernel directly. The user runtime sends each call through the queue one at a time (see Known debt).
 
@@ -334,7 +334,7 @@ after, and the simple path stays as the reference it must match.
    until it drains, as NAPI does; a dedicated core only under sustained load,
    within the energy policy.
 7. **Page cache**: read-only cache pages mapped to clients by capability, with
-   read-ahead on sequential access (base items 1 and 5).
+   read-ahead on sequential access (base items 1 and 4).
 
 Techniques that need a hypervisor (VMFUNC) or move services into ring 0 (MPK
 based IPC) are rejected, because they weaken isolation.
@@ -426,7 +426,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 ## Quality and verification
 
 - Unit tests on the host for pure logic; integration tests inside QEMU, both run locally with `cargo xtask test`.
-- Fuzzing of the system call layer, Kani proofs on rings, parsers and handles, Miri on the shared libraries' tests, a 96 % line coverage floor and mutation testing, in the CI tiers of the README. The plan for deeper proofs is roadmap item 7.
+- Fuzzing of the system call layer, Kani proofs on rings, parsers and handles, Miri on the shared libraries' tests, a 96 % line coverage floor and mutation testing, in the CI tiers of the README. The plan for deeper proofs is roadmap item 6.
 - Benchmarks for syscall latency, context switch and I/O, tracked over time.
 - Every phase ends with an audit in the same pull request, and the pull
   request summarizes what it found. The audit looks for bugs, design flaws and
@@ -448,8 +448,9 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 - Up to 8 VT-d units on PCI segment 0; requests from conventional PCI behind a bridge are not aliased to the bridge; if a unit with an explicit scope cannot start, devices no longer fall back to the include-all unit and only explicitly scoped devices are isolated; interrupt remapping only when every unit supports it and lists every I/O APIC, all device interrupts go to the boot processor, HPET is not remapped; AMD-Vi isolates DMA but does not remap interrupts or follow IVRS aliases, QEMU's AMD-Vi translates emulated devices only with dma-remap=on and logs page faults with a zero address, so its probe checks the faulting device but not the address; KASLR moves only the kernel image (about 9 bits), not the physical window, heap or stacks, and is off on CPUs without RDRAND.
 - NVMe with one I/O queue; xHCI hubs only up to USB 2 (no SuperSpeed hubs, five tiers, eight devices), and mass storage only probed (capacity and first sector, read-only) and not mounted until files serves more than one volume; CRB TPMs only with buffers in the register page (not AMD firmware TPMs); the recovery key is shown once on the console and cannot be printed or replaced yet.
 - `unsafe` beyond the three allowed places: `libs/heap` (allocator free lists, 10 blocks) and the user runtime's DMA, shared-memory and allocator code (18 blocks). Every block carries a `// SAFETY:` comment enforced by clippy; none is proved.
-- Verification: Kani covers rings and the key list, the `adkfs` journal (hostile descriptors and the crash order of a commit; directory leaves are too large for CBMC and are covered by tests), initrd, the FADT, DMAR, MADT and IVRS parsers, the IPv4, UDP, TCP, DHCP and DNS parsers, the kernel's handle rights check and the handle table on its own (`duplicate`, `close` and lending, with a bounded table). Kani found the short TCP header crash fixed in #69. Reference counting and channel collection through the whole `System` are covered only by tests and a 200,000-call system call fuzzer.
+- Verification: Kani covers rings and the key list, the `adkfs` journal (hostile descriptors and the crash order of a commit; directory leaves are too large for CBMC and are covered by tests), initrd, the FADT, DMAR, MADT and IVRS parsers, the IPv4, UDP, TCP, DHCP and DNS parsers, the kernel's handle rights check and the handle table on its own (`duplicate` with its expiry, `expire`, `close` and lending, with a bounded table). Kani found the short TCP header crash fixed in #69. Reference counting and channel collection through the whole `System` are covered only by tests and a 200,000-call system call fuzzer.
 - Miri skips `fs`, `keys`, `sign`, `vault`, the kernel and the Argon2 test in `crypto`: their tests take minutes or do not finish under it (the kernel's `iommu` hang tests spin), and the user runtime's `unsafe` has no host tests.
+- Handle expiry: an expired handle is revoked at the first system call, from any process, at or after its deadline (the millisecond clock, in 10 ms ticks), not by a timer; mappings already made from an expired memory handle stay until the process ends.
 - Not yet tested on a physical machine.
 
 ## Roadmap
@@ -481,7 +482,7 @@ After the known debt and the base items below, in this order:
 
 - **Boot and tooling**: workspace, `cargo xtask lint`, `test` and `run`, our UEFI loader, boot scenarios across CPU models.
 - **Kernel core**: physical and virtual memory, frame allocator, exceptions, ACPI discovery, local APIC timer, SMP start-up, kernel heap, preemptive SMP scheduler, I/O APIC routing, MSI and MSI-X.
-- **Objects and user mode**: handles with audited rights, channels that move handles, blocking waits, system calls through a per-process submission and completion queue, quotas of pages, handles, messages and programs lent by the parent, lanes (two shared-memory rings per client) for block and socket traffic, shared memory with reference-counted frames and multi-producer rings, user mode, position-independent ELF programs from the initrd with ASLR.
+- **Objects and user mode**: handles with audited rights that can be narrowed and given an expiry, revoked with their objects released when it passes, even while queued in a message, channels that move handles, blocking waits, system calls through a per-process submission and completion queue, quotas of pages, handles, messages and programs lent by the parent, lanes (two shared-memory rings per client) for block and socket traffic, shared memory with reference-counted frames and multi-producer rings, user mode, position-independent ELF programs from the initrd with ASLR.
 - **Drivers in user space**: supervisor that restarts crashed drivers and stops their DMA while they are down; Intel VT-d with one DMA domain per driver across several remapping units, with endpoint and bridge scopes, queued invalidation and interrupt remapping that checks each interrupt's source; AMD-Vi with one DMA domain per driver from the IVRS device ranges; PCI enumeration; display, PS/2 and serial input, virtio block and net, NVMe, AHCI with MSI, xHCI with USB 2 hubs, a USB keyboard and bulk-only mass storage probing.
 - **Storage and network**: `adkfs` v2 with a write-ahead journal, 64-bit block numbers, names up to 255 bytes, directories indexed by a hash trie, atomic `rename` (`mv`), replacing writes of any size spread over several transactions and swapped in atomically, a cache of 64 pages of 4 KiB, each filled with one disk request, and crash-safe removal of large files, and the `files` service; Ethernet, ARP, IPv4, ICMP, UDP, DHCP, TCP, DNS and a socket service open to any program, with outgoing connections.
 - **Verification**: Kani proofs for rings and parsers, fuzzing of system calls (with unreachable channels freed), a user library for writing programs.
@@ -492,28 +493,27 @@ After the known debt and the base items below, in this order:
 1. Bulk driver traffic: lanes already carry block and socket traffic; batched system calls in the user runtime, multiple queues per device and a page cache remain.
 2. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later.
 3. Memory: a quota granted as a capability for every process, including the services started at boot, large pages (2 MiB and 1 GiB), read-only file mappings shared from the page cache, and memory pressure notifications before a process is stopped.
-4. Attenuated, time-limited handles: a process can pass another a narrower right that expires.
-5. `adkfs` on top of the page cache.
-6. Complete DMA and address isolation: AMD-Vi interrupt remapping, and KASLR for the physical window, heap and stacks.
-7. Deeper verification: Kani on channel collection. Later, once the kernel design stops changing, Verus for the frame allocator, page tables and IOMMU mappings, as Atmosphere and Asterinas do, and Aeneas with Lean for cryptography and parsers that need full proofs. Creusot and Prusti are not used, being less mature for kernel code. The whole kernel is out of reach (seL4 took about 20 person-years for 9,000 lines designed for the proof); drivers, hardware and configuration stay outside the proofs.
-8. Real hardware: xHCI hubs and mass storage, and every phase tested on a physical machine.
+4. `adkfs` on top of the page cache.
+5. Complete DMA and address isolation: AMD-Vi interrupt remapping, and KASLR for the physical window, heap and stacks.
+6. Deeper verification: Kani on channel collection. Later, once the kernel design stops changing, Verus for the frame allocator, page tables and IOMMU mappings, as Atmosphere and Asterinas do, and Aeneas with Lean for cryptography and parsers that need full proofs. Creusot and Prusti are not used, being less mature for kernel code. The whole kernel is out of reach (seL4 took about 20 person-years for 9,000 lines designed for the proof); drivers, hardware and configuration stay outside the proofs.
+7. Real hardware: xHCI hubs and mass storage, and every phase tested on a physical machine.
 
 ### System services
 
 Protocols such as HTTP are apps on top, never part of the base. The same services serve servers, clusters, desktop and mobile.
 
-9. TLS in the base, as security rather than an application: links between nodes, updates and device sync.
-10. Signed, declarative configuration, the same on a headless server and a laptop; logs and metrics always on, and a remote console as an optional app.
-11. Atomic system updates with A/B images and rollback.
-12. Power in the scheduler: CPUs put to sleep and woken on demand, and thermal limits; throughput is in the performance path.
-13. A node service whose encrypted channels serve both a server cluster and syncing a phone with a desktop.
-14. Fast boot for the cloud and for tests, through the PVH entry of [Servers and virtual machines](#servers-and-virtual-machines).
+8. TLS in the base, as security rather than an application: links between nodes, updates and device sync.
+9. Signed, declarative configuration, the same on a headless server and a laptop; logs and metrics always on, and a remote console as an optional app.
+10. Atomic system updates with A/B images and rollback.
+11. Power in the scheduler: CPUs put to sleep and woken on demand, and thermal limits; throughput is in the performance path.
+12. A node service whose encrypted channels serve both a server cluster and syncing a phone with a desktop.
+13. Fast boot for the cloud and for tests, through the PVH entry of [Servers and virtual machines](#servers-and-virtual-machines).
 
 ### Native apps
 
-15. The `adk` tool on cargo (`new`, `build`, `run`, `sign`), the app manifest and lifecycle, system-scheduled background tasks, signed packages with atomic install and per-app storage.
-16. The official Rust UI toolkit and a compositor that isolates windows and input.
+14. The `adk` tool on cargo (`new`, `build`, `run`, `sign`), the app manifest and lifecycle, system-scheduled background tasks, signed packages with atomic install and per-app storage.
+15. The official Rust UI toolkit and a compositor that isolates windows and input.
 
 ### Later
 
-17. Second and third architectures: `aarch64` with Devicetree, starting with the Raspberry Pi 4 and 5 (UEFI firmware, GIC, generic timer, PL011 serial, PSCI), then `riscv64`.
+16. Second and third architectures: `aarch64` with Devicetree, starting with the Raspberry Pi 4 and 5 (UEFI firmware, GIC, generic timer, PL011 serial, PSCI), then `riscv64`.

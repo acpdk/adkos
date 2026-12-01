@@ -19,7 +19,8 @@ programs, without changing the kernel.
 ## Principles
 
 - **Capabilities, not ambient authority.** Every resource is reached through a
-  handle with audited rights. Handles travel over channels like any other data.
+  handle with audited rights. Handles travel over channels like any other data,
+  and a copy can carry fewer rights and an expiry.
 - **No root.** There is no all-powerful user and no global namespace. Each
   process sees only what it was granted; administration is a time-limited,
   audited capability.

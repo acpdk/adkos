@@ -109,7 +109,7 @@ impl Rights {
     }
 }
 
-type Handle = (Object, Rights);
+type Handle = handles::Entry<Object>;
 
 pub trait UserAccess {
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>>;
@@ -207,6 +207,7 @@ pub struct System {
     exits: Vec<Option<Exit>>,
     doomed: BTreeSet<u32>,
     serial: u64,
+    expiry: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -241,6 +242,7 @@ impl System {
             exits: Vec::new(),
             doomed: BTreeSet::new(),
             serial: 0,
+            expiry: FOREVER,
         }
     }
 
@@ -270,7 +272,7 @@ impl System {
             .processes
             .get_mut(&id)?
             .handles
-            .insert((object, rights))?;
+            .insert((object, rights, FOREVER))?;
         self.retain(object);
         Some(slot)
     }
@@ -496,12 +498,18 @@ impl System {
             return Outcome::Killed;
         }
         let mut call = Call { id, user };
+        if self.expiry != FOREVER {
+            let now = call.user.clock();
+            if now >= self.expiry {
+                self.expire(&mut call, now);
+            }
+        }
         let result = match number {
             call::EXIT => return Outcome::Exit(first),
             call::YIELD => return Outcome::Yield,
             call::VERSION => Ok(VERSION),
             call::WRITE => self.write(&mut call, first, second, third),
-            call::DUPLICATE => self.duplicate(&mut call, first, Rights(second)),
+            call::DUPLICATE => self.duplicate(&mut call, first, Rights(second), third),
             call::CLOSE => self.close(&mut call, first),
             call::SEND => self.send(&mut call, first, second, third, fourth),
             call::RECEIVE => self.receive(&mut call, first, second, third, fourth),
@@ -534,7 +542,7 @@ impl System {
         handle: u64,
         needed: Rights,
         operation: &str,
-    ) -> Result<Handle, Error> {
+    ) -> Result<(Object, Rights), Error> {
         let id = call.id;
         let checked = self
             .processes
@@ -573,6 +581,7 @@ impl System {
         call: &mut Call<'_, impl UserAccess>,
         handle: u64,
         rights: Rights,
+        expires: u64,
     ) -> Result<u64, Error> {
         let (object, held) = self.check(call, handle, Rights::DUPLICATE, "duplicate")?;
         if !held.contains(rights) {
@@ -582,9 +591,57 @@ impl System {
             return Err(Error::AccessDenied);
         }
         let process = self.processes.get_mut(&call.id).ok_or(Error::BadHandle)?;
-        let slot = process.handles.duplicate(handle, rights)?;
+        let slot = process.handles.duplicate(handle, rights, expires)?;
+        self.expiry = self.expiry.min(expires);
         self.retain(object);
         Ok(slot)
+    }
+
+    fn expire(&mut self, call: &mut Call<'_, impl UserAccess>, now: u64) {
+        let mut expired = Vec::new();
+        for (&id, process) in &mut self.processes {
+            let objects = process.handles.expire(now);
+            if !objects.is_empty() {
+                let count = objects.len();
+                call.user
+                    .audit(format_args!("process {id} handles expired: {count}"));
+                if self.waiting.remove(&id).is_some() {
+                    self.wakes.push(id);
+                }
+            }
+            expired.extend(objects);
+        }
+        let inboxes = self
+            .channels
+            .iter_mut()
+            .flatten()
+            .flat_map(|channel| &mut channel.inbox);
+        for message in inboxes.flatten() {
+            if let Some((object, ..)) = message
+                .handle
+                .take_if(|&mut (_, _, until)| until <= now && until != FOREVER)
+            {
+                expired.push(object);
+            }
+        }
+        if self.drop_references(expired) {
+            self.collect();
+        }
+        self.expiry = self.next_expiry();
+    }
+
+    fn next_expiry(&self) -> u64 {
+        let held = self
+            .processes
+            .values()
+            .map(|process| process.handles.next_expiry());
+        let queued = self
+            .channels
+            .iter()
+            .flatten()
+            .flat_map(|channel| channel.inbox.iter().flatten())
+            .filter_map(|message| message.handle.map(|(_, _, until)| until));
+        held.chain(queued).fold(FOREVER, u64::min)
     }
 
     fn pair(&mut self, call: &mut Call<'_, impl UserAccess>) -> Result<u64, Error> {

@@ -8,6 +8,7 @@ examine_globs = [
     "libs/net/src/dns.rs",
     "libs/net/src/tcp.rs",
     "kernel/src/process.rs",
+    "kernel/src/process/handles.rs",
 ]
 
 # Equivalent mutants: no test can tell them from the original. Names carry
@@ -39,10 +40,16 @@ exclude_re = [
     "^libs/acpi/src/lib\\.rs:170:45: replace \\+ with - in tpm$",
     # Two handles or words packed as low | high << 32 share no bits.
     "^libs/abi/src/lib\\.rs:165:32: replace \\| with \\^ in process::Start::word$",
-    "^kernel/src/process\\.rs:520:16: replace \\| with \\^ in System::pair$",
-    "^kernel/src/process\\.rs:1418:29: replace \\| with \\^ in System::launch$",
+    "^kernel/src/process\\.rs:659:16: replace \\| with \\^ in System::pair$",
+    "^kernel/src/process\\.rs:1557:29: replace \\| with \\^ in System::launch$",
     # The free-id search then runs through four billion ids: a hang, not a
     # silent change, which cargo mutants can only report as a timeout.
-    "^kernel/src/process\\.rs:1344:24: delete ! in System::launch$",
-    "^kernel/src/process\\.rs:1344:60: delete ! in System::launch$",
+    "^kernel/src/process\\.rs:1483:24: delete ! in System::launch$",
+    "^kernel/src/process\\.rs:1483:60: delete ! in System::launch$",
+    # Expiry mutants that sweep on every call: the handle tests catch them
+    # (checked with the fuzzer skipped), but the fuzzer then outlasts the timeout.
+    "^kernel/src/process\\.rs:634:9: replace System::next_expiry -> u64 with [01]$",
+    "^kernel/src/process/handles\\.rs:122:57: replace <= with > in Table<T>::expire$",
+    "^kernel/src/process/handles\\.rs:122:73: replace != with == in Table<T>::expire$",
+    "^kernel/src/process/handles\\.rs:132:9: replace Table<T>::next_expiry -> u64 with [01]$",
 ]
