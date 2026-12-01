@@ -332,6 +332,33 @@ after, and the simple path stays as the reference it must match.
 Techniques that need a hypervisor (VMFUNC) or move services into ring 0 (MPK
 based IPC) are rejected, because they weaken isolation.
 
+### Clusters, HPC and large models
+
+The same base serves clusters, HPC and large models, building on
+[Using all available hardware](#using-all-available-hardware):
+
+1. **Lazy TLB invalidation**: no live process unmaps user pages yet, so there
+   is no cross-core shootdown. When unmapping arrives (heap return, zero-copy
+   messages), cores drop stale translations at their next switch, as LATR does,
+   instead of an IPI to every core; with PCID only cores that ran the address
+   space take part, and a freed frame is reused only after all of them have.
+2. **NUMA**: memory per node and node-aware scheduling with per-core kernel
+   state, without replicating the kernel per core as Barrelfish does.
+3. **Huge pages** reserved at boot for large working sets such as model
+   weights, where they gain about 5 to 20 %.
+4. **Isolated cores**: a capability grants a process cores with no ticks and no
+   device interrupts, as mOS and McKernel do for HPC.
+5. **RDMA**: every registered region is a revocable capability with random
+   keys; Ultra Ethernet first, InfiniBand later.
+6. **CXL memory tiers** on top of NUMA.
+7. **Accelerators** through `ComputeDevice`: Tenstorrent first, being open and
+   documented. Closed firmware for AMD and Intel accelerators is loaded on the
+   device as signed data and never runs on the CPU; NVIDIA is left out for its
+   maintenance cost.
+
+Items 1 to 4 build on the SMP base and go with the performance path; items 5
+to 7 follow server coverage.
+
 ## Code conventions
 
 - **Language**: identifiers, crates, files, commits and docs in English.
@@ -425,13 +452,16 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 
 ### Priorities
 
-After the known debt, in this order:
+After the known debt and the base items below, in this order:
 
 - **Servers and virtual machines**, as complete as possible: modern virtio with
   multiqueue, virtio-mmio with PVH boot, vsock, rng, balloon and paravirtual
   clocks, then ENA, VMBus and the VMware devices
   ([detail](#servers-and-virtual-machines)).
-- **Performance path**, measured at every step ([detail](#performance-path)).
+- **Performance path**, measured at every step ([detail](#performance-path)),
+  with lazy TLB invalidation, NUMA, huge pages and isolated cores.
+- **Clusters and HPC**: RDMA, CXL memory tiers and open accelerators
+  ([detail](#clusters-hpc-and-large-models)).
 - **Platform**: the AML interpreter as an isolated user-space service, so
   interrupts are routed as the firmware describes and devices that only ACPI
   lists (such as I2C touchpads) are found; generic PCI Express with MSI-X for
@@ -471,9 +501,9 @@ Protocols such as HTTP are apps on top, never part of the base. The same service
 9. TLS in the base, as security rather than an application: links between nodes, updates and device sync.
 10. Signed, declarative configuration, the same on a headless server and a laptop; logs and metrics always on, and a remote console as an optional app.
 11. Atomic system updates with A/B images and rollback.
-12. Scale and power in one scheduler: per-CPU queues for throughput, CPUs put to sleep and woken on demand, thermal limits.
+12. Power in the scheduler: CPUs put to sleep and woken on demand, and thermal limits; throughput is in the performance path.
 13. A node service whose encrypted channels serve both a server cluster and syncing a phone with a desktop.
-14. Fast boot on virtio, for the cloud and for tests.
+14. Fast boot for the cloud and for tests, through the PVH entry of [Servers and virtual machines](#servers-and-virtual-machines).
 
 ### Native apps
 
