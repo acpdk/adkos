@@ -213,19 +213,24 @@ covers every compliant device from every vendor:
 | Audio | Intel HD Audio, USB Audio | Most PCs |
 | Power and platform | ACPI with our own AML interpreter (power off, sleep, buttons, thermal, battery), UEFI runtime services (reset, variables, clock), PSCI on ARM | Shutdown, reboot, firmware settings, time, basic power management |
 
-Order of work, after the known debt is cleared:
+Devices without a common standard (accelerated GPUs, Wi-Fi) get chip-specific
+drivers only when their documentation is public. They plug in behind the same
+class traits, so nothing above them changes. The order of this work is in
+[Priorities](#priorities).
 
-1. **Platform**: the AML interpreter as an isolated user-space service, so
-   interrupts are routed as the firmware describes and devices that only ACPI
-   lists (such as I2C touchpads) are found; generic PCI Express with MSI-X for
-   every driver; UEFI runtime services.
-2. **Device manager** with class interfaces: it builds the device tree, binds
-   drivers by standard identifiers and hands each one only its resources.
-3. **Class drivers** from the table above.
-4. **Chip-specific drivers**, only for hardware with public documentation:
-   Wi-Fi for a few common chips, with wired or USB-tethered networking until
-   then, and GPU acceleration for one documented family. They plug in behind the
-   same class traits, so nothing above them changes.
+### Servers and virtual machines
+
+Servers come first, and most of them are virtual. Coverage aims to be as
+complete as possible, with our own drivers under the same rules:
+
+| Platform | Needs |
+|---|---|
+| KVM (QEMU, Proxmox, OpenStack, Google Cloud, most hosting providers) | Modern virtio 1.x on PCI, multiqueue block and net with one MSI-X vector per queue, virtio-vsock, virtio-rng, virtio-balloon |
+| Firecracker, Cloud Hypervisor | virtio-mmio and a PVH entry point (direct kernel boot without UEFI or PCI), keeping signed images |
+| AWS Nitro | ENA for the network; NVMe for storage, already supported |
+| Hyper-V, Azure | VMBus with netvsc and storvsc |
+| VMware ESXi | vmxnet3 and PVSCSI; its emulated e1000e and AHCI work with the drivers above |
+| All | Paravirtual clocks (kvmclock, Hyper-V reference TSC) and stable TSC detection, so time does not drift |
 
 ### Honest limits
 
@@ -292,6 +297,40 @@ The system discovers what the machine has at boot and adapts to it:
 Kernel concurrency rules: lock ordering enforced by types where possible, per-CPU
 data instead of shared data, lock-free rings on hot paths, and zero-copy between
 queues, drivers and user memory.
+
+### Performance path
+
+Robustness and security come before speed. Each step is measured before and
+after, and the simple path stays as the reference it must match.
+
+1. **Measure**: a benchmark suite in `xtask` (IPC round trip, null system call,
+   page fault, rings, disk and network) reporting median and p99, and PMU
+   counters exposed through a capability. QEMU TCG only catches regressions;
+   cycle counts come from real hardware. The reference is seL4, about 600 to
+   750 cycles for a call or reply on x86_64.
+2. **PCID**: each address space keeps its TLB entries across switches, with
+   generations to recycle tags and a Kani proof of the allocator. Page table
+   isolation only on CPUs without `RDCL_NO`; IBPB only between domains of
+   different trust.
+3. **IPC fast path**: combined call and reply-receive, a direct switch to the
+   server that donates the time slice, and short messages in registers. Any
+   unusual case falls back to the slow path, and differential fuzzing checks
+   that both agree.
+4. **Zero copy**: multi-producer rings and memory regions registered once and
+   granted as capabilities, with disk and NIC DMA into them through the IOMMU.
+   A server copies a header before validating it, so the client cannot change
+   it after the check.
+5. **Scheduler affinity**: the server runs on the client's core for synchronous
+   IPC, cross-core rings carry asynchronous work, and preemption avoids IPIs
+   where it can.
+6. **Adaptive polling**: an interrupt switches a queue to polling with a budget
+   until it drains, as NAPI does; a dedicated core only under sustained load,
+   within the energy policy.
+7. **Page cache**: read-only cache pages mapped to clients by capability, with
+   read-ahead on sequential access (base items 1 and 5).
+
+Techniques that need a hypervisor (VMFUNC) or move services into ring 0 (MPK
+based IPC) are rejected, because they weaken isolation.
 
 ## Code conventions
 
@@ -383,6 +422,26 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 - Not yet tested on a physical machine.
 
 ## Roadmap
+
+### Priorities
+
+After the known debt, in this order:
+
+- **Servers and virtual machines**, as complete as possible: modern virtio with
+  multiqueue, virtio-mmio with PVH boot, vsock, rng, balloon and paravirtual
+  clocks, then ENA, VMBus and the VMware devices
+  ([detail](#servers-and-virtual-machines)).
+- **Performance path**, measured at every step ([detail](#performance-path)).
+- **Platform**: the AML interpreter as an isolated user-space service, so
+  interrupts are routed as the firmware describes and devices that only ACPI
+  lists (such as I2C touchpads) are found; generic PCI Express with MSI-X for
+  every driver; UEFI runtime services.
+- **Device manager** with class interfaces: it builds the device tree, binds
+  drivers by standard identifiers and hands each one only its resources.
+- **Class drivers** from the [standards table](#drivers-by-standard-not-by-product).
+- **Chip-specific drivers** for documented hardware: Wi-Fi for a few common
+  chips, with wired or USB-tethered networking until then, and GPU acceleration
+  for one documented family.
 
 ### Done
 
