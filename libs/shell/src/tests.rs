@@ -138,6 +138,7 @@ fn run_takes_a_program_and_an_optional_number() {
             name,
             argument,
             grant,
+            memory: 0,
         }))
     };
     assert_eq!(launch("  run hello "), run("hello", 0, None));

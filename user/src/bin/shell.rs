@@ -30,6 +30,7 @@ const BACKSPACE: u8 = 0x08;
 const LARGEST: usize = 1 << 20;
 const PATIENCE: u64 = 5000;
 const POLL: u64 = 10;
+const PAGES_PER_MIB: u64 = 256;
 
 struct Console {
     line: [u8; 2 * LINE],
@@ -124,13 +125,14 @@ fn read(path: &str, suffix: &[u8], reply: &mut [u8; MAX_MESSAGE]) -> Result<Vec<
 
 fn run(launched: &Launch<'_>, reply: &mut [u8; MAX_MESSAGE], console: &mut Console) -> fmt::Result {
     let (name, argument) = (launched.name, launched.argument);
+    let pages = launched.memory * PAGES_PER_MIB;
     let started = if name.starts_with('/') {
         read(name, b"", reply).and_then(|mut image| {
             image.extend(read(name, b".sig", reply)?);
-            load(LAUNCHER, &image, argument)
+            load(LAUNCHER, &image, argument, pages)
         })
     } else {
-        spawn(LAUNCHER, name, argument)
+        spawn(LAUNCHER, name, argument, pages)
     };
     let child = match started {
         Ok(child) => child,

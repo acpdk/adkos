@@ -35,14 +35,23 @@ pub struct Launch<'a> {
     pub name: &'a str,
     pub argument: u64,
     pub grant: Option<&'a str>,
+    pub memory: u64,
 }
 
 #[must_use]
 pub fn launch(line: &str) -> Option<Result<Launch<'_>, Error>> {
-    let mut words = line.split_whitespace();
-    if words.next() != Some("run") {
+    if line.split_whitespace().next() != Some("run") {
         return None;
     }
+    let (line, memory) = match line.trim_end().rsplit_once(" memory ") {
+        Some((rest, size)) => match size.trim().parse::<u64>() {
+            Ok(mebibytes) if (1..=1 << 20).contains(&mebibytes) => (rest, mebibytes),
+            _ => return Some(Err(Error::BadArguments)),
+        },
+        None => (line, 0),
+    };
+    let mut words = line.split_whitespace();
+    words.next();
     let words: [Option<&str>; 4] = core::array::from_fn(|_| words.next());
     let parsed = match words {
         [Some(name), argument, None, None] => Ok((name, argument, None)),
@@ -65,6 +74,7 @@ pub fn launch(line: &str) -> Option<Result<Launch<'_>, Error>> {
             name,
             argument,
             grant,
+            memory,
         })
     }))
 }
