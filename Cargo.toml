@@ -50,6 +50,9 @@ panic = "abort"
 [profile.dev.package.adkos-sign]
 opt-level = 3
 
+[profile.dev.package.adkos-fs]
+opt-level = 3
+
 [profile.dev.package.adkos-crypto]
 opt-level = 3
 

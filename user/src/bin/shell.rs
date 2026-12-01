@@ -83,6 +83,7 @@ fn files<'a>(
         Verb::New => file::NEW,
         Verb::Set => file::SET,
         Verb::Remove => file::REMOVE,
+        Verb::Move => file::RENAME,
     };
     let text = command.text().as_bytes();
     let mut payload = [0; LINE + 1];
