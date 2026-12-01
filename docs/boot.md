@@ -517,8 +517,10 @@ checksum before it trusts a byte, and drops IPv4 fragments.
   dropped. Sending looks up the next hop (the address itself inside the
   subnet, otherwise the router) in a small neighbor cache learned from ARP and
   incoming packets, and sends an ARP request first when it is missing.
-- **TCP.** Listening ports accept, and clients open, up to four connections
-  in all. An outgoing connection takes a random port from 49152 up, sends SYN
+- **TCP.** Listening ports queue up to four connections not yet accepted;
+  each owner accepts or opens only as many connections, and binds or listens
+  on only as many ports, as its grant allows. A grant is set by whoever lends the channel with `OPEN`,
+  taken out of the lender's own and returned when the channel closes. An outgoing connection takes a random port from 49152 up, sends SYN
   (again after one second, up to eight times), and is established by a
   SYN-ACK that acknowledges it; a reset that does so refuses it. Each has a
   16 KiB receive buffer (the advertised window) and a 16 KiB send buffer on

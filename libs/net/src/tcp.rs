@@ -218,18 +218,20 @@ impl Stack {
     }
 
     pub fn listen(&mut self, owner: u8, port: u16) -> bool {
-        super::claim(&mut self.listening, owner, port)
+        let room = self.room(owner);
+        super::claim(&mut self.listening, owner, port, room)
     }
 
-    fn owned(&self, owner: u8) -> usize {
+    fn full(&self, owner: u8) -> bool {
         self.connections
             .iter()
             .filter(|connection| connection.accepted && connection.owner == owner)
             .count()
+            >= usize::from(self.limit(owner).connections)
     }
 
     pub fn accept(&mut self, owner: u8, port: u16) -> Option<(u16, Address, u16)> {
-        if !held(&self.listening, owner, port) || self.owned(owner) >= super::QUOTA {
+        if !held(&self.listening, owner, port) || self.full(owner) {
             return None;
         }
         let (index, connection) = self.connections.iter_mut().enumerate().find(|(_, c)| {
@@ -252,7 +254,7 @@ impl Stack {
         (address, port): (Address, u16),
         out: &mut [u8; FRAME],
     ) -> (Option<u16>, usize) {
-        if port == 0 || address == ANY || self.owned(owner) >= super::QUOTA {
+        if port == 0 || address == ANY || self.full(owner) {
             return (None, 0);
         }
         let mac = match self.route(address) {
@@ -489,7 +491,7 @@ impl Stack {
             .filter(|connection| connection.local == segment.local && !connection.accepted)
             .filter(|connection| connection.state != State::Free)
             .count();
-        let listening = open(&self.listening, segment.local) && waiting < super::QUOTA;
+        let listening = open(&self.listening, segment.local) && waiting < super::BACKLOG;
         match free {
             Some(index) if listening && segment.flags & (SYN | ACK | RST) == SYN => {
                 let (start, local) = (self.seed, self.local());

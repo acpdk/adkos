@@ -302,12 +302,12 @@ fn a_listener_queues_and_an_owner_accepts_at_most_a_quota() {
             starts.push((peer, parse(&packet).unwrap().seq));
         }
     }
-    assert_eq!(starts.len(), crate::QUOTA);
+    assert_eq!(starts.len(), crate::BACKLOG);
     for &(peer, start) in &starts {
         stack.receive(&from(peer, 101, start + 1, ACK), &mut out);
     }
     let accepted = (0..6).filter_map(|_| stack.accept(0, 7)).count();
-    assert_eq!(accepted, crate::QUOTA);
+    assert_eq!(accepted, 4);
     let (len, _) = stack.receive(&from(6100, 100, 0, SYN), &mut out);
     let packet = parse_ipv4(&out[ETHERNET..len]).unwrap();
     let start = parse(&packet).unwrap().seq;

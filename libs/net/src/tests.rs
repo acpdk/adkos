@@ -3,8 +3,8 @@ extern crate std;
 use std::vec::Vec;
 
 use super::{
-    ACK, Address, BOOTP, BROADCAST, COOKIE, ETHERNET, Event, FRAME, IP, IPV4, Lease, Mac, OFFER,
-    Stack, UDP_DATA, checksum, dns, ethernet, ipv4, option, parse_ipv4, parse_udp, udp,
+    ACK, Address, BOOTP, BROADCAST, COOKIE, ETHERNET, Event, FRAME, IP, IPV4, Lease, Limit, Mac,
+    OFFER, Stack, UDP_DATA, checksum, dns, ethernet, ipv4, option, parse_ipv4, parse_udp, udp,
 };
 
 pub(crate) const OWN: Mac = [0x52, 0x54, 0, 0x12, 0x34, 0x56];
@@ -52,8 +52,16 @@ fn dhcp_type(sent: &[u8]) -> Option<u8> {
     option(&body[BOOTP + 4..], 53).map(|value| value[0])
 }
 
-pub(crate) fn bound() -> Stack {
+pub(crate) fn granted() -> Stack {
     let mut stack = Stack::new(OWN, ID);
+    for owner in 0..8 {
+        stack.grant(owner, Limit::new(4, 8));
+    }
+    stack
+}
+
+pub(crate) fn bound() -> Stack {
+    let mut stack = granted();
     let mut out = [0; FRAME];
     stack.start(&mut out);
     stack.receive(&reply(OFFER, ID), &mut out);
@@ -268,7 +276,7 @@ fn dns_answers_follow_compression_and_skip_other_records() {
 
 #[test]
 fn abandoning_an_owner_frees_its_ports() {
-    let mut stack = Stack::new(OWN, ID);
+    let mut stack = granted();
     let mut out = [0; FRAME];
     assert!(stack.bind(3, 53));
     assert!(stack.listen(3, 80));
@@ -279,8 +287,8 @@ fn abandoning_an_owner_frees_its_ports() {
 }
 
 #[test]
-fn each_owner_holds_at_most_a_quota_of_ports() {
-    let mut stack = Stack::new(OWN, ID);
+fn each_owner_holds_at_most_its_granted_ports() {
+    let mut stack = granted();
     for port in 1..=4 {
         assert!(stack.bind(3, port));
         assert!(stack.listen(3, port));
@@ -289,4 +297,18 @@ fn each_owner_holds_at_most_a_quota_of_ports() {
     assert!(!stack.listen(3, 5));
     assert!(stack.bind(3, 4));
     assert!(stack.bind(4, 5));
+}
+
+#[test]
+fn an_owner_without_a_grant_holds_nothing() {
+    let mut stack = Stack::new(OWN, ID);
+    let mut out = [0; FRAME];
+    assert!(!stack.bind(9, 53) && !stack.listen(9, 80));
+    assert_eq!(stack.connect(9, ([10, 0, 2, 2], 80), &mut out).0, None);
+    stack.grant(9, Limit::new(0, 1));
+    assert!(stack.bind(9, 53) && !stack.listen(9, 80));
+    let parent = Limit::new(4, 8);
+    assert_eq!(parent.less(Limit::new(1, 9)), Limit::new(3, 0));
+    assert_eq!(Limit::new(9, 1).within(parent), Limit::new(4, 1));
+    assert_eq!(parent.less(Limit::new(1, 2)).plus(Limit::new(1, 2)), parent);
 }
