@@ -5,7 +5,7 @@ use super::{
 
 pub const PROTOCOL: u8 = 6;
 pub const CONNECTIONS: usize = 4;
-pub const RETRANSMIT: u64 = 1 << 12;
+pub const RETRANSMIT: u64 = 1000;
 const PORT: u16 = super::ECHO_PORT;
 const MSS: usize = 1460;
 const BUFFER: usize = 2048;
@@ -226,10 +226,7 @@ impl Stack {
             .position(|connection| connection.state == State::Free);
         match free {
             Some(index) if segment.local == PORT && segment.flags & (SYN | ACK | RST) == SYN => {
-                self.seed ^= self.seed << 13;
-                self.seed ^= self.seed >> 17;
-                self.seed ^= self.seed << 5;
-                let start = self.seed ^ u32::try_from(self.now & 0xffff_ffff).unwrap_or(0);
+                let start = self.seed;
                 self.connections[index] = Connection {
                     state: State::SynReceived,
                     mac,

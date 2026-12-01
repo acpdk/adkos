@@ -6,6 +6,7 @@ extern crate alloc;
 mod memory;
 mod pci;
 pub mod process;
+mod random;
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;

@@ -471,6 +471,18 @@ pub fn query<'a>(
         .ok_or(Error::BadAddress)
 }
 
+#[must_use]
+pub fn clock() -> u64 {
+    syscall(call::CLOCK, [0; 4])
+}
+
+pub fn entropy(buffer: &mut [u8]) -> Result<u64, Error> {
+    checked(
+        call::ENTROPY,
+        [buffer.as_mut_ptr().addr() as u64, buffer.len() as u64, 0, 0],
+    )
+}
+
 pub fn yield_now() {
     syscall(call::YIELD, [0; 4]);
 }

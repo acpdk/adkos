@@ -191,6 +191,10 @@ impl Stack {
         }
     }
 
+    pub const fn seed(&mut self, seed: u32) {
+        self.seed = seed;
+    }
+
     #[must_use]
     pub const fn lease(&self) -> Option<Lease> {
         match self.phase {
