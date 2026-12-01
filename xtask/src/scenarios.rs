@@ -21,13 +21,13 @@ const SCENARIOS: [(&str, Check); 22] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
-            "cpus=1 online=1 io-apics=1 apic=xapic clock=acpi-pm",
+            "cpus=1 online=1 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
     ("boots_with_512_mib_and_4_cpus", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(512).cpus(4),
-            "cpus=4 online=4 io-apics=1 apic=xapic clock=acpi-pm",
+            "cpus=4 online=4 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
     ("uses_x2apic_when_the_cpu_has_it", |esp| {
@@ -38,12 +38,20 @@ const SCENARIOS: [(&str, Check); 22] = [
             "cpus=2 online=2 io-apics=1 apic=x2apic clock=acpi-pm",
         )
     }),
+    ("uses_xapic_when_the_cpu_lacks_x2apic", |esp| {
+        boots(
+            Machine::new(esp.to_path_buf())
+                .cpus(2)
+                .option("-cpu", "qemu64,-x2apic"),
+            "cpus=2 online=2 io-apics=1 apic=xapic clock=acpi-pm",
+        )
+    }),
     ("boots_on_a_cpu_without_no_execute", |esp| {
         boots(
             Machine::new(esp.to_path_buf())
                 .cpus(2)
                 .option("-cpu", "qemu64,-nx"),
-            "cpus=2 online=2 io-apics=1 apic=xapic clock=acpi-pm",
+            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
     ("isolates_user_mode_with_smep_smap_and_umip", |esp| {
@@ -51,14 +59,14 @@ const SCENARIOS: [(&str, Check); 22] = [
             Machine::new(esp.to_path_buf())
                 .cpus(2)
                 .option("-cpu", "qemu64,+smep,+smap,+umip,+rdrand"),
-            "cpus=2 online=2 io-apics=1 apic=xapic clock=acpi-pm",
+            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
             "adkos: protections nx=on smep=on smap=on umip=on",
         )
     }),
     ("boots_with_memory_above_4_gib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(5120).cpus(8).sata(),
-            "cpus=8 online=8 io-apics=1 apic=xapic clock=acpi-pm",
+            "cpus=8 online=8 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
     ("isolates_device_dma_with_an_iommu", |esp| {
@@ -69,7 +77,7 @@ const SCENARIOS: [(&str, Check); 22] = [
                 .option("-device", IOMMU)
                 .option("-device", "edu")
                 .nvme(),
-            "cpus=2 online=2 io-apics=1 apic=xapic clock=acpi-pm",
+            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
     ("isolates_device_dma_with_an_amd_iommu", |esp| {
@@ -85,7 +93,7 @@ const SCENARIOS: [(&str, Check); 22] = [
     ("boots_without_acpi", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).option("-machine", "acpi=off"),
-            "cpus=1 online=1 io-apics=0 apic=xapic clock=pit",
+            "cpus=1 online=1 io-apics=0 apic=any clock=pit",
         )
     }),
     ("types_on_a_usb_keyboard", types_on_a_usb_keyboard),
@@ -237,6 +245,26 @@ fn boot(esp: &Path, memory_mib: u32) -> Result<Session> {
     Machine::new(esp.to_path_buf()).memory(memory_mib).boot()
 }
 
+/// Checks the kernel's hardware line. `apic=any` accepts either APIC mode:
+/// KVM offers x2APIC even on `qemu64`, TCG does not, and real machines have
+/// it. The two `uses_*apic_*` scenarios pin each mode with `-cpu`.
+fn expect_hardware(session: &mut Session, hardware: &str) -> Result {
+    let Some((before, after)) = hardware.split_once("apic=any") else {
+        session.expect(&format!("adkos: {hardware} timer=100 Hz"))?;
+        return Ok(());
+    };
+    let line = session.expect(&format!("adkos: {before}apic="))?;
+    let modes = ["xapic", "x2apic"].map(|mode| format!("{before}apic={mode}{after} timer=100 Hz"));
+    if modes
+        .iter()
+        .any(|expected| line.contains(expected.as_str()))
+    {
+        Ok(())
+    } else {
+        Err(format!("unexpected hardware line {line:?}, wanted {hardware:?}").into())
+    }
+}
+
 fn boots(machine: Machine, hardware: &str) -> Result {
     boots_with(machine, hardware, "adkos: protections nx=")
 }
@@ -266,7 +294,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     session.expect("adkos: frames free=")?;
     session.expect("adkos: memory check ok")?;
     session.expect("adkos: heap check ok")?;
-    session.expect(&format!("adkos: {hardware} timer=100 Hz"))?;
+    expect_hardware(&mut session, hardware)?;
     session.expect("adkos: sleeping 100 ticks")?;
     let asleep = Instant::now();
     session.expect("adkos: woke after 100 ticks")?;
