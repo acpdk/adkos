@@ -696,10 +696,113 @@ impl Framebuffer {
     }
 }
 
+pub mod lane {
+    use super::{Error, Header, MAX_MESSAGE, Ring, Shared, send_message, wait_message};
+
+    pub const PROTOCOL: u32 = 10;
+    pub const OPEN: u32 = 0;
+    pub const KICK: u32 = 1;
+
+    const PAGES: u64 = 4;
+    const HALF: usize = 2048;
+
+    #[derive(Debug)]
+    pub struct Lane {
+        shared: Shared,
+        server: bool,
+    }
+
+    const fn header(method: u32) -> Header {
+        Header {
+            protocol: PROTOCOL,
+            method,
+        }
+    }
+
+    impl Lane {
+        pub fn open(channel: u64) -> Result<Self, Error> {
+            let (memory, shared) = Shared::create(PAGES)?;
+            let lane = Self {
+                shared,
+                server: false,
+            };
+            lane.rings().ok_or(Error::NoMemory)?;
+            send_message(channel, header(OPEN), &[], Some(memory))?;
+            Ok(lane)
+        }
+
+        pub fn accept(memory: u64) -> Result<Self, Error> {
+            let lane = Self {
+                shared: Shared::map(memory)?,
+                server: true,
+            };
+            lane.rings().ok_or(Error::NoMemory)?;
+            Ok(lane)
+        }
+
+        #[must_use]
+        pub fn is_kick(header: Header) -> bool {
+            header == self::header(KICK)
+        }
+
+        fn rings(&self) -> Option<(Ring<'_>, Ring<'_>)> {
+            let words = self.shared.words();
+            let (first, second) = (
+                Ring::new(words.get(..HALF)?)?,
+                Ring::new(words.get(HALF..2 * HALF)?)?,
+            );
+            Some(if self.server {
+                (second, first)
+            } else {
+                (first, second)
+            })
+        }
+
+        pub fn send(&self, channel: u64, header: Header, payload: &[u8]) -> Result<(), Error> {
+            let mut message = [0; MAX_MESSAGE];
+            let len = header
+                .encode(payload, &mut message)
+                .ok_or(Error::BadAddress)?;
+            let (outgoing, _) = self.rings().ok_or(Error::NoMemory)?;
+            if !outgoing.push(&message[..len]) {
+                return Err(Error::WouldBlock);
+            }
+            send_message(channel, self::header(KICK), &[], None).map(drop)
+        }
+
+        pub fn take<'a>(&self, buffer: &'a mut [u8; MAX_MESSAGE]) -> Option<(Header, &'a [u8])> {
+            let (_, incoming) = self.rings()?;
+            let len = incoming.pop(buffer)?;
+            Header::decode(&buffer[..len])
+        }
+
+        pub fn call<'a>(
+            &self,
+            channel: u64,
+            header: Header,
+            payload: &[u8],
+            reply: &'a mut [u8; MAX_MESSAGE],
+        ) -> Result<(u32, &'a [u8]), Error> {
+            self.send(channel, header, payload)?;
+            let mut bell = [0; MAX_MESSAGE];
+            loop {
+                let (answer, _, moved) = wait_message(channel, &mut bell)?;
+                if let Some(moved) = moved {
+                    let _ = super::close(moved);
+                }
+                if Self::is_kick(answer) {
+                    let (answer, bytes) = self.take(reply).ok_or(Error::BadAddress)?;
+                    return Ok((answer.method, bytes));
+                }
+            }
+        }
+    }
+}
+
 pub mod block {
     use core::fmt::Write;
 
-    use super::{Error, Header, MAX_MESSAGE, Text, send_message, wait_message};
+    use super::{Error, Header, MAX_MESSAGE, Text, lane::Lane, wait_message};
 
     pub const PROTOCOL: u32 = 4;
     pub const READ: u32 = 0;
@@ -717,6 +820,86 @@ pub mod block {
             sector: u64,
             data: &mut [u8; SECTOR],
         ) -> Result<(), Error>;
+    }
+
+    const fn header(method: u32) -> Header {
+        Header {
+            protocol: PROTOCOL,
+            method,
+        }
+    }
+
+    #[derive(Debug)]
+    pub struct Client {
+        channel: u64,
+        lane: Lane,
+    }
+
+    impl Client {
+        pub fn open(channel: u64) -> Result<Self, Error> {
+            Ok(Self {
+                channel,
+                lane: Lane::open(channel)?,
+            })
+        }
+
+        fn call(&self, method: u32, payload: &[u8], answer: &mut [u8]) -> bool {
+            let mut reply = [0; MAX_MESSAGE];
+            match self
+                .lane
+                .call(self.channel, header(method), payload, &mut reply)
+            {
+                Ok((DONE, bytes)) if bytes.len() == answer.len() => {
+                    answer.copy_from_slice(bytes);
+                    true
+                }
+                _ => false,
+            }
+        }
+
+        #[must_use]
+        pub fn sectors(&self) -> Option<u64> {
+            let mut size = [0; 8];
+            self.call(SIZE, &[], &mut size)
+                .then(|| u64::from_le_bytes(size))
+        }
+
+        pub fn transfer(&self, write: bool, sector: u64, data: &mut [u8; SECTOR]) -> bool {
+            let mut request = [0; 8 + SECTOR];
+            request[..8].copy_from_slice(&sector.to_le_bytes());
+            if write {
+                request[8..].copy_from_slice(data);
+                self.call(WRITE, &request, &mut [])
+            } else {
+                self.call(READ, &request[..8], data)
+            }
+        }
+    }
+
+    fn answer<'a>(
+        disk: &mut impl Disk,
+        method: u32,
+        payload: &[u8],
+        data: &'a mut [u8; SECTOR],
+    ) -> Option<&'a [u8]> {
+        let sectors = disk.sectors();
+        let sector = payload
+            .get(..8)
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(u64::from_le_bytes)
+            .filter(|&sector| sector < sectors);
+        match (method, sector, payload.get(8..)) {
+            (SIZE, _, _) => {
+                data[..8].copy_from_slice(&sectors.to_le_bytes());
+                Some(&data[..8])
+            }
+            (READ, Some(sector), _) => disk.transfer(false, sector, data).ok().map(|()| &data[..]),
+            (WRITE, Some(sector), Some(bytes)) if bytes.len() == SECTOR => {
+                data.copy_from_slice(bytes);
+                disk.transfer(true, sector, data).ok().map(|()| &data[..0])
+            }
+            _ => None,
+        }
     }
 
     pub fn serve(disk: &mut impl Disk, name: &str, console: u64, client: u64) -> u64 {
@@ -737,41 +920,38 @@ pub mod block {
         {
             return 4;
         }
-        let mut buffer = [0; MAX_MESSAGE];
+        let mut bell = [0; MAX_MESSAGE];
+        let mut request = [0; MAX_MESSAGE];
+        let mut open = None;
         loop {
-            let (method, payload) = match wait_message(client, &mut buffer) {
-                Ok((header, payload, None)) if header.protocol == PROTOCOL => {
-                    (header.method, payload)
-                }
+            let (kick, memory) = match wait_message(client, &mut bell) {
+                Ok((header, _, memory)) => (Lane::is_kick(header), memory),
                 Err(Error::PeerClosed | Error::BadHandle) => return 0,
-                _ => return 5,
+                Err(_) => return 5,
             };
-            let sector = payload
-                .get(..8)
-                .and_then(|bytes| bytes.try_into().ok())
-                .map(u64::from_le_bytes)
-                .filter(|&sector| sector < sectors);
+            if let Some(memory) = memory {
+                if open.is_some() {
+                    let _ = super::close(memory);
+                } else {
+                    open = Lane::accept(memory).ok();
+                }
+                continue;
+            }
+            let Some(peer) = open.as_ref().filter(|_| kick) else {
+                continue;
+            };
+            let Some((header, payload)) = peer.take(&mut request) else {
+                continue;
+            };
             let mut data = [0; SECTOR];
-            let len = match (method, sector, payload.get(8..)) {
-                (SIZE, _, _) => {
-                    data[..8].copy_from_slice(&sectors.to_le_bytes());
-                    Some(8)
-                }
-                (READ, Some(sector), _) => disk
-                    .transfer(false, sector, &mut data)
-                    .ok()
-                    .map(|()| SECTOR),
-                (WRITE, Some(sector), Some(bytes)) if bytes.len() == SECTOR => {
-                    data.copy_from_slice(bytes);
-                    disk.transfer(true, sector, &mut data).ok().map(|()| 0)
-                }
-                _ => None,
-            };
-            let header = Header {
-                protocol: PROTOCOL,
-                method: if len.is_some() { DONE } else { FAILED },
-            };
-            if send_message(client, header, &data[..len.unwrap_or(0)], None).is_err() {
+            let reply = (header.protocol == PROTOCOL)
+                .then(|| answer(disk, header.method, payload, &mut data))
+                .flatten();
+            let method = if reply.is_some() { DONE } else { FAILED };
+            if peer
+                .send(client, self::header(method), reply.unwrap_or_default())
+                .is_err()
+            {
                 return 0;
             }
         }
