@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod build;
+mod idl;
 mod qemu;
 mod scenarios;
 
@@ -20,6 +21,8 @@ commands:
   run        build and boot adkos in QEMU, serial console on stdio
   test       run host unit tests and boot scenarios in QEMU
   scenarios  run the boot scenarios in QEMU, without the host unit tests
+  idl        generate libs/proto from the protocols in idl/; `idl --check`
+             only fails if the generated code is out of date
   lint       check formatting and run clippy for every target
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>` proves
              one crate, and `--since <rev>` skips it when nothing it builds
@@ -30,7 +33,7 @@ commands:
   fuzz       fuzz the parsers, a minute each (needs cargo-fuzz and nightly)
   fuzz-short the short fuzz of ci-full: ten seconds per parser
   mutants    find parser and handle changes that no test notices (needs cargo-mutants)
-  ci-fast    lint, deny and host unit tests: minutes, for every pull request
+  ci-fast    idl --check, lint, deny and host unit tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug and release, coverage, miri,
              a short fuzz, then verify: for every merge
   ci         same as ci-full
@@ -53,7 +56,9 @@ fn execute(args: &[String]) -> Result {
     let proofs = if command == Some("verify") {
         Proofs::parse(&args[1..])?
     } else {
-        if let Some(unknown) = args.iter().skip(1).find(|arg| *arg != "--release") {
+        let allowed =
+            |arg: &str| arg == "--release" || (command == Some("idl") && arg == "--check");
+        if let Some(unknown) = args.iter().skip(1).find(|arg| !allowed(arg)) {
             return Err(format!("unknown option {unknown}\n\n{USAGE}").into());
         }
         Proofs::default()
@@ -64,6 +69,7 @@ fn execute(args: &[String]) -> Result {
         Some("run") => qemu::Machine::new(build::system(profile)?).interactive(),
         Some("test") => test(profile),
         Some("scenarios") => scenarios::run_all(profile),
+        Some("idl") => idl::run(&build::workspace(), args.iter().any(|arg| arg == "--check")),
         Some("lint") => lint(),
         Some("verify") => proofs.verify(),
         Some("deny") => deny(),
@@ -91,6 +97,7 @@ fn execute(args: &[String]) -> Result {
 }
 
 fn ci_fast() -> Result {
+    idl::run(&build::workspace(), true)?;
     lint()?;
     deny()?;
     host_tests()
@@ -111,7 +118,7 @@ fn test(profile: Profile) -> Result {
     scenarios::run_all(profile)
 }
 
-const VERIFIED: [&str; 8] = [
+const VERIFIED: [&str; 9] = [
     "libs/bootinfo",
     "libs/ring",
     "libs/fs",
@@ -119,6 +126,7 @@ const VERIFIED: [&str; 8] = [
     "libs/initrd",
     "libs/acpi",
     "libs/net",
+    "libs/wire",
     "kernel",
 ];
 
@@ -309,7 +317,7 @@ fn deny() -> Result {
 /// Libraries whose unit tests Miri interprets, each in seconds (crypto in
 /// about two minutes, its Argon2 test ignored). fs, keys, sign, vault and the
 /// kernel are too slow under Miri (see Known debt).
-const MIRI_PACKAGES: [&str; 13] = [
+const MIRI_PACKAGES: [&str; 15] = [
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
@@ -320,9 +328,11 @@ const MIRI_PACKAGES: [&str; 13] = [
     "adkos-hid",
     "adkos-initrd",
     "adkos-net",
+    "adkos-proto",
     "adkos-ring",
     "adkos-shell",
     "adkos-tpm",
+    "adkos-wire",
 ];
 
 /// Miri and cargo-fuzz need a nightly toolchain; `ADKOS_NIGHTLY` picks which one.
@@ -374,7 +384,13 @@ fn coverage() -> Result {
 
 /// Fuzz targets in `fuzz/`, each run for `seconds`. Crashes land in
 /// `fuzz/artifacts/<target>/`.
-const FUZZ_TARGETS: [&str; 4] = ["dns_answer", "fs_image", "message_header", "net_frames"];
+const FUZZ_TARGETS: [&str; 5] = [
+    "dns_answer",
+    "fs_image",
+    "message_header",
+    "net_frames",
+    "wire_echo",
+];
 
 /// The toolchain's host triple. cargo-fuzz defaults to the triple it was
 /// built for, which is musl for prebuilt binaries, and the sanitizer cannot

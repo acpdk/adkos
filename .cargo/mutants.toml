@@ -7,6 +7,7 @@ examine_globs = [
     "libs/initrd/src/lib.rs",
     "libs/net/src/dns.rs",
     "libs/net/src/tcp.rs",
+    "libs/wire/src/lib.rs",
     "kernel/src/process.rs",
     "kernel/src/process/handles.rs",
 ]

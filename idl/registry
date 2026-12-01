@@ -1,0 +1,13 @@
+# Protocol identifiers, one `<id> <name>` per line. An identifier is never
+# reused or renumbered, even after its protocol is gone. Identifiers from
+# 0xF000_0000 up are kept for tests and never registered.
+1 echo
+2 input
+3 screen
+4 block
+5 file
+6 socket
+7 process
+8 account
+9 volume
+10 lane

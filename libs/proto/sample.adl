@@ -1,0 +1,53 @@
+/// Every feature of the IDL, for the tests of the generated code.
+protocol sample = 0xF000_0000 @since(1) {
+    const MAX_NAME = 8;
+    const MAX_ITEMS = 3;
+
+    /// What an entry is.
+    enum Kind : u8 {
+        file = 0,
+        directory = 1,
+        /// Added at level 2.
+        link = 7 @since(2),
+    }
+
+    bits Flags : u16 {
+        hidden = 0x1,
+        system = 0x2,
+        sealed = 0x8 @since(3),
+    }
+
+    enum Failure : u32 { missing = 1, denied = 2 }
+
+    struct Point {
+        x: i32;
+        y: i32;
+    }
+
+    struct Entry {
+        name: string<MAX_NAME>;
+        kind: Kind;
+        flags: Flags;
+        size: u64;
+        /// Added at level 2.
+        weight: f32 @since(2);
+        origin: Point? @since(2);
+    }
+
+    union Target {
+        @1 point: Point;
+        @2 name: string<MAX_NAME>;
+        @5 raw: bytes<4> @since(2);
+    }
+
+    union Shape {
+        @0 dot: u8;
+    }
+
+    @1 list(path: string<MAX_NAME>, limit: u8) -> (entries: vec<Entry, MAX_ITEMS>) ! Failure;
+    @2 lend(memory: handle, spare: handle?);
+    @3 close();
+    @4 aim(target: Target, shape: Shape, scale: f64, ok: bool, small: i8, mid: i16, big: i64, tiny: u16) -> () @since(2);
+    @5 event moved(to: Point);
+    @6 event renamed(name: string<MAX_NAME>) @since(3);
+}
