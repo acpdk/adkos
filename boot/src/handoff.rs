@@ -72,7 +72,7 @@ pub fn prepare(
         regions,
         info,
         address_space,
-        entry: kernel.executable.entry(),
+        entry: kernel.executable.entry() + kernel.slide,
         command_line: span(command_line),
         initrd: span(initrd),
         keys: span(keys),
@@ -111,13 +111,19 @@ fn map_kernel(
     kernel: &Kernel,
     no_execute: u64,
 ) -> Result<(), Status> {
+    let protected = kernel.executable.read_only_after_relocation();
     for segment in kernel.executable.segments() {
-        let writable = if segment.writable { WRITABLE } else { 0 };
         let data = if segment.executable { 0 } else { no_execute };
         let first = segment.address - segment.address % 4096;
         for page in (first..segment.end()).step_by(4096) {
+            let read_only = protected.is_some_and(|(start, end)| start <= page && page < end);
+            let writable = if segment.writable && !read_only {
+                WRITABLE
+            } else {
+                0
+            };
             let physical = kernel.physical + (page - kernel.base);
-            address_space.map_page(page, physical, PRESENT | writable | data)?;
+            address_space.map_page(page + kernel.slide, physical, PRESENT | writable | data)?;
         }
     }
     Ok(())

@@ -19,6 +19,9 @@ const KEYS_PATH: &str = "\\adkos\\keys";
 const BOOT_DOMAIN: &[u8] = b"adkos-boot-1\0";
 const MEASURED_PCR: u32 = 12;
 const PUBLIC_KEY: &[u8; adkos_sign::PUBLIC_KEY] = include_bytes!(env!("ADKOS_PUBLIC_KEY"));
+const KERNEL_BASE: u64 = 0xffff_ffff_8000_0000;
+const KASLR_SPAN: u64 = 1 << 30;
+const KASLR_ALIGN: u64 = 2 << 20;
 
 #[derive(Debug)]
 enum BootError {
@@ -99,6 +102,7 @@ struct Kernel {
     executable: Executable<'static>,
     base: u64,
     physical: u64,
+    slide: u64,
 }
 
 #[unsafe(export_name = "efi_main")]
@@ -181,31 +185,44 @@ fn load_kernel(firmware: &Firmware, file: &'static [u8]) -> Result<Kernel, BootE
     let executable = Executable::parse(file, Machine::X86_64)
         .and_then(|executable| {
             if executable.relocatable() {
-                Err(adkos_elf::Error::NotExecutable)
-            } else {
                 Ok(executable)
+            } else {
+                Err(adkos_elf::Error::NotExecutable)
             }
         })
         .map_err(BootError::KernelInvalid)?;
     let (start, end) = executable.span();
     let base = start - start % PAGE_SIZE as u64;
     let pages = to_usize(end - base)?.div_ceil(PAGE_SIZE);
+    let slots = KASLR_SPAN
+        .checked_sub((end - base).next_multiple_of(KASLR_ALIGN))
+        .filter(|_| base == KERNEL_BASE)
+        .ok_or(BootError::KernelInvalid(adkos_elf::Error::SegmentOverflow))?
+        / KASLR_ALIGN
+        + 1;
+    let random = x86_64::random();
+    let slide = random.map_or(0, |value| value % slots * KASLR_ALIGN);
     let image = firmware.allocate_pages(MemoryType::Kernel, pages)?;
     image.fill(0);
     for segment in executable.segments() {
         let offset = to_usize(segment.address - base)?;
         image[offset..offset + segment.data.len()].copy_from_slice(segment.data);
     }
+    for (target, addend) in executable.relocations() {
+        let offset = to_usize(target - base)?;
+        image[offset..offset + 8].copy_from_slice(&addend.wrapping_add(slide).to_le_bytes());
+    }
     let physical = image.as_ptr().addr() as u64;
     let _ = writeln!(
         Console(firmware),
-        "adkos-boot: kernel at {physical:#x}, entry {:#x}",
-        executable.entry()
+        "adkos-boot: kernel at {physical:#x}, kaslr={}",
+        if random.is_some() { "yes" } else { "no" }
     );
     Ok(Kernel {
         executable,
         base,
         physical,
+        slide,
     })
 }
 

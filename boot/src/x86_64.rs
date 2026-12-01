@@ -77,6 +77,22 @@ const fn index(virtual_address: u64, level: u32) -> usize {
     ((virtual_address >> (12 + 9 * level)) & 511) as usize
 }
 
+pub fn random() -> Option<u64> {
+    use core::arch::x86_64::__cpuid;
+    const RDRAND: u32 = 1 << 30;
+    if __cpuid(1).ecx & RDRAND == 0 {
+        return None;
+    }
+    (0..16).find_map(|_| {
+        let (value, ok): (u64, u8);
+        // SAFETY: RDRAND is reported by CPUID and only writes its output registers.
+        unsafe {
+            core::arch::asm!("rdrand {}", "setc {}", out(reg) value, out(reg_byte) ok, options(nomem, nostack));
+        }
+        (ok != 0 && value != 0 && value != u64::MAX).then_some(value)
+    })
+}
+
 pub fn no_execute() -> u64 {
     use core::arch::x86_64::__cpuid;
     const EXTENDED_FEATURES: u32 = 0x8000_0001;
