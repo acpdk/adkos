@@ -30,6 +30,24 @@ const READ_WRITE: u64 = 0b11;
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 const PAGE: u64 = 4096;
 const SPINS: u32 = 1_000_000;
+const QUEUE_TAIL: u32 = 0x88;
+const QUEUE_ADDRESS: u32 = 0x90;
+const REMAP_TABLE: u32 = 0xb8;
+const QUEUE_ON: u32 = 1 << 26;
+const REMAP_ON: u32 = 1 << 25;
+const SET_REMAP_TABLE: u32 = 1 << 24;
+const HAS_QUEUE: u64 = 1 << 1;
+const HAS_REMAP: u64 = 1 << 3;
+const HAS_X2APIC: u64 = 1 << 4;
+const X2APIC_MODE: u64 = 1 << 11;
+const REMAP_ENTRIES: u64 = 7;
+const QUEUE_ENTRIES: u64 = 256;
+const CONTEXT_DESCRIPTOR: u64 = 1 | 1 << 4;
+const IOTLB_DESCRIPTOR: u64 = 2 | 1 << 4;
+const ENTRY_CACHE_DESCRIPTOR: u64 = 4;
+const WAIT_DESCRIPTOR: u64 = 5 | 1 << 5 | 1 << 32;
+const LEVEL_TRIGGERED: u64 = 1 << 4;
+const VERIFY_SOURCE: u64 = 1 << 18;
 
 pub trait Hardware {
     fn read(&mut self, offset: u32, wide: bool) -> u64;
@@ -38,6 +56,7 @@ pub trait Hardware {
     fn free(&mut self, frame: u64);
     fn table(&mut self, frame: u64) -> &mut [u64; 512];
     fn flush(&mut self, frame: u64);
+    fn load(&mut self, frame: u64, index: usize) -> u64;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +75,19 @@ struct Domain {
 }
 
 #[derive(Debug)]
+struct Queue {
+    frame: u64,
+    status: u64,
+    tail: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Remapping {
+    table: u64,
+    x2apic: bool,
+}
+
+#[derive(Debug)]
 pub struct Iommu {
     root: u64,
     capability: u64,
@@ -63,6 +95,8 @@ pub struct Iommu {
     domains: Vec<Domain>,
     enabled: bool,
     levels: u32,
+    queue: Option<Queue>,
+    remapping: Option<Remapping>,
 }
 
 impl Iommu {
@@ -83,6 +117,8 @@ impl Iommu {
             domains: Vec::new(),
             enabled: false,
             levels,
+            queue: None,
+            remapping: None,
         })
     }
 
@@ -217,13 +253,128 @@ impl Iommu {
         (details & FAULT_PENDING != 0).then_some((details as u16, address & ADDRESS))
     }
 
+    #[must_use]
+    pub const fn remapping(&self) -> bool {
+        self.remapping.is_some()
+    }
+
+    #[must_use]
+    pub const fn can_remap(&self, x2apic: bool) -> bool {
+        self.extended & (HAS_QUEUE | HAS_REMAP) == HAS_QUEUE | HAS_REMAP
+            && (!x2apic || self.extended & HAS_X2APIC != 0)
+    }
+
+    pub fn start_remapping(
+        &mut self,
+        hardware: &mut impl Hardware,
+        x2apic: bool,
+    ) -> Result<(), Error> {
+        if self.remapping.is_some() {
+            return Ok(());
+        }
+        if !self.can_remap(x2apic) {
+            return Err(Error::Unsupported);
+        }
+        let mut frames = [0; 3];
+        for at in 0..frames.len() {
+            let Some(frame) = hardware.allocate() else {
+                frames[..at].iter().for_each(|&frame| hardware.free(frame));
+                return Err(Error::NoMemory);
+            };
+            frames[at] = frame;
+        }
+        let [frame, status, table] = frames;
+        if self.queue.is_none() {
+            hardware.write(QUEUE_TAIL, 0, true);
+            hardware.write(QUEUE_ADDRESS, frame, true);
+            Self::command(hardware, QUEUE_ON)?;
+            self.queue = Some(Queue {
+                frame,
+                status,
+                tail: 0,
+            });
+        } else {
+            hardware.free(frame);
+            hardware.free(status);
+        }
+        let mode = if x2apic { X2APIC_MODE } else { 0 };
+        hardware.write(REMAP_TABLE, table | mode | REMAP_ENTRIES, true);
+        Self::command(hardware, SET_REMAP_TABLE)?;
+        self.submit(hardware, &[ENTRY_CACHE_DESCRIPTOR])?;
+        Self::command(hardware, REMAP_ON)?;
+        self.remapping = Some(Remapping { table, x2apic });
+        Ok(())
+    }
+
+    pub fn remap(
+        &mut self,
+        hardware: &mut impl Hardware,
+        index: u8,
+        source: u16,
+        vector: u8,
+        destination: u32,
+        level: bool,
+    ) -> Result<u16, Error> {
+        let remapping = self.remapping.ok_or(Error::Unsupported)?;
+        let destination = if remapping.x2apic {
+            u64::from(destination)
+        } else {
+            u64::from(destination & 0xff) << 8
+        };
+        let trigger = if level { LEVEL_TRIGGERED } else { 0 };
+        let slot = 2 * usize::from(index);
+        self.write_table(hardware, remapping.table, slot, 0);
+        self.write_table(
+            hardware,
+            remapping.table,
+            slot + 1,
+            u64::from(source) | VERIFY_SOURCE,
+        );
+        self.write_table(
+            hardware,
+            remapping.table,
+            slot,
+            PRESENT | trigger | u64::from(vector) << 16 | destination << 32,
+        );
+        self.submit(hardware, &[ENTRY_CACHE_DESCRIPTOR])?;
+        Ok(u16::from(index))
+    }
+
+    fn submit(&mut self, hardware: &mut impl Hardware, descriptors: &[u64]) -> Result<(), Error> {
+        let coherent = self.extended & COHERENT != 0;
+        let queue = self.queue.as_mut().ok_or(Error::Unsupported)?;
+        hardware.table(queue.status)[0] = 0;
+        for (index, &low) in descriptors.iter().chain([&WAIT_DESCRIPTOR]).enumerate() {
+            let slot = 2 * queue.tail as usize;
+            let high = if index == descriptors.len() {
+                queue.status
+            } else {
+                0
+            };
+            let entries = hardware.table(queue.frame);
+            entries[slot] = low;
+            entries[slot + 1] = high;
+            queue.tail = (queue.tail + 1) % QUEUE_ENTRIES;
+        }
+        if !coherent {
+            hardware.flush(queue.frame);
+            hardware.flush(queue.status);
+        }
+        let (status, tail) = (queue.status, queue.tail);
+        hardware.write(QUEUE_TAIL, tail << 4, true);
+        wait(|| hardware.load(status, 0) & 0xffff_ffff == 1)
+    }
+
     fn command(hardware: &mut impl Hardware, bit: u32) -> Result<(), Error> {
         let status = hardware.read(STATUS, false) as u32 & ONE_SHOT;
         hardware.write(COMMAND, u64::from(status | bit), false);
         wait(|| hardware.read(STATUS, false) as u32 & bit != 0)
     }
 
-    fn invalidate(&self, hardware: &mut impl Hardware) -> Result<(), Error> {
+    fn invalidate(&mut self, hardware: &mut impl Hardware) -> Result<(), Error> {
+        if self.queue.is_some() {
+            return self.submit(hardware, &[CONTEXT_DESCRIPTOR, IOTLB_DESCRIPTOR]);
+        }
         hardware.write(CONTEXT_COMMAND, INVALIDATE | CONTEXT_GLOBAL, true);
         wait(|| hardware.read(CONTEXT_COMMAND, true) & INVALIDATE == 0)?;
         let iotlb = ((self.extended >> 8 & 0x3ff) * 16 + 8) as u32;

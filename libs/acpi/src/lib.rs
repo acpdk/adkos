@@ -54,6 +54,7 @@ pub struct Topology {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IoApic {
+    pub id: u8,
     pub address: u64,
     pub base: u32,
 }
@@ -317,6 +318,7 @@ fn parse_madt(
                 let slot = topology.controllers.iter_mut().find(|slot| slot.is_none());
                 if let Some(slot) = slot {
                     *slot = Some(IoApic {
+                        id: entry[2],
                         address: u64::from(u32_at(entry, 4)),
                         base: u32_at(entry, 8),
                     });

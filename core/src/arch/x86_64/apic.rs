@@ -155,6 +155,10 @@ pub fn id() -> u32 {
     }
 }
 
+pub fn x2apic() -> bool {
+    X2APIC.load(Ordering::Relaxed)
+}
+
 pub fn addressable(id: u32) -> bool {
     X2APIC.load(Ordering::Relaxed) || u8::try_from(id).is_ok()
 }

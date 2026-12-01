@@ -18,6 +18,8 @@ struct Fake {
     flushed: usize,
     stuck: bool,
     frames: usize,
+    head: u64,
+    descriptors: Vec<u64>,
 }
 
 impl Fake {
@@ -31,6 +33,8 @@ impl Fake {
             flushed: 0,
             stuck: false,
             frames: 16,
+            head: 0,
+            descriptors: Vec::new(),
         }
     }
 
@@ -69,6 +73,18 @@ impl Hardware for Fake {
                 self.registers.insert(STATUS, value);
             }
             CONTEXT_COMMAND | IOTLB if !self.stuck => {}
+            QUEUE_TAIL if !self.stuck && value != 0 => {
+                let queue = self.registers[&QUEUE_ADDRESS];
+                while self.head != value >> 4 {
+                    let slot = 2 * self.head as usize;
+                    let [low, high] = [self.entry(queue, slot), self.entry(queue, slot + 1)];
+                    self.descriptors.push(low);
+                    if low & 0xf == 5 {
+                        self.table(high)[0] = low >> 32;
+                    }
+                    self.head = (self.head + 1) % QUEUE_ENTRIES;
+                }
+            }
             _ => {
                 self.registers.insert(offset, value);
             }
@@ -95,6 +111,10 @@ impl Hardware for Fake {
 
     fn flush(&mut self, _: u64) {
         self.flushed += 1;
+    }
+
+    fn load(&mut self, frame: u64, index: usize) -> u64 {
+        self.table(frame)[index]
     }
 }
 
@@ -220,4 +240,82 @@ fn domain_ids_stop_at_the_unit_limit() {
         iommu.map(&mut fake, 1, 0, 0, u64::MAX / 2),
         Err(Error::Unsupported)
     );
+}
+
+const REMAPPING: u64 = 0x10 << 8 | COHERENT | HAS_QUEUE | HAS_REMAP;
+
+#[test]
+fn interrupts_are_remapped_through_the_invalidation_queue() {
+    let mut fake = Fake::new(CAPABILITIES, REMAPPING);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    assert!(iommu.can_remap(false) && !iommu.can_remap(true));
+    assert_eq!(
+        iommu.start_remapping(&mut fake, true),
+        Err(Error::Unsupported)
+    );
+    iommu.start_remapping(&mut fake, false).unwrap();
+    assert!(iommu.remapping());
+    let status = fake.registers[&STATUS] as u32;
+    assert_eq!(status & (QUEUE_ON | REMAP_ON), QUEUE_ON | REMAP_ON);
+    let table = fake.registers[&REMAP_TABLE];
+    assert_eq!(table & 0xfff, REMAP_ENTRIES);
+    assert_eq!(iommu.remap(&mut fake, 49, 0x0018, 49, 3, true), Ok(49));
+    let table = table & ADDRESS;
+    assert_eq!(
+        fake.entry(table, 98),
+        PRESENT | LEVEL_TRIGGERED | 49 << 16 | 3 << 40
+    );
+    assert_eq!(fake.entry(table, 99), 0x0018 | VERIFY_SOURCE);
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    assert!(!fake.writes.iter().any(|&(at, _)| at == CONTEXT_COMMAND));
+    let kinds: Vec<_> = fake.descriptors.iter().map(|low| low & 0xf).collect();
+    assert_eq!(kinds, [4, 5, 4, 5, 1, 2, 5]);
+    for _ in 0..200 {
+        iommu.remap(&mut fake, 50, 0x0018, 50, 3, false).unwrap();
+    }
+    assert_eq!(iommu.start_remapping(&mut fake, false), Ok(()));
+    fake.stuck = true;
+    assert_eq!(
+        iommu.remap(&mut fake, 50, 0x0018, 50, 3, false),
+        Err(Error::Timeout)
+    );
+}
+
+#[test]
+fn x2apic_remapping_keeps_the_whole_destination() {
+    let mut fake = Fake::new(CAPABILITIES, REMAPPING | HAS_X2APIC);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.start_remapping(&mut fake, true).unwrap();
+    assert_ne!(fake.registers[&REMAP_TABLE] & X2APIC_MODE, 0);
+    iommu
+        .remap(&mut fake, 0, 0x0100, 48, 0x1234, false)
+        .unwrap();
+    let table = fake.registers[&REMAP_TABLE] & ADDRESS;
+    assert_eq!(fake.entry(table, 0) >> 32, 0x1234);
+    let mut fake = Fake::new(CAPABILITIES, REMAPPING);
+    fake.frames = 2;
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    assert_eq!(
+        iommu.start_remapping(&mut fake, false),
+        Err(Error::NoMemory)
+    );
+    assert_eq!(fake.tables.len(), 1);
+    assert_eq!(
+        iommu.remap(&mut fake, 0, 0, 48, 0, false),
+        Err(Error::Unsupported)
+    );
+}
+
+#[test]
+fn a_retried_start_reuses_the_queue() {
+    let mut fake = Fake::new(CAPABILITIES, REMAPPING);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    fake.stuck = true;
+    assert_eq!(iommu.start_remapping(&mut fake, false), Err(Error::Timeout));
+    assert!(!iommu.remapping());
+    let frames = fake.tables.len();
+    fake.stuck = false;
+    iommu.start_remapping(&mut fake, false).unwrap();
+    assert_eq!(fake.tables.len(), frames + 1);
 }
