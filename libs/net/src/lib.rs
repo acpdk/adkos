@@ -92,7 +92,7 @@ impl Datagram {
 
 fn claim(ports: &mut [u16; SLOTS], port: u16) -> bool {
     if port == 0 || ports.contains(&port) {
-        return false;
+        return port != 0;
     }
     ports
         .iter_mut()

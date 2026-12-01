@@ -126,24 +126,60 @@ fn random_page(start: u64) -> u64 {
 
 pub fn spawn(id: u32, image: &'static [u8], argument: u64) -> bool {
     scheduler::spawn(Box::new(move |_| {
-        let run = run(id, image, argument);
-        if !SYSTEM.lock().finish(id, run) {
-            let _guard = OUTPUT.lock();
-            let mut serial = Serial::attach();
-            let _ = match run.outcome {
-                Some(UserOutcome::Exited(code)) => {
-                    writeln!(serial, "adkos: process {id} exited code={code}")
+        loop {
+            let run = run(id, image, argument);
+            let killed = matches!(run.outcome, Some(UserOutcome::Killed { .. }));
+            let restart = SYSTEM.lock().restart(id, killed);
+            if let Some((attempt, attempts)) = restart {
+                report(id, &run);
+                if let Some(pci) = SYSTEM.lock().device(id) {
+                    bus_master(&pci, true);
                 }
-                Some(UserOutcome::Killed { fault, address, .. }) => writeln!(
-                    serial,
-                    "adkos: process {id} killed {fault} address={:#x} stack={:#x}",
-                    address.unwrap_or(0),
-                    run.stack
-                ),
-                None => writeln!(serial, "adkos: process {id} not started"),
-            };
+                let _guard = OUTPUT.lock();
+                let _ = writeln!(
+                    Serial::attach(),
+                    "adkos: process {id} restarted {attempt} of {attempts}"
+                );
+                continue;
+            }
+            if !SYSTEM.lock().finish(id, run) {
+                report(id, &run);
+            }
+            return;
         }
     }))
+}
+
+fn report(id: u32, run: &UserRun) {
+    let _guard = OUTPUT.lock();
+    let mut serial = Serial::attach();
+    let _ = match run.outcome {
+        Some(UserOutcome::Exited(code)) => {
+            writeln!(serial, "adkos: process {id} exited code={code}")
+        }
+        Some(UserOutcome::Killed { fault, address, .. }) => writeln!(
+            serial,
+            "adkos: process {id} killed {fault} address={:#x} stack={:#x}",
+            address.unwrap_or(0),
+            run.stack
+        ),
+        None => writeln!(serial, "adkos: process {id} not started"),
+    };
+}
+
+fn bus_master(pci: &adkos_kernel::process::Pci, on: bool) {
+    adkos_kernel::pci::bus_master(
+        pci,
+        on,
+        |address| {
+            arch::port_out(crate::PCI_ADDRESS, address, 4);
+            arch::port_in(crate::PCI_DATA, 4)
+        },
+        |address, value| {
+            arch::port_out(crate::PCI_ADDRESS, address, 4);
+            arch::port_out(crate::PCI_DATA, value, 4);
+        },
+    );
 }
 
 fn run(id: u32, image: &[u8], argument: u64) -> UserRun {
@@ -179,6 +215,9 @@ fn run(id: u32, image: &[u8], argument: u64) -> UserRun {
         let top = stack + STACK_PAGES * PAGE - 8;
         enter(&mut session, root, code + executable.entry(), top, argument);
         run.outcome = session.outcome;
+    }
+    if let Some(pci) = SYSTEM.lock().device(id) {
+        bus_master(&pci, false);
     }
     (run.frames, run.released) = space.release(crate::free_frame);
     run

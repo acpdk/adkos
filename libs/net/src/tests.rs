@@ -158,7 +158,7 @@ fn echoes_ping_and_udp() {
     assert_eq!(stack.receive(&datagram, &mut out), (0, None));
     let mut buffer = [0; 16];
     assert_eq!(stack.receive_from(7, &mut buffer), None);
-    assert!(stack.bind(7) && !stack.bind(7) && !stack.bind(0));
+    assert!(stack.bind(7) && stack.bind(7) && !stack.bind(0));
     assert_eq!(stack.receive(&datagram, &mut out), (0, None));
     assert_eq!(stack.receive_from(7, &mut buffer), Some((SERVER, 4000, 5)));
     assert_eq!(&buffer[..5], b"adkos");

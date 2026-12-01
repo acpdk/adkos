@@ -571,3 +571,28 @@ fn heap_allocations_are_bounded_per_process() {
             .any(|line| line.contains("exceeded its heap"))
     );
 }
+
+#[test]
+fn supervised_processes_keep_their_handles_across_restarts() {
+    let (mut system, mut user) = system();
+    let pci = Pci {
+        bus: 0,
+        device: 3,
+        function: 0,
+        vendor: 0x1af4,
+        id: 0x1000,
+        class: 0x200,
+    };
+    system.supervise(A, Some(pci), 2);
+    assert_eq!(system.device(A), Some(pci));
+    assert_eq!(system.restart(A, false), None);
+    assert_eq!(system.restart(A, true), Some((1, 2)));
+    assert_eq!(
+        call(&mut system, &mut user, A, call::WRITE, [0, 0x2000, 3, 0]),
+        3
+    );
+    assert_eq!(system.restart(A, true), Some((2, 2)));
+    assert_eq!(system.restart(A, true), None);
+    system.finish(A, crate::UserRun::default());
+    assert_eq!((system.device(A), system.restart(A, true)), (None, None));
+}
