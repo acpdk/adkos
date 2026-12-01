@@ -3,13 +3,15 @@ extern crate std;
 use std::vec::Vec;
 
 use super::{
-    ACK, BUFFER, Closed, FIN, PSH, RETRANSMIT, RETRIES, RST, Reply, SYN, Segment, emit, parse,
+    ACK, BUFFER, Closed, FIN, MSS, PSH, RETRANSMIT, RETRIES, RST, Reply, SYN, Segment, emit, parse,
 };
 use crate::tests::{GIVEN, OWN, ROUTER, SERVER, bound};
-use crate::{ETHERNET, Event, FRAME, Ipv4, Stack, parse_ipv4};
+use crate::{ANY, ETHERNET, Event, FRAME, IPV4, Ipv4, Stack, UDP_DATA, ethernet, parse_ipv4, udp};
 
 const PEER: u16 = 5000;
 const WINDOW: u32 = 16 * 1024;
+/// Written out, not imported, so a mutated constant in `tcp.rs` is noticed.
+const LINGER: u64 = 30_000;
 
 type Answer = (u32, u32, u8, Vec<u8>);
 
@@ -349,4 +351,358 @@ fn short_or_overlong_headers_are_dropped_without_panicking() {
         };
         assert!(parse(&packet).is_none());
     }
+}
+
+fn tick(stack: &mut Stack, now: u64) -> (Option<Answer>, Option<Event>) {
+    let mut out = [0; FRAME];
+    let (len, event) = stack.tick(now, &mut out);
+    (answer(&out, len), event)
+}
+
+fn handshake(stack: &mut Stack, peer: u16) {
+    let (len, event) = {
+        let mut out = [0; FRAME];
+        let (len, event) = stack.receive(&from(peer, 100, 0, SYN), &mut out);
+        let packet = parse_ipv4(&out[ETHERNET..len]).unwrap();
+        (parse(&packet).unwrap().seq, event)
+    };
+    assert_eq!(event, Some(Event::Accepted(SERVER, peer)));
+    let mut out = [0; FRAME];
+    stack.receive(&from(peer, 101, len + 1, ACK), &mut out);
+}
+
+#[test]
+fn a_closed_connection_lingers_then_frees_but_idle_ones_stay() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    let (handle, next) = open(&mut stack);
+    handshake(&mut stack, 6000);
+    let (len, _) = stack.close(0, handle, &mut out);
+    assert_eq!(answer(&out, len).map(|reply| reply.2), Some(ACK | FIN));
+    assert_eq!(
+        send(&mut stack, &segment(7, 101, next + 1, ACK, &[])),
+        (None, None)
+    );
+    assert_eq!(tick(&mut stack, LINGER - 1), (None, None));
+    assert_eq!(
+        tick(&mut stack, LINGER),
+        (None, Some(Event::Closed(SERVER, PEER, 0)))
+    );
+    assert_eq!(tick(&mut stack, 2 * LINGER), (None, None));
+    let (idle, _, _) = stack.accept(0, 7).unwrap();
+    assert_eq!(tick(&mut stack, 3 * LINGER), (None, None));
+    assert_eq!(stack.writable(0, idle), Ok(BUFFER));
+}
+
+#[test]
+fn retransmission_waits_a_full_interval_from_the_last_send() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    assert_eq!(tick(&mut stack, 5000), (None, None));
+    assert!(stack.listen(0, 7));
+    let (reply, _) = send(&mut stack, &segment(7, 100, 0, SYN, &[]));
+    let start = reply.unwrap().0;
+    assert_eq!(tick(&mut stack, 5999), (None, None));
+    assert_eq!(
+        tick(&mut stack, 6000).0.map(|reply| (reply.0, reply.2)),
+        Some((start, SYN | ACK))
+    );
+    send(&mut stack, &segment(7, 101, start + 1, ACK, &[]));
+    let (handle, _, _) = stack.accept(0, 7).unwrap();
+    let next = start + 1;
+    assert_eq!(tick(&mut stack, 9000), (None, None));
+    assert_eq!(stack.write(0, handle, b"ab", &mut out).0, Ok(2));
+    assert_eq!(tick(&mut stack, 9500), (None, None));
+    assert_eq!(stack.write(0, handle, b"cd", &mut out).0, Ok(2));
+    assert_eq!(tick(&mut stack, 9999), (None, None));
+    assert_eq!(
+        tick(&mut stack, 10_000).0,
+        Some((next, 101, ACK, b"abcd".to_vec()))
+    );
+    send(&mut stack, &segment(7, 101, next + 4, ACK, &[]));
+    assert_eq!(tick(&mut stack, 20_000), (None, None));
+    stack.close(0, handle, &mut out);
+    assert_eq!(tick(&mut stack, 20_999), (None, None));
+    assert_eq!(
+        tick(&mut stack, 21_000).0,
+        Some((next + 4, 101, ACK | FIN, Vec::new()))
+    );
+}
+
+#[test]
+fn a_connect_waits_a_full_interval_before_resending_its_syn() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    assert_eq!(tick(&mut stack, 5000), (None, None));
+    let (_, _, start) = connect(&mut stack, &mut out);
+    assert_eq!(tick(&mut stack, 5999), (None, None));
+    assert_eq!(
+        tick(&mut stack, 6000).0.map(|reply| (reply.0, reply.2)),
+        Some((start, SYN))
+    );
+}
+
+#[test]
+fn a_fin_goes_only_with_the_last_retransmitted_bytes() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    let (handle, next) = open(&mut stack);
+    let data = [3; 2 * MSS];
+    assert_eq!(stack.write(0, handle, &data, &mut out).0, Ok(MSS));
+    assert_eq!(stack.write(0, handle, &data, &mut out).0, Ok(MSS));
+    stack.close(0, handle, &mut out);
+    let (reply, _) = tick(&mut stack, RETRANSMIT);
+    assert_eq!(
+        reply.map(|reply| (reply.0, reply.2, reply.3.len())),
+        Some((next, ACK, MSS))
+    );
+}
+
+#[test]
+fn a_partly_acknowledged_fin_keeps_the_unacknowledged_bytes() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    let (handle, next) = open(&mut stack);
+    assert_eq!(stack.write(0, handle, b"0123456789", &mut out).0, Ok(10));
+    stack.close(0, handle, &mut out);
+    send(&mut stack, &segment(7, 101, next + 5, ACK, &[]));
+    assert_eq!(
+        tick(&mut stack, RETRANSMIT).0,
+        Some((next + 5, 101, ACK | FIN, b"56789".to_vec()))
+    );
+}
+
+fn fill(stack: &mut Stack, next: u32, bytes: usize) -> Option<Answer> {
+    let mut seq = 101;
+    let mut left = bytes;
+    let mut last = None;
+    while left > 0 {
+        let chunk = left.min(1400);
+        last = send(stack, &segment(7, seq, next, ACK, &[9; 1400][..chunk])).0;
+        seq += u32::try_from(chunk).unwrap();
+        left -= chunk;
+    }
+    last
+}
+
+#[test]
+fn reading_reopens_the_window_only_when_a_segment_fits_again() {
+    let mut out = [0; FRAME];
+    let mut buffer = [0; 100];
+    let mut stack = bound();
+    let (handle, next) = open(&mut stack);
+    assert_eq!(
+        fill(&mut stack, next, BUFFER).map(|reply| reply.1),
+        Some(101 + WINDOW)
+    );
+    assert_eq!(stack.read(0, handle, &mut buffer, &mut out), (Ok(100), 0));
+    let mut stack = bound();
+    let (handle, next) = open(&mut stack);
+    fill(&mut stack, next, BUFFER - MSS);
+    assert_eq!(
+        stack.read(0, handle, &mut buffer[..1], &mut out),
+        (Ok(1), 0)
+    );
+}
+
+#[test]
+fn a_write_takes_only_the_room_left() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    let (handle, _) = open(&mut stack);
+    let data = [1; BUFFER];
+    let mut written = 0;
+    for _ in 0..=BUFFER / MSS {
+        let end = (BUFFER - 10).min(written + MSS);
+        written += stack
+            .write(0, handle, &data[written..end], &mut out)
+            .0
+            .unwrap();
+    }
+    assert_eq!(stack.write(0, handle, &data[..100], &mut out).0, Ok(10));
+}
+
+fn datagram(port: u16, data: &[u8]) -> [u8; FRAME] {
+    let mut frame = [0; FRAME];
+    frame[UDP_DATA..UDP_DATA + data.len()].copy_from_slice(data);
+    ethernet(&mut frame, OWN, ROUTER, IPV4);
+    udp(&mut frame, (SERVER, GIVEN), (9999, port), data.len());
+    frame
+}
+
+#[test]
+fn abandoning_one_owner_leaves_the_others_alone() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    let (handle, _) = open(&mut stack);
+    assert!(stack.listen(1, 8) && stack.bind(0, 5300));
+    stack.receive(&datagram(5300, b"dns"), &mut out);
+    assert_eq!(stack.abandon(1, &mut out), None);
+    assert_eq!(stack.writable(0, handle), Ok(BUFFER));
+    assert!(!stack.listen(1, 7) && !stack.bind(1, 5300));
+    let mut buffer = [0; 8];
+    assert_eq!(
+        stack.receive_from(0, 5300, &mut buffer),
+        Some((SERVER, 9999, 3))
+    );
+    assert!(stack.listen(0, 8));
+}
+
+#[test]
+fn connect_refuses_bad_targets_and_owners_over_quota() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    connect(&mut stack, &mut out);
+    assert_eq!(stack.connect(1, (SERVER, 0), &mut out), (None, 0));
+    assert_eq!(stack.connect(1, (ANY, PEER), &mut out), (None, 0));
+    for _ in 0..3 {
+        assert!(stack.connect(1, (SERVER, PEER), &mut out).0.is_some());
+    }
+    assert_eq!(stack.connect(1, (SERVER, PEER), &mut out), (None, 0));
+}
+
+fn dial(stack: &mut Stack, out: &mut [u8; FRAME]) -> (u16, u16, u32) {
+    let (handle, len) = stack.connect(1, (SERVER, PEER), out);
+    (
+        handle.unwrap(),
+        local_port(out),
+        answer(out, len).unwrap().0,
+    )
+}
+
+fn local_port(out: &[u8; FRAME]) -> u16 {
+    u16::from_be_bytes([out[ETHERNET + 20], out[ETHERNET + 21]])
+}
+
+#[test]
+fn connect_picks_a_port_no_one_uses() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    let (handle, first, start) = connect(&mut stack, &mut out);
+    stack.connect(1, (SERVER, PEER), &mut out);
+    let second = local_port(&out);
+    assert_ne!(first, second);
+    send(&mut stack, &segment(first, 700, start + 1, SYN | ACK, &[]));
+    stack.close(1, handle, &mut out);
+    stack.connect(1, (SERVER, PEER), &mut out);
+    let third = local_port(&out);
+    assert!(third != first && third != second);
+    let mut stack = bound();
+    assert!(stack.listen(1, first));
+    connect(&mut stack, &mut out);
+    assert_ne!(local_port(&out), first);
+}
+
+#[test]
+fn connect_leaves_half_open_incoming_connections_alone() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    assert!(stack.listen(0, 7));
+    let (reply, _) = send(&mut stack, &segment(7, 100, 0, SYN, &[]));
+    let start = reply.unwrap().0;
+    dial(&mut stack, &mut out);
+    send(&mut stack, &segment(7, 101, start + 1, ACK, &[]));
+    assert!(stack.accept(0, 7).is_some());
+}
+
+#[test]
+fn a_reused_slot_gets_a_new_handle() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    let (old, local, start) = connect(&mut stack, &mut out);
+    send(&mut stack, &segment(local, 0, start + 1, RST | ACK, &[]));
+    stack.close(1, old, &mut out);
+    let (new, _, _) = dial(&mut stack, &mut out);
+    assert_ne!(old, new);
+    assert_eq!(stack.writable(1, old), Err(Closed));
+    assert_eq!(stack.writable(1, new), Ok(0));
+    let (old, _) = open(&mut stack);
+    send(&mut stack, &segment(7, 101, 0, RST, &[]));
+    stack.close(0, old, &mut out);
+    let (new, _) = open(&mut stack);
+    assert_ne!(old, new);
+    assert_eq!(stack.writable(0, old), Err(Closed));
+}
+
+#[test]
+fn accepted_connections_do_not_fill_the_backlog() {
+    let mut stack = bound();
+    assert!(stack.listen(0, 7));
+    for peer in 6000..6004 {
+        handshake(&mut stack, peer);
+        assert!(stack.accept(0, 7).is_some());
+    }
+    let mut out = [0; FRAME];
+    let (_, event) = stack.receive(&from(6100, 100, 0, SYN), &mut out);
+    assert_eq!(event, Some(Event::Accepted(SERVER, 6100)));
+}
+
+#[test]
+fn a_listener_resets_anything_but_a_plain_syn() {
+    let mut stack = bound();
+    assert!(stack.listen(0, 7));
+    let (reply, event) = send(&mut stack, &segment(7, 100, 77, SYN | ACK, &[]));
+    assert_eq!((reply, event), (Some((77, 0, RST, Vec::new())), None));
+}
+
+#[test]
+fn resets_acknowledge_the_fin_and_data_of_a_stray_segment() {
+    let mut stack = bound();
+    let (reply, _) = send(&mut stack, &segment(80, 500, 0, FIN, &[]));
+    assert_eq!(reply, Some((0, 501, RST | ACK, Vec::new())));
+    let (reply, _) = send(&mut stack, &segment(80, 500, 0, PSH, b"abc"));
+    assert_eq!(reply, Some((0, 503, RST | ACK, Vec::new())));
+}
+
+#[test]
+fn a_connect_ignores_answers_that_are_not_a_matching_syn_ack() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    let (handle, local, start) = connect(&mut stack, &mut out);
+    for (flags, ack) in [(ACK, start + 1), (SYN, start + 1), (SYN | ACK, start + 5)] {
+        assert_eq!(
+            send(&mut stack, &segment(local, 700, ack, flags, &[])),
+            (None, None),
+            "{flags:#x}"
+        );
+        assert_eq!(stack.writable(1, handle), Ok(0));
+    }
+    assert_eq!(
+        send(
+            &mut stack,
+            &segment(local, 700, start + 1, RST | SYN | ACK, &[])
+        ),
+        (None, Some(Event::Closed(SERVER, PEER, 0)))
+    );
+}
+
+#[test]
+fn segments_without_ack_are_ignored_once_open() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    let (handle, _) = open(&mut stack);
+    assert_eq!(
+        send(&mut stack, &segment(7, 101, 0, PSH, b"x")),
+        (None, None)
+    );
+    let mut buffer = [0; 4];
+    assert_eq!(stack.read(0, handle, &mut buffer, &mut out), (Ok(0), 0));
+}
+
+#[test]
+fn a_repeated_syn_gets_the_answer_for_the_state() {
+    let mut stack = bound();
+    assert!(stack.listen(0, 7));
+    let (reply, _) = send(&mut stack, &segment(7, 100, 0, SYN, &[]));
+    let start = reply.unwrap().0;
+    let (reply, _) = send(&mut stack, &segment(7, 100, 0, SYN, &[]));
+    assert_eq!(reply, Some((start, 101, SYN | ACK, Vec::new())));
+    assert_eq!(
+        send(&mut stack, &segment(7, 101, start, ACK, &[])),
+        (None, None)
+    );
+    assert_eq!(stack.accept(0, 7), None);
+    send(&mut stack, &segment(7, 101, start + 1, ACK, &[]));
+    let (reply, _) = send(&mut stack, &segment(7, 100, 0, SYN, &[]));
+    assert_eq!(reply, Some((start + 1, 101, ACK, Vec::new())));
 }
