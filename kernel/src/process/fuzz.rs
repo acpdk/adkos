@@ -37,7 +37,7 @@ impl UserAccess for Machine {
     fn audit(&mut self, _: fmt::Arguments<'_>) {}
     fn stats(&mut self) -> Stats {
         Stats {
-            free_kib: 1,
+            free_kib: 1 << 20,
             ticks: 1,
             usage: (1, 1),
         }
