@@ -111,6 +111,7 @@ global_asm!(
     "pushfq",
     "and qword ptr [rsp], -0x40401",
     "popfq",
+    "mov rdi, rsp",
     "call {tick}",
     "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rax",
