@@ -61,6 +61,14 @@ impl UserAccess for User {
             ticks: 9,
         }
     }
+
+    fn clock(&mut self) -> u64 {
+        90
+    }
+
+    fn entropy(&mut self) -> u64 {
+        0x1234
+    }
 }
 
 const A: u32 = 7;
@@ -506,4 +514,29 @@ fn dma_memory_is_mapped_in_bounded_runs_and_ports_take_widths() {
         0x00c0_1c04
     );
     assert_eq!(user.ports, [(0xc010, 0x1_0000, 4)]);
+}
+
+#[test]
+fn clock_and_entropy_need_no_handle() {
+    let (mut system, mut user) = system();
+    assert_eq!(call(&mut system, &mut user, A, call::CLOCK, [0; 4]), 90);
+    assert_eq!(
+        call(&mut system, &mut user, A, call::ENTROPY, [0x3000, 40, 0, 0]),
+        40
+    );
+    let first = user.memory[&0x3000].clone();
+    call(&mut system, &mut user, A, call::ENTROPY, [0x3000, 40, 0, 0]);
+    assert_ne!(first, user.memory[&0x3000]);
+    for len in [0, 257] {
+        let error = call(
+            &mut system,
+            &mut user,
+            A,
+            call::ENTROPY,
+            [0x3000, len, 0, 0],
+        );
+        assert_eq!(error, Error::BadAddress.code());
+    }
+    let error = call(&mut system, &mut user, A, call::ENTROPY, [0, 8, 0, 0]);
+    assert_eq!(error, Error::BadAddress.code());
 }

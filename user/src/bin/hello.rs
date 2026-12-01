@@ -2,7 +2,9 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
-use adkos_user::{Error, VERSION, call, checked, close, duplicate, rights, version, write};
+use adkos_user::{
+    Error, VERSION, call, checked, clock, close, duplicate, entropy, rights, version, write,
+};
 
 adkos_user::entry!(main);
 
@@ -11,7 +13,13 @@ const MESSAGE: &[u8] = b"hello from user mode";
 const KERNEL: u64 = 0xffff_ffff_8000_0000;
 
 fn main(_: u64) -> u64 {
+    let (mut first, mut second) = ([0; 32], [0; 32]);
+    let start = clock();
     let checks = [
+        entropy(&mut first) == Ok(32) && entropy(&mut second) == Ok(32) && first != second,
+        entropy(&mut [0; 257]) == Err(Error::BadAddress),
+        checked(call::ENTROPY, [KERNEL, 8, 0, 0]) == Err(Error::BadAddress),
+        clock() >= start,
         version() == VERSION,
         duplicate(CONSOLE, rights::WRITE) == Ok(1),
         write(1, MESSAGE) == Ok(MESSAGE.len() as u64),

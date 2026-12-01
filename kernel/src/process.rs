@@ -79,6 +79,8 @@ pub trait UserAccess {
     fn map_memory(&mut self, pages: u64) -> Option<(u64, u64)>;
     fn audit(&mut self, event: fmt::Arguments<'_>);
     fn stats(&mut self) -> Stats;
+    fn clock(&mut self) -> u64;
+    fn entropy(&mut self) -> u64;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +130,7 @@ pub struct System {
     channels: Vec<Option<Channel>>,
     devices: Vec<(&'static str, Object)>,
     finished: BTreeMap<u32, Option<crate::UserRun>>,
+    random: crate::random::Generator,
 }
 
 struct Call<'a, U> {
@@ -143,6 +146,7 @@ impl System {
             channels: Vec::new(),
             devices: Vec::new(),
             finished: BTreeMap::new(),
+            random: crate::random::Generator::new(),
         }
     }
 
@@ -243,6 +247,8 @@ impl System {
             call::PORT_IN => self.port(&mut call, first, second, third, None),
             call::PORT_OUT => self.port(&mut call, first, second, fourth, Some(third)),
             call::QUERY => self.query(&mut call, first, second, third, fourth),
+            call::CLOCK => Ok(call.user.clock()),
+            call::ENTROPY => self.entropy(&mut call, first, second),
             _ => Err(Error::BadCall),
         };
         Outcome::Return(result.unwrap_or_else(Error::code))
@@ -434,6 +440,25 @@ impl System {
             }
             Object::Dma => Err(Error::BadAddress),
             _ => Err(Error::WrongObject),
+        }
+    }
+
+    fn entropy(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        address: u64,
+        len: u64,
+    ) -> Result<u64, Error> {
+        let len = usize::try_from(len)
+            .ok()
+            .filter(|&len| (1..=crate::random::MAX_REQUEST).contains(&len))
+            .ok_or(Error::BadAddress)?;
+        let mut bytes = [0; crate::random::MAX_REQUEST];
+        self.random.fill(|| call.user.entropy(), &mut bytes[..len]);
+        if call.user.write(address, &bytes[..len]) {
+            Ok(len as u64)
+        } else {
+            Err(Error::BadAddress)
         }
     }
 

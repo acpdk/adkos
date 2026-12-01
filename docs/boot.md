@@ -155,6 +155,12 @@ kernel stack of the next thread on every switch.
   `close`, `version`, `send`, `receive`, `yield`, `map`, `describe`,
   `port_in`, `port_out` (1, 2 or 4 bytes) and `query` (a fourth argument goes in `r10`). The numbers, rights and errors live in `libs/abi`, versioned.
   Denied calls and bad handles are written to the audit log.
+- **Clock and entropy.** Two calls need no handle. `clock` returns the
+  milliseconds since boot, counted by the timer interrupt. `entropy` fills 1
+  to 256 bytes from a ChaCha20 generator in the kernel (checked against RFC
+  8439). It is seeded with 256 bits from RDRAND, or from the time stamp
+  counter on CPUs without it, mixes 64 fresh bits into its key on every call
+  and replaces its key after each use, so earlier output cannot be rebuilt.
 - **IPC.** A channel has two ends, each a handle. `send` queues up to 4 KiB
   and can move one handle with the `transfer` right to the other side, where
   `receive` installs it; a full queue (64 messages) or an empty one answers
@@ -298,9 +304,12 @@ scenarios attach a QEMU user network that forwards a host UDP and a host TCP
 port to port 7. They expect the lease, the router, an echoed datagram, and
 10 000 bytes sent over TCP to come back intact before the connection closes.
 
-Not done yet: a real clock for timeouts (they count polling rounds),
-interrupts instead of polling, unpredictable initial sequence numbers (there
-is no entropy source yet), the peer's receive window, outgoing connections,
+Timeouts use the `clock` call (one second before a retransmission, two
+seconds between DHCP discovers), and DHCP transaction ids and initial
+sequence numbers come from `entropy`.
+
+Not done yet: interrupts instead of polling, the peer's receive window,
+round-trip estimates, outgoing connections,
 lease renewal, a socket service for other processes, and other network cards.
 
 ## Shell

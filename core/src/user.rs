@@ -79,6 +79,14 @@ impl UserAccess for Access<'_> {
             ticks: arch::ticks(),
         }
     }
+
+    fn clock(&mut self) -> u64 {
+        arch::ticks() * 1000 / u64::from(crate::TIMER_HZ)
+    }
+
+    fn entropy(&mut self) -> u64 {
+        arch::random()
+    }
 }
 
 impl Access<'_> {
