@@ -307,6 +307,9 @@ impl Files {
             Ok((file::DONE, answer)) => Ok(answer),
             Ok((_, b"NotFound")) => Err("not found"),
             Ok((_, b"Exists")) => Err("exists"),
+            Ok((_, b"Device")) => Err("storage device"),
+            Ok((_, b"Corrupt")) => Err("storage corrupt"),
+            Ok((_, b"Full" | b"TooLarge")) => Err("storage full"),
             Ok(_) => Err("storage"),
             Err(_) => Err("no storage"),
         }

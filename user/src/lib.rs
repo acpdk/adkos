@@ -703,8 +703,11 @@ pub mod lane {
     pub const OPEN: u32 = 0;
     pub const KICK: u32 = 1;
 
-    const PAGES: u64 = 4;
-    const HALF: usize = 2048;
+    const RING: usize = 2048;
+    const HALF: usize = 32 + RING;
+    const PAGES: u64 = 5;
+    const _: () = assert!(2 * HALF as u64 * 4 <= PAGES * 4096);
+    pub const MESSAGE: usize = 4 * (RING - 1);
 
     #[derive(Debug)]
     pub struct Lane {
@@ -752,6 +755,9 @@ pub mod lane {
                 Ring::new(words.get(..HALF)?)?,
                 Ring::new(words.get(HALF..2 * HALF)?)?,
             );
+            if first.capacity() < MESSAGE {
+                return None;
+            }
             Some(if self.server {
                 (second, first)
             } else {
@@ -760,18 +766,18 @@ pub mod lane {
         }
 
         pub fn send(&self, channel: u64, header: Header, payload: &[u8]) -> Result<(), Error> {
-            let mut message = [0; MAX_MESSAGE];
+            let mut message = alloc::vec![0; adkos_abi::message::HEADER_SIZE + payload.len()];
             let len = header
                 .encode(payload, &mut message)
                 .ok_or(Error::BadAddress)?;
             let (outgoing, _) = self.rings().ok_or(Error::NoMemory)?;
-            if !outgoing.push(&message[..len]) {
+            if len > MESSAGE || !outgoing.push(&message) {
                 return Err(Error::WouldBlock);
             }
             send_message(channel, self::header(KICK), &[], None).map(drop)
         }
 
-        pub fn take<'a>(&self, buffer: &'a mut [u8; MAX_MESSAGE]) -> Option<(Header, &'a [u8])> {
+        pub fn take<'a>(&self, buffer: &'a mut [u8; MESSAGE]) -> Option<(Header, &'a [u8])> {
             let (_, incoming) = self.rings()?;
             let len = incoming.pop(buffer)?;
             Header::decode(&buffer[..len])
@@ -782,7 +788,7 @@ pub mod lane {
             channel: u64,
             header: Header,
             payload: &[u8],
-            reply: &'a mut [u8; MAX_MESSAGE],
+            reply: &'a mut [u8; MESSAGE],
         ) -> Result<(u32, &'a [u8]), Error> {
             self.send(channel, header, payload)?;
             let mut bell = [0; MAX_MESSAGE];
@@ -803,24 +809,18 @@ pub mod lane {
 pub mod block {
     use core::fmt::Write;
 
-    use super::{Error, Header, MAX_MESSAGE, Text, lane::Lane, wait_message};
+    pub use adkos_abi::block::*;
 
-    pub const PROTOCOL: u32 = 4;
-    pub const READ: u32 = 0;
-    pub const WRITE: u32 = 1;
-    pub const SIZE: u32 = 2;
-    pub const DONE: u32 = 3;
-    pub const FAILED: u32 = 4;
-    pub const SECTOR: usize = 512;
+    use super::{
+        Error, Header, MAX_MESSAGE, Text,
+        lane::{Lane, MESSAGE},
+        wait_message,
+    };
 
     pub trait Disk {
         fn sectors(&self) -> u64;
-        fn transfer(
-            &mut self,
-            write: bool,
-            sector: u64,
-            data: &mut [u8; SECTOR],
-        ) -> Result<(), Error>;
+        /// `data` holds 1 to `MAX_SECTORS` whole sectors.
+        fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error>;
     }
 
     const fn header(method: u32) -> Header {
@@ -845,7 +845,7 @@ pub mod block {
         }
 
         fn call(&self, method: u32, payload: &[u8], answer: &mut [u8]) -> bool {
-            let mut reply = [0; MAX_MESSAGE];
+            let mut reply = [0; MESSAGE];
             match self
                 .lane
                 .call(self.channel, header(method), payload, &mut reply)
@@ -865,14 +865,19 @@ pub mod block {
                 .then(|| u64::from_le_bytes(size))
         }
 
-        pub fn transfer(&self, write: bool, sector: u64, data: &mut [u8; SECTOR]) -> bool {
-            let mut request = [0; 8 + SECTOR];
-            request[..8].copy_from_slice(&sector.to_le_bytes());
+        /// `data` holds 1 to `MAX_SECTORS` whole sectors.
+        pub fn transfer(&self, write: bool, sector: u64, data: &mut [u8]) -> bool {
+            let count = data.len() / SECTOR;
+            if !data.len().is_multiple_of(SECTOR) || !(1..=MAX_SECTORS).contains(&count) {
+                return false;
+            }
+            let mut request = [0; REQUEST + MAX_BYTES];
+            request[..REQUEST].copy_from_slice(&Request { sector, count }.encode());
             if write {
-                request[8..].copy_from_slice(data);
-                self.call(WRITE, &request, &mut [])
+                request[REQUEST..][..data.len()].copy_from_slice(data);
+                self.call(WRITE, &request[..REQUEST + data.len()], &mut [])
             } else {
-                self.call(READ, &request[..8], data)
+                self.call(READ, &request[..REQUEST], data)
             }
         }
     }
@@ -881,32 +886,35 @@ pub mod block {
         disk: &mut impl Disk,
         method: u32,
         payload: &[u8],
-        data: &'a mut [u8; SECTOR],
+        data: &'a mut [u8; MAX_BYTES],
     ) -> Option<&'a [u8]> {
         let sectors = disk.sectors();
-        let sector = payload
-            .get(..8)
-            .and_then(|bytes| bytes.try_into().ok())
-            .map(u64::from_le_bytes)
-            .filter(|&sector| sector < sectors);
-        match (method, sector, payload.get(8..)) {
-            (SIZE, _, _) => {
-                data[..8].copy_from_slice(&sectors.to_le_bytes());
-                Some(&data[..8])
-            }
-            (READ, Some(sector), _) => disk.transfer(false, sector, data).ok().map(|()| &data[..]),
-            (WRITE, Some(sector), Some(bytes)) if bytes.len() == SECTOR => {
-                data.copy_from_slice(bytes);
-                disk.transfer(true, sector, data).ok().map(|()| &data[..0])
-            }
-            _ => None,
+        if method == SIZE {
+            data[..8].copy_from_slice(&sectors.to_le_bytes());
+            return Some(&data[..8]);
         }
+        let write = method == WRITE;
+        if !write && method != READ {
+            return None;
+        }
+        let (request, bytes) = Request::decode(write, payload, sectors)?;
+        let data = &mut data[..request.bytes()];
+        if write {
+            data.copy_from_slice(bytes);
+        }
+        disk.transfer(write, request.sector, data).ok()?;
+        Some(if write { &data[..0] } else { data })
     }
 
     pub fn serve(disk: &mut impl Disk, name: &str, console: u64, client: u64) -> u64 {
         let sectors = disk.sectors();
-        let mut first = [0; SECTOR];
-        if sectors == 0 || disk.transfer(false, 0, &mut first).is_err() {
+        let mut first = [0; MAX_BYTES];
+        let probe = usize::try_from(sectors).map_or(MAX_SECTORS, |all| all.min(MAX_SECTORS));
+        if sectors == 0
+            || disk
+                .transfer(false, 0, &mut first[..probe * SECTOR])
+                .is_err()
+        {
             return 3;
         }
         let label = first
@@ -922,7 +930,7 @@ pub mod block {
             return 4;
         }
         let mut bell = [0; MAX_MESSAGE];
-        let mut request = [0; MAX_MESSAGE];
+        let mut request = [0; MESSAGE];
         let mut open = None;
         loop {
             let (kick, memory) = match wait_message(client, &mut bell) {
@@ -944,7 +952,7 @@ pub mod block {
             let Some((header, payload)) = peer.take(&mut request) else {
                 continue;
             };
-            let mut data = [0; SECTOR];
+            let mut data = [0; MAX_BYTES];
             let reply = (header.protocol == PROTOCOL)
                 .then(|| answer(disk, header.method, payload, &mut data))
                 .flatten();

@@ -242,19 +242,21 @@ impl block::Disk for Controller {
         self.sectors
     }
 
-    fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8; SECTOR]) -> Result<(), Error> {
-        if write && !self.memory.write(DATA, data) {
+    fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error> {
+        let count = u32::try_from(data.len() / SECTOR).map_err(|_| Error::BadAddress)?;
+        if count == 0 || data.len() > PAGE || write && !self.memory.write(DATA, data) {
             return Err(Error::BadAddress);
         }
         let opcode = if write { WRITE } else { READ };
         let [low, high] = halves(sector);
-        let words = [low, high, 0];
+        let words = [low, high, count - 1];
         let command = self.command(opcode, NAMESPACE, self.address(DATA), words);
         self.submit(true, &command)?;
-        if !write {
-            *data = self.memory.read(DATA).ok_or(Error::BadAddress)?;
+        if write || self.memory.read_into(DATA, data) {
+            Ok(())
+        } else {
+            Err(Error::BadAddress)
         }
-        Ok(())
     }
 }
 

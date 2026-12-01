@@ -3,8 +3,9 @@ use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use crate::{
-    Error, Header, MAX_MESSAGE, call_message, close, file as files, lane::Lane, send_message,
-    socket, wait_message, write,
+    Error, Header, MAX_MESSAGE, call_message, close, file as files,
+    lane::{self, Lane},
+    send_message, socket, wait_message, write,
 };
 
 pub const CONSOLE: u64 = 0;
@@ -103,7 +104,7 @@ impl Network {
     }
 
     fn call(&self, method: u32, payload: &[u8]) -> Result<Vec<u8>, Error> {
-        let mut reply = [0; MAX_MESSAGE];
+        let mut reply = [0; lane::MESSAGE];
         let header = Header {
             protocol: socket::PROTOCOL,
             method,

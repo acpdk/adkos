@@ -3,9 +3,7 @@
 #![forbid(unsafe_code)]
 
 use adkos_user::{
-    Dma, Error,
-    block::{self, SECTOR},
-    clock, pause, port_read,
+    Dma, Error, block, clock, pause, port_read,
     virtio::{self, DEVICE_WRITES, NEXT, Queue},
 };
 
@@ -15,12 +13,11 @@ const DEVICE: u64 = 0;
 const MEMORY: u64 = 1;
 const CONSOLE: u64 = 2;
 const CLIENT: u64 = 3;
-const SECTOR_LEN: u32 = 512;
 const READ: u32 = 0;
 const WRITE: u32 = 1;
 const HEADER: usize = 0;
 const RESULT: usize = 16;
-const DATA: usize = SECTOR;
+const DATA: usize = 4096;
 const INTERRUPT: u64 = 4;
 const LIMIT: u64 = 2000;
 const PAUSE: u64 = 10;
@@ -35,7 +32,7 @@ impl Disk {
     fn open(interrupts: bool) -> Result<Self, Error> {
         virtio::begin(DEVICE, 0)?;
         let queue = Queue::open(DEVICE, MEMORY, 0, interrupts)?;
-        let buffer = Dma::allocate(MEMORY, 1)?;
+        let buffer = Dma::allocate(MEMORY, 2)?;
         virtio::ready(DEVICE)?;
         let line = interrupts.then_some(INTERRUPT);
         Ok(Self {
@@ -45,7 +42,8 @@ impl Disk {
         })
     }
 
-    fn request(&mut self, kind: u32, sector: u64, data: &mut [u8; SECTOR]) -> Result<(), Error> {
+    fn request(&mut self, kind: u32, sector: u64, data: &mut [u8]) -> Result<(), Error> {
+        let len = u32::try_from(data.len()).map_err(|_| Error::BadAddress)?;
         let mut header = [0; 16];
         header[..4].copy_from_slice(&kind.to_le_bytes());
         header[8..].copy_from_slice(&sector.to_le_bytes());
@@ -56,7 +54,7 @@ impl Disk {
             && self.buffer.write(RESULT, &[0xff])
             && self.buffer.write(DATA, data)
             && self.queue.describe(0, header_at, 16, NEXT)
-            && self.queue.describe(1, data_at, SECTOR_LEN, NEXT | incoming)
+            && self.queue.describe(1, data_at, len, NEXT | incoming)
             && self.queue.describe(2, result_at, 1, DEVICE_WRITES);
         if !ready {
             return Err(Error::BadAddress);
@@ -68,8 +66,11 @@ impl Disk {
                 if self.buffer.read::<1>(RESULT) != Some([0]) {
                     return Err(Error::BadAddress);
                 }
-                *data = self.buffer.read(DATA).ok_or(Error::BadAddress)?;
-                return Ok(());
+                return if self.buffer.read_into(DATA, data) {
+                    Ok(())
+                } else {
+                    Err(Error::BadAddress)
+                };
             }
             pause(self.line, PAUSE);
         }
@@ -106,7 +107,7 @@ impl block::Disk for Sized {
         self.1
     }
 
-    fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8; SECTOR]) -> Result<(), Error> {
+    fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error> {
         self.0
             .request(if write { WRITE } else { READ }, sector, data)
     }
