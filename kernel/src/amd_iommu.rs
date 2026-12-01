@@ -109,7 +109,21 @@ impl AmdIommu {
             true,
         );
         self.enabled = true;
-        self.submit(hardware, &[])
+        let attached: Vec<(u16, u16)> = self
+            .domains
+            .iter()
+            .map(|domain| (domain.source, domain.id))
+            .collect();
+        self.submit(hardware, &[])?;
+        attached.into_iter().try_for_each(|(source, id)| {
+            self.submit(
+                hardware,
+                &[
+                    [INVALIDATE_DEVICE | u64::from(source), 0],
+                    [INVALIDATE_PAGES | u64::from(id) << 32, ALL_PAGES],
+                ],
+            )
+        })
     }
 
     pub fn attach(&mut self, hardware: &mut impl Hardware, source: u16) -> Result<(), Error> {
