@@ -2,13 +2,16 @@
 
 extern crate alloc;
 
+use alloc::vec::Vec;
+
 pub mod app;
 
 use core::arch::asm;
 
 pub use adkos_abi::message::Header;
+pub use adkos_abi::process::Start;
 pub use adkos_abi::{
-    Error, FOREVER, MAX_MESSAGE, NO_HANDLE, VERSION, call, display, process, rights,
+    Error, FOREVER, MAX_MESSAGE, NO_HANDLE, Quota, VERSION, call, display, process, rights,
 };
 pub use adkos_ring::Ring;
 
@@ -69,9 +72,9 @@ pub fn send(handle: u64, bytes: &[u8], transfer: Option<u64>) -> Result<u64, Err
     )
 }
 
-pub fn receive(handle: u64, buffer: &mut [u8]) -> Result<(usize, Option<u64>), Error> {
+fn receive_raw(handle: u64, buffer: &mut [u8]) -> (Result<u64, Error>, u64) {
     let mut received = NO_HANDLE;
-    let len = checked(
+    let result = checked(
         call::RECEIVE,
         [
             handle,
@@ -79,9 +82,32 @@ pub fn receive(handle: u64, buffer: &mut [u8]) -> Result<(usize, Option<u64>), E
             buffer.len() as u64,
             (&raw mut received).addr() as u64,
         ],
-    )?;
-    let len = usize::try_from(len).map_err(|_| Error::BadAddress)?;
+    );
+    (result, received)
+}
+
+pub fn receive(handle: u64, buffer: &mut [u8]) -> Result<(usize, Option<u64>), Error> {
+    let (len, received) = receive_raw(handle, buffer);
+    let len = usize::try_from(len?).map_err(|_| Error::BadAddress)?;
     Ok((len, (received != NO_HANDLE).then_some(received)))
+}
+
+pub fn receive_large(handle: u64) -> Result<(Vec<u8>, Option<u64>), Error> {
+    let mut buffer = alloc::vec![0; MAX_MESSAGE];
+    loop {
+        match receive_raw(handle, &mut buffer) {
+            (Err(Error::NoMemory), needed) => {
+                buffer.resize(usize::try_from(needed).map_err(|_| Error::BadAddress)?, 0);
+            }
+            (Err(Error::WouldBlock), _) => {
+                wait_any(&[handle], FOREVER)?;
+            }
+            (result, received) => {
+                buffer.truncate(usize::try_from(result?).map_err(|_| Error::BadAddress)?);
+                return Ok((buffer, (received != NO_HANDLE).then_some(received)));
+            }
+        }
+    }
 }
 
 pub fn wait(handle: u64, buffer: &mut [u8]) -> Result<(usize, Option<u64>), Error> {
@@ -95,35 +121,107 @@ pub fn wait(handle: u64, buffer: &mut [u8]) -> Result<(usize, Option<u64>), Erro
     }
 }
 
-pub fn load(launcher: u64, image: &[u8], argument: u64, pages: u64) -> Result<u64, Error> {
-    let options = [argument, pages];
-    checked(
-        call::LOAD,
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Options<'a> {
+    pub arguments: &'a str,
+    pub handles: &'a [u64],
+    pub quota: Quota,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Child {
+    pub process: u64,
+    pub channel: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended<'a> {
+    Exited(u64),
+    Killed(&'a str),
+}
+
+impl Child {
+    pub fn kill(self) -> Result<u64, Error> {
+        checked(call::KILL, [self.process, 0, 0, 0])
+    }
+
+    pub fn ended(self, buffer: &mut [u8]) -> Result<Ended<'_>, Error> {
+        let (len, _) = receive(self.process, buffer)?;
+        let (header, payload) = Header::decode(&buffer[..len]).ok_or(Error::BadAddress)?;
+        let (code, fault) = payload.split_at_checked(8).ok_or(Error::BadAddress)?;
+        let mut word = [0; 8];
+        word.copy_from_slice(code);
+        match (header.protocol, header.method) {
+            (process::PROTOCOL, process::EXITED) => Ok(Ended::Exited(u64::from_le_bytes(word))),
+            (process::PROTOCOL, _) => Ok(Ended::Killed(
+                core::str::from_utf8(fault).unwrap_or_default(),
+            )),
+            _ => Err(Error::BadAddress),
+        }
+    }
+
+    pub fn close(self) {
+        let _ = close(self.process);
+        let _ = close(self.channel);
+    }
+}
+
+fn launch(number: u64, launcher: u64, bytes: &[u8], options: &Options<'_>) -> Result<Child, Error> {
+    let launch = process::Launch {
+        arguments: (
+            address(options.arguments.as_bytes()),
+            options.arguments.len() as u64,
+        ),
+        handles: (address_of(options.handles), options.handles.len() as u64),
+        quota: options.quota,
+    };
+    let words = launch.words();
+    let pair = checked(
+        number,
         [
             launcher,
-            address(image),
-            image.len() as u64,
-            options.as_ptr().addr() as u64,
+            address(bytes),
+            bytes.len() as u64,
+            address_of(&words),
         ],
-    )
+    )?;
+    Ok(Child {
+        process: pair & u64::from(u32::MAX),
+        channel: pair >> 32,
+    })
+}
+
+pub fn load(launcher: u64, image: &[u8], options: &Options<'_>) -> Result<Child, Error> {
+    launch(call::LOAD, launcher, image, options)
+}
+
+pub fn spawn(launcher: u64, name: &str, options: &Options<'_>) -> Result<Child, Error> {
+    launch(call::SPAWN, launcher, name.as_bytes(), options)
+}
+
+pub fn arguments(start: u64, buffer: &mut [u8]) -> Result<&str, Error> {
+    let start = Start::decode(start);
+    if start.arguments == 0 {
+        return Ok("");
+    }
+    let (len, _) = wait(u64::from(start.parent), buffer)?;
+    match Header::decode(&buffer[..len]) {
+        Some((header, text)) if (header.protocol, header.method) == ARGUMENTS => {
+            core::str::from_utf8(text).map_err(|_| Error::BadAddress)
+        }
+        _ => Err(Error::BadAddress),
+    }
+}
+
+#[must_use]
+pub fn number(start: u64) -> Option<u64> {
+    let mut buffer = [0; MAX_MESSAGE];
+    arguments(start, &mut buffer).ok()?.trim().parse().ok()
 }
 
 pub fn channel() -> Result<(u64, u64), Error> {
     let pair = checked(call::CHANNEL, [0; 4])?;
     Ok((pair & u64::from(u32::MAX), pair >> 32))
-}
-
-pub fn spawn(launcher: u64, name: &str, argument: u64, pages: u64) -> Result<u64, Error> {
-    let options = [argument, pages];
-    checked(
-        call::SPAWN,
-        [
-            launcher,
-            address(name.as_bytes()),
-            name.len() as u64,
-            options.as_ptr().addr() as u64,
-        ],
-    )
 }
 
 pub fn wait_any(handles: &[u64], deadline: u64) -> Result<usize, Error> {
@@ -790,10 +888,19 @@ pub fn send_message(
     send(handle, &buffer[..len], transfer)
 }
 
+const ARGUMENTS: (u32, u32) = (process::PROTOCOL, process::ARGUMENTS);
+
 pub fn wait_message(handle: u64, buffer: &mut [u8]) -> Result<(Header, &[u8], Option<u64>), Error> {
-    let (len, received) = wait(handle, buffer)?;
-    let (header, payload) = Header::decode(&buffer[..len]).ok_or(Error::BadAddress)?;
-    Ok((header, payload, received))
+    let len = loop {
+        let (len, received) = wait(handle, buffer)?;
+        match Header::decode(&buffer[..len]) {
+            Some((header, _)) if (header.protocol, header.method) == ARGUMENTS => {}
+            Some(_) => break (len, received),
+            None => return Err(Error::BadAddress),
+        }
+    };
+    let (header, payload) = Header::decode(&buffer[..len.0]).ok_or(Error::BadAddress)?;
+    Ok((header, payload, len.1))
 }
 
 pub fn query<'a>(
