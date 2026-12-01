@@ -116,12 +116,19 @@ fn file_commands_name_their_path_and_text() {
         parse("rm /file/docs"),
         Ok((Verb::Remove, Some("/docs"), "", false))
     );
+    assert_eq!(
+        parse("mv /file/a.txt /file/docs/b.txt"),
+        Ok((Verb::Move, Some("/a.txt"), "/docs/b.txt", false))
+    );
     assert_eq!(parse("ls /file"), Ok((Verb::Ls, Some("/"), "", false)));
     assert_eq!(parse("ls /filet"), Ok((Verb::Ls, None, "", false)));
     for (line, error) in [
         ("set /sys/mem 1", Error::ReadOnly),
         ("new /file/x file", Error::BadArguments),
         ("rm", Error::BadArguments),
+        ("mv /file/a", Error::BadArguments),
+        ("mv /file/a /sys/b", Error::ReadOnly),
+        ("mv /file/a /file/b | count", Error::BadArguments),
         ("rm /file/x | count", Error::BadArguments),
         ("set ", Error::BadArguments),
     ] {

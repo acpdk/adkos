@@ -336,3 +336,31 @@ fn dns_answers_read_full_names_and_refuse_long_labels() {
     assert_eq!(dns::answer(7, b"adkos.test", &two), None);
     assert_eq!(dns::query(1, b"adkos.test", &mut [0; 28]), Some(28));
 }
+
+#[test]
+fn datagrams_queue_per_port_in_order_and_go_with_their_port() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    for port in 1..=3 {
+        assert!(stack.bind(3, port));
+    }
+    for port in 1..=3 {
+        for byte in 0..6 {
+            stack.receive(
+                &udp_frame((SERVER, GIVEN), (99, port), &[byte; 600]),
+                &mut out,
+            );
+        }
+    }
+    let mut buffer = [0; super::DATAGRAM];
+    for port in 1..=2 {
+        for byte in 0..4 {
+            let got = stack.receive_from(3, port, &mut buffer);
+            assert_eq!((got, buffer[0]), (Some((SERVER, 99, 600)), byte));
+        }
+        assert_eq!(stack.receive_from(3, port, &mut buffer), None);
+    }
+    assert_eq!(stack.receive_from(4, 3, &mut buffer), None);
+    assert_eq!(stack.abandon(3, &mut out), None);
+    assert!(stack.datagrams.is_empty());
+}

@@ -1,5 +1,10 @@
 # GitHub-hosted runner (free and unlimited in a public repository), with KVM.
 # Optional self-hosted runner: docs/runner.md.
+#
+# The stages of `cargo xtask ci-full` run as parallel jobs. On pull requests,
+# lint and host tests are left to ci-fast and each crate's Kani proofs run
+# only when something they build from changed; pushes to main, the nightly
+# schedule and manual runs prove everything. The `ci-full` job sums up.
 name: ci-full
 
 on:
@@ -7,6 +12,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    - cron: "30 2 * * *"
   workflow_dispatch:
 
 permissions:
@@ -16,30 +23,137 @@ concurrency:
   group: ci-full-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # Pull requests read the caches that main saves and save none of their own.
+  SAVE_CACHE: ${{ github.event_name != 'pull_request' }}
+
 jobs:
-  ci-full:
+  checks:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          cache-key: ci-full
+          cache-key: ci-full-checks
+          save-cache: ${{ env.SAVE_CACHE }}
+      - run: cargo xtask ci-fast
+
+  scenarios:
+    name: scenarios (${{ matrix.profile }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [debug, release]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: ci-full-scenarios-${{ matrix.profile }}
+          save-cache: ${{ env.SAVE_CACHE }}
           qemu: "true"
+          tools: ""
+      - run: cargo xtask scenarios ${{ matrix.profile == 'release' && '--release' || '' }}
+
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: ci-full-coverage
+          save-cache: ${{ env.SAVE_CACHE }}
+          tools: cargo-llvm-cov
+      - run: cargo xtask coverage
+
+  miri:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: ci-full-miri
+          save-cache: ${{ env.SAVE_CACHE }}
           nightly: "true"
-          kani: "true"
-          tools: cargo-deny,cargo-llvm-cov,cargo-fuzz
-      - uses: actions/cache@v4
+          tools: ""
+      - run: cargo xtask miri
+
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: ci-full-fuzz
+          save-cache: ${{ env.SAVE_CACHE }}
+          nightly: "true"
+          tools: cargo-fuzz
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: fuzz/corpus
           key: fuzz-corpus-${{ github.run_id }}
           restore-keys: fuzz-corpus-
-      - run: cargo xtask ci-full
+      - run: cargo xtask fuzz-short
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fuzz-crashes
           path: fuzz/artifacts/
           if-no-files-found: ignore
+
+  kani:
+    name: kani (${{ matrix.crate }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      # VERIFIED in xtask/src/main.rs; a unit test keeps the two in step.
+      matrix:
+        crate: [libs/net, libs/acpi, libs/ring, kernel, libs/keys, libs/initrd]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The base branch, to find what a pull request changes.
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: ci-full-kani-${{ matrix.crate }}
+          save-cache: ${{ env.SAVE_CACHE }}
+          kani: "true"
+          tools: ""
+      - if: github.event_name == 'pull_request'
+        run: cargo xtask verify "$CRATE" --since "origin/$BASE"
+        env:
+          CRATE: ${{ matrix.crate }}
+          BASE: ${{ github.base_ref }}
+      - if: github.event_name != 'pull_request'
+        run: cargo xtask verify "$CRATE"
+        env:
+          CRATE: ${{ matrix.crate }}
+
+  ci-full:
+    if: always()
+    needs: [checks, scenarios, coverage, miri, fuzz, kani]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<<"$NEEDS"
+        env:
+          NEEDS: ${{ toJSON(needs) }}

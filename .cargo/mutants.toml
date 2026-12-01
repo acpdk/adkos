@@ -16,21 +16,19 @@ examine_globs = [
 exclude_re = [
     # Kani-only proof body, not compiled into tests.
     "replace parse_is_bounded with \\(\\)",
-    # tcp.rs: generation << 8 and an index below 256 share no bits.
-    "^libs/net/src/tcp\\.rs:93:41: replace \\| with \\^ in Connection::handle$",
-    # tcp.rs: flag bits are disjoint.
-    "^libs/net/src/tcp\\.rs:379:52: replace \\| with \\^ in Stack::write$",
-    "^libs/net/src/tcp\\.rs:434:21: replace \\| with \\^ in Stack::close$",
-    "^libs/net/src/tcp\\.rs:508:62: replace \\| with \\^ in Stack::on_tcp$",
-    "^libs/net/src/tcp\\.rs:508:68: replace \\| with \\^ in Stack::on_tcp$",
-    "^libs/net/src/tcp\\.rs:526:62: replace \\| with \\^ in Stack::on_tcp$",
-    "^libs/net/src/tcp\\.rs:547:53: replace \\| with \\^ in Stack::reset$",
-    "^libs/net/src/tcp\\.rs:595:42: replace \\| with \\^ in Stack::on_segment$",
+    # tcp.rs: | and ^ agree on disjoint flag bits.
+    "^libs/net/src/tcp\\.rs:378:52: replace \\| with \\^ in Stack::write$",
+    "^libs/net/src/tcp\\.rs:427:21: replace \\| with \\^ in Stack::close$",
+    "^libs/net/src/tcp\\.rs:497:47: replace \\| with \\^ in Stack::on_tcp$",
+    "^libs/net/src/tcp\\.rs:497:53: replace \\| with \\^ in Stack::on_tcp$",
+    "^libs/net/src/tcp\\.rs:518:72: replace \\| with \\^ in Stack::on_tcp$",
+    "^libs/net/src/tcp\\.rs:536:53: replace \\| with \\^ in Stack::reset$",
+    "^libs/net/src/tcp\\.rs:584:42: replace \\| with \\^ in Stack::on_segment$",
     # tcp.rs: bytes.min(connection.len) absorbs the 1 counted for an acknowledged SYN or FIN.
-    "^libs/net/src/tcp\\.rs:613:23: replace -= with \\+= in Stack::on_segment$",
-    "^libs/net/src/tcp\\.rs:613:23: replace -= with /= in Stack::on_segment$",
-    "^libs/net/src/tcp\\.rs:616:23: replace -= with \\+= in Stack::on_segment$",
-    "^libs/net/src/tcp\\.rs:616:23: replace -= with /= in Stack::on_segment$",
+    "^libs/net/src/tcp\\.rs:602:23: replace -= with \\+= in Stack::on_segment$",
+    "^libs/net/src/tcp\\.rs:602:23: replace -= with /= in Stack::on_segment$",
+    "^libs/net/src/tcp\\.rs:605:23: replace -= with \\+= in Stack::on_segment$",
+    "^libs/net/src/tcp\\.rs:605:23: replace -= with /= in Stack::on_segment$",
     # dns.rs: answer() fails on the next read past a cut pointer anyway.
     "^libs/net/src/dns\\.rs:59:67: replace \\+ with - in skip$",
     "^libs/net/src/dns\\.rs:59:67: replace \\+ with \\* in skip$",

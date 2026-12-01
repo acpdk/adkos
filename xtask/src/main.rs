@@ -13,23 +13,28 @@ type Result<T = ()> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 const USAGE: &str = "\
 usage: cargo xtask <command> [--release]
+       cargo xtask verify [<crate> [--since <rev>]]
 
 commands:
-  build    build the loader and the kernel into an EFI system partition
-  run      build and boot adkos in QEMU, serial console on stdio
-  test     run host unit tests and boot scenarios in QEMU
-  lint     check formatting and run clippy for every target
-  verify   prove the Kani harnesses (needs cargo-kani)
-  deny     check dependency advisories, licenses and sources (needs cargo-deny)
-  miri     run the library unit tests under Miri (needs the nightly miri component)
-  coverage fail if host unit tests reach fewer lines than before (needs cargo-llvm-cov)
-  fuzz     fuzz the parsers, a minute each (needs cargo-fuzz and nightly)
-  mutants  find parser and handle changes that no test notices (needs cargo-mutants)
-  ci-fast  lint, deny and host unit tests: minutes, for every pull request
-  ci-full  ci-fast, boot scenarios in debug and release, coverage, miri,
-           a short fuzz, then verify: for every merge
-  ci       same as ci-full
-  nightly  ten minutes of fuzzing per target, then mutants";
+  build      build the loader and the kernel into an EFI system partition
+  run        build and boot adkos in QEMU, serial console on stdio
+  test       run host unit tests and boot scenarios in QEMU
+  scenarios  run the boot scenarios in QEMU, without the host unit tests
+  lint       check formatting and run clippy for every target
+  verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>` proves
+             one crate, and `--since <rev>` skips it when nothing it builds
+             from changed since <rev>
+  deny       check dependency advisories, licenses and sources (needs cargo-deny)
+  miri       run the library unit tests under Miri (needs the nightly miri component)
+  coverage   fail if host unit tests reach fewer lines than before (needs cargo-llvm-cov)
+  fuzz       fuzz the parsers, a minute each (needs cargo-fuzz and nightly)
+  fuzz-short the short fuzz of ci-full: ten seconds per parser
+  mutants    find parser and handle changes that no test notices (needs cargo-mutants)
+  ci-fast    lint, deny and host unit tests: minutes, for every pull request
+  ci-full    ci-fast, boot scenarios in debug and release, coverage, miri,
+             a short fuzz, then verify: for every merge
+  ci         same as ci-full
+  nightly    ten minutes of fuzzing per target, then mutants";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -44,20 +49,28 @@ fn main() -> ExitCode {
 
 fn execute(args: &[String]) -> Result {
     let profile = Profile::from_flag(args.iter().any(|arg| arg == "--release"));
-    if let Some(unknown) = args.iter().skip(1).find(|arg| *arg != "--release") {
-        return Err(format!("unknown option {unknown}\n\n{USAGE}").into());
-    }
+    let command = args.first().map(String::as_str);
+    let proofs = if command == Some("verify") {
+        Proofs::parse(&args[1..])?
+    } else {
+        if let Some(unknown) = args.iter().skip(1).find(|arg| *arg != "--release") {
+            return Err(format!("unknown option {unknown}\n\n{USAGE}").into());
+        }
+        Proofs::default()
+    };
     build::prepare_keys()?;
-    match args.first().map(String::as_str) {
+    match command {
         Some("build") => build::system(profile).map(|esp| println!("{}", esp.display())),
         Some("run") => qemu::Machine::new(build::system(profile)?).interactive(),
         Some("test") => test(profile),
+        Some("scenarios") => scenarios::run_all(profile),
         Some("lint") => lint(),
-        Some("verify") => verify(),
+        Some("verify") => proofs.verify(),
         Some("deny") => deny(),
         Some("miri") => miri(),
         Some("coverage") => coverage(),
         Some("fuzz") => fuzz(60),
+        Some("fuzz-short") => fuzz(SHORT_FUZZ_SECONDS),
         Some("mutants") => mutants(),
         Some("ci-fast") => ci_fast(),
         Some("ci" | "ci-full") => {
@@ -66,8 +79,8 @@ fn execute(args: &[String]) -> Result {
             scenarios::run_all(Profile::from_flag(true))?;
             coverage()?;
             miri()?;
-            fuzz(10)?;
-            verify()
+            fuzz(SHORT_FUZZ_SECONDS)?;
+            Proofs::default().verify()
         }
         Some("nightly") => {
             let fuzzed = fuzz(600);
@@ -98,8 +111,9 @@ fn test(profile: Profile) -> Result {
     scenarios::run_all(profile)
 }
 
-const VERIFIED: [&str; 6] = [
+const VERIFIED: [&str; 7] = [
     "libs/ring",
+    "libs/fs",
     "libs/keys",
     "libs/initrd",
     "libs/acpi",
@@ -107,21 +121,156 @@ const VERIFIED: [&str; 6] = [
     "kernel",
 ];
 
-fn verify() -> Result {
-    for crate_path in VERIFIED {
-        let mut kani = build::cargo();
-        kani.current_dir(build::workspace().join(crate_path)).args([
-            "kani",
-            "-Z",
-            "unstable-options",
-            "--harness-timeout",
-            "600s",
-        ]);
-        run(&mut kani).map_err(|error| {
-            format!("{error}\nverify needs Kani: cargo install --locked kani-verifier && cargo kani setup")
-        })?;
+/// Which crates `verify` proves.
+#[derive(Debug, Default)]
+struct Proofs {
+    /// One crate of `VERIFIED`, or all of them.
+    crate_path: Option<&'static str>,
+    /// Skip the crate when nothing it builds from changed since this revision.
+    since: Option<String>,
+}
+
+/// Files that change what every proof builds or how it runs.
+const AFFECTS_EVERY_PROOF: [&str; 5] = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    ".cargo/",
+    "xtask/",
+];
+
+impl Proofs {
+    fn parse(options: &[String]) -> Result<Self> {
+        let mut proofs = Self::default();
+        let mut options = options.iter();
+        while let Some(option) = options.next() {
+            if option == "--since" {
+                let revision = options.next().ok_or("--since needs a revision")?;
+                proofs.since = Some(revision.clone());
+            } else if let Some(found) = VERIFIED.iter().find(|path| **path == option.as_str()) {
+                if proofs.crate_path.replace(found).is_some() {
+                    return Err("verify takes one crate".into());
+                }
+            } else {
+                return Err(format!(
+                    "unknown option {option}; verify takes one of {}\n\n{USAGE}",
+                    VERIFIED.join(", ")
+                )
+                .into());
+            }
+        }
+        if proofs.since.is_some() && proofs.crate_path.is_none() {
+            return Err("--since needs a crate".into());
+        }
+        Ok(proofs)
     }
-    Ok(())
+
+    fn verify(&self) -> Result {
+        let crates = if self.crate_path.is_some() {
+            self.crate_path.as_slice()
+        } else {
+            &VERIFIED
+        };
+        for crate_path in crates {
+            if let Some(since) = &self.since {
+                match changed_inputs(crate_path, since) {
+                    Ok(false) => {
+                        println!(
+                            "verify {crate_path}: nothing it builds from changed since {since}, skipped"
+                        );
+                        continue;
+                    }
+                    Ok(true) => {}
+                    // Prove rather than skip when the change set is unknown.
+                    Err(error) => println!("verify {crate_path}: {error}; proving anyway"),
+                }
+            }
+            prove(crate_path)?;
+        }
+        Ok(())
+    }
+}
+
+/// Every harness of the crate, in parallel: one CBMC per core. Parallel
+/// runs need Kani's terse output, which still names each failed check.
+fn prove(crate_path: &str) -> Result {
+    let mut kani = build::cargo();
+    kani.current_dir(build::workspace().join(crate_path)).args([
+        "kani",
+        "-Z",
+        "unstable-options",
+        "--harness-timeout",
+        "600s",
+        "--jobs",
+        "--output-format",
+        "terse",
+    ]);
+    run(&mut kani).map_err(|error| {
+        format!(
+            "{error}\nverify needs Kani: cargo install --locked kani-verifier && cargo kani setup"
+        )
+        .into()
+    })
+}
+
+/// Whether a file that the crate's proofs build from changed since `since`:
+/// the crate itself, a workspace crate it depends on, or a shared input.
+fn changed_inputs(crate_path: &str, since: &str) -> Result<bool> {
+    let workspace = build::workspace();
+    let diff = Command::new("git")
+        .current_dir(&workspace)
+        .args(["diff", "--name-only", &format!("{since}...HEAD"), "--"])
+        .output()?;
+    if !diff.status.success() {
+        return Err(format!("git diff against {since} failed").into());
+    }
+    let tree = build::cargo()
+        .args(["tree", "--target", "all", "--manifest-path"])
+        .arg(workspace.join(crate_path).join("Cargo.toml"))
+        .args([
+            "--edges",
+            "normal,build,dev",
+            "--prefix",
+            "none",
+            "--format",
+            "{p}",
+        ])
+        .output()?;
+    if !tree.status.success() {
+        return Err("cargo tree failed".into());
+    }
+    let workspace = workspace.to_string_lossy();
+    let inputs = local_dependencies(&String::from_utf8_lossy(&tree.stdout), &workspace);
+    Ok(touches(
+        String::from_utf8_lossy(&diff.stdout).lines(),
+        &inputs,
+    ))
+}
+
+/// The workspace-relative directories, with a trailing slash, of the path
+/// packages in `cargo tree --format {p}` output, such as
+/// `adkos-ring v0.1.0 (<workspace>/libs/ring)`.
+fn local_dependencies(tree: &str, workspace: &str) -> Vec<String> {
+    let mut directories: Vec<String> = tree
+        .lines()
+        .filter_map(|line| line.split_once(" (")?.1.split_once(')'))
+        .filter_map(|(path, _)| path.strip_prefix(workspace)?.strip_prefix('/'))
+        .map(|path| format!("{}/", path.trim_end_matches('/')))
+        .collect();
+    directories.sort();
+    directories.dedup();
+    directories
+}
+
+/// Whether one of the `changed` files lies in one of the `inputs`
+/// directories or is one of `AFFECTS_EVERY_PROOF`.
+fn touches<'a>(changed: impl IntoIterator<Item = &'a str>, inputs: &[String]) -> bool {
+    changed.into_iter().any(|file| {
+        AFFECTS_EVERY_PROOF
+            .iter()
+            .any(|shared| file == *shared || (shared.ends_with('/') && file.starts_with(shared)))
+            || inputs.iter().any(|input| file.starts_with(input.as_str()))
+    })
 }
 
 fn lint() -> Result {
@@ -240,6 +389,9 @@ fn host_triple(toolchain: &str) -> Result<String> {
         .ok_or_else(|| format!("rustc on {toolchain} reports no host triple").into())
 }
 
+/// How long ci-full fuzzes each target.
+const SHORT_FUZZ_SECONDS: u32 = 10;
+
 fn fuzz(seconds: u32) -> Result {
     let toolchain = nightly_toolchain();
     let host = host_triple(&toolchain)?;
@@ -267,5 +419,78 @@ fn run(command: &mut Command) -> Result {
         Ok(())
     } else {
         Err(format!("{command:?} failed with {status}").into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options(text: &str) -> Vec<String> {
+        text.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn verify_takes_a_known_crate_and_a_revision() -> Result {
+        let proofs = Proofs::parse(&options("libs/net --since origin/main"))?;
+        assert_eq!(proofs.crate_path, Some("libs/net"));
+        assert_eq!(proofs.since.as_deref(), Some("origin/main"));
+        assert!(Proofs::parse(&[])?.crate_path.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn verify_refuses_unknown_crates_and_dangling_options() {
+        for bad in [
+            "libs/nope",
+            "libs/net libs/ring",
+            "--since",
+            "--since main",
+            "--release",
+        ] {
+            assert!(Proofs::parse(&options(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn local_dependencies_are_the_workspace_paths_in_the_tree() {
+        let tree = "adkos-net v0.1.0 (/w/libs/net)\n\
+                    adkos-ring v0.1.0 (/w/libs/ring)\n\
+                    adkos-ring v0.1.0 (/w/libs/ring) (*)\n\
+                    sha2 v0.10.8\n\
+                    other v1.0.0 (/wide/other)\n\
+                    macros v1.0.0 (proc-macro)\n";
+        assert_eq!(local_dependencies(tree, "/w"), ["libs/net/", "libs/ring/"]);
+    }
+
+    #[test]
+    fn touches_inputs_and_shared_files_only() {
+        let inputs = ["libs/net/".to_owned()];
+        assert!(touches(["libs/net/src/dns.rs"], &inputs));
+        assert!(touches(["Cargo.lock"], &inputs));
+        assert!(touches(["xtask/src/main.rs"], &inputs));
+        assert!(!touches(["libs/network/src/lib.rs"], &inputs));
+        assert!(!touches(["docs/README.md", "libs/fs/src/lib.rs"], &inputs));
+        assert!(!touches(["fuzz/Cargo.toml"], &inputs));
+        assert!(!touches([], &inputs));
+    }
+
+    #[test]
+    fn ci_full_proves_every_verified_crate() -> Result {
+        let workflow = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../.github/workflows/ci-full.yml"),
+        )?;
+        let matrix = workflow
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("crate: ["))
+            .and_then(|line| line.strip_suffix(']'))
+            .ok_or("ci-full.yml has no Kani crate matrix")?;
+        let mut listed: Vec<&str> = matrix.split(',').map(str::trim).collect();
+        let mut verified = VERIFIED.to_vec();
+        listed.sort_unstable();
+        verified.sort_unstable();
+        assert_eq!(listed, verified);
+        Ok(())
     }
 }
