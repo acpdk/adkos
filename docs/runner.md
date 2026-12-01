@@ -8,10 +8,13 @@ cache) lives in `.github/actions/setup`.
 | Workflow  | When                                     | Runs                   | Approximate time   |
 |-----------|------------------------------------------|------------------------|--------------------|
 | `ci-fast` | every pull request to `main`             | `cargo xtask ci-fast`  | a few minutes      |
-| `ci-full` | every pull request and every merge to `main` | `cargo xtask ci-full` | depends on QEMU and Kani |
+| `ci-full` | every pull request, every merge to `main` and every night at 02:30 UTC | the stages of `cargo xtask ci-full` as parallel jobs | ~7 min |
 | `nightly` | every night at 03:00 UTC                 | `cargo xtask nightly`  | ~1 h               |
 
-`ci-fast` is the required check for merging into `main`. `nightly` stays red
+`ci-fast` is the required check for merging into `main`. On pull requests,
+`ci-full` leaves lint and host tests to `ci-fast` and proves a crate with Kani
+only when something it builds from changed (`cargo xtask verify <crate> --since
+<rev>`); merges, the nightly run and manual runs prove every crate. `nightly` stays red
 while undetected mutants remain (see *Known debt* in `docs/FOUNDATIONS.md`);
 the report is kept as an artifact of the run.
 

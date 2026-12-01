@@ -192,22 +192,45 @@ supervisor restarts it without a reboot.
 
 ### Drivers by standard, not by product
 
+Hardware support favours robustness over breadth. Every driver is our own safe
+Rust, isolated as above. Foreign drivers are never run: not in a driver VM with
+Linux, not through a compatibility layer such as DDE or LinuxKPI, and not as
+binary modules. Each would bring millions of unaudited lines of C, a hypervisor
+or emulation layer on hot paths, and a dependency on another project's
+internals. Fewer machines are supported, but each one fully under our control.
+
 We write drivers for open hardware standards first, because one driver then
 covers every compliant device from every vendor:
 
 | Area | Standard | Covers |
 |---|---|---|
 | Virtual machines | virtio (block, net, console, rng, gpu, input) | QEMU, KVM, most clouds |
-| Storage | NVMe, AHCI (SATA) | Practically every SSD and disk sold in the last 15 years |
-| USB | xHCI host plus USB classes: HID, mass storage, CDC (network, serial), audio, video | Keyboards, mice, pen drives, many adapters and webcams |
-| Display | UEFI GOP framebuffer, then VESA and simple-framebuffer on Devicetree | Any GPU at its boot resolution, without acceleration |
-| Network | virtio-net, CDC-ECM/NCM, then the most common Ethernet chips | Servers, VMs, USB adapters |
+| Storage | NVMe, AHCI (SATA), SD host controller (SDHCI) | Practically every SSD and disk sold in the last 15 years, SD card readers |
+| USB | xHCI host plus USB classes: HID, mass storage, CDC (network, serial), audio, video (UVC), Bluetooth HCI | Keyboards, mice, pen drives, network adapters and phone tethering, headsets, webcams, Bluetooth adapters |
+| Input | USB HID, I2C-HID on the platform I2C controllers | Keyboards, mice, laptop touchpads and touchscreens |
+| Display | UEFI GOP framebuffer, then VESA and simple-framebuffer on Devicetree | Any GPU at its boot resolution, without acceleration; enough for a 2D desktop rendered by the CPU |
+| Network | virtio-net, CDC-ECM/NCM, Intel e1000e and igc families, Realtek RTL8111/8168 | Servers, VMs, USB adapters, most wired desktops and laptops |
 | Audio | Intel HD Audio, USB Audio | Most PCs |
-| Power and platform | ACPI (power off, sleep, buttons, thermal), PSCI on ARM | Shutdown, reboot, basic power management |
+| Power and platform | ACPI with our own AML interpreter (power off, sleep, buttons, thermal, battery), UEFI runtime services (reset, variables, clock), PSCI on ARM | Shutdown, reboot, firmware settings, time, basic power management |
 
-Devices without a common standard (accelerated GPUs, Wi-Fi, specific chips)
-get dedicated driver modules when needed. They plug in behind the same class
-traits, so nothing above them changes.
+Devices without a common standard (accelerated GPUs, Wi-Fi) get chip-specific
+drivers only when their documentation is public. They plug in behind the same
+class traits, so nothing above them changes. The order of this work is in
+[Priorities](#priorities).
+
+### Servers and virtual machines
+
+Servers come first, and most of them are virtual. Coverage aims to be as
+complete as possible, with our own drivers under the same rules:
+
+| Platform | Needs |
+|---|---|
+| KVM (QEMU, Proxmox, OpenStack, Google Cloud, most hosting providers) | Modern virtio 1.x on PCI, multiqueue block and net with one MSI-X vector per queue, virtio-vsock, virtio-rng, virtio-balloon |
+| Firecracker, Cloud Hypervisor | virtio-mmio and a PVH entry point (direct kernel boot without UEFI or PCI), keeping signed images |
+| AWS Nitro | ENA for the network; NVMe for storage, already supported |
+| Hyper-V, Azure | VMBus with netvsc and storvsc |
+| VMware ESXi | vmxnet3 and PVSCSI; its emulated e1000e and AHCI work with the drivers above |
+| All | Paravirtual clocks (kvmclock, Hyper-V reference TSC) and stable TSC detection, so time does not drift |
 
 ### Honest limits
 
@@ -274,6 +297,67 @@ The system discovers what the machine has at boot and adapts to it:
 Kernel concurrency rules: lock ordering enforced by types where possible, per-CPU
 data instead of shared data, lock-free rings on hot paths, and zero-copy between
 queues, drivers and user memory.
+
+### Performance path
+
+Robustness and security come before speed. Each step is measured before and
+after, and the simple path stays as the reference it must match.
+
+1. **Measure**: a benchmark suite in `xtask` (IPC round trip, null system call,
+   page fault, rings, disk and network) reporting median and p99, and PMU
+   counters exposed through a capability. QEMU TCG only catches regressions;
+   cycle counts come from real hardware. The reference is seL4, about 600 to
+   750 cycles for a call or reply on x86_64.
+2. **PCID**: each address space keeps its TLB entries across switches, with
+   generations to recycle tags and a Kani proof of the allocator. Page table
+   isolation only on CPUs without `RDCL_NO`; IBPB only between domains of
+   different trust.
+3. **IPC fast path**: combined call and reply-receive, a direct switch to the
+   server that donates the time slice, and short messages in registers. Any
+   unusual case falls back to the slow path, and differential fuzzing checks
+   that both agree.
+4. **Zero copy**: multi-producer rings and memory regions registered once and
+   granted as capabilities, with disk and NIC DMA into them through the IOMMU.
+   A server copies a header before validating it, so the client cannot change
+   it after the check.
+5. **Scheduler affinity**: the server runs on the client's core for synchronous
+   IPC, cross-core rings carry asynchronous work, and preemption avoids IPIs
+   where it can.
+6. **Adaptive polling**: an interrupt switches a queue to polling with a budget
+   until it drains, as NAPI does; a dedicated core only under sustained load,
+   within the energy policy.
+7. **Page cache**: read-only cache pages mapped to clients by capability, with
+   read-ahead on sequential access (base items 1 and 5).
+
+Techniques that need a hypervisor (VMFUNC) or move services into ring 0 (MPK
+based IPC) are rejected, because they weaken isolation.
+
+### Clusters, HPC and large models
+
+The same base serves clusters, HPC and large models, building on
+[Using all available hardware](#using-all-available-hardware):
+
+1. **Lazy TLB invalidation**: no live process unmaps user pages yet, so there
+   is no cross-core shootdown. When unmapping arrives (heap return, zero-copy
+   messages), cores drop stale translations at their next switch, as LATR does,
+   instead of an IPI to every core; with PCID only cores that ran the address
+   space take part, and a freed frame is reused only after all of them have.
+2. **NUMA**: memory per node and node-aware scheduling with per-core kernel
+   state, without replicating the kernel per core as Barrelfish does.
+3. **Huge pages** reserved at boot for large working sets such as model
+   weights, where they gain about 5 to 20 %.
+4. **Isolated cores**: a capability grants a process cores with no ticks and no
+   device interrupts, as mOS and McKernel do for HPC.
+5. **RDMA**: every registered region is a revocable capability with random
+   keys; Ultra Ethernet first, InfiniBand later.
+6. **CXL memory tiers** on top of NUMA.
+7. **Accelerators** through `ComputeDevice`: Tenstorrent first, being open and
+   documented. Closed firmware for AMD and Intel accelerators is loaded on the
+   device as signed data and never runs on the CPU; NVIDIA is left out for its
+   maintenance cost.
+
+Items 1 to 4 build on the SMP base and go with the performance path; items 5
+to 7 follow server coverage.
 
 ## Code conventions
 
@@ -352,13 +436,13 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 - Per-process memory: services started at boot are unbounded above an 8 MiB reserve; heap pages are only returned when the process ends; allocations of 1024 pages, 16 DMA pages, 256 shared pages and 64 mappings per call (`libs/abi`).
 - Quotas: handles, queued messages and launched programs are quotas a parent lends out of its own when it launches a program (`Quota` in `libs/abi`), returned when the child ends; boot services start with 1024 handles, 256 messages and 64 programs. A wait covers up to the caller's handle quota. Messages over 4 KiB are copied by the kernel and charged to the sender's memory budget until received; zero-copy transfer of large messages waits for unmapping shared memory. `kill` takes effect at the target's next system call or timer tick in user mode.
 - Program images up to 1 MiB; 64 CPUs; 4 I/O APICs.
-- `adkfs`: names up to 27 bytes; volumes up to 2 TiB (32-bit block numbers); a replacing write fits one journal transaction (about 120 KiB, larger files are written in parts); directories and free inodes are searched linearly.
+- `adkfs`: volumes up to 128 PiB (48-bit block numbers); directory tries use an unkeyed 64-bit hash, so 16 levels of colliding names end in `Full`, and emptied leaves are kept; free inodes are searched linearly from a cursor; the Kani proof of directory leaf parsing times out in CBMC and is pending (tests cover it). The `files` service moves one message (about 4 KiB) per request and has no write-at method, so large files are written from the host only.
 - System calls are direct, not queue-based; bulk driver traffic does not use rings yet. A ring producer that stops after reserving space stalls the consumer at that message.
-- Network: 16 TCP connections and 16 listening plus 16 bound ports in all; each program holds what its lender granted on `OPEN` (the shell lends 4 and 4 out of its 16 and 32, echo has 4 and 4); a lender that ends first does not get its loans back; 8 datagram buffers.
+- Network: connections, ports and queued datagrams are bounded only by what each lender granted on `OPEN` (the shell lends 4 and 4 out of its 16 and 32, echo has 4 and 4); a lender that ends first does not get its loans back; the socket service serves 12 programs at once.
 - One VT-d remapping unit, no interrupt remapping, no AMD-Vi; no KASLR.
 - NVMe with one I/O queue; xHCI without hubs or mass storage; CRB firmware TPMs, protection classes and a recovery key pending.
 - `unsafe` beyond the three allowed places: `libs/heap` (allocator free lists, 10 blocks) and the user runtime's DMA, shared-memory and allocator code (18 blocks). Every block carries a `// SAFETY:` comment enforced by clippy; none is proved.
-- Verification: Kani covers rings and the key list, initrd, the FADT, DMAR and MADT parsers, the IPv4, UDP, TCP, DHCP and DNS parsers, the kernel's handle rights check and the handle table on its own (`duplicate`, `close` and lending, with a bounded table). Kani found the short TCP header crash fixed in #69. Reference counting and channel collection through the whole `System` are covered only by tests and a 200,000-call system call fuzzer.
+- Verification: Kani covers rings and the key list, the `adkfs` journal (hostile descriptors and the crash order of a commit; directory leaves are too large for CBMC and are covered by tests), initrd, the FADT, DMAR and MADT parsers, the IPv4, UDP, TCP, DHCP and DNS parsers, the kernel's handle rights check and the handle table on its own (`duplicate`, `close` and lending, with a bounded table). Kani found the short TCP header crash fixed in #69. Reference counting and channel collection through the whole `System` are covered only by tests and a 200,000-call system call fuzzer.
 - Miri skips `crypto`, `fs`, `keys`, `sign`, `vault` and the kernel: their tests take minutes or do not finish under it (the kernel's `iommu` hang tests spin), and the user runtime's `unsafe` has no host tests.
 - Mutation testing (`cargo xtask mutants`, parsers and handles only) leaves 114 changes no test notices: 60 in `libs/net/src/tcp.rs`, 16 in `dns.rs`, 15 in `kernel/src/process.rs`, about 6 each in the abi, ACPI, ELF and initrd parsers (list in `mutants.out/missed.txt` after a run).
 - Coverage gaps in critical code: `kernel/src/pci.rs` 71 % of lines, `libs/crypto/src/aes.rs` 79 %, `libs/abi` 81 %.
@@ -366,13 +450,36 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 
 ## Roadmap
 
+### Priorities
+
+After the known debt and the base items below, in this order:
+
+- **Servers and virtual machines**, as complete as possible: modern virtio with
+  multiqueue, virtio-mmio with PVH boot, vsock, rng, balloon and paravirtual
+  clocks, then ENA, VMBus and the VMware devices
+  ([detail](#servers-and-virtual-machines)).
+- **Performance path**, measured at every step ([detail](#performance-path)),
+  with lazy TLB invalidation, NUMA, huge pages and isolated cores.
+- **Clusters and HPC**: RDMA, CXL memory tiers and open accelerators
+  ([detail](#clusters-hpc-and-large-models)).
+- **Platform**: the AML interpreter as an isolated user-space service, so
+  interrupts are routed as the firmware describes and devices that only ACPI
+  lists (such as I2C touchpads) are found; generic PCI Express with MSI-X for
+  every driver; UEFI runtime services.
+- **Device manager** with class interfaces: it builds the device tree, binds
+  drivers by standard identifiers and hands each one only its resources.
+- **Class drivers** from the [standards table](#drivers-by-standard-not-by-product).
+- **Chip-specific drivers** for documented hardware: Wi-Fi for a few common
+  chips, with wired or USB-tethered networking until then, and GPU acceleration
+  for one documented family.
+
 ### Done
 
 - **Boot and tooling**: workspace, `cargo xtask lint`, `test` and `run`, our UEFI loader, boot scenarios across CPU models.
 - **Kernel core**: physical and virtual memory, frame allocator, exceptions, ACPI discovery, local APIC timer, SMP start-up, kernel heap, preemptive SMP scheduler, I/O APIC routing, MSI and MSI-X.
 - **Objects and user mode**: handles with audited rights, channels that move handles, blocking waits, shared memory with reference-counted frames and multi-producer rings, user mode, position-independent ELF programs from the initrd with ASLR.
 - **Drivers in user space**: supervisor that restarts crashed drivers and stops their DMA while they are down; Intel VT-d with one DMA domain per driver (one remapping unit); PCI enumeration; display, PS/2 and serial input, virtio block and net, NVMe, AHCI with MSI, xHCI with a USB keyboard.
-- **Storage and network**: `adkfs` with a write-ahead journal, extents up to 2 TiB per file, a block cache and crash-safe removal of large files and the `files` service; Ethernet, ARP, IPv4, ICMP, UDP, DHCP, TCP, DNS and a socket service open to any program, with outgoing connections.
+- **Storage and network**: `adkfs` v2 with a write-ahead journal, 64-bit block numbers, names up to 255 bytes, directories indexed by a hash trie, atomic `rename` (`mv`), replacing writes of any size spread over several transactions and swapped in atomically, a block cache and crash-safe removal of large files, and the `files` service; Ethernet, ARP, IPv4, ICMP, UDP, DHCP, TCP, DNS and a socket service open to any program, with outgoing connections.
 - **Verification**: Kani proofs for rings and parsers, fuzzing of system calls (with unreachable channels freed), a user library for writing programs.
 - **Security**: hybrid Ed25519 + ML-DSA-65 image signatures verified at boot, key rotation and revocation, measured boot, encrypted users bound to the TPM, disk encryption, password attempt limits, sessions, powerbox and trusted confirmation.
 
@@ -394,9 +501,9 @@ Protocols such as HTTP are apps on top, never part of the base. The same service
 9. TLS in the base, as security rather than an application: links between nodes, updates and device sync.
 10. Signed, declarative configuration, the same on a headless server and a laptop; logs and metrics always on, and a remote console as an optional app.
 11. Atomic system updates with A/B images and rollback.
-12. Scale and power in one scheduler: per-CPU queues for throughput, CPUs put to sleep and woken on demand, thermal limits.
+12. Power in the scheduler: CPUs put to sleep and woken on demand, and thermal limits; throughput is in the performance path.
 13. A node service whose encrypted channels serve both a server cluster and syncing a phone with a desktop.
-14. Fast boot on virtio, for the cloud and for tests.
+14. Fast boot for the cloud and for tests, through the PVH entry of [Servers and virtual machines](#servers-and-virtual-machines).
 
 ### Native apps
 

@@ -66,17 +66,13 @@ fn files_and_directories_survive_a_remount() {
     fs.write(file, b"write the file system").unwrap();
     let big = fs.create("/big", Kind::File).unwrap();
     let data: Vec<u8> = (0..251).cycle().take(3 << 20).collect();
-    assert_eq!(fs.write(big, &data), Err(Error::TooLarge));
-    for (index, chunk) in data.chunks(CHUNK).enumerate() {
-        let offset = u64::try_from(index * CHUNK).unwrap();
-        fs.write_at(big, offset, chunk).unwrap();
-    }
+    fs.write(big, &data).unwrap();
     let mut fs = Fs::mount(&mut disk).unwrap();
     assert!(!fs.recovered());
     assert_eq!(
         names(&mut fs, "/"),
         [
-            ("notes".into(), Kind::Directory, 32),
+            ("notes".into(), Kind::Directory, 512),
             ("big".into(), Kind::File, 3 << 20)
         ]
     );
@@ -105,10 +101,7 @@ fn removing_frees_blocks_and_slots() {
     fs.create("/b", Kind::File).unwrap();
     assert_eq!(names(&mut fs, "/"), [("b".into(), Kind::File, 0)]);
     let file = fs.create("/c", Kind::File).unwrap();
-    assert_eq!(
-        fs.write(file, &std::vec![1; 400 * BLOCK]),
-        Err(Error::TooLarge)
-    );
+    fs.write(file, &std::vec![1; 400 * BLOCK]).unwrap();
     let mut offset = 0;
     let full = loop {
         match fs.write_at(file, offset, &std::vec![1; 100 * BLOCK]) {
@@ -177,7 +170,7 @@ fn a_damaged_journal_is_ignored_and_a_full_one_is_replayed() {
     let mut fs = Fs::format(&mut base, 1024).unwrap();
     let log = fs.create("/log", Kind::File).unwrap();
     fs.write(log, &[7; 600]).unwrap();
-    let journal_writes = 3 + 2;
+    let journal_writes = 3 + 4;
     let mut disk = Disk {
         blocks: base.blocks.clone(),
         broken: false,
@@ -190,7 +183,7 @@ fn a_damaged_journal_is_ignored_and_a_full_one_is_replayed() {
         broken: false,
         writes_left: None,
     };
-    damaged.blocks[3][0] ^= 1;
+    damaged.blocks[5][0] ^= 1;
     let (_, data, recovered) = state(&mut damaged);
     assert_eq!((data, recovered), (std::vec![7; 600], false));
     let (_, data, recovered) = state(&mut disk);
@@ -210,7 +203,8 @@ fn bad_requests_are_refused() {
         fs.create("/missing/x", Kind::File).map(drop),
         fs.create("/bad name", Kind::File).map(drop),
         fs.create("/", Kind::Directory).map(drop),
-        fs.create(&"n".repeat(28), Kind::File).map(drop),
+        fs.create(&"n".repeat(256), Kind::File).map(drop),
+        fs.create("/dir/..", Kind::File).map(drop),
         fs.remove("/dir"),
         fs.remove("/nothing"),
         fs.lookup("/dir/file/x").map(drop),
@@ -223,6 +217,7 @@ fn bad_requests_are_refused() {
             Err(Error::Exists),
             Err(Error::NotDirectory),
             Err(Error::NotFound),
+            Err(Error::BadName),
             Err(Error::BadName),
             Err(Error::BadName),
             Err(Error::BadName),
@@ -330,5 +325,200 @@ fn a_crash_while_removing_a_large_file_leaks_nothing() {
         if done {
             break;
         }
+    }
+}
+
+#[test]
+fn large_directories_find_long_names() {
+    let mut disk = disk(16384);
+    let mut fs = Fs::format(&mut disk, 16384).unwrap();
+    fs.create("/dir", Kind::Directory).unwrap();
+    let name = |index: usize| std::format!("{index:04}-{}-ñ", "x".repeat(200 + index % 40));
+    for index in 0..600 {
+        fs.create(&std::format!("/dir/{}", name(index)), Kind::File)
+            .unwrap();
+    }
+    assert_eq!(
+        fs.create(&std::format!("/dir/{}", name(7)), Kind::File),
+        Err(Error::Exists)
+    );
+    for index in (0..600).step_by(2) {
+        fs.remove(&std::format!("/dir/{}", name(index))).unwrap();
+    }
+    let mut fs = Fs::mount(&mut disk).unwrap();
+    let listed = names(&mut fs, "/dir");
+    assert_eq!(listed.len(), 300);
+    for index in 0..600 {
+        let found = fs.lookup(&std::format!("/dir/{}", name(index)));
+        assert_eq!(found.is_ok(), index % 2 == 1, "{index}");
+    }
+    assert!(
+        listed
+            .iter()
+            .all(|(name, kind, _)| name.len() > 200 && *kind == Kind::File)
+    );
+    let longest = "n".repeat(255);
+    fs.create(&std::format!("/dir/{longest}"), Kind::Directory)
+        .unwrap();
+    fs.lookup(&std::format!("/dir/{longest}")).unwrap();
+}
+
+#[test]
+fn rename_moves_and_replaces_in_one_step() {
+    let mut disk = disk(8192);
+    let mut fs = Fs::format(&mut disk, 8192).unwrap();
+    fs.create("/a", Kind::Directory).unwrap();
+    fs.create("/a/sub", Kind::Directory).unwrap();
+    fs.create("/b", Kind::Directory).unwrap();
+    let one = fs.create("/a/one", Kind::File).unwrap();
+    fs.write(one, b"first").unwrap();
+    let two = fs.create("/b/two", Kind::File).unwrap();
+    fs.write(two, &std::vec![2; 300 * BLOCK]).unwrap();
+    let empty = fs.free() + 300;
+    let cases = [
+        fs.rename("/a/missing", "/b/x"),
+        fs.rename("/a", "/a/sub/a"),
+        fs.rename("/a/sub", "/b"),
+        fs.rename("/a/one", "/b"),
+        fs.rename("/a/one", "/nowhere/one"),
+        fs.rename("/a/one", "/b/bad name"),
+    ];
+    assert_eq!(
+        cases,
+        [
+            Err(Error::NotFound),
+            Err(Error::BadName),
+            Err(Error::Exists),
+            Err(Error::Exists),
+            Err(Error::NotFound),
+            Err(Error::BadName),
+        ]
+    );
+    fs.rename("/a/one", "/a/one").unwrap();
+    fs.rename("/a/one", "/a/uno").unwrap();
+    fs.rename("/a/uno", "/b/two").unwrap();
+    fs.rename("/a/sub", "/b/sub").unwrap();
+    let mut fs = Fs::mount(&mut disk).unwrap();
+    assert_eq!(content(&mut fs, "/b/two"), b"first");
+    assert_eq!(fs.lookup("/b/two").unwrap().0, one);
+    assert_eq!(names(&mut fs, "/a"), []);
+    assert_eq!(fs.lookup("/b/sub").unwrap().1, Kind::Directory);
+    assert_eq!(fs.free(), empty);
+}
+
+#[test]
+fn a_crash_while_replacing_a_large_file_keeps_one_version() {
+    let mut base = disk(4096);
+    let mut fs = Fs::format(&mut base, 4096).unwrap();
+    let file = fs.create("/log", Kind::File).unwrap();
+    let empty = fs.free();
+    let old: Vec<u8> = (0..241).cycle().take(200 * BLOCK).collect();
+    let new: Vec<u8> = (0..239).cycle().take(700 * BLOCK + 7).collect();
+    fs.write(file, &old).unwrap();
+    let mut transactions = 0;
+    for budget in (0..).step_by(7) {
+        let mut disk = Disk {
+            blocks: base.blocks.clone(),
+            broken: false,
+            writes_left: Some(budget),
+        };
+        let done = Fs::mount(&mut disk).unwrap().write(file, &new).is_ok();
+        disk.writes_left = None;
+        let mut fs = Fs::mount(&mut disk).unwrap();
+        let data = content(&mut fs, "/log");
+        let used = empty - fs.free();
+        if data == new {
+            assert_eq!(used, 701, "budget {budget}");
+            transactions += 1;
+        } else {
+            assert!(data == old && used == 200, "budget {budget} used {used}");
+        }
+        if done {
+            break;
+        }
+    }
+    assert!(transactions >= 1);
+}
+
+/// Stores blocks that repeat one 64-bit word as that word, so a 1 GiB file fits in
+/// little memory.
+#[derive(Default)]
+struct Sparse(std::collections::HashMap<u64, Result<u64, std::boxed::Box<[u8; BLOCK]>>>);
+
+impl Device for &mut Sparse {
+    fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool {
+        match self.0.get(&block) {
+            None => data.fill(0),
+            Some(Ok(word)) => pattern(*word, data),
+            Some(Err(raw)) => *data = **raw,
+        }
+        true
+    }
+
+    fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
+        let word = u64::from_le_bytes(data[..8].try_into().unwrap());
+        let stored = if data.chunks(8).all(|chunk| chunk == word.to_le_bytes()) {
+            Ok(word)
+        } else {
+            Err(std::boxed::Box::new(*data))
+        };
+        self.0.insert(block, stored);
+        true
+    }
+}
+
+fn pattern(word: u64, data: &mut [u8]) {
+    for chunk in data.chunks_mut(8) {
+        chunk.copy_from_slice(&word.to_le_bytes());
+    }
+}
+
+#[test]
+fn a_one_gibibyte_file_is_written_read_renamed_and_freed() {
+    const SIZE: u64 = 1 << 30;
+    const PART: usize = 4 << 20;
+    let blocks = (SIZE / BLOCK as u64) * 9 / 8;
+    let mut disk = Sparse::default();
+    let mut fs = Fs::format(&mut disk, blocks).unwrap();
+    fs.create("/data", Kind::Directory).unwrap();
+    let file = fs.create("/data/big", Kind::File).unwrap();
+    let empty = fs.free();
+    let mut part = std::vec![0; PART];
+    for offset in (0..SIZE).step_by(PART) {
+        pattern(offset / BLOCK as u64 + 1, &mut part[..BLOCK]);
+        for at in (0..PART).step_by(BLOCK) {
+            let word = (offset + at as u64) / BLOCK as u64 + 1;
+            pattern(word, &mut part[at..at + BLOCK]);
+        }
+        fs.write_at(file, offset, &part).unwrap();
+    }
+    let mut fs = Fs::mount(&mut disk).unwrap();
+    fs.rename("/data/big", "/big").unwrap();
+    let (inode, _, size) = fs.lookup("/big").unwrap();
+    assert_eq!((inode, size), (file, SIZE));
+    for offset in (0..SIZE).step_by(PART) {
+        assert_eq!(fs.read(file, offset, &mut part).unwrap(), PART);
+        for (at, block) in part.chunks(BLOCK).enumerate() {
+            let word = offset / BLOCK as u64 + at as u64 + 1;
+            assert!(block.chunks(8).all(|chunk| chunk == word.to_le_bytes()));
+        }
+    }
+    assert_eq!(fs.free(), empty - SIZE / BLOCK as u64 - fs.chains(file));
+    fs.write(file, b"small again").unwrap();
+    let mut fs = Fs::mount(&mut disk).unwrap();
+    assert_eq!(fs.free(), empty - 1);
+    fs.remove("/big").unwrap();
+    assert_eq!(fs.free(), empty);
+}
+
+impl<D: Device> Fs<D> {
+    fn chains(&mut self, inode: u32) -> u64 {
+        let mut chain = self.load(inode).unwrap().chain;
+        let mut found = 0;
+        while chain != 0 {
+            found += 1;
+            chain = super::long(&self.chain(chain).unwrap(), 0);
+        }
+        found
     }
 }
