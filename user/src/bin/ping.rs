@@ -2,9 +2,10 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
-use adkos_user::{
-    Error, Header, Ring, Shared, duplicate, echo, rights, send_message, wait_message, write,
-};
+use adkos_proto::echo::{self, LendRequest, PingRequest, PingResponse, Request};
+use adkos_user::{Error, Ring, Shared, duplicate, protocol, rights, write};
+use adkos_wire::control::{HELLO, Hello, Welcome};
+use adkos_wire::{Handle, Header, Kind, MAX_MESSAGE, Text, message, reply};
 
 adkos_user::entry!(main);
 
@@ -13,47 +14,87 @@ const CHANNEL: u64 = 1;
 const ROUNDS: u64 = 3;
 const RING_MESSAGES: u8 = 10;
 
-fn header(method: u32) -> Header {
-    Header {
+fn send(request: &Request, transaction: u32, level: u32) -> Result<u64, Error> {
+    protocol::send_with(CHANNEL, |bytes, handles| {
+        request.encode(transaction, level, bytes, handles)
+    })
+}
+
+fn lend(label: &str, handle: u64, level: u32) -> Result<u64, Error> {
+    let request = Request::Lend(LendRequest {
+        label: Text(label),
+        handle: Handle(handle),
+    });
+    send(&request, 0, level)
+}
+
+/// Agrees on a level with `pong`.
+fn hello(buffer: &mut [u8; MAX_MESSAGE]) -> Option<u32> {
+    let header = Header {
+        kind: Kind::Request,
         protocol: echo::PROTOCOL,
-        method,
+        method: HELLO,
+        transaction: 1,
+    };
+    let range = Hello {
+        min: echo::SINCE,
+        max: echo::SINCE,
+    };
+    protocol::send_with(CHANNEL, |bytes, handles| {
+        message(header, &range, 0, bytes, handles)
+    })
+    .ok()?;
+    match protocol::wait_message(CHANNEL, buffer).ok()? {
+        (answer, body, None) if answer.transaction == 1 && answer.method == HELLO => {
+            match reply::<Welcome>(&answer, body, &[], 0) {
+                Ok(Ok(Welcome { level })) => Some(level),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 
 fn main(_: u64) -> u64 {
+    let mut buffer = [0; MAX_MESSAGE];
+    let Some(level) = hello(&mut buffer) else {
+        return 13;
+    };
     let Ok(lent) = duplicate(CONSOLE, rights::WRITE | rights::TRANSFER) else {
         return 1;
     };
-    if send_message(CHANNEL, header(echo::LEND), b"console", Some(lent)).is_err() {
+    if lend("console", lent, level).is_err() {
         return 2;
     }
-    if send_message(CHANNEL, header(echo::LEND), b"again", Some(lent)) != Err(Error::BadHandle) {
+    if lend("again", lent, level) != Err(Error::BadHandle) {
         return 3;
     }
     let Ok(kept) = duplicate(CONSOLE, rights::WRITE) else {
         return 4;
     };
-    if send_message(CHANNEL, header(echo::LEND), b"kept", Some(kept)) != Err(Error::AccessDenied) {
+    if lend("kept", kept, level) != Err(Error::AccessDenied) {
         return 5;
     }
-    let mut buffer = [0; 64];
     for round in 0..ROUNDS {
-        if send_message(CHANNEL, header(echo::PING), &round.to_le_bytes(), None).is_err() {
+        let transaction = u32::try_from(round + 2).unwrap_or(0);
+        if send(&Request::Ping(PingRequest { round }), transaction, level).is_err() {
             return 6;
         }
-        match wait_message(CHANNEL, &mut buffer) {
-            Ok((reply, payload, None))
-                if reply == header(echo::PONG) && payload == round.to_le_bytes() => {}
+        match protocol::wait_message(CHANNEL, &mut buffer) {
+            Ok((answer, body, None))
+                if answer.transaction == transaction
+                    && answer.method == echo::PING
+                    && reply(&answer, body, &[], level) == Ok(Ok(PingResponse { round })) => {}
             _ => return 7,
         }
     }
     if write(CONSOLE, b"ping got 3 pongs").is_err() {
         return 8;
     }
-    share()
+    share(level)
 }
 
-fn share() -> u64 {
+fn share(level: u32) -> u64 {
     let Ok((memory, shared)) = Shared::create(1) else {
         return 9;
     };
@@ -65,7 +106,7 @@ fn share() -> u64 {
             return 11;
         }
     }
-    if send_message(CHANNEL, header(echo::LEND), b"ring", Some(memory)).is_err() {
+    if lend("ring", memory, level).is_err() {
         return 12;
     }
     0

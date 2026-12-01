@@ -136,3 +136,9 @@ header. Text and bytes are borrowed from the message and lists are kept
 inline, so nothing allocates. The generated files are committed: `cargo xtask
 idl` writes them, and `cargo xtask ci-fast` fails if they differ from the IDL.
 `libs/proto/sample.adl` uses every feature and is compiled only for tests.
+
+Programs send and receive these messages with `adkos_user::protocol`:
+`send_with` sends whatever an encoder writes, and `wait_message` returns the
+header, the body and the handle that came with it. `user/src/bin/ping.rs` and
+`pong.rs` show a whole exchange: `hello`, one-way requests that lend handles,
+and calls answered by transaction.

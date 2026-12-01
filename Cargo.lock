@@ -124,10 +124,12 @@ dependencies = [
  "adkos-heap",
  "adkos-hid",
  "adkos-net",
+ "adkos-proto",
  "adkos-ring",
  "adkos-shell",
  "adkos-tpm",
  "adkos-vault",
+ "adkos-wire",
 ]
 
 [[package]]
