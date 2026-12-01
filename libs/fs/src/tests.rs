@@ -522,3 +522,62 @@ impl<D: Device> Fs<D> {
         found
     }
 }
+
+#[derive(Default)]
+struct Paged {
+    disk: Disk,
+    pages: usize,
+    reads: usize,
+    refuse: bool,
+}
+
+impl Device for Paged {
+    fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool {
+        self.reads += 1;
+        (&mut self.disk).read(block, data)
+    }
+
+    fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
+        (&mut self.disk).write(block, data)
+    }
+
+    fn read_blocks(&mut self, block: u64, data: &mut [[u8; BLOCK]]) -> bool {
+        self.pages += 1;
+        !self.refuse && (&mut self.disk).read_blocks(block, data)
+    }
+}
+
+#[test]
+fn the_cache_reads_whole_pages_and_follows_writes() {
+    let mut disk = disk(8195);
+    disk.blocks[8194] = [7; BLOCK];
+    Fs::format(&mut disk, 8195).unwrap();
+    let mut fs = Fs::mount(Paged {
+        disk,
+        ..Paged::default()
+    })
+    .unwrap();
+    let reads = fs.device.reads;
+    let mut data = [0; BLOCK];
+    let before = fs.device.pages;
+    fs.get(8194, &mut data).unwrap();
+    assert_eq!((data, fs.device.pages), ([7; BLOCK], before + 1));
+    fs.get(8192, &mut data).unwrap();
+    assert_eq!(fs.device.pages, before + 1);
+    assert_eq!(fs.get(8195, &mut data), Err(Error::Device));
+    fs.raw_put(8193, &[9; BLOCK]).unwrap();
+    fs.get(8193, &mut data).unwrap();
+    assert_eq!((data, fs.device.pages), ([9; BLOCK], before + 1));
+    fs.device.disk.writes_left = Some(0);
+    assert_eq!(fs.raw_put(8193, &[5; BLOCK]), Err(Error::Device));
+    fs.get(8193, &mut data).unwrap();
+    assert_eq!((data, fs.device.pages), ([9; BLOCK], before + 2));
+    fs.device.disk.writes_left = None;
+    fs.device.refuse = true;
+    fs.raw_put(8192, &[3; BLOCK]).unwrap();
+    fs.get(8192 - 8 * 64, &mut data).unwrap();
+    fs.get(8192, &mut data).unwrap();
+    assert_eq!((data, fs.device.reads), ([3; BLOCK], reads + 2));
+    fs.device.disk.broken = true;
+    assert_eq!(fs.get(8192, &mut data), Err(Error::Device));
+}

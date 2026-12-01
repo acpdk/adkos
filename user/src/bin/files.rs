@@ -37,6 +37,12 @@ impl Device for Disk {
         let mut copy = *data;
         self.0.transfer(true, block, &mut copy)
     }
+
+    fn read_blocks(&mut self, block: u64, data: &mut [[u8; BLOCK]]) -> bool {
+        data.chunks_mut(block::MAX_SECTORS)
+            .zip((block..).step_by(block::MAX_SECTORS))
+            .all(|(chunk, first)| self.0.transfer(false, first, chunk.as_flattened_mut()))
+    }
 }
 
 type Reply = Text<BODY>;
@@ -52,6 +58,16 @@ impl Device for Volume {
         let read = self.disk.read(block + self.first, data);
         if let (true, Some(cipher)) = (read, &self.cipher) {
             cipher.decrypt(block, data);
+        }
+        read
+    }
+
+    fn read_blocks(&mut self, block: u64, data: &mut [[u8; BLOCK]]) -> bool {
+        let read = self.disk.read_blocks(block + self.first, data);
+        if let (true, Some(cipher)) = (read, &self.cipher) {
+            for (index, data) in (block..).zip(data) {
+                cipher.decrypt(index, data);
+            }
         }
         read
     }
