@@ -7,6 +7,7 @@ use std::vec::Vec;
 
 use super::*;
 use adkos_abi::process::{Launch, Start};
+use handles::Table;
 
 #[derive(Default)]
 struct User {
@@ -1507,4 +1508,123 @@ fn signed_programs_load_and_others_are_refused_and_audited() {
         Error::AccessDenied.code()
     );
     assert_eq!(user.started.len(), 1);
+}
+
+#[test]
+fn explicit_quotas_and_bad_launch_options_are_checked() {
+    let (mut system, mut user, launcher) = launcher();
+    let spawn_with = |system: &mut System, user: &mut User, options: Launch| {
+        let bytes = options
+            .words()
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        user.memory.insert(0x2400, bytes);
+        call(system, user, A, call::SPAWN, [launcher, 0x2000, 5, 0x2400])
+    };
+    let asked = Quota {
+        pages: 3,
+        handles: 5,
+        messages: 6,
+        programs: 2,
+    };
+    let too_many = Launch {
+        handles: (0x2800, QUOTA.handles),
+        ..Launch::default()
+    };
+    assert_eq!(
+        spawn_with(&mut system, &mut user, too_many),
+        Error::BadAddress.code()
+    );
+    let greedy = Launch {
+        quota: Quota {
+            programs: QUOTA.programs,
+            ..asked
+        },
+        ..Launch::default()
+    };
+    assert_eq!(
+        spawn_with(&mut system, &mut user, greedy),
+        Error::NoMemory.code()
+    );
+    assert_eq!(
+        user.audit.last().map(String::as_str),
+        Some("process 7 exceeded its quota")
+    );
+    let long = Launch {
+        arguments: (0x2600, MAX_MESSAGE as u64),
+        ..Launch::default()
+    };
+    assert_eq!(
+        spawn_with(&mut system, &mut user, long),
+        Error::BadAddress.code()
+    );
+    let (process, _) = split(spawn_with(
+        &mut system,
+        &mut user,
+        Launch {
+            quota: asked,
+            ..Launch::default()
+        },
+    ));
+    let child = &system.processes[&FIRST_LAUNCHED];
+    assert_eq!(
+        (
+            child.budget,
+            child.handles.limit() as u64,
+            child.messages,
+            child.programs
+        ),
+        (3, 5, 6, 2)
+    );
+    system.finish(FIRST_LAUNCHED, crate::UserRun::default());
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::RECEIVE,
+            [process, 0x3000, 4, 0x3100]
+        ),
+        Error::BadAddress.code()
+    );
+    assert_eq!(
+        call(&mut system, &mut user, A, call::KILL, [0, 0, 0, 0]),
+        Error::WrongObject.code()
+    );
+}
+
+#[test]
+fn large_messages_from_unreadable_memory_are_refunded() {
+    let (mut system, mut user) = connected();
+    let len = MAX_MESSAGE as u64 + 1;
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::SEND,
+            [1, 0x10, len, NO_HANDLE]
+        ),
+        Error::BadAddress.code()
+    );
+    assert_eq!(system.processes[&A].used, 0);
+    assert_eq!(
+        call(&mut system, &mut user, A, call::SEND, [1, 0x2000, 1, 7]),
+        Error::BadHandle.code()
+    );
+}
+
+#[test]
+fn handles_are_only_placed_in_empty_slots() {
+    let mut table = Table::new(2);
+    assert_eq!(table.insert((1_u8, Rights::ALL)), Some(0));
+    assert!(!table.place(0, (2, Rights::ALL)));
+    assert!(!table.place(5, (2, Rights::ALL)));
+    assert_eq!(table.take(0), Some((1, Rights::ALL)));
+    assert!(table.place(0, (2, Rights::ALL)));
+    assert_eq!(table.held(), 1);
+    assert_eq!(table.duplicate(0, Rights::NONE), Ok(1));
+    assert_eq!(table.vacant(), None);
+    assert_eq!(table.objects().collect::<Vec<_>>(), [2, 2]);
 }

@@ -1472,9 +1472,7 @@ impl System {
             method,
         };
         let mut bytes = alloc::vec![0; HEADER_SIZE + payload.len()];
-        if header.encode(&payload, &mut bytes).is_none() {
-            return;
-        }
+        let _ = header.encode(&payload, &mut bytes);
         if let Some(Some(entry)) = self.exits.get_mut(exit) {
             entry.child = None;
             entry.report = Some(bytes);
