@@ -192,22 +192,40 @@ supervisor restarts it without a reboot.
 
 ### Drivers by standard, not by product
 
+Hardware support favours robustness over breadth. Every driver is our own safe
+Rust, isolated as above. Foreign drivers are never run: not in a driver VM with
+Linux, not through a compatibility layer such as DDE or LinuxKPI, and not as
+binary modules. Each would bring millions of unaudited lines of C, a hypervisor
+or emulation layer on hot paths, and a dependency on another project's
+internals. Fewer machines are supported, but each one fully under our control.
+
 We write drivers for open hardware standards first, because one driver then
 covers every compliant device from every vendor:
 
 | Area | Standard | Covers |
 |---|---|---|
 | Virtual machines | virtio (block, net, console, rng, gpu, input) | QEMU, KVM, most clouds |
-| Storage | NVMe, AHCI (SATA) | Practically every SSD and disk sold in the last 15 years |
-| USB | xHCI host plus USB classes: HID, mass storage, CDC (network, serial), audio, video | Keyboards, mice, pen drives, many adapters and webcams |
-| Display | UEFI GOP framebuffer, then VESA and simple-framebuffer on Devicetree | Any GPU at its boot resolution, without acceleration |
-| Network | virtio-net, CDC-ECM/NCM, then the most common Ethernet chips | Servers, VMs, USB adapters |
+| Storage | NVMe, AHCI (SATA), SD host controller (SDHCI) | Practically every SSD and disk sold in the last 15 years, SD card readers |
+| USB | xHCI host plus USB classes: HID, mass storage, CDC (network, serial), audio, video (UVC), Bluetooth HCI | Keyboards, mice, pen drives, network adapters and phone tethering, headsets, webcams, Bluetooth adapters |
+| Input | USB HID, I2C-HID on the platform I2C controllers | Keyboards, mice, laptop touchpads and touchscreens |
+| Display | UEFI GOP framebuffer, then VESA and simple-framebuffer on Devicetree | Any GPU at its boot resolution, without acceleration; enough for a 2D desktop rendered by the CPU |
+| Network | virtio-net, CDC-ECM/NCM, Intel e1000e and igc families, Realtek RTL8111/8168 | Servers, VMs, USB adapters, most wired desktops and laptops |
 | Audio | Intel HD Audio, USB Audio | Most PCs |
-| Power and platform | ACPI (power off, sleep, buttons, thermal), PSCI on ARM | Shutdown, reboot, basic power management |
+| Power and platform | ACPI with our own AML interpreter (power off, sleep, buttons, thermal, battery), UEFI runtime services (reset, variables, clock), PSCI on ARM | Shutdown, reboot, firmware settings, time, basic power management |
 
-Devices without a common standard (accelerated GPUs, Wi-Fi, specific chips)
-get dedicated driver modules when needed. They plug in behind the same class
-traits, so nothing above them changes.
+Order of work, after the known debt is cleared:
+
+1. **Platform**: the AML interpreter as an isolated user-space service, so
+   interrupts are routed as the firmware describes and devices that only ACPI
+   lists (such as I2C touchpads) are found; generic PCI Express with MSI-X for
+   every driver; UEFI runtime services.
+2. **Device manager** with class interfaces: it builds the device tree, binds
+   drivers by standard identifiers and hands each one only its resources.
+3. **Class drivers** from the table above.
+4. **Chip-specific drivers**, only for hardware with public documentation:
+   Wi-Fi for a few common chips, with wired or USB-tethered networking until
+   then, and GPU acceleration for one documented family. They plug in behind the
+   same class traits, so nothing above them changes.
 
 ### Honest limits
 
