@@ -379,7 +379,10 @@ pub fn clear(pci: &Pci) {
     }
 }
 
-pub fn probe(pci: &Pci, config: &mut impl FnMut(u8, Option<u32>) -> u32) -> Option<(bool, bool)> {
+pub fn probe(
+    pci: &Pci,
+    config: &mut impl FnMut(u8, Option<u32>) -> u32,
+) -> Option<(Result<(), &'static str>, bool)> {
     let bar = u64::from(config(PROBE_BAR, None) & !0xf);
     if bar == 0 || bar + 0x1000 > adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW || !isolate(pci) {
         return None;
@@ -418,11 +421,18 @@ pub fn probe(pci: &Pci, config: &mut impl FnMut(u8, Option<u32>) -> u32) -> Opti
         }
         finished()
     };
-    let allowed = mapped
-        && transfer(MAPPED, PROBE_BUFFER, 0)
-        && transfer(PROBE_BUFFER, MAPPED + 0x1000, TO_MEMORY)
-        // SAFETY: the frame is mapped through the physical window and the device finished writing it.
-        && unsafe { window::<u64>(to).read_volatile() } == PATTERN;
+    let allowed = if !mapped {
+        Err("map")
+    } else if !transfer(MAPPED, PROBE_BUFFER, 0) {
+        Err("read")
+    } else if !transfer(PROBE_BUFFER, MAPPED + 0x1000, TO_MEMORY) {
+        Err("write")
+    // SAFETY: the frame is mapped through the physical window and the device finished writing it.
+    } else if unsafe { window::<u64>(to).read_volatile() } != PATTERN {
+        Err("compare")
+    } else {
+        Ok(())
+    };
     let stray = || {
         // SAFETY: the address lies inside the physical window; it is only read.
         unsafe { window::<u64>(STRAY).read_volatile() }
