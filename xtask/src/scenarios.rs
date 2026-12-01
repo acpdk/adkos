@@ -17,7 +17,7 @@ const AMD_IOMMU: &str = "amd-iommu";
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 22] = [
+const SCENARIOS: [(&str, Check); 23] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
