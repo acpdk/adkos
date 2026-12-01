@@ -192,3 +192,6 @@ impl Xts {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -9,3 +9,32 @@ examine_globs = [
     "libs/net/src/tcp.rs",
     "kernel/src/process.rs",
 ]
+
+# Equivalent mutants: no test can tell them from the original. Names carry
+# line:column on purpose, so an edit that moves them makes the run fail and
+# the entry is checked again instead of silently hiding a new mutant.
+exclude_re = [
+    # Kani-only proof body, not compiled into tests.
+    "replace parse_is_bounded with \\(\\)",
+    # tcp.rs: | and ^ agree on disjoint flag bits.
+    "^libs/net/src/tcp\\.rs:378:52: replace \\| with \\^ in Stack::write$",
+    "^libs/net/src/tcp\\.rs:427:21: replace \\| with \\^ in Stack::close$",
+    "^libs/net/src/tcp\\.rs:497:47: replace \\| with \\^ in Stack::on_tcp$",
+    "^libs/net/src/tcp\\.rs:497:53: replace \\| with \\^ in Stack::on_tcp$",
+    "^libs/net/src/tcp\\.rs:518:72: replace \\| with \\^ in Stack::on_tcp$",
+    "^libs/net/src/tcp\\.rs:536:53: replace \\| with \\^ in Stack::reset$",
+    "^libs/net/src/tcp\\.rs:584:42: replace \\| with \\^ in Stack::on_segment$",
+    # tcp.rs: bytes.min(connection.len) absorbs the 1 counted for an acknowledged SYN or FIN.
+    "^libs/net/src/tcp\\.rs:602:23: replace -= with \\+= in Stack::on_segment$",
+    "^libs/net/src/tcp\\.rs:602:23: replace -= with /= in Stack::on_segment$",
+    "^libs/net/src/tcp\\.rs:605:23: replace -= with \\+= in Stack::on_segment$",
+    "^libs/net/src/tcp\\.rs:605:23: replace -= with /= in Stack::on_segment$",
+    # dns.rs: answer() fails on the next read past a cut pointer anyway.
+    "^libs/net/src/dns\\.rs:59:67: replace \\+ with - in skip$",
+    "^libs/net/src/dns\\.rs:59:67: replace \\+ with \\* in skip$",
+    # acpi: bus, device and function bits are disjoint in a valid PCI path.
+    "^libs/acpi/src/lib\\.rs:147:46: replace \\| with \\^ in scope$",
+    "^libs/acpi/src/lib\\.rs:147:72: replace \\| with \\^ in scope$",
+    # acpi: u32_at already gives 0 past the end and TPM_FIFO is not 0.
+    "^libs/acpi/src/lib\\.rs:170:45: replace \\+ with - in tpm$",
+]

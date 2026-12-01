@@ -333,3 +333,40 @@ fn finds_a_fifo_tpm_and_ignores_other_interfaces() {
     assert_eq!(with(tpm2(7)), Ok(None));
     assert_eq!(tpm(&machine(2, standard_madt()), RSDP), Ok(None));
 }
+
+#[test]
+fn only_full_hardware_units_are_reported() {
+    let mut reserved = unit(0, 0xfed9_2000, &[]);
+    reserved[0] = 1;
+    let short = [0, 0, 8, 0, 1, 0, 0, 0];
+    let memory = with_dmar(&[reserved, short.to_vec(), unit(1, 0xfed9_3000, &[])]);
+    let mut bases = Vec::new();
+    assert_eq!(
+        remapping(&memory, RSDP, |unit| bases.push(unit.base)),
+        Ok(true)
+    );
+    assert_eq!(bases, [0xfed9_3000]);
+}
+
+#[test]
+fn a_tpm_table_too_short_for_its_start_method_is_ignored() {
+    let mut memory = machine(2, standard_madt());
+    let mut short = tpm2(TPM_FIFO);
+    short.truncate(TPM_START_METHOD + 2);
+    let len = u32::try_from(short.len()).unwrap();
+    short[4..8].copy_from_slice(&len.to_le_bytes());
+    checksum(&mut short, 9);
+    memory.0.insert(FADT, short);
+    assert_eq!(tpm(&memory, RSDP), Ok(None));
+}
+
+#[test]
+fn a_table_may_be_just_a_header_but_not_less() {
+    let mut memory = machine(2, standard_madt());
+    memory.0.insert(FADT, sdt(*b"TPM2", &[]));
+    assert_eq!(tpm(&memory, RSDP), Ok(None));
+    let mut stub = sdt(*b"TPM2", &[]);
+    stub[4..8].copy_from_slice(&10u32.to_le_bytes());
+    memory.0.insert(FADT, stub);
+    assert_eq!(tpm(&memory, RSDP), Err(Error::Truncated(FADT)));
+}
