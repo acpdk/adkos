@@ -20,6 +20,11 @@ pub fn lit(byte: u8, scale: usize, x: usize, y: usize) -> bool {
     glyph(byte)[y / scale % GLYPH] >> (x / scale % GLYPH) & 1 == 1
 }
 
+pub trait Screen {
+    fn draw(&mut self, column: usize, row: usize, byte: u8);
+    fn scroll(&mut self);
+}
+
 #[derive(Debug)]
 pub struct Grid {
     columns: usize,
@@ -46,35 +51,32 @@ impl Grid {
         (self.columns, self.rows)
     }
 
-    pub fn write(&mut self, bytes: &[u8], draw: &mut impl FnMut(usize, usize, u8)) {
+    pub fn write(&mut self, bytes: &[u8], screen: &mut impl Screen) {
         for &byte in bytes {
             if byte == b'\n' {
-                self.newline(draw);
+                self.newline(screen);
                 continue;
             }
             if self.column == self.columns {
-                self.newline(draw);
+                self.newline(screen);
             }
             self.cells[self.row * self.columns + self.column] = byte;
-            draw(self.column, self.row, byte);
+            screen.draw(self.column, self.row, byte);
             self.column += 1;
         }
     }
 
-    fn newline(&mut self, draw: &mut impl FnMut(usize, usize, u8)) {
+    fn newline(&mut self, screen: &mut impl Screen) {
         self.column = 0;
         if self.row + 1 < self.rows {
             self.row += 1;
             return;
         }
         let cells = &mut self.cells[..self.columns * self.rows];
-        for index in 0..cells.len() {
-            let byte = cells.get(index + self.columns).copied().unwrap_or(b' ');
-            if cells[index] != byte {
-                cells[index] = byte;
-                draw(index % self.columns, index / self.columns, byte);
-            }
-        }
+        cells.copy_within(self.columns.., 0);
+        let last = cells.len() - self.columns;
+        cells[last..].fill(b' ');
+        screen.scroll();
     }
 }
 

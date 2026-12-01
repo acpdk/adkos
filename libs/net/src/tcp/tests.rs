@@ -57,18 +57,18 @@ fn send(stack: &mut Stack, frame: &[u8; FRAME]) -> (Option<Answer>, Option<Event
 }
 
 fn open(stack: &mut Stack) -> (u16, u32) {
-    assert!(stack.listen(7));
+    assert!(stack.listen(0, 7));
     let (reply, event) = send(stack, &segment(7, 100, 0, SYN, &[]));
     assert_eq!(event, Some(Event::Accepted(SERVER, PEER)));
     let (start, ack, flags, _) = reply.unwrap();
     assert_eq!((ack, flags), (101, SYN | ACK));
-    assert_eq!(stack.accept(7), None);
+    assert_eq!(stack.accept(0, 7), None);
     assert_eq!(
         send(stack, &segment(7, 101, start + 1, ACK, &[])),
         (None, None)
     );
-    let (handle, address, port) = stack.accept(7).unwrap();
-    assert_eq!((address, port, stack.accept(7)), (SERVER, PEER, None));
+    let (handle, address, port) = stack.accept(0, 7).unwrap();
+    assert_eq!((address, port, stack.accept(0, 7)), (SERVER, PEER, None));
     (handle, start + 1)
 }
 
@@ -82,10 +82,10 @@ fn reads_writes_and_closes_after_the_peer() {
     let (reply, _) = send(&mut stack, &segment(7, 101, next, ACK | PSH, b"hello"));
     assert_eq!(reply, Some((next, 106, ACK, Vec::new())));
     let mut buffer = [0; 16];
-    assert_eq!(stack.read(handle, &mut buffer, &mut out), (Ok(5), 0));
+    assert_eq!(stack.read(0, handle, &mut buffer, &mut out), (Ok(5), 0));
     assert_eq!(&buffer[..5], b"hello");
-    assert_eq!(stack.read(handle, &mut buffer, &mut out), (Ok(0), 0));
-    let (written, len) = stack.write(handle, b"world", &mut out);
+    assert_eq!(stack.read(0, handle, &mut buffer, &mut out), (Ok(0), 0));
+    let (written, len) = stack.write(0, handle, b"world", &mut out);
     assert_eq!(
         (written, answer(&out, len)),
         (Ok(5), Some((next, 106, ACK | PSH, b"world".to_vec())))
@@ -94,15 +94,18 @@ fn reads_writes_and_closes_after_the_peer() {
         send(&mut stack, &segment(7, 106, next + 5, ACK | FIN, &[])).0,
         Some((next + 5, 107, ACK, Vec::new()))
     );
-    assert_eq!(stack.read(handle, &mut buffer, &mut out), (Err(Closed), 0));
-    let (len, event) = stack.close(handle, &mut out);
+    assert_eq!(
+        stack.read(0, handle, &mut buffer, &mut out),
+        (Err(Closed), 0)
+    );
+    let (len, event) = stack.close(0, handle, &mut out);
     assert_eq!(
         (answer(&out, len), event),
         (Some((next + 5, 107, ACK | FIN, Vec::new())), None)
     );
     let closed = send(&mut stack, &segment(7, 107, next + 6, ACK, &[]));
     assert_eq!(closed, (None, Some(Event::Closed(SERVER, PEER, 5))));
-    assert_eq!(stack.write(handle, b"x", &mut out), (Err(Closed), 0));
+    assert_eq!(stack.write(0, handle, b"x", &mut out), (Err(Closed), 0));
     let (reply, _) = send(&mut stack, &segment(7, 107, next + 6, ACK, b"late"));
     assert_eq!(
         reply.map(|(seq, _, flags, _)| (seq, flags)),
@@ -127,14 +130,14 @@ fn closes_first_and_fills_the_window() {
     let (reply, _) = send(&mut stack, &segment(7, seq, next, ACK, &data));
     assert_eq!(reply.map(|reply| reply.1), Some(101 + WINDOW));
     let mut buffer = [0; BUFFER];
-    let (read, len) = stack.read(handle, &mut buffer, &mut out);
+    let (read, len) = stack.read(0, handle, &mut buffer, &mut out);
     assert_eq!(read, Ok(BUFFER));
     assert_eq!(
         out[ETHERNET + 20 + 14..ETHERNET + 20 + 16],
         u16::try_from(BUFFER).unwrap().to_be_bytes()
     );
     assert!(len > 0);
-    let (len, _) = stack.close(handle, &mut out);
+    let (len, _) = stack.close(0, handle, &mut out);
     assert_eq!(answer(&out, len).map(|reply| reply.2), Some(ACK | FIN));
     assert_eq!(
         send(
@@ -150,7 +153,7 @@ fn closes_first_and_fills_the_window() {
 fn retransmits_then_gives_up() {
     let mut stack = bound();
     let mut out = [0; FRAME];
-    stack.listen(7);
+    stack.listen(0, 7);
     let (reply, _) = send(&mut stack, &segment(7, 100, 0, SYN, &[]));
     let start = reply.unwrap().0;
     assert_eq!(stack.tick(RETRANSMIT - 1, &mut out), (0, None));
@@ -185,10 +188,87 @@ fn rejects_bad_segments() {
         (None, Some(Event::Closed(SERVER, PEER, 0)))
     );
     let mut buffer = [0; 4];
-    assert_eq!(stack.read(handle, &mut buffer, &mut out), (Err(Closed), 0));
     assert_eq!(
-        stack.read(handle ^ 0x100, &mut buffer, &mut out),
+        stack.read(0, handle, &mut buffer, &mut out),
         (Err(Closed), 0)
     );
-    assert_eq!(stack.close(handle, &mut out), (0, None));
+    assert_eq!(
+        stack.read(0, handle ^ 0x100, &mut buffer, &mut out),
+        (Err(Closed), 0)
+    );
+    assert_eq!(stack.close(0, handle, &mut out), (0, None));
+}
+
+fn connect(stack: &mut Stack, out: &mut [u8; FRAME]) -> (u16, u16, u32) {
+    assert_eq!(stack.connect(1, (SERVER, PEER), out).0, None);
+    assert_eq!(out[12..14], [8, 6]);
+    send(stack, &segment(9, 1, 0, SYN, &[]));
+    let (handle, len) = stack.connect(1, (SERVER, PEER), out);
+    let local = u16::from_be_bytes([out[ETHERNET + 20], out[ETHERNET + 21]]);
+    let (start, _, flags, _) = answer(out, len).unwrap();
+    assert!(flags == SYN && local >= 49152);
+    (handle.unwrap(), local, start)
+}
+
+#[test]
+fn connects_out_and_keeps_connections_to_their_owner() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    let (handle, local, start) = connect(&mut stack, &mut out);
+    assert_eq!(stack.write(1, handle, b"x", &mut out), (Ok(0), 0));
+    let (reply, event) = send(&mut stack, &segment(local, 700, start + 1, SYN | ACK, &[]));
+    assert_eq!(event, Some(Event::Connected(SERVER, PEER)));
+    assert_eq!(reply.map(|reply| (reply.1, reply.2)), Some((701, ACK)));
+    let mut buffer = [0; 8];
+    assert_eq!(
+        stack.read(0, handle, &mut buffer, &mut out),
+        (Err(Closed), 0)
+    );
+    assert_eq!(stack.write(0, handle, b"x", &mut out), (Err(Closed), 0));
+    assert_eq!(stack.close(0, handle, &mut out), (0, None));
+    let (written, len) = stack.write(1, handle, b"ping", &mut out);
+    assert_eq!(written, Ok(4));
+    assert_eq!(
+        answer(&out, len).map(|reply| reply.3),
+        Some(b"ping".to_vec())
+    );
+    let (reply, _) = send(
+        &mut stack,
+        &segment(local, 701, start + 5, ACK | FIN | PSH, b"pong"),
+    );
+    assert_eq!(reply.map(|reply| reply.1), Some(706));
+    assert_eq!(stack.read(1, handle, &mut buffer, &mut out), (Ok(4), 0));
+    assert_eq!(&buffer[..4], b"pong");
+    assert_eq!(
+        stack.read(1, handle, &mut buffer, &mut out),
+        (Err(Closed), 0)
+    );
+    assert!(stack.listen(0, 7) && !stack.listen(1, 7));
+    assert_eq!(stack.accept(1, 7), None);
+}
+
+#[test]
+fn a_silent_or_refused_connection_ends() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    let (handle, local, start) = connect(&mut stack, &mut out);
+    let (len, event) = stack.tick(RETRANSMIT, &mut out);
+    assert_eq!(
+        (answer(&out, len).map(|reply| (reply.0, reply.2)), event),
+        (Some((start, SYN)), None)
+    );
+    assert_eq!(
+        send(&mut stack, &segment(local, 0, start + 9, RST | ACK, &[])),
+        (None, None)
+    );
+    assert_eq!(
+        send(&mut stack, &segment(local, 0, start + 1, RST | ACK, &[])),
+        (None, Some(Event::Closed(SERVER, PEER, 0)))
+    );
+    let mut buffer = [0; 8];
+    assert_eq!(
+        stack.read(1, handle, &mut buffer, &mut out),
+        (Err(Closed), 0)
+    );
+    assert_eq!(stack.close(1, handle, &mut out), (0, None));
 }

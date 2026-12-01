@@ -522,6 +522,18 @@ impl Framebuffer {
         }
     }
 
+    pub fn scroll(&mut self, rows: usize) {
+        let rows = rows.min(self.height);
+        let kept = (self.height - rows) * self.stride;
+        // SAFETY: the kernel mapped stride * height pixels at `base`; both ranges lie inside it and `copy` allows overlap.
+        unsafe { core::ptr::copy(self.base.wrapping_add(rows * self.stride), self.base, kept) };
+        for y in self.height - rows..self.height {
+            for x in 0..self.width {
+                self.set(x, y, 0);
+            }
+        }
+    }
+
     #[must_use]
     pub fn get(&self, x: usize, y: usize) -> Option<u32> {
         // SAFETY: the kernel mapped stride * height readable pixels at `base` for the life of the process, and the index is in bounds.
@@ -693,6 +705,7 @@ pub mod socket {
     pub const SEND_TO: u32 = 7;
     pub const DONE: u32 = 8;
     pub const FAILED: u32 = 9;
+    pub const CONNECT: u32 = 10;
 }
 
 pub mod echo {

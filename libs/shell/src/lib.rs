@@ -5,7 +5,7 @@ use core::cmp::Ordering;
 use core::fmt::{self, Write};
 
 pub const MAX_RECORDS: usize = 64;
-pub const HELP: &str = "verbs: help ls get new set rm run\nbranches: /file /proc /sys /dev\nfilters: where sort pick count first\n";
+pub const HELP: &str = "verbs: help ls get new set rm run do\nbranches: /file /proc /sys /dev /net\nfilters: where sort pick count first\n";
 const FILES: &str = "/file";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +44,28 @@ pub fn launch(line: &str) -> Option<Result<(&str, u64), Error>> {
         _ => Err(Error::BadArguments),
     };
     Some(parsed)
+}
+
+pub type Peer = ([u8; 4], u16);
+
+#[must_use]
+pub fn connection(line: &str) -> Option<Result<(Peer, &str), Error>> {
+    let rest = line.trim_start().strip_prefix("do ")?.trim_start();
+    let parsed = rest
+        .strip_prefix("/net/tcp/")
+        .and_then(|rest| rest.split_once(' '))
+        .and_then(|(peer, rest)| {
+            let text = rest.trim_start().strip_prefix("send ")?.trim();
+            let (address, port) = peer.split_once(':')?;
+            let mut octets = address.split('.').map(str::parse::<u8>);
+            let mut address = [0; 4];
+            for octet in &mut address {
+                *octet = octets.next()?.ok()?;
+            }
+            let port = port.parse().ok().filter(|&port| port != 0)?;
+            (octets.next().is_none() && !text.is_empty()).then_some(((address, port), text))
+        });
+    Some(parsed.ok_or(Error::BadArguments))
 }
 
 impl From<fmt::Error> for Error {

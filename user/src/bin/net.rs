@@ -17,7 +17,7 @@ adkos_user::entry!(main);
 const DEVICE: u64 = 0;
 const MEMORY: u64 = 1;
 const CONSOLE: u64 = 2;
-const CLIENT: u64 = 3;
+const CLIENTS: [u64; 2] = [3, 4];
 const CHUNK: usize = MAX_MESSAGE - 16;
 const MAC_FEATURE: u32 = 1 << 5;
 const HEADER: usize = 10;
@@ -25,7 +25,7 @@ const SLOT: usize = 2048;
 const SLOT_LEN: u32 = 2048;
 const RECEIVE_PAGES: u64 = 8;
 const RETRY: u64 = 2000;
-const INTERRUPT: u64 = 4;
+const INTERRUPT: u64 = 5;
 const LIMIT: u64 = 2000;
 const PAUSE: u64 = 10;
 
@@ -159,6 +159,9 @@ fn report(
         Some(Event::Accepted(address, port)) => {
             say(format_args!("net tcp {}:{port} accepted", Ip(address)))
         }
+        Some(Event::Connected(address, port)) => {
+            say(format_args!("net tcp {}:{port} connected", Ip(address)))
+        }
         Some(Event::Closed(address, port, received)) => say(format_args!(
             "net tcp {}:{port} closed received={received}",
             Ip(address)
@@ -205,7 +208,16 @@ fn run(interrupts: bool) -> Result<(), Error> {
             card.send(&outgoing[..len])?;
         }
         report(event, mac, &stack, &mut card, &mut outgoing)?;
-        let served = serve(&mut stack, &mut card, &mut outgoing);
+        let mut served = false;
+        for (owner, client) in (0..).zip(CLIENTS) {
+            served |= serve(
+                (owner, client),
+                &mut stack,
+                &mut card,
+                &mut pool,
+                &mut outgoing,
+            );
+        }
         let Some(len) = card.receive(&mut incoming)? else {
             if !served {
                 idle(card.line, now);
@@ -227,9 +239,15 @@ fn word(payload: &[u8], at: usize) -> Option<u16> {
     ))
 }
 
-fn serve(stack: &mut Stack, card: &mut Card, out: &mut [u8; FRAME]) -> bool {
+fn serve(
+    (owner, client): (u8, u64),
+    stack: &mut Stack,
+    card: &mut Card,
+    pool: &mut Pool,
+    out: &mut [u8; FRAME],
+) -> bool {
     let mut request = [0; MAX_MESSAGE];
-    let Ok((len, None)) = receive(CLIENT, &mut request) else {
+    let Ok((len, None)) = receive(client, &mut request) else {
         return false;
     };
     let Some((header, payload)) =
@@ -237,9 +255,18 @@ fn serve(stack: &mut Stack, card: &mut Card, out: &mut [u8; FRAME]) -> bool {
     else {
         return true;
     };
+    if let (socket::CONNECT, Ok(seed)) = (header.method, pool.next()) {
+        stack.seed(seed);
+    }
     let mut reply = [0; CHUNK];
     let mut frame = 0;
-    let answer = handle(stack, header.method, payload, &mut reply, out, &mut frame);
+    let answer = handle(
+        (stack, owner),
+        header.method,
+        payload,
+        &mut reply,
+        (out, &mut frame),
+    );
     if frame > 0 && card.send(&out[..frame]).is_err() {
         return true;
     }
@@ -248,47 +275,53 @@ fn serve(stack: &mut Stack, card: &mut Card, out: &mut [u8; FRAME]) -> bool {
         protocol: socket::PROTOCOL,
         method,
     };
-    let _ = send_message(CLIENT, header, &reply[..len], None);
+    let _ = send_message(client, header, &reply[..len], None);
     true
 }
 
 fn handle(
-    stack: &mut Stack,
+    (stack, owner): (&mut Stack, u8),
     method: u32,
     payload: &[u8],
     reply: &mut [u8; CHUNK],
-    out: &mut [u8; FRAME],
-    frame: &mut usize,
+    (out, frame): (&mut [u8; FRAME], &mut usize),
 ) -> Option<usize> {
     let first = word(payload, 0)?;
     match method {
-        socket::LISTEN => stack.listen(first).then_some(0),
-        socket::BIND => stack.bind(first).then_some(0),
-        socket::ACCEPT => Some(stack.accept(first).map_or(0, |(id, address, port)| {
+        socket::LISTEN => stack.listen(owner, first).then_some(0),
+        socket::BIND => stack.bind(owner, first).then_some(0),
+        socket::CONNECT => {
+            let address: Address = payload.get(2..6)?.try_into().ok()?;
+            let (id, sent) = stack.connect(owner, (address, first), out);
+            *frame = sent;
+            reply[..2].copy_from_slice(&id?.to_le_bytes());
+            Some(2)
+        }
+        socket::ACCEPT => Some(stack.accept(owner, first).map_or(0, |(id, address, port)| {
             reply[..2].copy_from_slice(&id.to_le_bytes());
             reply[2..6].copy_from_slice(&address);
             reply[6..8].copy_from_slice(&port.to_le_bytes());
             8
         })),
         socket::READ => {
-            let (read, sent) = stack.read(first, &mut reply[..], out);
+            let (read, sent) = stack.read(owner, first, &mut reply[..], out);
             *frame = sent;
             read.ok()
         }
         socket::WRITE => {
-            let (written, sent) = stack.write(first, &payload[2..], out);
+            let (written, sent) = stack.write(owner, first, &payload[2..], out);
             *frame = sent;
             let written = u16::try_from(written.ok()?).ok()?;
             reply[..2].copy_from_slice(&written.to_le_bytes());
             Some(2)
         }
         socket::CLOSE => {
-            *frame = stack.close(first, out).0;
+            *frame = stack.close(owner, first, out).0;
             Some(0)
         }
         socket::RECEIVE_FROM => Some(
             stack
-                .receive_from(first, &mut reply[6..6 + DATAGRAM])
+                .receive_from(owner, first, &mut reply[6..6 + DATAGRAM])
                 .map_or(0, |(address, port, len)| {
                     reply[..4].copy_from_slice(&address);
                     reply[4..6].copy_from_slice(&port.to_le_bytes());
@@ -298,7 +331,7 @@ fn handle(
         socket::SEND_TO => {
             let address: Address = payload.get(2..6)?.try_into().ok()?;
             let remote = word(payload, 6)?;
-            let (sent, len) = stack.send_to(first, (address, remote), &payload[8..], out);
+            let (sent, len) = stack.send_to(owner, first, (address, remote), &payload[8..], out);
             *frame = len;
             sent.then_some(0)
         }
@@ -309,7 +342,7 @@ fn handle(
 fn idle(line: Option<u64>, now: u64) {
     match line {
         Some(line) => {
-            let _ = wait_any(&[CLIENT, line], now + PAUSE);
+            let _ = wait_any(&[CLIENTS[0], CLIENTS[1], line], now + PAUSE);
         }
         None => yield_now(),
     }

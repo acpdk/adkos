@@ -2,7 +2,7 @@ extern crate std;
 
 use std::string::String;
 
-use super::{Command, Error, HELP, Verb, launch};
+use super::{Command, Error, HELP, Verb, connection, launch};
 
 const PROC: &str = "id=7 handles=2\nid=8 handles=3\nid=9 handles=3\nid=10 handles=1\n";
 const DEV: &str = "name=display kind=display width=1280\nname=serial kind=ports base=0x3f8\n";
@@ -134,5 +134,26 @@ fn run_takes_a_program_and_an_optional_number() {
     assert_eq!(launch("run fault 2"), Some(Ok(("fault", 2))));
     for line in ["run", "run fault x", "run a 1 2"] {
         assert_eq!(launch(line), Some(Err(Error::BadArguments)));
+    }
+}
+
+#[test]
+fn do_sends_text_to_a_tcp_peer() {
+    assert_eq!(connection("run hello"), None);
+    assert_eq!(
+        connection(" do /net/tcp/10.0.2.2:8080 send hola adkos "),
+        Some(Ok((([10, 0, 2, 2], 8080), "hola adkos")))
+    );
+    for line in [
+        "do /net/tcp/10.0.2.2:8080",
+        "do /net/tcp/10.0.2.2:0 send x",
+        "do /net/tcp/10.0.2:80 send x",
+        "do /net/tcp/10.0.2.2.1:80 send x",
+        "do /net/tcp/10.0.2.300:80 send x",
+        "do /net/udp/10.0.2.2:80 send x",
+        "do /net/tcp/10.0.2.2:80 get x",
+        "do /net/tcp/10.0.2.2:80 send ",
+    ] {
+        assert_eq!(connection(line), Some(Err(Error::BadArguments)), "{line}");
     }
 }

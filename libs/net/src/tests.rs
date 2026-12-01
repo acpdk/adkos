@@ -157,27 +157,38 @@ fn echoes_ping_and_udp() {
     let datagram = udp_frame((SERVER, GIVEN), (4000, 7), b"adkos");
     assert_eq!(stack.receive(&datagram, &mut out), (0, None));
     let mut buffer = [0; 16];
-    assert_eq!(stack.receive_from(7, &mut buffer), None);
-    assert!(stack.bind(7) && stack.bind(7) && !stack.bind(0));
+    assert_eq!(stack.receive_from(0, 7, &mut buffer), None);
+    assert!(stack.bind(0, 7) && stack.bind(0, 7) && !stack.bind(0, 0) && !stack.bind(1, 7));
     assert_eq!(stack.receive(&datagram, &mut out), (0, None));
-    assert_eq!(stack.receive_from(7, &mut buffer), Some((SERVER, 4000, 5)));
+    assert_eq!(stack.receive_from(1, 7, &mut buffer), None);
+    assert_eq!(
+        stack.send_to(1, 7, (SERVER, 4000), b"x", &mut out),
+        (false, 0)
+    );
+    assert_eq!(
+        stack.receive_from(0, 7, &mut buffer),
+        Some((SERVER, 4000, 5))
+    );
     assert_eq!(&buffer[..5], b"adkos");
-    assert_eq!(stack.receive_from(7, &mut buffer), None);
-    let (sent, len) = stack.send_to(7, (SERVER, 4000), b"back", &mut out);
+    assert_eq!(stack.receive_from(0, 7, &mut buffer), None);
+    let (sent, len) = stack.send_to(0, 7, (SERVER, 4000), b"back", &mut out);
     let packet = parse_ipv4(&out[ETHERNET..len]).unwrap();
     assert_eq!(
         (sent, packet.source, packet.target, &out[..6]),
         (true, GIVEN, SERVER, &ROUTER[..])
     );
     assert_eq!(parse_udp(&packet), Some(((7, 4000), &b"back"[..])));
-    let (sent, len) = stack.send_to(7, ([10, 0, 2, 9], 4000), b"x", &mut out);
+    let (sent, len) = stack.send_to(0, 7, ([10, 0, 2, 9], 4000), b"x", &mut out);
     assert_eq!(
         (sent, len, &out[..6], &out[38..42]),
         (false, 42, &BROADCAST[..], &[10, 0, 2, 9][..])
     );
-    let (sent, _) = stack.send_to(7, ([8, 8, 8, 8], 53), b"x", &mut out);
+    let (sent, _) = stack.send_to(0, 7, ([8, 8, 8, 8], 53), b"x", &mut out);
     assert!(sent);
-    assert_eq!(stack.send_to(9, (SERVER, 4000), b"x", &mut out), (false, 0));
+    assert_eq!(
+        stack.send_to(0, 9, (SERVER, 4000), b"x", &mut out),
+        (false, 0)
+    );
     let mut fragment = datagram.clone();
     fragment[ETHERNET + 6] = 0x20;
     fragment[ETHERNET + 10..ETHERNET + 12].fill(0);
@@ -190,5 +201,5 @@ fn echoes_ping_and_udp() {
     stack.receive(&corrupt, &mut out);
     let other = udp_frame((SERVER, [10, 0, 2, 16]), (4000, 7), b"adkos");
     stack.receive(&other, &mut out);
-    assert_eq!(stack.receive_from(7, &mut buffer), None);
+    assert_eq!(stack.receive_from(0, 7, &mut buffer), None);
 }

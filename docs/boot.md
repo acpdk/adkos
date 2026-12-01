@@ -268,8 +268,8 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
 - **Text on screen.** After its self-test, `display` clears the framebuffer
   and becomes the text console: it receives lines over a channel (screen
   protocol) and draws them with an 8x8 font (`libs/console`, scaled 2x from
-  1024 pixels wide), wrapping long lines and scrolling. Scrolling redraws only
-  the cells that change. The shell sends every line it prints to the screen
+  1024 pixels wide), wrapping long lines and scrolling. Scrolling moves the pixels up one text
+  row in a single copy and clears the last row, instead of redrawing glyphs. The shell sends every line it prints to the screen
   as well as to the serial port.
 
 The boot scenarios take a QEMU screen dump after the shell session and compare
@@ -370,7 +370,10 @@ checksum before it trusts a byte, and drops IPv4 fragments.
   dropped. Sending looks up the next hop (the address itself inside the
   subnet, otherwise the router) in a small neighbor cache learned from ARP and
   incoming packets, and sends an ARP request first when it is missing.
-- **TCP.** Listening ports accept up to four connections, each with a
+- **TCP.** Listening ports accept, and clients open, up to four connections
+  in all. An outgoing connection takes a random port from 49152 up, sends SYN
+  (again after one second, up to eight times), and is established by a
+  SYN-ACK that acknowledges it; a reset that does so refuses it. Each has a
   16 KiB receive buffer (the advertised window) and a 16 KiB send buffer on
   the heap.
   The stack acknowledges in-order data, answers out-of-order or duplicate
@@ -380,9 +383,13 @@ checksum before it trusts a byte, and drops IPv4 fragments.
   then the connection is dropped. Segments for unknown connections get a
   reset, and a reset only counts when its sequence number is the expected one.
 
-**Sockets.** `net` serves the socket protocol (6) on a channel, one request
-and one answer at a time: `listen`, `accept`, `read`, `write` and `close` for
-TCP, and `bind`, `receive from` and `send to` for UDP. A connection is named
+**Sockets.** `net` serves the socket protocol (6) on one channel per client,
+`echo` and the shell, one request and one answer at a time: `listen`,
+`accept`, `connect`, `read`, `write` and `close` for TCP, and `bind`,
+`receive from` and `send to` for UDP. Every port and connection belongs to the
+client that claimed or opened it: another client cannot listen or bind on the
+same port, accept on it, or read, write or close the connection, and gets the
+same answer as for one that does not exist. A connection is named
 by its slot and a generation number, so a stale name never reaches a newer
 connection. Nothing is pushed to the client: it asks, and an empty answer
 means nothing is waiting yet.
@@ -393,15 +400,18 @@ router=...`, then the router's MAC, and logs every TCP connection it accepts
 and closes. The boot scenarios attach a QEMU user network that forwards a
 host UDP and a host TCP port to port 7. They expect the lease, the router, an
 echoed datagram, and 100 000 bytes sent over TCP to come back intact before
-the connection closes.
+the connection closes. Then the shell runs `do /net/tcp/10.0.2.2:<port> send
+hola adkos` against a TCP server on the host: the host must receive the line,
+and the shell must print the host's answer. The same command to a closed host
+port must end with `error: PeerClosed`.
 
 Timeouts use the `clock` call (one second before a retransmission, two
 seconds between DHCP discovers), and DHCP transaction ids and initial
 sequence numbers come from `entropy`.
 
 Not done yet: interrupts instead of polling, the peer's receive window,
-round-trip estimates, outgoing connections, more than one socket client,
-lease renewal, and other network cards.
+round-trip estimates, socket clients beyond the two fixed channels, name
+resolution, lease renewal, and other network cards.
 
 ## Shell
 
@@ -429,6 +439,10 @@ the QEMU monitor, then `help`, `get`, an unknown branch and an unknown verb on
 the serial line, then create, write, read, list and remove files under
 `/file`, and check every answer.
 
-Not done yet: `mv`, `watch`, `do` and the other branches wait for the services behind them,
+`do /net/tcp/<address>:<port> send <text>` opens a TCP connection, sends the
+text and a newline, prints what comes back until the peer closes (at most
+five seconds in all), and closes.
+
+Not done yet: `mv`, `watch`, the other `do` actions and the other branches wait for the services behind them,
 records print as `field=value` lines instead of tables, and `--json` and the
 other common options are not parsed.

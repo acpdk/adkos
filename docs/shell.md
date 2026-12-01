@@ -181,5 +181,6 @@ allowed program from the boot archive in the foreground, through a launcher
 handle that only the shell holds, and reports `exited code=N` or `killed
 <fault>`. `run /bin/hello` instead reads `/bin/hello` and `/bin/hello.sig`
 from the file system and starts it only if the signature verifies (see
-[boot.md](boot.md#signed-programs)). The other verbs and branches arrive as the services behind them
+[boot.md](boot.md#signed-programs)). `do /net/tcp/<address>:<port> send
+<text>` sends a line to a TCP peer and prints its answer. The other verbs and branches arrive as the services behind them
 exist.
