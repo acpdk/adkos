@@ -15,6 +15,8 @@ struct User {
     interrupts: Vec<u8>,
     now: u64,
     shared: Vec<(usize, bool)>,
+    started: Vec<(u32, usize, u64)>,
+    refuse: bool,
 }
 
 impl UserAccess for User {
@@ -81,6 +83,11 @@ impl UserAccess for User {
     fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64> {
         self.shared.push((frames.len(), writable));
         Some(0x5000_0000)
+    }
+
+    fn start(&mut self, id: u32, image: &'static [u8], argument: u64) -> bool {
+        self.started.push((id, image.len(), argument));
+        !self.refuse
     }
 
     fn interrupted(&mut self, vector: u8) -> bool {
@@ -865,4 +872,106 @@ fn a_restart_drops_the_mappings_of_the_killed_run() {
     assert_eq!(system.restart(A, true), Some((1, 1)));
     call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
     assert_eq!(system.freed(), [0x10_0000]);
+}
+
+fn launcher() -> (System, User, u64) {
+    let (mut system, mut user) = system();
+    let launcher = system.grant(A, Object::Launcher, Rights::WRITE).unwrap();
+    system.programs(adkos_initrd::archive(&[("hello", b"xyz"), ("net", b"n")]).leak());
+    user.memory.insert(0x2000, b"hello".to_vec());
+    user.memory.insert(0x2100, b"net".to_vec());
+    (system, user, launcher)
+}
+
+fn spawn(system: &mut System, user: &mut User, launcher: u64, name: (u64, u64)) -> u64 {
+    call(system, user, A, call::SPAWN, [launcher, name.0, name.1, 3])
+}
+
+fn outcome(system: &mut System, user: &mut User, parent: u64) -> (u32, Vec<u8>) {
+    let len = call(system, user, A, call::RECEIVE, [parent, 0x3000, 64, 0x3100]);
+    let bytes = user.memory[&0x3000].clone();
+    assert_eq!(len, bytes.len() as u64);
+    let (header, payload) = adkos_abi::message::Header::decode(&bytes).unwrap();
+    assert_eq!(header.protocol, adkos_abi::process::PROTOCOL);
+    (header.method, payload.to_vec())
+}
+
+#[test]
+fn allowed_programs_are_launched_and_their_end_is_reported() {
+    let (mut system, mut user, launcher) = launcher();
+    let parent = spawn(&mut system, &mut user, launcher, (0x2000, 5));
+    assert_eq!(parent, 2);
+    assert_eq!(user.started, [(100, 3, 3)]);
+    assert_eq!(system.live(), (2, 1));
+    let run = crate::UserRun {
+        outcome: Some(crate::UserOutcome::Exited(7)),
+        ..crate::UserRun::default()
+    };
+    assert!(!system.finish(100, run));
+    assert_eq!(system.wakes(), [] as [u32; 0]);
+    let (method, payload) = outcome(&mut system, &mut user, parent);
+    assert_eq!(
+        (method, payload),
+        (adkos_abi::process::EXITED, 7_u64.to_le_bytes().to_vec())
+    );
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::RECEIVE,
+            [parent, 0x3000, 64, 0x3100]
+        ),
+        Error::PeerClosed.code()
+    );
+    let again = spawn(&mut system, &mut user, launcher, (0x2000, 5));
+    assert_eq!(user.started[1].0, 100);
+    let run = crate::UserRun {
+        outcome: Some(crate::UserOutcome::Killed {
+            fault: "page-fault",
+            code: 5,
+            address: None,
+        }),
+        ..crate::UserRun::default()
+    };
+    system.finish(100, run);
+    let (method, payload) = outcome(&mut system, &mut user, again);
+    assert_eq!(method, adkos_abi::process::KILLED);
+    assert_eq!(&payload[8..], b"page-fault");
+}
+
+#[test]
+fn only_allowed_programs_start_and_failures_leave_nothing_behind() {
+    let (mut system, mut user, launcher) = launcher();
+    assert_eq!(
+        spawn(&mut system, &mut user, launcher, (0x2100, 3)),
+        Error::NotFound.code()
+    );
+    assert_eq!(
+        spawn(&mut system, &mut user, launcher, (0x2000, 4)),
+        Error::NotFound.code()
+    );
+    assert_eq!(
+        spawn(&mut system, &mut user, 0, (0x2000, 5)),
+        Error::WrongObject.code()
+    );
+    assert_eq!(
+        spawn(&mut system, &mut user, launcher, (0x2000, 33)),
+        Error::BadAddress.code()
+    );
+    user.refuse = true;
+    assert_eq!(
+        spawn(&mut system, &mut user, launcher, (0x2000, 5)),
+        Error::NoMemory.code()
+    );
+    assert_eq!(system.live(), (1, 0));
+    user.refuse = false;
+    for _ in 0..16 {
+        spawn(&mut system, &mut user, launcher, (0x2000, 5));
+    }
+    assert_eq!(
+        spawn(&mut system, &mut user, launcher, (0x2000, 5)),
+        Error::NoMemory.code()
+    );
+    assert_eq!(system.live(), (17, 16));
 }

@@ -3,7 +3,9 @@
 use core::arch::asm;
 
 pub use adkos_abi::message::Header;
-pub use adkos_abi::{Error, FOREVER, MAX_MESSAGE, NO_HANDLE, VERSION, call, display, rights};
+pub use adkos_abi::{
+    Error, FOREVER, MAX_MESSAGE, NO_HANDLE, VERSION, call, display, process, rights,
+};
 pub use adkos_ring::Ring;
 
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -87,6 +89,18 @@ pub fn wait(handle: u64, buffer: &mut [u8]) -> Result<(usize, Option<u64>), Erro
             result => return result,
         }
     }
+}
+
+pub fn spawn(launcher: u64, name: &str, argument: u64) -> Result<u64, Error> {
+    checked(
+        call::SPAWN,
+        [
+            launcher,
+            address(name.as_bytes()),
+            name.len() as u64,
+            argument,
+        ],
+    )
 }
 
 pub fn wait_any(handles: &[u64], deadline: u64) -> Result<usize, Error> {
