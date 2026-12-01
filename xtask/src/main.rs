@@ -226,11 +226,25 @@ fn coverage() -> Result {
 /// `fuzz/artifacts/<target>/`.
 const FUZZ_TARGETS: [&str; 4] = ["dns_answer", "fs_image", "message_header", "net_frames"];
 
+/// The host triple of `toolchain`. cargo-fuzz otherwise targets the triple
+/// it was built for, which is musl for the prebuilt binaries CI installs.
+fn host(toolchain: &str) -> Result<String> {
+    let output = Command::new("rustup")
+        .args(["run", toolchain, "rustc", "-vV"])
+        .output()?;
+    String::from_utf8(output.stdout)?
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .map(str::to_owned)
+        .ok_or_else(|| format!("rustc {toolchain} names no host").into())
+}
+
 fn fuzz(seconds: u32) -> Result {
     let toolchain = nightly_toolchain();
+    let host = host(&toolchain)?;
     for target in FUZZ_TARGETS {
         let mut fuzz = nightly_cargo(&toolchain);
-        fuzz.args(["fuzz", "run", target, "--"])
+        fuzz.args(["fuzz", "run", "--target", &host, target, "--"])
             .arg(format!("-max_total_time={seconds}"));
         run(&mut fuzz).map_err(|error| {
             format!("{error}\nfuzz needs: cargo install --locked cargo-fuzz && rustup toolchain install {toolchain}")
