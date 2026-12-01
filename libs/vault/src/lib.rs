@@ -19,7 +19,7 @@ pub const COST: Cost = Cost {
     passes: 4,
 };
 const FILE_SALT: &[u8] = b"adkos file key";
-const CLASS_SALT: &[u8] = b"adkos protection class";
+const CLASS_LABEL: &[u8] = b"adkos protection class";
 pub const UNLOCKED: u8 = 0;
 pub const AFTER_FIRST_UNLOCK: u8 = 1;
 pub const RECOVERY: usize = 20;
@@ -79,7 +79,7 @@ pub fn unlock(
 
 #[must_use]
 pub fn class_key(user: &Key, class: u8) -> Key {
-    derive(user, CLASS_SALT, &[class])
+    derive(user, &[class], CLASS_LABEL)
 }
 
 #[must_use]
