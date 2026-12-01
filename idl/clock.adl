@@ -1,0 +1,11 @@
+/// A clock that keeps wall time: RTCs, paravirtual and network clocks.
+protocol clock = 14 @since(0) {
+    enum Failure : u32 { read_only = 1, denied = 2, gone = 3 }
+
+    /// Nanoseconds since 1970-01-01 UTC, and whether the clock was set from a
+    /// trusted source since it started.
+    @1 now() -> (nanoseconds: u64, synchronized: bool) ! Failure;
+    @2 set(nanoseconds: u64) -> () ! Failure;
+    /// The clock jumped, by being set or by a source it follows.
+    @3 event changed(nanoseconds: u64);
+}

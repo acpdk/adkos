@@ -135,7 +135,7 @@ and `Event` that decode a message by its ordinal and encode it with its
 header. Text and bytes are borrowed from the message and lists are kept
 inline, so nothing allocates. The generated files are committed: `cargo xtask
 idl` writes them, and `cargo xtask ci-fast` fails if they differ from the IDL.
-`libs/proto/sample.adl` uses every feature and is compiled only for tests.
+Each module also gets generated tests: every type, value and message round-trips at the protocol's first and latest level, what an earlier level lacks is refused there, and every message decodes back by its ordinal. `libs/proto/sample.adl` uses every feature and is compiled only for tests.
 
 Programs send and receive these messages with `adkos_user::protocol`:
 `send_with` sends whatever an encoder writes, and `wait_message` returns the

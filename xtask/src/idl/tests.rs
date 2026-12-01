@@ -126,6 +126,14 @@ fn the_checker_refuses_what_could_break_the_wire() {
         ("struct S { a: string<;>; }", "expected a size, found `;`"),
         ("thing", "expected a declaration, found `thing`"),
         (
+            "enum E : u8 { a = 1 @since(2), b = 2 }",
+            "the first entry of E is its default",
+        ),
+        (
+            "union U { @1 a: u8 @since(2); }",
+            "the first entry of U is its default",
+        ),
+        (
             "struct Option {}",
             "Option would clash with a generated type",
         ),

@@ -122,7 +122,9 @@ fn open(users: u64, disk: Disk, first: &[u8; BLOCK], sectors: u64) -> Option<Fs<
         .get_mut(CRYPT.len() + 2..CRYPT.len() + 2 + sealed.len())?
         .copy_from_slice(sealed);
     volume.disk.write(0, &header).then_some(())?;
-    Fs::format(volume, (sectors - 1).min(MAX_BLOCKS)).ok()
+    let mut key = [0; 16];
+    adkos_user::entropy(&mut key).ok()?;
+    Fs::format_with_key(volume, (sectors - 1).min(MAX_BLOCKS), key).ok()
 }
 
 fn main(disks: u64) -> u64 {

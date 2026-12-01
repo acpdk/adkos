@@ -131,3 +131,65 @@ impl<'a> Request<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LATEST: u32 = 0;
+
+    macro_rules! round_trip {
+        ($value:expr, $level:expr) => {{
+            let value = $value;
+            let mut bytes = [0; wire::MAX_MESSAGE];
+            let mut handles = [0; wire::MAX_HANDLES];
+            let (len, count) = wire::encode(&value, $level, &mut bytes, &mut handles).unwrap();
+            assert_eq!(
+                wire::decode(&bytes[..len], &handles[..count], $level),
+                Ok(value)
+            );
+        }};
+    }
+
+    #[test]
+    fn every_value_round_trips_at_the_first_and_latest_level() {
+        for level in [SINCE, LATEST] {
+            round_trip!(LendRequest::default(), level);
+            round_trip!(PingRequest::default(), level);
+            round_trip!(PingResponse::default(), level);
+        }
+    }
+
+    #[test]
+    fn every_request_decodes_by_its_ordinal() {
+        let messages = [
+            Request::Lend(LendRequest::default()),
+            Request::Ping(PingRequest::default()),
+        ];
+        for message in messages {
+            let mut bytes = [0; wire::MAX_MESSAGE];
+            let mut handles = [0; wire::MAX_HANDLES];
+            let (len, count) = message.encode(7, LATEST, &mut bytes, &mut handles).unwrap();
+            let (header, body) = wire::Header::decode(&bytes[..len]).unwrap();
+            let handles = &handles[..count];
+            assert_eq!(header.method, message.method());
+            assert_eq!(Request::decode(&header, body, handles, LATEST), Ok(message));
+            let unknown = wire::Header {
+                method: wire::CONTROL,
+                ..header
+            };
+            assert_eq!(
+                Request::decode(&unknown, body, handles, LATEST),
+                Err(wire::Error::Method)
+            );
+            let wrong = wire::Header {
+                kind: wire::Kind::Response,
+                ..header
+            };
+            assert_eq!(
+                Request::decode(&wrong, body, handles, LATEST),
+                Err(wire::Error::Header)
+            );
+        }
+    }
+}
