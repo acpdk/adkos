@@ -519,7 +519,7 @@ fn runs_programs(session: &mut Session) -> Result {
         "says shout cannot reach other files",
         "says shout wrote its file",
         "process 9 says exited code=0",
-        "process 9 says HOLA",
+        "process 9 says HOLA!",
         "says shout was given no file",
         "process 9 says exited code=1",
     ] {
