@@ -3,7 +3,7 @@
 El repositorio es público, así que los workflows de `.github/workflows/` corren
 en runners alojados de GitHub (`ubuntu-latest`), gratis y sin límite de
 minutos. La preparación común (Rust, caché de cargo con `Swatinem/rust-cache`,
-herramientas de cargo, QEMU/OVMF con KVM y Kani en caché) está en
+herramientas de cargo, QEMU/OVMF con KVM, Kani en caché) está en
 `.github/actions/setup`.
 
 | Workflow  | Cuándo                                   | Qué ejecuta            | Tiempo aprox.      |

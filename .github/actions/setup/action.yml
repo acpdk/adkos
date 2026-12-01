@@ -1,5 +1,5 @@
 # Shared setup for the hosted ubuntu-latest jobs: Rust with a cargo cache,
-# and on request QEMU/OVMF with KVM, the nightly toolchain, cargo tools and Kani.
+# and on request QEMU/OVMF (from apt) with KVM, the nightly toolchain, cargo tools and Kani.
 name: setup
 description: Prepare an ubuntu-latest runner for cargo xtask
 inputs:
@@ -39,10 +39,15 @@ runs:
       with:
         tool: ${{ inputs.tools }}
     - if: inputs.qemu == 'true'
-      uses: awalsh128/cache-apt-pkgs-action@v1
-      with:
-        packages: qemu-system-x86 ovmf
-        version: "1"
+      shell: bash
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -yq --no-install-recommends qemu-system-x86 ovmf
+        dpkg -L ovmf | grep -E '\.fd$'
+        code=$(dpkg -L ovmf | grep -E '/OVMF_CODE(_4M)?\.fd$' | sort -r | head -1)
+        vars=$(dpkg -L ovmf | grep -E '/OVMF_VARS(_4M)?\.fd$' | sort -r | head -1)
+        echo "ADKOS_OVMF_CODE=$code" >> "$GITHUB_ENV"
+        echo "ADKOS_OVMF_VARS=$vars" >> "$GITHUB_ENV"
     # Standard rule so the runner user can open /dev/kvm.
     - if: inputs.qemu == 'true'
       shell: bash
