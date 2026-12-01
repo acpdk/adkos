@@ -212,3 +212,56 @@ fn reports_no_pm_timer_when_absent_or_hardware_reduced() {
     assert_eq!(timer(fadt(0, Some((SYSTEM_IO, 0x1_0000)), 0)), Ok(None));
     assert_eq!(pm_timer(&machine(2, standard_madt()), RSDP), Ok(None));
 }
+
+fn unit(flags: u8, base: u64, scopes: &[&[u8]]) -> Vec<u8> {
+    let len = 16 + scopes.iter().map(|scope| scope.len()).sum::<usize>();
+    let mut entry = Vec::from(0u16.to_le_bytes());
+    entry.extend_from_slice(&u16::try_from(len).unwrap().to_le_bytes());
+    entry.extend_from_slice(&[flags, 0, 0, 0]);
+    entry.extend_from_slice(&base.to_le_bytes());
+    for scope in scopes {
+        entry.extend_from_slice(scope);
+    }
+    entry
+}
+
+fn with_dmar(units: &[Vec<u8>]) -> Memory {
+    let mut body = std::vec![47, 1];
+    body.resize(12, 0);
+    body.extend_from_slice(&[5, 0, 8, 0, 0, 0, 0, 0]);
+    for unit in units {
+        body.extend_from_slice(unit);
+    }
+    let mut memory = machine(2, standard_madt());
+    memory.0.insert(FADT, sdt(*b"DMAR", &body));
+    memory
+}
+
+#[test]
+fn remapping_units_list_their_registers_and_devices() {
+    let endpoint = [1, 8, 0, 0, 0, 2, 3, 1];
+    let bridge = [2, 8, 0, 0, 0, 0, 0x1c, 0];
+    let memory = with_dmar(&[
+        unit(0, 0xfed9_0000, &[&endpoint, &bridge, &[1, 3]]),
+        unit(1, 0xfed9_1000, &[]),
+    ]);
+    let mut units = Vec::new();
+    assert_eq!(remapping(&memory, RSDP, |unit| units.push(unit)), Ok(true));
+    assert_eq!(units.len(), 2);
+    assert_eq!(units[0].base, 0xfed9_0000);
+    assert_eq!(units[0].devices[..2], [Some(0x0219), None]);
+    assert!(
+        units[0].covers(0, 0x0219) && !units[0].covers(0, 0x0218) && !units[0].covers(1, 0x0219)
+    );
+    assert!(units[1].all && units[1].covers(0, 0x0300));
+    assert_eq!(
+        remapping(&machine(2, standard_madt()), RSDP, |_| {}),
+        Ok(false)
+    );
+    let mut broken = unit(0, 0, &[]);
+    broken[2] = 200;
+    assert_eq!(
+        remapping(&with_dmar(&[broken]), RSDP, |_| {}),
+        Err(Error::Truncated(FADT))
+    );
+}

@@ -14,6 +14,11 @@ const EXTENDED_PM_TIMER: usize = 208;
 const TIMER_32_BITS: u32 = 1 << 8;
 const HARDWARE_REDUCED: u32 = 1 << 20;
 const SYSTEM_IO: u8 = 1;
+const DMAR_STRUCTURES: usize = 48;
+const HARDWARE_UNIT: u16 = 0;
+const INCLUDE_ALL: u8 = 1;
+const ENDPOINT: u8 = 1;
+const MAX_SCOPE: usize = 64;
 
 pub trait PhysicalMemory {
     fn read(&self, address: u64, len: usize) -> Option<&[u8]>;
@@ -39,6 +44,68 @@ pub struct Topology {
 pub struct PmTimer {
     pub port: u16,
     pub wide: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemappingUnit {
+    pub base: u64,
+    pub segment: u16,
+    pub all: bool,
+    pub devices: [Option<u16>; MAX_SCOPE],
+}
+
+impl RemappingUnit {
+    #[must_use]
+    pub fn covers(&self, segment: u16, source: u16) -> bool {
+        segment == self.segment && (self.all || self.devices.contains(&Some(source)))
+    }
+}
+
+pub fn remapping(
+    memory: &impl PhysicalMemory,
+    rsdp: u64,
+    mut unit: impl FnMut(RemappingUnit),
+) -> Result<bool, Error> {
+    let Some((dmar, address)) = find(memory, rsdp, *b"DMAR")? else {
+        return Ok(false);
+    };
+    let mut entries = dmar.get(DMAR_STRUCTURES..).unwrap_or_default();
+    while entries.len() >= 4 {
+        let kind = u16::from_le_bytes([entries[0], entries[1]]);
+        let len = usize::from(u16::from_le_bytes([entries[2], entries[3]]));
+        let entry = entries
+            .get(..len)
+            .filter(|_| len >= 4)
+            .ok_or(Error::Truncated(address))?;
+        if kind == HARDWARE_UNIT && len >= 16 {
+            unit(RemappingUnit {
+                base: u64_at(entry, 8),
+                segment: u16::from_le_bytes([entry[6], entry[7]]),
+                all: entry[4] & INCLUDE_ALL != 0,
+                devices: scope(&entry[16..]),
+            });
+        }
+        entries = &entries[len..];
+    }
+    Ok(true)
+}
+
+fn scope(mut bytes: &[u8]) -> [Option<u16>; MAX_SCOPE] {
+    let mut devices = [None; MAX_SCOPE];
+    let mut slots = devices.iter_mut();
+    while let [kind, len, _, _, _, bus, ..] = *bytes {
+        let len = usize::from(len);
+        let Some(entry) = bytes.get(..len).filter(|_| len >= 6) else {
+            break;
+        };
+        if let (ENDPOINT, [device, function]) = (kind, &entry[6..])
+            && let Some(slot) = slots.next()
+        {
+            *slot = Some(u16::from(bus) << 8 | u16::from(*device) << 3 | u16::from(*function));
+        }
+        bytes = &bytes[len..];
+    }
+    devices
 }
 
 pub fn topology(

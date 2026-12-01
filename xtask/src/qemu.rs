@@ -100,6 +100,10 @@ impl Machine {
         self.memory_mib
     }
 
+    pub fn uses(&self, value: &str) -> bool {
+        self.options.contains(&value)
+    }
+
     pub fn option(mut self, flag: &'static str, value: &'static str) -> Self {
         self.options.extend([flag, value]);
         self

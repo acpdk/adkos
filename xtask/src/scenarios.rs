@@ -12,7 +12,7 @@ use crate::qemu::{Machine, Screen, Session};
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 14] = [
+const SCENARIOS: [(&str, Check); 15] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -54,6 +54,15 @@ const SCENARIOS: [(&str, Check); 14] = [
         boots(
             Machine::new(esp.to_path_buf()).memory(5120).cpus(8),
             "cpus=8 online=8 io-apics=1 apic=xapic clock=acpi-pm",
+        )
+    }),
+    ("isolates_device_dma_with_an_iommu", |esp| {
+        boots(
+            Machine::new(esp.to_path_buf())
+                .cpus(2)
+                .option("-device", "intel-iommu")
+                .option("-device", "edu"),
+            "cpus=2 online=2 io-apics=1 apic=xapic clock=acpi-pm",
         )
     }),
     ("boots_without_acpi", |esp| {
@@ -189,6 +198,7 @@ fn boots(machine: Machine, hardware: &str) -> Result {
 
 fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     let memory_mib = machine.memory_mib();
+    let iommu = machine.uses("intel-iommu");
     let mut session = machine.boot()?;
     session.expect("adkos-boot: loading \\adkos\\kernel")?;
     session.expect("adkos-boot: kernel at 0x")?;
@@ -252,6 +262,16 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     let started = session.expect("adkos: drivers started display=yes blocks=2 net=yes pci=")?;
     if !started.ends_with(" interrupts=3") {
         return Err(format!("drivers lack interrupts: {started:?}").into());
+    }
+    let isolated = if iommu {
+        session.sees("adkos: iommu units=1 active=yes")?;
+        session.sees("adkos: iommu mapped dma=yes stray dma blocked=yes")?;
+        " isolated=3 "
+    } else {
+        " isolated=0 "
+    };
+    if !started.contains(isolated) {
+        return Err(format!("drivers not isolated as expected: {started:?}").into());
     }
     session.sees("block ok sectors=2048 first=adkos-scratch")?;
     let mounted = session.sees("adkos: process 14 says files ok disk=")?;

@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use adkos_elf::{Executable, Machine};
-use adkos_kernel::process::{Outcome, Stats, System, UserAccess};
+use adkos_kernel::process::{Outcome, Pci, Stats, System, UserAccess};
 use adkos_kernel::{UserOutcome, UserRun};
 
 use crate::arch::{self, AddressSpace, PAGE, Serial};
@@ -38,9 +38,12 @@ impl UserAccess for Access<'_> {
         self.map_physical(physical, size, false)
     }
 
-    fn map_memory(&mut self, pages: u64) -> Option<(u64, u64)> {
+    fn map_memory(&mut self, pages: u64, device: Option<Pci>) -> Option<(u64, u64)> {
         let physical = crate::allocate_contiguous(u32::try_from(pages).ok()?)?;
-        let address = self.map_physical(physical, pages * PAGE, true);
+        let reachable = device.is_none_or(|pci| crate::iommu::map(&pci, physical, pages));
+        let address = reachable
+            .then(|| self.map_physical(physical, pages * PAGE, true))
+            .flatten();
         if address.is_none() {
             for page in 0..pages {
                 crate::free_frame(physical + page * PAGE);
@@ -256,6 +259,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> UserRun {
     }
     if let Some(pci) = SYSTEM.lock().device(id) {
         bus_master(&pci, false);
+        crate::iommu::clear(&pci);
     }
     (run.frames, run.released) = space.release(crate::free_frame);
     run

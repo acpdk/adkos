@@ -3,6 +3,7 @@
 
 extern crate alloc;
 
+pub mod iommu;
 mod memory;
 pub mod pci;
 pub mod process;
@@ -19,6 +20,7 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use adkos_bootinfo::MemoryRegion;
 pub use memory::{FRAME_SIZE, Frame, FrameAllocator, MemorySummary};
 
+const DMA_PROBE: (u16, u16) = (0x1234, 0x11e8);
 const CHECKED_FRAMES: usize = 8;
 const HEAP_CHECK_ITEMS: u64 = 65_536;
 const IMPOSSIBLE_ALLOCATION: usize = 1 << 43;
@@ -91,6 +93,8 @@ pub trait Platform: Write {
     fn pci_read(&mut self, address: u32) -> u32;
     fn pci_write(&mut self, address: u32, value: u32);
     fn interrupt(&mut self, table: u64, owner: u32) -> Option<u8>;
+    fn isolate(&mut self, pci: &process::Pci) -> bool;
+    fn probe_isolation(&mut self, pci: &process::Pci) -> Option<(bool, bool)>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -430,10 +434,7 @@ fn start_drivers(
         .iter()
         .map(|&(_, name)| program(initrd, name))
         .collect::<Result<Vec<_>, _>>()?;
-    let interrupts = hardware
-        .iter()
-        .filter_map(|&(id, _, pci)| Some((id, interrupt(platform, &pci, id)?)))
-        .collect::<Vec<_>>();
+    let (isolated, interrupts) = protect(platform, &hardware, &functions);
     platform.system(&mut |system| {
         let [keys, reader] = system.channel();
         let both = Rights::READ.with(Rights::WRITE);
@@ -498,18 +499,56 @@ fn start_drivers(
         display.is_some(),
         blocks,
         net,
-        functions.len(),
-        interrupts.len(),
+        [functions.len(), isolated, interrupts.len()],
     ))
 }
 
-fn summary(display: bool, blocks: usize, net: bool, pci: usize, interrupts: usize) -> String {
+fn summary(display: bool, blocks: usize, net: bool, counts: [usize; 3]) -> String {
     let answer = |present: bool| if present { "yes" } else { "no" };
+    let [pci, isolated, interrupts] = counts;
     alloc::format!(
-        "display={} blocks={blocks} net={} pci={pci} interrupts={interrupts}",
+        "display={} blocks={blocks} net={} pci={pci} isolated={isolated} interrupts={interrupts}",
         answer(display),
         answer(net)
     )
+}
+
+type Driven = (u32, (u16, u16), process::Pci);
+
+fn protect(
+    platform: &mut impl Platform,
+    hardware: &[Driven],
+    functions: &[process::Pci],
+) -> (usize, Vec<(u32, u8)>) {
+    let isolated = hardware
+        .iter()
+        .filter(|(_, _, pci)| platform.isolate(pci))
+        .count();
+    probe_isolation(platform, functions);
+    let interrupts = hardware
+        .iter()
+        .filter_map(|&(id, _, pci)| Some((id, interrupt(platform, &pci, id)?)))
+        .collect();
+    (isolated, interrupts)
+}
+
+fn probe_isolation(platform: &mut impl Platform, functions: &[process::Pci]) {
+    let Some(probe) = functions
+        .iter()
+        .find(|pci| (pci.vendor, pci.id) == DMA_PROBE)
+    else {
+        return;
+    };
+    let answer = |passed: bool| if passed { "yes" } else { "no" };
+    let _ = match platform.probe_isolation(probe) {
+        Some((allowed, blocked)) => writeln!(
+            platform,
+            "adkos: iommu mapped dma={} stray dma blocked={}",
+            answer(allowed),
+            answer(blocked)
+        ),
+        None => writeln!(platform, "adkos: iommu probe unavailable"),
+    };
 }
 
 fn launch(
@@ -868,6 +907,14 @@ mod tests {
             }
         }
 
+        fn isolate(&mut self, _: &process::Pci) -> bool {
+            false
+        }
+
+        fn probe_isolation(&mut self, _: &process::Pci) -> Option<(bool, bool)> {
+            None
+        }
+
         fn interrupt(&mut self, table: u64, owner: u32) -> Option<u8> {
             self.tables.push((table, owner));
             (owner != 0).then_some(48)
@@ -937,7 +984,7 @@ mod tests {
              adkos: process 5 code=0x600000000 stack=0x60000000000 exited code=0\n\
              adkos: process 6 code=0x700000000 stack=0x70000000000 exited code=0\n\
              adkos: user mode ok processes=6 aslr=yes\n\
-             adkos: drivers started display=no blocks=0 net=no pci=0 interrupts=0\n\
+             adkos: drivers started display=no blocks=0 net=no pci=0 isolated=0 interrupts=0\n\
              adkos: idle\n"
         );
     }

@@ -52,7 +52,7 @@ impl UserAccess for User {
         (pages != 7).then_some(0x9000_0000)
     }
 
-    fn map_memory(&mut self, pages: u64) -> Option<(u64, u64)> {
+    fn map_memory(&mut self, pages: u64, _: Option<Pci>) -> Option<(u64, u64)> {
         Some((0x7000_0000, pages << 12))
     }
 

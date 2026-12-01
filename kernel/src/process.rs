@@ -87,7 +87,7 @@ pub trait UserAccess {
     fn map_device(&mut self, physical: u64, size: u64) -> Option<u64>;
     fn port_in(&mut self, port: u16, width: u8) -> u32;
     fn port_out(&mut self, port: u16, value: u32, width: u8);
-    fn map_memory(&mut self, pages: u64) -> Option<(u64, u64)>;
+    fn map_memory(&mut self, pages: u64, device: Option<Pci>) -> Option<(u64, u64)>;
     fn map_heap(&mut self, pages: u64) -> Option<u64>;
     fn audit(&mut self, event: fmt::Arguments<'_>);
     fn stats(&mut self) -> Stats;
@@ -608,7 +608,10 @@ impl System {
                 .map_device(display.base, display.size)
                 .ok_or(Error::NoMemory),
             Object::Dma if (1..=MAX_DMA_PAGES).contains(&pages) => {
-                let (address, frames) = call.user.map_memory(pages).ok_or(Error::NoMemory)?;
+                let (address, frames) = call
+                    .user
+                    .map_memory(pages, self.device(call.id))
+                    .ok_or(Error::NoMemory)?;
                 if call.user.write(physical, &frames.to_le_bytes()) {
                     Ok(address)
                 } else {

@@ -9,6 +9,7 @@ extern crate alloc;
 
 mod arch;
 mod heap;
+mod iommu;
 mod scheduler;
 mod sync;
 mod user;
@@ -137,6 +138,27 @@ impl Platform for Machine {
         arch::port_out(PCI_DATA, value, 4);
     }
 
+    fn isolate(&mut self, pci: &adkos_kernel::process::Pci) -> bool {
+        iommu::isolate(pci)
+    }
+
+    fn probe_isolation(&mut self, pci: &adkos_kernel::process::Pci) -> Option<(bool, bool)> {
+        let base = 0x8000_0000
+            | u32::from(pci.bus) << 16
+            | u32::from(pci.device) << 11
+            | u32::from(pci.function) << 8;
+        iommu::probe(pci, &mut |offset, value| {
+            let address = base | u32::from(offset);
+            match value {
+                Some(value) => {
+                    self.pci_write(address, value);
+                    0
+                }
+                None => self.pci_read(address),
+            }
+        })
+    }
+
     fn interrupt(&mut self, table: u64, owner: u32) -> Option<u8> {
         if !table.is_multiple_of(16) || table + 16 > adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW {
             return None;
@@ -201,6 +223,17 @@ fn discover(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) -> Option
         }
     });
     let pm_timer = adkos_acpi::pm_timer(&firmware, rsdp).ok().flatten();
+    let mut units = 0;
+    let mut started = false;
+    let _ = adkos_acpi::remapping(&firmware, rsdp, |unit| {
+        units += 1;
+        started = started || iommu::start(&unit);
+    });
+    let _ = writeln!(
+        machine,
+        "adkos: iommu units={units} active={}",
+        if started { "yes" } else { "no" }
+    );
     let timer = arch::start_timer(machine.physical_offset, TIMER_HZ, pm_timer)
         .inspect_err(|reason| {
             let _ = writeln!(machine, "adkos: no timer: {reason}");
