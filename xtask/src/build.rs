@@ -6,7 +6,7 @@ use std::process::Command;
 
 use crate::{Result, run};
 
-pub const HOST_PACKAGES: [&str; 14] = [
+pub const HOST_PACKAGES: [&str; 15] = [
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
@@ -14,6 +14,7 @@ pub const HOST_PACKAGES: [&str; 14] = [
     "adkos-elf",
     "adkos-fs",
     "adkos-heap",
+    "adkos-hid",
     "adkos-initrd",
     "adkos-kernel",
     "adkos-net",
@@ -29,9 +30,9 @@ pub const TARGET_PACKAGES: [(&str, &str); 3] = [
 ];
 
 const USER_PACKAGE: &str = "adkos-user";
-const USER_PROGRAMS: [&str; 13] = [
+const USER_PROGRAMS: [&str; 14] = [
     "hello", "fault", "ping", "pong", "display", "input", "shell", "block", "nvme", "ahci",
-    "files", "net", "echo",
+    "files", "net", "echo", "xhci",
 ];
 const USER_FLAGS: &str = "-C relocation-model=pie -C code-model=small -C strip=debuginfo";
 
