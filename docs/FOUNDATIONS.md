@@ -348,7 +348,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 
 Fixed limits and shortcuts that the base still carries. Each one is removed, or replaced by a limit granted as a capability, before new features are added.
 
-- Per-process memory: budgets are set by the kernel (services unbounded above an 8 MiB reserve, launched programs 1/16 of free memory) rather than granted as a capability the parent chooses; heap pages are only returned when the process ends; allocations of 1024 pages, 16 DMA pages, 256 shared pages and 64 mappings per call (`libs/abi`).
+- Per-process memory: services started at boot are unbounded above an 8 MiB reserve; heap pages are only returned when the process ends; allocations of 1024 pages, 16 DMA pages, 256 shared pages and 64 mappings per call (`libs/abi`).
 - Per process: 256 handles, 64 queued messages, 16 launched programs; messages up to 4 KiB; waits on 16 handles at most (`kernel/src/process.rs`, `libs/abi`).
 - Program images up to 1 MiB; 64 CPUs; 4 I/O APICs.
 - `adkfs`: names up to 27 bytes; volumes up to 2 TiB (32-bit block numbers); a replacing write fits one journal transaction (about 120 KiB, larger files are written in parts); directories and free inodes are searched linearly.

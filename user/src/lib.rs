@@ -95,10 +95,16 @@ pub fn wait(handle: u64, buffer: &mut [u8]) -> Result<(usize, Option<u64>), Erro
     }
 }
 
-pub fn load(launcher: u64, image: &[u8], argument: u64) -> Result<u64, Error> {
+pub fn load(launcher: u64, image: &[u8], argument: u64, pages: u64) -> Result<u64, Error> {
+    let options = [argument, pages];
     checked(
         call::LOAD,
-        [launcher, address(image), image.len() as u64, argument],
+        [
+            launcher,
+            address(image),
+            image.len() as u64,
+            options.as_ptr().addr() as u64,
+        ],
     )
 }
 
@@ -107,14 +113,15 @@ pub fn channel() -> Result<(u64, u64), Error> {
     Ok((pair & u64::from(u32::MAX), pair >> 32))
 }
 
-pub fn spawn(launcher: u64, name: &str, argument: u64) -> Result<u64, Error> {
+pub fn spawn(launcher: u64, name: &str, argument: u64, pages: u64) -> Result<u64, Error> {
+    let options = [argument, pages];
     checked(
         call::SPAWN,
         [
             launcher,
             address(name.as_bytes()),
             name.len() as u64,
-            argument,
+            options.as_ptr().addr() as u64,
         ],
     )
 }

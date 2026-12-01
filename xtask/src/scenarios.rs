@@ -435,6 +435,14 @@ fn runs_programs(session: &mut Session) -> Result {
     ] {
         session.expect(line)?;
     }
+    session.type_serial("run hello memory 1\r")?;
+    for line in [
+        "process 9 says > run hello memory 1",
+        "exceeded its memory budget",
+        "process 9 says exited code=255",
+    ] {
+        session.expect(line)?;
+    }
     session.type_serial("set /file/shout.txt hola\rrun shout with /file/shout.txt\rget /file/shout.txt\rrun shout\r")?;
     for line in [
         "process 9 says > run shout with /file/shout.txt",

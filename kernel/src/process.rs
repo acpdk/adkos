@@ -16,6 +16,7 @@ const MAX_NAME: usize = 32;
 const FIRST_LAUNCHED: u32 = 100;
 const RESERVE_PAGES: u64 = 2048;
 const LAUNCH_SHARE: u64 = 4;
+const UNBOUNDED: u64 = u64::MAX;
 const RUNNABLE: [&str; 4] = ["hello", "fault", "shout", "fetch"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +141,13 @@ struct Channel {
     references: [usize; 2],
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Launched {
+    ends: [Object; 2],
+    parent: u32,
+    pages: u64,
+}
+
 #[derive(Debug, Default)]
 struct Process {
     handles: Vec<Option<Handle>>,
@@ -185,7 +193,7 @@ pub struct System {
     freed: Vec<u64>,
     programs: &'static [u8],
     program_keys: Option<adkos_keys::List<'static>>,
-    launched: BTreeMap<u32, [Object; 2]>,
+    launched: BTreeMap<u32, Launched>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -227,7 +235,7 @@ impl System {
         self.processes.insert(
             id,
             Process {
-                budget: u64::MAX,
+                budget: UNBOUNDED,
                 ..Process::default()
             },
         );
@@ -327,9 +335,11 @@ impl System {
     }
 
     pub fn finish(&mut self, id: u32, run: crate::UserRun) -> bool {
-        if let Some([parent, child]) = self.launched.remove(&id) {
+        if let Some(launched) = self.launched.remove(&id) {
+            let [parent, child] = launched.ends;
             self.tell(parent, run.outcome);
             self.release(child);
+            self.refund(launched.parent, launched.pages);
         }
         self.remove(id);
         self.supervised.remove(&id);
@@ -978,7 +988,7 @@ impl System {
             .processes
             .values()
             .flat_map(|process| process.handles.iter().flatten().map(|handle| handle.0))
-            .chain(self.launched.values().flatten().copied())
+            .chain(self.launched.values().flat_map(|launched| launched.ends))
             .filter_map(|object| match object {
                 Object::Channel { id, end } => Some((id, end)),
                 _ => None,
@@ -1053,6 +1063,18 @@ impl System {
     }
 }
 
+fn launch_options(call: &mut Call<'_, impl UserAccess>, address: u64) -> Result<(u64, u64), Error> {
+    let bytes = call.user.read(address, 16).ok_or(Error::BadAddress)?;
+    let word = |at: usize| {
+        bytes
+            .get(at..at + 8)
+            .and_then(|word| word.try_into().ok())
+            .map(u64::from_le_bytes)
+            .ok_or(Error::BadAddress)
+    };
+    Ok((word(0)?, word(8)?))
+}
+
 impl System {
     fn spawn(
         &mut self,
@@ -1060,11 +1082,12 @@ impl System {
         handle: u64,
         address: u64,
         len: u64,
-        argument: u64,
+        options: u64,
     ) -> Result<u64, Error> {
         let (Object::Launcher, _) = self.check(call, handle, Rights::WRITE, "spawn")? else {
             return Err(Error::WrongObject);
         };
+        let options = launch_options(call, options)?;
         let name = usize::try_from(len)
             .ok()
             .filter(|&len| len <= MAX_NAME)
@@ -1078,7 +1101,7 @@ impl System {
             .find_map(|file| file.ok().filter(|file| file.name == name))
             .ok_or(Error::NotFound)?
             .data;
-        self.launch(call, Image::Static(image), argument)
+        self.launch(call, Image::Static(image), options)
     }
 
     fn load(
@@ -1087,11 +1110,12 @@ impl System {
         handle: u64,
         address: u64,
         len: u64,
-        argument: u64,
+        options: u64,
     ) -> Result<u64, Error> {
         let (Object::Launcher, _) = self.check(call, handle, Rights::WRITE, "load")? else {
             return Err(Error::WrongObject);
         };
+        let options = launch_options(call, options)?;
         let signature = adkos_sign::SIGNATURE as u64;
         if len <= signature || len > MAX_IMAGE + signature {
             return Err(Error::BadAddress);
@@ -1117,14 +1141,14 @@ impl System {
             ));
             return Err(Error::AccessDenied);
         }
-        self.launch(call, Image::Loaded(Arc::from(image)), argument)
+        self.launch(call, Image::Loaded(Arc::from(image)), options)
     }
 
     fn launch(
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
         image: Image,
-        argument: u64,
+        (argument, pages): (u64, u64),
     ) -> Result<u64, Error> {
         let caller = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
         if self.launched.len() >= MAX_LAUNCHED || caller.free_slot().is_none() {
@@ -1133,8 +1157,20 @@ impl System {
         let id = (FIRST_LAUNCHED..u32::MAX)
             .find(|id| !self.processes.contains_key(id) && !self.finished.contains_key(id))
             .ok_or(Error::NoMemory)?;
+        let remaining = caller.budget.saturating_sub(caller.used);
         let share = call.user.stats().free_kib / 4 / LAUNCH_SHARE;
-        let budget = caller.budget.saturating_sub(caller.used).min(share);
+        let budget = if pages == 0 {
+            remaining.min(share)
+        } else {
+            pages
+        };
+        if budget > remaining {
+            call.user.audit(format_args!(
+                "process {} exceeded its memory budget",
+                call.id
+            ));
+            return Err(Error::NoMemory);
+        }
         let [parent, child] = self.channel();
         let both = Rights::READ.with(Rights::WRITE);
         self.create(id);
@@ -1145,11 +1181,25 @@ impl System {
         self.grant(id, child, both);
         self.retain(child);
         let slot = self.grant(call.id, parent, both).ok_or(Error::NoMemory)?;
-        self.launched.insert(id, [parent, child]);
+        let charged = self
+            .processes
+            .get_mut(&call.id)
+            .filter(|caller| caller.budget != UNBOUNDED)
+            .map_or(0, |caller| {
+                caller.used += budget;
+                budget
+            });
+        let launched = Launched {
+            ends: [parent, child],
+            parent: call.id,
+            pages: charged,
+        };
+        self.launched.insert(id, launched);
         if call.user.start(id, image, argument) {
             Ok(slot)
         } else {
             self.launched.remove(&id);
+            self.refund(call.id, charged);
             self.release(child);
             self.remove(id);
             let _ = self.close(call, slot);

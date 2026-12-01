@@ -223,9 +223,11 @@ kernel stack of the next thread on every switch.
 - **Heap.** `allocate` maps 1 to 1024 fresh pages (4 MiB), cleared, writable
   and never executable, at a random address, and counts them, together with
   shared memory and DMA pages, against the process's memory budget. Services
-  started at boot have no budget of their own; a launched program gets a
-  quarter of a quarter of the free memory at launch, never more than its
-  parent has left. No allocation may leave less than 8 MiB free for the
+  started at boot have no budget of their own. A parent grants each program
+  it launches a budget out of its own when it calls `spawn` or `load`, and
+  gets it back when the program ends; asking for none gives a sixteenth of the
+  free memory, never more than the parent has left. The shell grants one with
+  `run <program> ... memory <MiB>`. No allocation may leave less than 8 MiB free for the
   kernel. Going over is audited. The pages are
   freed with the process. The user runtime turns them into a global
   allocator (`libs/heap`, tested on the host): blocks of 16 to 2048 bytes

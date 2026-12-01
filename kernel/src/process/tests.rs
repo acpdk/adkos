@@ -695,6 +695,38 @@ fn heap_allocations_are_bounded_by_the_free_memory_reserve() {
 }
 
 #[test]
+fn a_parent_grants_its_child_a_budget_out_of_its_own() {
+    let (mut system, mut user, launcher) = launcher();
+    if let Some(parent) = system.processes.get_mut(&A) {
+        parent.budget = 100;
+    }
+    let name = (0x2000, 5);
+    assert_eq!(
+        launch(&mut system, &mut user, launcher, name, 101),
+        Error::NoMemory.code()
+    );
+    launch(&mut system, &mut user, launcher, name, 60);
+    assert_eq!(
+        launch(&mut system, &mut user, launcher, name, 60),
+        Error::NoMemory.code()
+    );
+    let child = FIRST_LAUNCHED;
+    assert_eq!(
+        call(&mut system, &mut user, child, call::ALLOCATE, [60, 0, 0, 0]),
+        0x9000_0000
+    );
+    assert_eq!(
+        call(&mut system, &mut user, child, call::ALLOCATE, [1, 0, 0, 0]),
+        Error::NoMemory.code()
+    );
+    system.finish(child, crate::UserRun::default());
+    assert_ne!(
+        launch(&mut system, &mut user, launcher, name, 60),
+        Error::NoMemory.code()
+    );
+}
+
+#[test]
 fn launched_programs_spend_a_share_of_free_memory() {
     let (mut system, mut user, launcher) = launcher();
     spawn(&mut system, &mut user, launcher, (0x2000, 5));
@@ -1007,7 +1039,25 @@ fn launcher() -> (System, User, u64) {
 }
 
 fn spawn(system: &mut System, user: &mut User, launcher: u64, name: (u64, u64)) -> u64 {
-    call(system, user, A, call::SPAWN, [launcher, name.0, name.1, 3])
+    launch(system, user, launcher, name, 0)
+}
+
+fn launch(
+    system: &mut System,
+    user: &mut User,
+    launcher: u64,
+    name: (u64, u64),
+    pages: u64,
+) -> u64 {
+    let options = [3_u64.to_le_bytes(), pages.to_le_bytes()].concat();
+    user.memory.insert(0x2400, options);
+    call(
+        system,
+        user,
+        A,
+        call::SPAWN,
+        [launcher, name.0, name.1, 0x2400],
+    )
 }
 
 fn outcome(system: &mut System, user: &mut User, parent: u64) -> (u32, Vec<u8>) {
@@ -1132,7 +1182,9 @@ fn signed_by(seed: &[u8; adkos_sign::SEED], program: &[u8]) -> Vec<u8> {
 fn load(system: &mut System, user: &mut User, launcher: u64, bytes: Vec<u8>) -> u64 {
     let len = bytes.len() as u64;
     user.memory.insert(0x8000, bytes);
-    call(system, user, A, call::LOAD, [launcher, 0x8000, len, 9])
+    user.memory
+        .insert(0x2400, [9_u64.to_le_bytes(), [0; 8]].concat());
+    call(system, user, A, call::LOAD, [launcher, 0x8000, len, 0x2400])
 }
 
 #[test]
