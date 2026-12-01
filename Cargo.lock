@@ -50,6 +50,10 @@ name = "adkos-heap"
 version = "0.1.0"
 
 [[package]]
+name = "adkos-hid"
+version = "0.1.0"
+
+[[package]]
 name = "adkos-initrd"
 version = "0.1.0"
 
@@ -87,6 +91,7 @@ dependencies = [
  "adkos-console",
  "adkos-fs",
  "adkos-heap",
+ "adkos-hid",
  "adkos-net",
  "adkos-ring",
  "adkos-shell",

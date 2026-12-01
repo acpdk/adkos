@@ -372,6 +372,9 @@ const BLOCK: u32 = 10;
 const FILES: u32 = 14;
 const NET: u32 = 15;
 const ECHO: u32 = 16;
+const USB: u32 = 17;
+const XHCI_CLASS: u16 = 0x0c03;
+const XHCI_BAR: u8 = 0x10;
 const MAX_BLOCKS: usize = 4;
 const VIRTIO: u16 = 0x1af4;
 const VIRTIO_BLOCK: u16 = 0x1001;
@@ -383,6 +386,16 @@ const LEGACY_LINES: [u8; 2] = [1, 4];
 const AHCI_BAR: u8 = 0x24;
 const KEYBOARD_PORTS: (u16, u16) = (0x60, 5);
 const SERIAL_PORTS: (u16, u16) = (0x3f8, 6);
+
+fn driver(id: u32, pci: &process::Pci) -> &'static str {
+    match pci.class {
+        NVME_CLASS => "nvme",
+        AHCI_CLASS => "ahci",
+        _ if id == NET => "net",
+        _ if id == USB => "xhci",
+        _ => "block",
+    }
+}
 
 fn program(initrd: &'static [u8], name: &'static str) -> Result<&'static [u8], UserCheckError> {
     adkos_initrd::files(initrd)
@@ -421,15 +434,7 @@ fn start_drivers(
     if display.is_some() {
         drivers.push((DISPLAY, "display"));
     }
-    drivers.extend(hardware.iter().map(|&(id, _, pci)| {
-        let program = match pci.class {
-            NVME_CLASS => "nvme",
-            AHCI_CLASS => "ahci",
-            _ if id == NET => "net",
-            _ => "block",
-        };
-        (id, program)
-    }));
+    drivers.extend(hardware.iter().map(|&(id, _, pci)| (id, driver(id, &pci))));
     if net {
         drivers.push((ECHO, "echo"));
     }
@@ -489,6 +494,10 @@ fn start_drivers(
             system.grant(id, object, rights);
             system.grant(id, Object::Dma, Rights::MAP);
             system.grant(id, Object::Console, Rights::WRITE);
+            if id == USB {
+                system.grant(id, keys, Rights::WRITE);
+                continue;
+            }
             let [own, peer] = system.channel();
             system.grant(id, own, both);
             system.grant(if id == NET { ECHO } else { FILES }, peer, both);
@@ -549,6 +558,13 @@ fn hardware(
         .pop()
         .map(|(range, pci)| hardware.push((NET, ports(range), pci)))
         .is_some();
+    let usb = functions
+        .iter()
+        .filter(|pci| pci.class == XHCI_CLASS)
+        .find_map(|pci| Some((pci::claim_memory(platform, pci, XHCI_BAR)?, *pci)));
+    if let Some(((base, size), pci)) = usb {
+        hardware.push((USB, Object::Registers { base, size }, pci));
+    }
     (hardware, blocks, net)
 }
 

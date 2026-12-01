@@ -328,6 +328,34 @@ Not done yet: devices that are not legacy virtio, PCIe ECAM for extended
 configuration space, MSI interrupts and an IOMMU. Without an IOMMU a driver with a DMA handle can make its device
 reach any memory, so DMA is only given to drivers.
 
+## USB keyboard (xHCI)
+
+The kernel hands the first xHCI controller (class 0x0c03, BAR 0) to `xhci`
+as an uncached register handle, with DMA, its MSI-X vector and the same
+write end of the key channel that `input` uses, so the shell reads keys from
+both without knowing where they come from. The driver:
+
+- takes the controller from the firmware (USB legacy support capability),
+  resets it, sets one device slot, the device context array (with scratchpad
+  buffers when the controller asks for them), a 64-entry command ring and one
+  event ring segment on interrupter 0, and starts it with interrupts on;
+- resets every connected port that is not yet enabled, then enables a slot
+  and addresses the device with its port speed;
+- reads the configuration descriptor and looks for a HID boot keyboard
+  interface with an interrupt IN endpoint (`libs/hid`, tested on the host),
+  sets the configuration, the boot protocol and idle rate 0, and configures
+  that endpoint;
+- keeps one 8-byte report request queued, and for each report sends every
+  key that was not down in the previous one (US layout with shift).
+
+It sleeps on its interrupt between events. The `types_on_a_usb_keyboard`
+scenario adds `qemu-xhci` and `usb-kbd`, waits for `xhci keyboard port=`,
+types `get /sys/mem free` through the QEMU monitor, and expects `xhci first
+key` and the shell's echo of the line.
+
+Not done yet: hubs, more than one device, mass storage, other HID devices,
+key repeat, and keyboards that only speak the report protocol.
+
 ## File system
 
 `libs/fs` is our own file system on 512-byte blocks, tested on the host.

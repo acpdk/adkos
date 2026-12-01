@@ -14,7 +14,7 @@ use crate::qemu::{Machine, Screen, Session};
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 16] = [
+const SCENARIOS: [(&str, Check); 17] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -74,6 +74,7 @@ const SCENARIOS: [(&str, Check); 16] = [
             "cpus=1 online=1 io-apics=0 apic=xapic clock=pit",
         )
     }),
+    ("types_on_a_usb_keyboard", types_on_a_usb_keyboard),
     ("reports_missing_kernel", reports_missing_kernel),
     (
         "rejects_kernel_that_is_not_elf",
@@ -242,7 +243,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         .and_then(|rest| rest.split_whitespace().next())
         .unwrap_or_default();
     session.expect(&format!("adkos: threads ok count=16 cpus={online}"))?;
-    session.expect("adkos: initrd files=13 hello=")?;
+    session.expect("adkos: initrd files=14 hello=")?;
     for (id, outcome) in [
         (1, "exited code=0"),
         (2, "killed page-fault code=0x5 address=0xffffffff80000000"),
@@ -535,6 +536,20 @@ fn shows(session: &Session, scale: usize, lines: &[&str]) -> Result {
         thread::sleep(Duration::from_millis(250));
     }
     Err(format!("the screen does not show {lines:?}").into())
+}
+
+fn types_on_a_usb_keyboard(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf())
+        .option("-device", "qemu-xhci,id=usb")
+        .option("-device", "usb-kbd,bus=usb.0")
+        .boot()?;
+    session.sees("adkos: process 17 says xhci ok ports=8")?;
+    session.sees("adkos: process 17 says xhci keyboard port=")?;
+    session.sees("adkos: process 9 says shell ready")?;
+    session.press_keys("get /sys/mem free\n")?;
+    session.sees("adkos: process 17 says xhci first key")?;
+    session.sees("adkos: process 9 says > get /sys/mem free")?;
+    session.reject("panic")
 }
 
 fn reports_missing_kernel(esp: &Path) -> Result {
