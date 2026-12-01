@@ -357,7 +357,7 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 - One VT-d remapping unit, no interrupt remapping, no AMD-Vi; no KASLR.
 - NVMe with one I/O queue; xHCI without hubs or mass storage; CRB firmware TPMs, protection classes and a recovery key pending.
 - `unsafe` beyond the three allowed places: `libs/heap` (allocator free lists, 10 blocks) and the user runtime's DMA, shared-memory and allocator code (18 blocks). Every block carries a `// SAFETY:` comment enforced by clippy; none is proved.
-- Verification: Kani covers rings and the key list, initrd, FADT and DMAR parsers; kernel handle rights, the MADT walk and the network parsers are covered only by tests and a 200,000-call system call fuzzer, since their harnesses exhausted memory.
+- Verification: Kani covers rings and the key list, initrd, FADT and DMAR parsers; kernel handle rights, the MADT walk and the network parsers are covered only by tests and a 200,000-call system call fuzzer, since their harnesses exhausted memory; a lighter Kani run found that a short TCP header crashed the network service, fixed with a regression test, so the TCP parser is the first to get a harness.
 - Not yet tested on a physical machine.
 
 ## Roadmap

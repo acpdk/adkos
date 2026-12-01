@@ -115,13 +115,16 @@ fn parse<'a>(packet: &Ipv4<'a>) -> Option<Segment<'a>> {
             bytes,
             pseudo(packet.source, packet.target, PROTOCOL, bytes.len()),
         ) == 0;
-    valid.then_some(Segment {
+    if !valid {
+        return None;
+    }
+    Some(Segment {
         port: be16(bytes, 0)?,
         local: be16(bytes, 2)?,
         seq: be32(bytes, 4)?,
         ack: be32(bytes, 8)?,
-        flags: bytes[13],
-        data: &bytes[offset..],
+        flags: *bytes.get(13)?,
+        data: bytes.get(offset..)?,
     })
 }
 

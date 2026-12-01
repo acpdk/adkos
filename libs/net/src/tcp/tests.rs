@@ -6,7 +6,7 @@ use super::{
     ACK, BUFFER, Closed, FIN, PSH, RETRANSMIT, RETRIES, RST, Reply, SYN, Segment, emit, parse,
 };
 use crate::tests::{GIVEN, OWN, ROUTER, SERVER, bound};
-use crate::{ETHERNET, Event, FRAME, Stack, parse_ipv4};
+use crate::{ETHERNET, Event, FRAME, Ipv4, Stack, parse_ipv4};
 
 const PEER: u16 = 5000;
 const WINDOW: u32 = 16 * 1024;
@@ -334,4 +334,19 @@ fn reports_send_room_until_full_and_again_once_acknowledged() {
     assert_eq!(stack.writable(0, handle), Ok(BUFFER));
     stack.close(0, handle, &mut out);
     assert_eq!(stack.writable(0, handle), Err(Closed));
+}
+
+#[test]
+fn short_or_overlong_headers_are_dropped_without_panicking() {
+    let mut long = [0; 14];
+    long[12] = 0xf0;
+    for payload in [&[0; 13][..], &long[..], &[]] {
+        let packet = Ipv4 {
+            source: SERVER,
+            target: GIVEN,
+            protocol: 6,
+            payload,
+        };
+        assert!(parse(&packet).is_none());
+    }
 }
