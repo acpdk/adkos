@@ -2,12 +2,12 @@
 
 A capability-based microkernel operating system, written from scratch in Rust.
 
+> adkos is a personal experiment: an operating system developed with LLMs, to
+> see how far they can go when building real, complex software.
+
 adkos keeps the kernel small and runs drivers and services as isolated user
 programs. A process can only touch what it was explicitly handed, and a crash
 in a driver takes down that driver, not the system.
-
-It is also a personal experiment: adkos is being built to see how far LLMs can
-go when developing real, complex software.
 
 ## Principles
 
