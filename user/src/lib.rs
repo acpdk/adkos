@@ -179,6 +179,16 @@ impl Dma {
         })
     }
 
+    #[must_use]
+    pub fn word(&self, offset: usize) -> Option<u32> {
+        (offset.is_multiple_of(4) && offset.checked_add(4)? <= self.len).then(|| {
+            // SAFETY: the kernel mapped `len` page-aligned bytes at `base` for the life of the process, and the word is aligned and in bounds, so it is read in one access that a device cannot tear.
+            unsafe {
+                core::ptr::with_exposed_provenance::<u32>(self.base.addr() + offset).read_volatile()
+            }
+        })
+    }
+
     pub fn read_into(&self, offset: usize, bytes: &mut [u8]) -> bool {
         if offset
             .checked_add(bytes.len())
@@ -393,7 +403,7 @@ pub mod virtio {
 
         pub fn take(&mut self) -> Option<(u16, usize)> {
             barrier();
-            let done = self.ring.read::<2>(self.used + 2).map(u16::from_le_bytes)?;
+            let done = u16::try_from(self.ring.word(self.used)? >> 16).ok()?;
             if done == self.taken {
                 return None;
             }
