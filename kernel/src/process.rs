@@ -5,8 +5,8 @@ use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 pub use adkos_abi::{
-    Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_HEAP_PAGES, MAX_IMAGE, MAX_MAPPINGS,
-    MAX_MESSAGE, MAX_SHARED_PAGES, MAX_WAIT, NO_HANDLE, PROGRAM_DOMAIN, VERSION, call,
+    Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_IMAGE, MAX_MAPPINGS, MAX_MESSAGE,
+    MAX_SHARED_PAGES, MAX_WAIT, NO_HANDLE, PROGRAM_DOMAIN, VERSION, call,
 };
 
 const MAX_HANDLES: usize = 256;
@@ -14,6 +14,8 @@ const MAX_QUEUED: usize = 64;
 const MAX_LAUNCHED: usize = 16;
 const MAX_NAME: usize = 32;
 const FIRST_LAUNCHED: u32 = 100;
+const RESERVE_PAGES: u64 = 2048;
+const LAUNCH_SHARE: u64 = 4;
 const RUNNABLE: [&str; 4] = ["hello", "fault", "shout", "fetch"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,7 +143,8 @@ struct Channel {
 #[derive(Debug, Default)]
 struct Process {
     handles: Vec<Option<Handle>>,
-    heap_pages: u64,
+    used: u64,
+    budget: u64,
     mapped: Vec<usize>,
 }
 
@@ -221,7 +224,13 @@ impl System {
         if self.processes.contains_key(&id) {
             return false;
         }
-        self.processes.insert(id, Process::default());
+        self.processes.insert(
+            id,
+            Process {
+                budget: u64::MAX,
+                ..Process::default()
+            },
+        );
         true
     }
 
@@ -289,7 +298,7 @@ impl System {
             .get_mut(&id)
             .filter(|supervision| killed && supervision.left > 0)?;
         let process = self.processes.get_mut(&id)?;
-        process.heap_pages = 0;
+        process.used = 0;
         let mapped = core::mem::take(&mut process.mapped);
         supervision.left -= 1;
         let attempt = supervision.attempts - supervision.left;
@@ -655,10 +664,12 @@ impl System {
                 }
             }
             Object::Dma if (1..=MAX_DMA_PAGES).contains(&pages) => {
-                let (address, frames) = call
-                    .user
-                    .map_memory(pages, self.device(call.id))
-                    .ok_or(Error::NoMemory)?;
+                self.charge(call, pages)?;
+                let Some((address, frames)) = call.user.map_memory(pages, self.device(call.id))
+                else {
+                    self.refund(call.id, pages);
+                    return Err(Error::NoMemory);
+                };
                 if call.user.write(physical, &frames.to_le_bytes()) {
                     Ok(address)
                 } else {
@@ -707,14 +718,12 @@ impl System {
             return Err(Error::BadAddress);
         }
         let process = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
-        let total = process.heap_pages + pages;
-        if total > MAX_HEAP_PAGES {
-            call.user
-                .audit(format_args!("process {} exceeded its heap", call.id));
-            return Err(Error::NoMemory);
-        }
         let slot = process.free_slot().ok_or(Error::NoMemory)?;
-        let frames = call.user.share(pages).ok_or(Error::NoMemory)?;
+        self.charge(call, pages)?;
+        let Some(frames) = call.user.share(pages) else {
+            self.refund(call.id, pages);
+            return Err(Error::NoMemory);
+        };
         let id = self
             .memories
             .iter()
@@ -728,7 +737,6 @@ impl System {
             references: 0,
         });
         if let Some(process) = self.processes.get_mut(&call.id) {
-            process.heap_pages = total;
             process.install(slot, (Object::Memory { id }, Rights::ALL));
         }
         self.retain(Object::Memory { id });
@@ -739,16 +747,32 @@ impl System {
         if !(1..=MAX_ALLOCATION_PAGES).contains(&pages) {
             return Err(Error::BadAddress);
         }
+        self.charge(call, pages)?;
+        call.user.map_heap(pages).ok_or_else(|| {
+            self.refund(call.id, pages);
+            Error::NoMemory
+        })
+    }
+
+    fn charge(&mut self, call: &mut Call<'_, impl UserAccess>, pages: u64) -> Result<(), Error> {
+        let free = call.user.stats().free_kib / 4;
         let process = self.processes.get_mut(&call.id).ok_or(Error::BadHandle)?;
-        let total = process.heap_pages + pages;
-        if total > MAX_HEAP_PAGES {
-            call.user
-                .audit(format_args!("process {} exceeded its heap", call.id));
+        let used = process.used.saturating_add(pages);
+        if used > process.budget || free.saturating_sub(pages) < RESERVE_PAGES {
+            call.user.audit(format_args!(
+                "process {} exceeded its memory budget",
+                call.id
+            ));
             return Err(Error::NoMemory);
         }
-        let address = call.user.map_heap(pages).ok_or(Error::NoMemory)?;
-        process.heap_pages = total;
-        Ok(address)
+        process.used = used;
+        Ok(())
+    }
+
+    fn refund(&mut self, id: u32, pages: u64) {
+        if let Some(process) = self.processes.get_mut(&id) {
+            process.used = process.used.saturating_sub(pages);
+        }
     }
 
     fn entropy(
@@ -1109,9 +1133,14 @@ impl System {
         let id = (FIRST_LAUNCHED..u32::MAX)
             .find(|id| !self.processes.contains_key(id) && !self.finished.contains_key(id))
             .ok_or(Error::NoMemory)?;
+        let share = call.user.stats().free_kib / 4 / LAUNCH_SHARE;
+        let budget = caller.budget.saturating_sub(caller.used).min(share);
         let [parent, child] = self.channel();
         let both = Rights::READ.with(Rights::WRITE);
         self.create(id);
+        if let Some(process) = self.processes.get_mut(&id) {
+            process.budget = budget;
+        }
         self.grant(id, Object::Console, Rights::ALL);
         self.grant(id, child, both);
         self.retain(child);

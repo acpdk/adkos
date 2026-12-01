@@ -18,6 +18,7 @@ struct User {
     shared: Vec<(usize, bool)>,
     started: Vec<(u32, usize, u64)>,
     refuse: bool,
+    free_kib: Option<u64>,
 }
 
 impl UserAccess for User {
@@ -71,7 +72,7 @@ impl UserAccess for User {
 
     fn stats(&mut self) -> Stats {
         Stats {
-            free_kib: 512,
+            free_kib: self.free_kib.unwrap_or(1 << 20),
             ticks: 9,
             usage: (3, 5),
         }
@@ -543,10 +544,10 @@ fn the_namespace_answers_records_by_path() {
     );
     assert_eq!(query("/proc"), answer("id=7 handles=2\n"));
     assert_eq!(query("proc/7/"), answer("id=7 handles=2"));
-    assert_eq!(query("/sys/mem"), answer("name=mem free=512"));
+    assert_eq!(query("/sys/mem"), answer("name=mem free=1048576"));
     assert_eq!(
         query("/sys"),
-        answer("name=mem free=512\nname=time ticks=9\nname=cpu busy=3 idle=5\n")
+        answer("name=mem free=1048576\nname=time ticks=9\nname=cpu busy=3 idle=5\n")
     );
     assert_eq!(
         query("/dev"),
@@ -671,7 +672,7 @@ fn clock_and_entropy_need_no_handle() {
 }
 
 #[test]
-fn heap_allocations_are_bounded_per_process() {
+fn heap_allocations_are_bounded_by_the_free_memory_reserve() {
     let (mut system, mut user) = system();
     let allocate = |system: &mut System, user: &mut User, pages| {
         call(system, user, A, call::ALLOCATE, [pages, 0, 0, 0])
@@ -683,17 +684,41 @@ fn heap_allocations_are_bounded_per_process() {
         );
     }
     assert_eq!(allocate(&mut system, &mut user, 7), Error::NoMemory.code());
-    for _ in 0..MAX_HEAP_PAGES / MAX_ALLOCATION_PAGES {
+    assert_eq!(
+        allocate(&mut system, &mut user, MAX_ALLOCATION_PAGES),
+        0x9000_0000
+    );
+    user.free_kib = Some((RESERVE_PAGES + 10) * 4);
+    assert_eq!(allocate(&mut system, &mut user, 10), 0x9000_0000);
+    assert_eq!(allocate(&mut system, &mut user, 11), Error::NoMemory.code());
+    assert_eq!(user.audit, ["process 7 exceeded its memory budget"]);
+}
+
+#[test]
+fn launched_programs_spend_a_share_of_free_memory() {
+    let (mut system, mut user, launcher) = launcher();
+    spawn(&mut system, &mut user, launcher, (0x2000, 5));
+    let budget = (1 << 20) / 4 / LAUNCH_SHARE;
+    let child = FIRST_LAUNCHED;
+    for _ in 0..budget / MAX_ALLOCATION_PAGES {
         assert_eq!(
-            allocate(&mut system, &mut user, MAX_ALLOCATION_PAGES),
+            call(
+                &mut system,
+                &mut user,
+                child,
+                call::ALLOCATE,
+                [MAX_ALLOCATION_PAGES, 0, 0, 0]
+            ),
             0x9000_0000
         );
     }
-    assert_eq!(allocate(&mut system, &mut user, 1), Error::NoMemory.code());
-    assert!(
-        user.audit
-            .iter()
-            .any(|line| line.contains("exceeded its heap"))
+    assert_eq!(
+        call(&mut system, &mut user, child, call::ALLOCATE, [1, 0, 0, 0]),
+        Error::NoMemory.code()
+    );
+    assert_eq!(
+        call(&mut system, &mut user, A, call::ALLOCATE, [1, 0, 0, 0]),
+        0x9000_0000
     );
 }
 
@@ -913,7 +938,7 @@ fn shared_memory_maps_with_its_rights_and_lives_until_its_last_reference() {
 }
 
 #[test]
-fn shared_memory_is_bounded_and_counts_against_the_heap() {
+fn shared_memory_is_bounded_and_counts_against_the_budget() {
     let (mut system, mut user) = system();
     for pages in [0, MAX_SHARED_PAGES + 1] {
         assert_eq!(
@@ -933,31 +958,14 @@ fn shared_memory_is_bounded_and_counts_against_the_heap() {
         call(&mut system, &mut user, A, call::MAP, [first, 0, 0x6000, 0]),
         Error::NoMemory.code()
     );
-    for _ in 1..MAX_HEAP_PAGES / MAX_SHARED_PAGES {
-        call(
-            &mut system,
-            &mut user,
-            A,
-            call::SHARE,
-            [MAX_SHARED_PAGES, 0, 0, 0],
-        );
-    }
+    user.free_kib = Some((RESERVE_PAGES + 1) * 4);
     assert_eq!(
-        call(
-            &mut system,
-            &mut user,
-            A,
-            call::SHARE,
-            [MAX_SHARED_PAGES, 0, 0, 0]
-        ),
+        call(&mut system, &mut user, A, call::SHARE, [2, 0, 0, 0]),
         Error::NoMemory.code()
     );
-    assert_eq!(user.audit, ["process 7 exceeded its heap"]);
+    assert_eq!(user.audit, ["process 7 exceeded its memory budget"]);
     system.remove(A);
-    assert_eq!(
-        system.freed().len() as u64,
-        MAX_HEAP_PAGES - MAX_SHARED_PAGES + 1
-    );
+    assert_eq!(system.freed().len(), 1);
 }
 
 #[test]

@@ -8,7 +8,6 @@ pub const MAX_WAIT: usize = 16;
 pub const FOREVER: u64 = u64::MAX;
 pub const MAX_DMA_PAGES: u64 = 16;
 pub const MAX_ALLOCATION_PAGES: u64 = 1024;
-pub const MAX_HEAP_PAGES: u64 = 4096;
 pub const MAX_MESSAGE: usize = 4096;
 pub const NO_HANDLE: u64 = u64::MAX;
 pub const MAX_IMAGE: u64 = 1 << 20;

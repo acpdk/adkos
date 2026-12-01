@@ -221,8 +221,12 @@ kernel stack of the next thread on every switch.
   `port_in`, `port_out` (1, 2 or 4 bytes) and `query` (a fourth argument goes in `r10`). The numbers, rights and errors live in `libs/abi`, versioned.
   Denied calls and bad handles are written to the audit log.
 - **Heap.** `allocate` maps 1 to 1024 fresh pages (4 MiB), cleared, writable
-  and never executable, at a random address, and counts them against a limit
-  of 4096 pages (16 MiB) per process; going over is audited. The pages are
+  and never executable, at a random address, and counts them, together with
+  shared memory and DMA pages, against the process's memory budget. Services
+  started at boot have no budget of their own; a launched program gets a
+  quarter of a quarter of the free memory at launch, never more than its
+  parent has left. No allocation may leave less than 8 MiB free for the
+  kernel. Going over is audited. The pages are
   freed with the process. The user runtime turns them into a global
   allocator (`libs/heap`, tested on the host): blocks of 16 to 2048 bytes
   come from per-size free lists carved out of 64 KiB chunks, and larger
