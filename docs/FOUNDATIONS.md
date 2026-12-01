@@ -379,3 +379,9 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
     - Scale and power in one scheduler: per-CPU queues for throughput, and CPUs put to sleep and woken on demand to save battery.
     - A node service whose encrypted channels serve both a server cluster and syncing a phone with a desktop.
     - Fast boot on virtio, for the cloud and for tests.
+12. Base support for heavy workloads such as local LLMs, which themselves stay apps outside the base:
+    - A memory quota granted as a capability, instead of a fixed per-process limit.
+    - Large pages (2 MiB and 1 GiB) in the memory manager.
+    - Read-only file mappings served from the page cache, so several processes share the same data without copies.
+    - Memory pressure notifications: the kernel asks a process to release memory before stopping it.
+    - Attenuated, time-limited handles: a process can pass another a narrower right that expires.
