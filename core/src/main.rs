@@ -385,7 +385,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
             memory,
             command_line,
             initrd: slice::<u8>(info.initrd),
-            program_key: Some(include_bytes!(env!("ADKOS_PUBLIC_KEY"))),
+            program_keys: slice::<u8>(info.keys),
             display: info
                 .display
                 .is_usable()

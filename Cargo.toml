@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["boot", "core", "kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/heap", "libs/hid", "libs/initrd", "libs/net", "libs/ring", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "user", "xtask"]
-default-members = ["kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/heap", "libs/hid", "libs/initrd", "libs/net", "libs/ring", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "xtask"]
+members = ["boot", "core", "kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/heap", "libs/hid", "libs/initrd", "libs/keys", "libs/net", "libs/ring", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "user", "xtask"]
+default-members = ["kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/heap", "libs/hid", "libs/initrd", "libs/keys", "libs/net", "libs/ring", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -22,6 +22,7 @@ adkos-heap = { path = "libs/heap" }
 adkos-net = { path = "libs/net" }
 adkos-ring = { path = "libs/ring" }
 adkos-initrd = { path = "libs/initrd" }
+adkos-keys = { path = "libs/keys" }
 adkos-shell = { path = "libs/shell" }
 adkos-sign = { path = "libs/sign" }
 adkos-tpm = { path = "libs/tpm" }

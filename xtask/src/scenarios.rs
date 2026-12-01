@@ -14,7 +14,7 @@ use crate::qemu::{self, Machine, Screen, Session};
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 18] = [
+const SCENARIOS: [(&str, Check); 19] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -78,6 +78,10 @@ const SCENARIOS: [(&str, Check); 18] = [
     (
         "keeps_users_encrypted_with_a_tpm",
         keeps_users_encrypted_with_a_tpm,
+    ),
+    (
+        "rotates_and_revokes_signing_keys",
+        rotates_and_revokes_signing_keys,
     ),
     ("reports_missing_kernel", reports_missing_kernel),
     (
@@ -187,6 +191,8 @@ fn prepare(esp: &Path, name: &str) -> Result<PathBuf> {
     if copy.exists() {
         fs::remove_dir_all(&copy)?;
     }
+    let _ = fs::remove_file(copy.with_extension("ovmf-vars.fd"));
+    let _ = fs::remove_dir_all(copy.with_extension("tpm"));
     copy_tree(esp, &copy)?;
     Ok(copy)
 }
@@ -668,6 +674,53 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
         }
     }
     Ok(())
+}
+
+type Attempt<'a> = (u32, [u8; 64], &'a [[u8; 64]], &'a str);
+
+fn rotates_and_revokes_signing_keys(esp: &Path) -> Result {
+    let (old, new) = (build::signing_seed()?, [0x5a; 64]);
+    let both = adkos_keys::BOOT | adkos_keys::PROGRAMS;
+    let attempts: [Attempt<'_>; 3] = [
+        (
+            2,
+            new,
+            &[old],
+            "adkos-boot: key list version=2 boot keys=1 program keys=1",
+        ),
+        (
+            2,
+            old,
+            &[old],
+            "adkos-boot: error: kernel or initrd signature is invalid",
+        ),
+        (
+            1,
+            old,
+            &[],
+            "adkos-boot: error: key list version 1 is older than version 2 seen before",
+        ),
+    ];
+    for (version, signer, revoked, expected) in attempts {
+        build::write_keys(esp, version, &[(both, new), (both, old)], revoked)?;
+        build::sign_images_with(esp, &signer)?;
+        let mut session = boot(esp, 128)?;
+        session.expect(expected)?;
+        if version == 2 && signer == new {
+            session.expect("adkos-boot: kernel and initrd signatures verified")?;
+            session.expect("adkos: drivers started")?;
+            session.sees("adkos: process 9 says shell ready")?;
+            session.type_serial("run /bin/hello\r")?;
+            session.expect("adkos: audit process 9 loaded an unsigned program")?;
+        } else {
+            session.reject("adkos: hello")?;
+        }
+    }
+    let _ = fs::write(esp.join(build::KEYS_PATH), b"forged");
+    build::sign_images(esp)?;
+    let mut session = boot(esp, 128)?;
+    session.expect("adkos-boot: error: key list is not signed by the root key")?;
+    session.reject("adkos: hello")
 }
 
 fn reports_missing_kernel(esp: &Path) -> Result {

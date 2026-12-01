@@ -1,0 +1,102 @@
+#![no_std]
+#![forbid(unsafe_code)]
+
+use adkos_sign::{PUBLIC_KEY, SIGNATURE};
+
+pub const DOMAIN: &[u8] = b"adkos-keys-1\0";
+pub const BOOT: u8 = 1;
+pub const PROGRAMS: u8 = 2;
+pub const FINGERPRINT: usize = 64;
+const ENTRY: usize = 1 + PUBLIC_KEY;
+const HEADER: usize = DOMAIN.len() + 4;
+
+pub type Key = [u8; PUBLIC_KEY];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct List<'a> {
+    pub version: u32,
+    entries: &'a [u8],
+    revoked: &'a [u8],
+}
+
+impl<'a> List<'a> {
+    #[must_use]
+    pub fn parse(bytes: &'a [u8]) -> Option<(Self, usize)> {
+        let rest = bytes.strip_prefix(DOMAIN)?;
+        let (version, rest) = rest.split_first_chunk::<4>()?;
+        let (&count, rest) = rest.split_first()?;
+        let (entries, rest) = rest.split_at_checked(usize::from(count) * ENTRY)?;
+        let (&count, rest) = rest.split_first()?;
+        let (revoked, _) = rest.split_at_checked(usize::from(count) * FINGERPRINT)?;
+        let len = HEADER + 2 + entries.len() + revoked.len();
+        let list = Self {
+            version: u32::from_le_bytes(*version),
+            entries,
+            revoked,
+        };
+        Some((list, len))
+    }
+
+    #[must_use]
+    pub fn verify(root: &Key, bytes: &'a [u8]) -> Option<Self> {
+        let (list, len) = Self::parse(bytes)?;
+        let (body, signature) = bytes.split_at(len);
+        let signature: &[u8; SIGNATURE] = signature.try_into().ok()?;
+        adkos_sign::verify(root, body, signature).then_some(list)
+    }
+
+    pub fn keys(&self, purpose: u8) -> impl Iterator<Item = &'a Key> + '_ {
+        self.entries
+            .chunks_exact(ENTRY)
+            .filter(move |entry| entry[0] & purpose != 0)
+            .filter_map(|entry| <&Key>::try_from(&entry[1..]).ok())
+            .filter(|key| !self.revokes(key))
+    }
+
+    #[must_use]
+    pub fn revokes(&self, key: &Key) -> bool {
+        let fingerprint = adkos_sign::sha512(key);
+        self.revoked
+            .chunks_exact(FINGERPRINT)
+            .any(|revoked| revoked == fingerprint)
+    }
+
+    #[must_use]
+    pub fn accepts(&self, purpose: u8, message: &[u8], signature: &[u8; SIGNATURE]) -> bool {
+        self.keys(purpose)
+            .any(|key| adkos_sign::verify(key, message, signature))
+    }
+}
+
+#[must_use]
+pub fn encode(
+    version: u32,
+    keys: &[(u8, &Key)],
+    revoked: &[&Key],
+    out: &mut [u8],
+) -> Option<usize> {
+    let count = u8::try_from(keys.len()).ok()?;
+    let gone = u8::try_from(revoked.len()).ok()?;
+    let len = HEADER + 2 + keys.len() * ENTRY + revoked.len() * FINGERPRINT;
+    let out = out.get_mut(..len)?;
+    let mut at = 0;
+    let mut put = |bytes: &[u8]| {
+        out[at..at + bytes.len()].copy_from_slice(bytes);
+        at += bytes.len();
+    };
+    put(DOMAIN);
+    put(&version.to_le_bytes());
+    put(&[count]);
+    for (purpose, key) in keys {
+        put(&[*purpose]);
+        put(&key[..]);
+    }
+    put(&[gone]);
+    for key in revoked {
+        put(&adkos_sign::sha512(&key[..]));
+    }
+    Some(len)
+}
+
+#[cfg(test)]
+mod tests;

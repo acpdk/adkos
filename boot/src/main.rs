@@ -8,12 +8,14 @@ mod x86_64;
 use core::fmt::{self, Write};
 
 use adkos_elf::{Executable, Machine};
+use adkos_keys::List;
 use uefi::{Firmware, Handle, MemoryType, PAGE_SIZE, Status, SystemTable};
 
 const KERNEL_PATH: &str = "\\adkos\\kernel";
 const COMMAND_LINE_PATH: &str = "\\adkos\\cmdline";
 const INITRD_PATH: &str = "\\adkos\\initrd";
 const SIGNATURE_PATH: &str = "\\adkos\\signature";
+const KEYS_PATH: &str = "\\adkos\\keys";
 const BOOT_DOMAIN: &[u8] = b"adkos-boot-1\0";
 const MEASURED_PCR: u32 = 12;
 const PUBLIC_KEY: &[u8; adkos_sign::PUBLIC_KEY] = include_bytes!(env!("ADKOS_PUBLIC_KEY"));
@@ -26,6 +28,9 @@ enum BootError {
     InitrdUnreadable(Status),
     SignatureUnreadable(Status),
     SignatureInvalid,
+    KeysUnreadable(Status),
+    KeysInvalid,
+    KeysRolledBack(u32, u32),
     Firmware(Status),
 }
 
@@ -46,6 +51,12 @@ impl fmt::Display for BootError {
                 write!(formatter, "cannot read {SIGNATURE_PATH} ({status})")
             }
             Self::SignatureInvalid => write!(formatter, "kernel or initrd signature is invalid"),
+            Self::KeysUnreadable(status) => write!(formatter, "cannot read {KEYS_PATH} ({status})"),
+            Self::KeysInvalid => write!(formatter, "key list is not signed by the root key"),
+            Self::KeysRolledBack(version, seen) => write!(
+                formatter,
+                "key list version {version} is older than version {seen} seen before"
+            ),
             Self::Firmware(status) => write!(formatter, "firmware call failed ({status})"),
         }
     }
@@ -58,9 +69,12 @@ impl BootError {
             | Self::CommandLineUnreadable(status)
             | Self::InitrdUnreadable(status)
             | Self::SignatureUnreadable(status)
+            | Self::KeysUnreadable(status)
             | Self::Firmware(status) => *status,
             Self::KernelInvalid(_) => Status::LOAD_ERROR,
-            Self::SignatureInvalid => Status::SECURITY_VIOLATION,
+            Self::SignatureInvalid | Self::KeysInvalid | Self::KeysRolledBack(..) => {
+                Status::SECURITY_VIOLATION
+            }
         }
     }
 }
@@ -94,11 +108,11 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
         return Status::LOAD_ERROR;
     };
     let _ = writeln!(Console(&firmware), "adkos-boot: loading {KERNEL_PATH}");
-    let prepared = verified(&firmware).and_then(|(file, initrd)| {
+    let prepared = verified(&firmware).and_then(|(file, initrd, keys)| {
         let kernel = load_kernel(&firmware, file)?;
         let command_line = read_optional(&firmware, COMMAND_LINE_PATH)
             .map_err(BootError::CommandLineUnreadable)?;
-        handoff::prepare(&firmware, &kernel, command_line, initrd)
+        handoff::prepare(&firmware, &kernel, command_line, initrd, keys)
     });
     match prepared {
         Ok(handoff) => handoff.start(firmware),
@@ -109,7 +123,30 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
     }
 }
 
-fn verified(firmware: &Firmware) -> Result<(&'static [u8], &'static [u8]), BootError> {
+type Verified = (&'static [u8], &'static [u8], &'static [u8]);
+
+fn verified(firmware: &Firmware) -> Result<Verified, BootError> {
+    let keys = firmware
+        .read_file(KEYS_PATH)
+        .map_err(BootError::KeysUnreadable)?;
+    let list = List::verify(PUBLIC_KEY, keys).ok_or(BootError::KeysInvalid)?;
+    let seen = firmware.key_version().unwrap_or(0);
+    if list.version < seen {
+        return Err(BootError::KeysRolledBack(list.version, seen));
+    }
+    if list.version > seen && !firmware.set_key_version(list.version) {
+        let _ = writeln!(
+            Console(firmware),
+            "adkos-boot: cannot record the key list version"
+        );
+    }
+    let _ = writeln!(
+        Console(firmware),
+        "adkos-boot: key list version={} boot keys={} program keys={}",
+        list.version,
+        list.keys(adkos_keys::BOOT).count(),
+        list.keys(adkos_keys::PROGRAMS).count()
+    );
     let kernel = firmware
         .read_file(KERNEL_PATH)
         .map_err(BootError::KernelUnreadable)?;
@@ -124,7 +161,7 @@ fn verified(firmware: &Firmware) -> Result<(&'static [u8], &'static [u8]), BootE
     message[..BOOT_DOMAIN.len()].copy_from_slice(BOOT_DOMAIN);
     message[BOOT_DOMAIN.len()..][..64].copy_from_slice(&adkos_sign::sha512(kernel));
     message[BOOT_DOMAIN.len() + 64..].copy_from_slice(&adkos_sign::sha512(initrd));
-    if !adkos_sign::verify(PUBLIC_KEY, &message, signature) {
+    if !list.accepts(adkos_keys::BOOT, &message, signature) {
         return Err(BootError::SignatureInvalid);
     }
     let _ = writeln!(
@@ -137,7 +174,7 @@ fn verified(firmware: &Firmware) -> Result<(&'static [u8], &'static [u8]), BootE
             "adkos-boot: signing key measured into pcr {MEASURED_PCR}"
         );
     }
-    Ok((kernel, initrd))
+    Ok((kernel, initrd, keys))
 }
 
 fn load_kernel(firmware: &Firmware, file: &'static [u8]) -> Result<Kernel, BootError> {
