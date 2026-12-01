@@ -581,3 +581,28 @@ fn the_cache_reads_whole_pages_and_follows_writes() {
     fs.device.disk.broken = true;
     assert_eq!(fs.get(8192, &mut data), Err(Error::Device));
 }
+
+#[test]
+fn directory_names_hash_with_siphash_2_4_under_the_volume_key() {
+    let key = [0x0706_0504_0302_0100, 0x0f0e_0d0c_0b0a_0908];
+    let message: String = (0..15u8).map(char::from).collect();
+    assert_eq!(super::hash(key, ""), 0x726f_db47_dd0e_0e31);
+    assert_eq!(super::hash(key, &message), 0xa129_ca61_49be_45e5);
+    assert_ne!(super::hash(key, "a"), super::hash([0, 0], "a"));
+}
+
+#[test]
+fn a_keyed_volume_finds_its_names_after_a_remount() {
+    let mut disk = disk(16384);
+    let key = *b"0123456789abcdef";
+    let mut fs = Fs::format_with_key(&mut disk, 16384, key).unwrap();
+    fs.create("/d", Kind::Directory).unwrap();
+    for n in 0..600 {
+        fs.create(&std::format!("/d/{n}"), Kind::File).unwrap();
+    }
+    let mut fs = Fs::mount(&mut disk).unwrap();
+    for n in 0..600 {
+        assert!(fs.lookup(&std::format!("/d/{n}")).is_ok());
+    }
+    assert_eq!(names(&mut fs, "/d").len(), 600);
+}

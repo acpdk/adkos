@@ -416,13 +416,16 @@ key repeat, and keyboards that only speak the report protocol.
 
 ## File system
 
-`libs/fs` is our own file system (`adkfs` v2, format 4) on 512-byte blocks
+`libs/fs` is our own file system (`adkfs` v2, format 5) on 512-byte blocks
 with 64-bit block numbers, tested on the host. Block 0 holds the magic, the
-size, the inode count and the journal length, then come the journal, the
+size, the inode count, the journal length, the head of the orphan list and
+the 128-bit key of the directory hash, then come the journal, the
 free-block bitmap and the inode table. An inode takes 128 bytes and maps its
 data with extents, five inline and the rest in chained extent blocks. A
-directory is a hash trie of 16-way nodes over leaves of names up to 255 bytes;
-the root is inode 0. Writing replaces the whole content, spread over several
+directory is a hash trie of 16-way nodes over leaves of names up to 255 bytes,
+indexed by SipHash-2-4 of the name under the volume's key (`Fs::format_with_key`;
+`Fs::format` uses an all-zero key); the root is inode 0. Format 5 is not
+compatible with format 4, whose hash had no key: older volumes are refused. Writing replaces the whole content, spread over several
 transactions and swapped in atomically; writing at an offset extends or
 changes part of a file; `rename` is atomic; removing a directory needs it
 empty, and large removals survive a crash through an orphan list. A cache of
