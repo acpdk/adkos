@@ -1,5 +1,5 @@
 # GitHub-hosted runner (free and unlimited in a public repository).
-# Runner on your own machine: docs/runner.md.
+# Optional self-hosted runner: docs/runner.md.
 name: nightly
 
 on:
