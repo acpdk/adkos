@@ -444,7 +444,10 @@ pub fn probe(
         with_domain(pci, |engine, unit| {
             let fault = engine.fault(unit);
             let expected = match engine {
-                Engine::Amd(_) => fault.is_none() || fault == Some((source(pci), STRAY)),
+                // QEMU's AMD IOMMU logs page faults with the address left at zero.
+                Engine::Amd(_) => fault.is_some_and(|(from, address)| {
+                    from == source(pci) && (address == STRAY || address == 0)
+                }),
                 Engine::Intel(_) => fault == Some((source(pci), STRAY)),
             };
             (
