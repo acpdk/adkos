@@ -277,6 +277,11 @@ impl System {
         self.doomed.contains(&id)
     }
 
+    #[must_use]
+    pub fn killing(&self) -> bool {
+        !self.doomed.is_empty()
+    }
+
     pub fn channel(&mut self) -> [Object; 2] {
         let id = self
             .channels
@@ -1438,7 +1443,6 @@ impl System {
             self.processes.insert(id, child);
         }
         self.finish(id, crate::UserRun::default());
-        self.finished.remove(&id);
     }
 
     fn kill(&mut self, call: &mut Call<'_, impl UserAccess>, handle: u64) -> Result<u64, Error> {

@@ -891,16 +891,15 @@ pub fn send_message(
 const ARGUMENTS: (u32, u32) = (process::PROTOCOL, process::ARGUMENTS);
 
 pub fn wait_message(handle: u64, buffer: &mut [u8]) -> Result<(Header, &[u8], Option<u64>), Error> {
-    let len = loop {
+    let (len, received) = loop {
         let (len, received) = wait(handle, buffer)?;
-        match Header::decode(&buffer[..len]) {
-            Some((header, _)) if (header.protocol, header.method) == ARGUMENTS => {}
-            Some(_) => break (len, received),
-            None => return Err(Error::BadAddress),
+        let header = Header::decode(&buffer[..len]).ok_or(Error::BadAddress)?.0;
+        if (header.protocol, header.method) != ARGUMENTS {
+            break (len, received);
         }
     };
-    let (header, payload) = Header::decode(&buffer[..len.0]).ok_or(Error::BadAddress)?;
-    Ok((header, payload, len.1))
+    let (header, payload) = Header::decode(&buffer[..len]).ok_or(Error::BadAddress)?;
+    Ok((header, payload, received))
 }
 
 pub fn query<'a>(
