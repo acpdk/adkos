@@ -17,11 +17,24 @@ dependencies = [
  "adkos-abi",
  "adkos-fs",
  "adkos-net",
+ "adkos-proto",
+ "adkos-wire",
  "libfuzzer-sys",
 ]
 
 [[package]]
 name = "adkos-net"
+version = "0.1.0"
+
+[[package]]
+name = "adkos-proto"
+version = "0.1.0"
+dependencies = [
+ "adkos-wire",
+]
+
+[[package]]
+name = "adkos-wire"
 version = "0.1.0"
 
 [[package]]

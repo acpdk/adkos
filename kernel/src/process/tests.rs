@@ -2178,3 +2178,158 @@ fn moved_handles_count_toward_the_child_and_its_table() {
     let shared = ((spare + 1 - 2) as u64 / LAUNCH_SHARE) as usize;
     assert_eq!(system.processes[&FIRST_LAUNCHED].handles.limit(), shared);
 }
+
+fn level(system: &mut System, user: &mut User, id: u32, handle: u64) -> u64 {
+    match call(system, user, id, call::RECEIVE, [handle, 0x3000, 8, 0x3100]) {
+        8 => words::<1>(user, 0x3000)[0],
+        error => error,
+    }
+}
+
+#[test]
+fn pressure_rises_with_the_budget_used_and_falls_with_free_memory() {
+    for (used, budget, free, expected) in [
+        (0, 100, 1 << 20, pressure::NONE),
+        (74, 100, 1 << 20, pressure::NONE),
+        (75, 100, 1 << 20, pressure::LOW),
+        (93, 100, 1 << 20, pressure::LOW),
+        (94, 100, 1 << 20, pressure::CRITICAL),
+        (0, 0, 1 << 20, pressure::CRITICAL),
+        (u64::MAX - 1, UNBOUNDED, 1 << 20, pressure::NONE),
+        (0, UNBOUNDED, 4 * RESERVE_PAGES, pressure::NONE),
+        (0, UNBOUNDED, 4 * RESERVE_PAGES - 1, pressure::LOW),
+        (0, UNBOUNDED, 2 * RESERVE_PAGES, pressure::LOW),
+        (0, UNBOUNDED, 2 * RESERVE_PAGES - 1, pressure::CRITICAL),
+    ] {
+        assert_eq!(
+            pressure_level(used, budget, free),
+            expected,
+            "{used} of {budget} with {free} free"
+        );
+    }
+}
+
+#[test]
+fn a_parent_and_its_child_are_woken_when_the_child_nears_its_budget() {
+    let (mut system, mut user, launcher) = launcher();
+    let (process, _) = split(launch(&mut system, &mut user, launcher, (0x2000, 5), 100));
+    let child = FIRST_LAUNCHED;
+    let own = call(
+        &mut system,
+        &mut user,
+        child,
+        call::PRESSURE,
+        [NO_HANDLE, 0, 0, 0],
+    );
+    let watched = call(
+        &mut system,
+        &mut user,
+        A,
+        call::PRESSURE,
+        [process, 0, 0, 0],
+    );
+    assert_eq!(level(&mut system, &mut user, A, watched), pressure::NONE);
+    assert_eq!(
+        wait(&mut system, &mut user, A, &[watched], 5),
+        Outcome::Return(Error::TimedOut.code())
+    );
+    assert_eq!(
+        wait(&mut system, &mut user, A, &[watched], FOREVER),
+        Outcome::Block(FOREVER)
+    );
+    assert_eq!(
+        wait(&mut system, &mut user, child, &[own], FOREVER),
+        Outcome::Block(FOREVER)
+    );
+    call(&mut system, &mut user, child, call::ALLOCATE, [70, 0, 0, 0]);
+    assert!(system.wakes().is_empty());
+    call(&mut system, &mut user, child, call::ALLOCATE, [10, 0, 0, 0]);
+    let mut woken = system.wakes();
+    woken.sort_unstable();
+    assert_eq!(woken, [A, child]);
+    assert_eq!(
+        wait(&mut system, &mut user, A, &[watched], FOREVER),
+        Outcome::Return(0)
+    );
+    assert_eq!(level(&mut system, &mut user, A, watched), pressure::LOW);
+    assert_eq!(
+        wait(&mut system, &mut user, A, &[watched], FOREVER),
+        Outcome::Block(FOREVER)
+    );
+    assert_eq!(level(&mut system, &mut user, child, own), pressure::LOW);
+    call(&mut system, &mut user, child, call::ALLOCATE, [15, 0, 0, 0]);
+    assert_eq!(system.wakes(), [A]);
+    assert_eq!(
+        level(&mut system, &mut user, A, watched),
+        pressure::CRITICAL
+    );
+    assert_eq!(
+        wait(&mut system, &mut user, A, &[watched], FOREVER),
+        Outcome::Block(FOREVER)
+    );
+    system.finish(child, crate::UserRun::default());
+    assert_eq!(system.wakes(), [A]);
+    assert_eq!(
+        level(&mut system, &mut user, A, watched),
+        Error::PeerClosed.code()
+    );
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::PRESSURE,
+            [process, 0, 0, 0]
+        ),
+        Error::PeerClosed.code()
+    );
+    assert!(system.processes[&A].seen.is_empty());
+}
+
+#[test]
+fn pressure_handles_need_a_process_handle_and_room_for_the_level() {
+    let (mut system, mut user, launcher) = launcher();
+    assert_eq!(
+        call(&mut system, &mut user, A, call::PRESSURE, [0, 0, 0, 0]),
+        Error::WrongObject.code()
+    );
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::PRESSURE,
+            [launcher + 9, 0, 0, 0]
+        ),
+        Error::BadHandle.code()
+    );
+    let own = call(
+        &mut system,
+        &mut user,
+        A,
+        call::PRESSURE,
+        [NO_HANDLE, 0, 0, 0],
+    );
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::RECEIVE,
+            [own, 0x3000, 7, 0x3100]
+        ),
+        Error::BadAddress.code()
+    );
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::SEND,
+            [own, 0x3000, 1, NO_HANDLE]
+        ),
+        Error::AccessDenied.code()
+    );
+    user.free_kib = Some((2 * RESERVE_PAGES - 1) * 4);
+    assert_eq!(level(&mut system, &mut user, A, own), pressure::CRITICAL);
+}

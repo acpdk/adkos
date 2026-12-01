@@ -11,7 +11,8 @@ use core::arch::asm;
 pub use adkos_abi::message::Header;
 pub use adkos_abi::process::Start;
 pub use adkos_abi::{
-    Error, FOREVER, MAX_MESSAGE, NO_HANDLE, Quota, VERSION, call, display, process, queue, rights,
+    Error, FOREVER, MAX_MESSAGE, NO_HANDLE, Quota, VERSION, call, display, pressure, process,
+    queue, rights,
 };
 pub use adkos_ring::Ring;
 
@@ -189,6 +190,11 @@ impl Child {
         checked(call::KILL, [self.process, 0, 0, 0])
     }
 
+    /// A handle that wakes a waiter when the child's memory pressure rises.
+    pub fn pressure(self) -> Result<u64, Error> {
+        checked(call::PRESSURE, [self.process, 0, 0, 0])
+    }
+
     pub fn ended(self, buffer: &mut [u8]) -> Result<Ended<'_>, Error> {
         let (len, _) = receive(self.process, buffer)?;
         let (header, payload) = Header::decode(&buffer[..len]).ok_or(Error::BadAddress)?;
@@ -266,6 +272,19 @@ pub fn number(start: u64) -> Option<u64> {
 pub fn channel() -> Result<(u64, u64), Error> {
     let pair = checked(call::CHANNEL, [0; 4])?;
     Ok((pair & u64::from(u32::MAX), pair >> 32))
+}
+
+/// A handle that wakes a waiter when this process's memory pressure rises.
+pub fn pressure() -> Result<u64, Error> {
+    checked(call::PRESSURE, [NO_HANDLE, 0, 0, 0])
+}
+
+/// The current level behind a pressure handle (`pressure::NONE`, `LOW` or `CRITICAL`); reading it
+/// acknowledges it, so a wait on the handle blocks until the level rises above it.
+pub fn pressure_level(handle: u64) -> Result<u64, Error> {
+    let mut level = [0; 8];
+    receive(handle, &mut level)?;
+    Ok(u64::from_le_bytes(level))
 }
 
 pub fn wait_any(handles: &[u64], deadline: u64) -> Result<usize, Error> {

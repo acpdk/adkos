@@ -223,8 +223,9 @@ kernel stack of the next thread on every switch.
   handles that carry rights: `write`, `duplicate` (rights can only shrink,
   and an optional clock deadline revokes the copy), `close`, `send`,
   `receive`, `wait`, `map`, `describe`, `port_in`, `port_out` (1, 2 or 4
-  bytes), `query`, `spawn`, `load` and `kill`; `version`, `yield`, `clock`,
-  `entropy`, `allocate`, `share` and `channel` need none. The numbers, rights
+  bytes), `query`, `spawn`, `load`, `kill` and `pressure` on a process
+  handle; `version`, `yield`, `clock`, `entropy`, `allocate`, `share`,
+  `channel` and `pressure` for the caller itself need none. The numbers, rights
   and errors live in `libs/abi`, versioned.
   Denied calls, bad handles and expired handles are written to the audit log.
 - **Heap.** `allocate` maps 1 to 1024 fresh pages (4 MiB), cleared, writable
@@ -241,7 +242,19 @@ kernel stack of the next thread on every switch.
   every page when no such run is free, is a 4 KiB page. A process that got
   large pages is reported as `adkos: process <id> large-pages=<n>` when it
   ends. The pages are
-  freed with the process. The user runtime turns them into a global
+  freed with the process.
+- **Memory pressure.** `pressure` returns a handle (read, duplicate,
+  transfer) that tells how tight memory is for the caller, or for a child
+  through its process handle: `none`, `low` when the process has used three
+  quarters of its budget or less than 32 MiB is free, `critical` at fifteen
+  sixteenths or under 16 MiB free (`libs/abi::pressure`). `receive` on it
+  gives the level as 8 bytes and acknowledges it; `wait` on it wakes when the
+  level rises above the last one read, so a parent or supervisor learns before
+  allocations start failing and decides whether to stop a child. The kernel
+  stops nobody by itself. The handle names the process by its serial, so it
+  never follows a reused id; when the process ends, waiters wake and
+  `receive` answers "peer closed".
+- **User heap.** The user runtime turns heap pages into a global
   allocator (`libs/heap`, tested on the host): blocks of 16 to 2048 bytes
   come from per-size free lists carved out of 64 KiB chunks, and larger
   blocks take whole page runs, first fit and split, which are reused once
@@ -260,7 +273,8 @@ kernel stack of the next thread on every switch.
   All processes and channels live in one table behind one lock for now.
   Messages start with a versioned header (format version, protocol, method,
   little-endian) and never carry pointers or local addresses, so a channel can
-  later be proxied to another machine unchanged. Every entry clears the alignment and direction flags, and every
+  later be proxied to another machine unchanged. Protocols are moving to the
+  IDL and its version 2 header, described in [wire.md](wire.md). Every entry clears the alignment and direction flags, and every
   register is cleared before the first jump to user mode.
 - **Faults.** An exception raised in ring 3 kills only that process, and its
   pages and tables are freed. The end of a process nobody waits for, such as

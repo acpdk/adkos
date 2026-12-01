@@ -14,7 +14,9 @@ handles at `0..n` and its parent channel at `n`; `main` receives a `Start`
 word with `n` and the length of the arguments, read with
 `adkos_user::arguments` or `adkos_user::number`. The caller gets a `Child`: a
 process handle, ready under `WAIT` when the child ends, read with `ended` and
-stopped with `kill`, and the parent channel.
+stopped with `kill`, whose `pressure` handle wakes a waiter when the child's
+memory pressure rises (read with `pressure_level`), and the parent channel. A
+program can watch its own pressure with `adkos_user::pressure()`.
 
 `adkos_user::app` wraps that model in a few calls:
 

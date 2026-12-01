@@ -1,0 +1,11 @@
+/// The echo test protocol: `ping` lends handles to `pong` and checks that
+/// each round number comes back unchanged.
+protocol echo = 1 @since(0) {
+    const MAX_LABEL = 16;
+
+    /// Hands a handle to the peer, with a label saying what it is.
+    @0 lend(label: string<MAX_LABEL>, handle: handle);
+
+    /// Asks the peer to send `round` back.
+    @1 ping(round: u64) -> (round: u64);
+}

@@ -1,7 +1,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 15;
+pub const VERSION: u64 = 16;
 pub const MAX_SHARED_PAGES: u64 = 256;
 pub const MAX_MAPPINGS: usize = 64;
 pub const FOREVER: u64 = u64::MAX;
@@ -37,6 +37,16 @@ pub mod call {
     pub const KILL: u64 = 21;
     pub const QUEUE: u64 = 22;
     pub const SUBMIT: u64 = 23;
+    pub const PRESSURE: u64 = 24;
+}
+
+/// Memory pressure levels, read from a pressure handle.
+pub mod pressure {
+    pub const NONE: u64 = 0;
+    /// The process used three quarters of its budget, or free memory is below four times the kernel reserve.
+    pub const LOW: u64 = 1;
+    /// The process used fifteen sixteenths of its budget, or free memory is below twice the kernel reserve.
+    pub const CRITICAL: u64 = 2;
 }
 
 pub mod queue {
