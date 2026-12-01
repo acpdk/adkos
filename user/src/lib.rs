@@ -1,5 +1,9 @@
 #![no_std]
 
+extern crate alloc;
+
+pub mod app;
+
 use core::arch::asm;
 
 pub use adkos_abi::message::Header;

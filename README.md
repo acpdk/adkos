@@ -39,7 +39,7 @@ printing on the serial port and as text on the screen. The kernel lists PCI
 devices, a virtio block driver in user space reads and writes disks through
 DMA memory, and a `files` service keeps our own file system on them, used from
 the shell under `/file`. A virtio network driver runs our own Ethernet, ARP,
-IPv4, ICMP, UDP, TCP and DHCP stack. See [docs/boot.md](docs/boot.md).
+IPv4, ICMP, UDP, TCP, DHCP and DNS stack. See [docs/boot.md](docs/boot.md), and [docs/programs.md](docs/programs.md) to write a program.
 
 ## Build and run
 
