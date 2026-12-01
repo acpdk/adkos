@@ -368,6 +368,7 @@ pub extern "sysv64" fn dispatch(
                 continue;
             }
             Outcome::Exit(code) => leave(user, UserOutcome::Exited(code)),
+            Outcome::Killed => leave(user, KILLED),
         };
     }
 }
@@ -391,6 +392,22 @@ impl Events {
         }
         for frame in self.freed {
             crate::free_frame(frame);
+        }
+    }
+}
+
+const KILLED: UserOutcome = UserOutcome::Killed {
+    fault: "killed",
+    code: 0,
+    address: None,
+};
+
+pub fn stop_if_killed() {
+    if let Some(user) = scheduler::user() {
+        // SAFETY: the session lives on the kernel stack of this thread until it leaves user mode.
+        let id = unsafe { (*(*user).session.cast::<Session<'_>>()).id };
+        if SYSTEM.lock().doomed(id) {
+            leave(user, KILLED);
         }
     }
 }
