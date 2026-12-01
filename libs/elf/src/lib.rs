@@ -11,6 +11,7 @@ const TYPE_EXECUTABLE: u16 = 2;
 const TYPE_POSITION_INDEPENDENT: u16 = 3;
 const SEGMENT_LOAD: u32 = 1;
 const SEGMENT_DYNAMIC: u32 = 2;
+const SEGMENT_READ_ONLY_AFTER_RELOCATION: u32 = 0x6474_e552;
 const DYNAMIC_ENTRY_SIZE: usize = 16;
 const TAG_END: u64 = 0;
 const TAG_RELOCATIONS: u64 = 7;
@@ -186,6 +187,15 @@ impl<'a> Executable<'a> {
             let end = start.checked_add(usize::try_from(len).ok()?)?;
             segment.data.get(start..end)
         })
+    }
+
+    #[must_use]
+    pub fn read_only_after_relocation(&self) -> Option<(u64, u64)> {
+        let header = (0..self.program_header_count)
+            .filter_map(|index| self.header(index).ok())
+            .find(|header| u32_at(header, 0) == Ok(SEGMENT_READ_ONLY_AFTER_RELOCATION))?;
+        let start = u64_at(header, 16).ok()?;
+        Some((start, start.checked_add(u64_at(header, 40).ok()?)?))
     }
 
     #[must_use]

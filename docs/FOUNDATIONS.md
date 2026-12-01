@@ -302,7 +302,7 @@ adkos/
 ## Security model
 
 - W^X everywhere: no page is writable and executable at once, in the kernel and in user space.
-- ASLR for user space; KASLR for the kernel is pending.
+- ASLR for user space; KASLR for the kernel: the loader places the image at a random 2 MiB step inside 1 GiB using RDRAND, applies its relocations and maps them read-only.
 - Process isolation by address space, capabilities and the IOMMU; no ambient authority.
 - Secrets and keys are kernel objects reached only through handles with explicit rights, never stored in plain files; a key service arrives with the drivers that need it.
 - Signed boot first: the loader verifies every image before running it, with a hybrid signature (ML-DSA-65 + Ed25519, or SLH-DSA for the root of trust), and measures each stage into the TPM. (started: a root key signs a versioned list of boot and program keys with revocations, checked by the loader against a version kept in a boot-only UEFI variable.)
@@ -354,7 +354,7 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 - `adkfs`: names up to 27 bytes; volumes up to 2 TiB (32-bit block numbers); a replacing write fits one journal transaction (about 120 KiB, larger files are written in parts); directories and free inodes are searched linearly.
 - System calls are direct, not queue-based; bulk driver traffic does not use rings yet; rings are single-producer.
 - Network: 16 TCP connections and 16 listening plus 16 bound ports in all; each program holds what its lender granted on `OPEN` (the shell lends 4 and 4 out of its 16 and 32, echo has 4 and 4); a lender that ends first does not get its loans back; 8 datagram buffers.
-- Up to 8 VT-d units on PCI segment 0; requests from conventional PCI behind a bridge are not aliased to the bridge; interrupt remapping only when every unit supports it and lists every I/O APIC, all device interrupts go to the boot processor, HPET is not remapped; no AMD-Vi; no KASLR.
+- Up to 8 VT-d units on PCI segment 0; requests from conventional PCI behind a bridge are not aliased to the bridge; interrupt remapping only when every unit supports it and lists every I/O APIC, all device interrupts go to the boot processor, HPET is not remapped; no AMD-Vi; KASLR moves only the kernel image (about 9 bits), not the physical window, heap or stacks, and is off on CPUs without RDRAND.
 - NVMe with one I/O queue; xHCI without hubs or mass storage; CRB firmware TPMs, protection classes and a recovery key pending.
 - `unsafe` beyond the three allowed places: `libs/heap` (allocator free lists, 10 blocks) and the user runtime's DMA, shared-memory and allocator code (18 blocks). Every block carries a `// SAFETY:` comment enforced by clippy; none is proved.
 - Verification: Kani covers rings and the key list, initrd, the FADT, DMAR and MADT parsers, the IPv4, UDP, TCP, DHCP and DNS parsers, and the kernel's handle rights check. Kani found the short TCP header crash fixed in #69. `duplicate` and `close` through the whole kernel `System` still exhaust memory (over 13 GiB: handle table growth and channel collection), so they are covered only by tests and a 200,000-call system call fuzzer.
@@ -382,7 +382,7 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 3. Memory: a quota granted as a capability instead of a fixed per-process limit, large pages (2 MiB and 1 GiB), read-only file mappings shared from the page cache, and memory pressure notifications before a process is stopped.
 4. Attenuated, time-limited handles: a process can pass another a narrower right that expires.
 5. `adkfs` on top of the page cache.
-6. Complete DMA and address isolation: AMD-Vi and KASLR.
+6. Complete DMA and address isolation: AMD-Vi, and KASLR for the physical window, heap and stacks.
 7. Deeper verification: Kani on `duplicate` and `close` once the handle table can be checked apart from `System`. Later, once the kernel design stops changing, Verus for the frame allocator, page tables and IOMMU mappings, as Atmosphere and Asterinas do, and Aeneas with Lean for cryptography and parsers that need full proofs. Creusot and Prusti are not used, being less mature for kernel code. The whole kernel is out of reach (seL4 took about 20 person-years for 9,000 lines designed for the proof); drivers, hardware and configuration stay outside the proofs.
 8. Real hardware: xHCI hubs and mass storage, and every phase tested on a physical machine.
 

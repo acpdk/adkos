@@ -298,3 +298,31 @@ fn rejects_other_relocations_and_targets_outside_writable_segments() {
         );
     }
 }
+
+#[test]
+fn finds_the_range_made_read_only_after_relocation() {
+    let bytes = position_independent(RELOCATION_RELATIVE, 0x1080);
+    let executable = Executable::parse(&bytes, Machine::X86_64).unwrap();
+    assert_eq!(executable.read_only_after_relocation(), None);
+    let mut bytes = image(
+        0x10,
+        &[
+            load(CODE, 0x100, 0, 0x40, 0x40),
+            ProgramHeader {
+                kind: super::SEGMENT_READ_ONLY_AFTER_RELOCATION,
+                flags: 4,
+                offset: 0x100,
+                address: 0x2000,
+                file_size: 0x10,
+                memory_size: 0x30,
+            },
+        ],
+        0x60,
+    );
+    bytes[16] = 3;
+    let executable = Executable::parse(&bytes, Machine::X86_64).unwrap();
+    assert_eq!(
+        executable.read_only_after_relocation(),
+        Some((0x2000, 0x2030))
+    );
+}

@@ -2,4 +2,4 @@
 xtask = "run --quiet --package xtask --"
 
 [target.x86_64-unknown-none]
-rustflags = ["-C", "relocation-model=static", "-C", "code-model=kernel"]
+rustflags = ["-C", "relocation-model=pie", "-C", "code-model=kernel"]
