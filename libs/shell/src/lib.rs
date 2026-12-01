@@ -55,8 +55,9 @@ pub fn launch(line: &str) -> Option<Result<Launch<'_>, Error>> {
         let argument = argument
             .map_or(Ok(0), str::parse)
             .map_err(|_| Error::BadArguments)?;
-        let granted =
-            grant.is_none_or(|path| path.starts_with("/file/") || path.starts_with(USERS));
+        let granted = grant.is_none_or(|path| {
+            path == "/net" || path.starts_with("/file/") || path.starts_with(USERS)
+        });
         if more || !granted {
             return Err(Error::BadArguments);
         }
@@ -68,25 +69,73 @@ pub fn launch(line: &str) -> Option<Result<Launch<'_>, Error>> {
     }))
 }
 
-pub type Peer = ([u8; 4], u16);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Host<'a> {
+    Address([u8; 4]),
+    Name(&'a str),
+}
+
+pub type Peer<'a> = (Host<'a>, u16);
+
+fn address(text: &str) -> Option<[u8; 4]> {
+    let mut octets = text.split('.').map(str::parse::<u8>);
+    let mut address = [0; 4];
+    for octet in &mut address {
+        *octet = octets.next()?.ok()?;
+    }
+    octets.next().is_none().then_some(address)
+}
+
+fn host(text: &str) -> Option<Host<'_>> {
+    if text
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || byte == b'.')
+    {
+        return address(text).map(Host::Address);
+    }
+    (!text.contains('/')).then_some(Host::Name(text))
+}
+
+fn endpoint(text: &str) -> Option<([u8; 4], u16)> {
+    let (ip, port) = text.split_once(':')?;
+    Some((address(ip)?, port.parse().ok().filter(|&port| port != 0)?))
+}
 
 #[must_use]
-pub fn connection(line: &str) -> Option<Result<(Peer, &str), Error>> {
+pub fn connection(line: &str) -> Option<Result<(Peer<'_>, &str), Error>> {
     let rest = line.trim_start().strip_prefix("do ")?.trim_start();
     let parsed = rest
         .strip_prefix("/net/tcp/")
         .and_then(|rest| rest.split_once(' '))
         .and_then(|(peer, rest)| {
             let text = rest.trim_start().strip_prefix("send ")?.trim();
-            let (address, port) = peer.split_once(':')?;
-            let mut octets = address.split('.').map(str::parse::<u8>);
-            let mut address = [0; 4];
-            for octet in &mut address {
-                *octet = octets.next()?.ok()?;
-            }
+            let (name, port) = peer.split_once(':')?;
             let port = port.parse().ok().filter(|&port| port != 0)?;
-            (octets.next().is_none() && !text.is_empty()).then_some(((address, port), text))
+            (!text.is_empty()).then_some(((host(name)?, port), text))
         });
+    Some(parsed.ok_or(Error::BadArguments))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Names<'a> {
+    Lookup(&'a str),
+    Server([u8; 4], u16),
+}
+
+#[must_use]
+pub fn names(line: &str) -> Option<Result<Names<'_>, Error>> {
+    let mut words = line.split_whitespace();
+    let parsed = match (words.next(), words.next(), words.next(), words.next()) {
+        (Some("get"), Some(path), None, None) => {
+            let name = path.strip_prefix("/net/dns/")?;
+            (!name.is_empty() && !name.contains('/')).then_some(Names::Lookup(name))
+        }
+        (Some("set"), Some("/net/dns"), Some(server), None) => {
+            endpoint(server).map(|(address, port)| Names::Server(address, port))
+        }
+        (Some("set"), Some("/net/dns"), ..) => None,
+        _ => return None,
+    };
     Some(parsed.ok_or(Error::BadArguments))
 }
 

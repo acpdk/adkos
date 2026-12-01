@@ -7,10 +7,12 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
-use adkos_shell::{Account, Command, Launch, Peer, Request, Verb, account, connection, launch};
+use adkos_shell::{
+    Account, Command, Host, Launch, Names, Peer, Request, Verb, account, connection, launch, names,
+};
 use adkos_user::{
-    Error, Header, MAX_MESSAGE, account as accounts, call_message, clock, close, file, input, load,
-    process, query, screen, send_message, sleep, socket, spawn, wait_message, write,
+    Error, Header, MAX_MESSAGE, account as accounts, call_message, channel, clock, close, file,
+    input, load, process, query, screen, send_message, sleep, socket, spawn, wait_message, write,
 };
 
 adkos_user::entry!(main);
@@ -140,6 +142,10 @@ fn run(launched: &Launch<'_>, reply: &mut [u8; MAX_MESSAGE], console: &mut Conso
                 if let Some(handle) = handle {
                     let _ = close(handle);
                 }
+                if (header.protocol, header.method) == (socket::PROTOCOL, socket::OPEN) {
+                    lend(child, launched.grant, reply);
+                    continue;
+                }
                 if header.protocol == file::PROTOCOL {
                     let (method, answer) = granted(launched.grant, header.method, payload);
                     let header = Header {
@@ -220,6 +226,76 @@ fn granted(grant: Option<&str>, method: u32, payload: &[u8]) -> (u32, Vec<u8>) {
     }
 }
 
+fn lend(child: u64, grant: Option<&str>, reply: &mut [u8; MAX_MESSAGE]) {
+    let network = if grant == Some("/net") {
+        network(reply)
+    } else {
+        None
+    };
+    let header = Header {
+        protocol: socket::PROTOCOL,
+        method: if network.is_some() {
+            socket::DONE
+        } else {
+            socket::FAILED
+        },
+    };
+    if send_message(child, header, &[], network).is_err()
+        && let Some(network) = network
+    {
+        let _ = close(network);
+    }
+}
+
+fn network(reply: &mut [u8; MAX_MESSAGE]) -> Option<u64> {
+    let (near, far) = channel().ok()?;
+    let header = Header {
+        protocol: socket::PROTOCOL,
+        method: socket::OPEN,
+    };
+    if send_message(NET, header, &[], Some(far)).is_err() {
+        let _ = close(far);
+        let _ = close(near);
+        return None;
+    }
+    match wait_message(NET, reply) {
+        Ok((answer, _, _)) if answer.method == socket::DONE => Some(near),
+        _ => {
+            let _ = close(near);
+            None
+        }
+    }
+}
+
+fn resolve(name: &str, reply: &mut [u8; MAX_MESSAGE]) -> Result<[u8; 4], Error> {
+    let deadline = clock() + PATIENCE;
+    loop {
+        match socket_call(socket::RESOLVE, name.as_bytes(), reply)? {
+            &[a, b, c, d] => return Ok([a, b, c, d]),
+            [] if clock() < deadline => sleep(POLL),
+            [] => return Err(Error::TimedOut),
+            _ => return Err(Error::BadAddress),
+        }
+    }
+}
+
+fn lookup(found: Names<'_>, reply: &mut [u8; MAX_MESSAGE], console: &mut Console) -> fmt::Result {
+    match found {
+        Names::Lookup(name) => match resolve(name, reply) {
+            Ok([a, b, c, d]) => writeln!(console, "{name} {a}.{b}.{c}.{d}"),
+            Err(error) => writeln!(console, "error: {error:?}"),
+        },
+        Names::Server(address, port) => {
+            let mut request = Vec::from(address);
+            request.extend_from_slice(&port.to_le_bytes());
+            match socket_call(socket::SERVER, &request, reply) {
+                Ok(_) => writeln!(console, "ok"),
+                Err(error) => writeln!(console, "error: {error:?}"),
+            }
+        }
+    }
+}
+
 fn socket_call<'a>(
     method: u32,
     payload: &[u8],
@@ -236,10 +312,14 @@ fn socket_call<'a>(
 }
 
 fn exchange(
-    (address, port): Peer,
+    (host, port): Peer<'_>,
     text: &str,
     reply: &mut [u8; MAX_MESSAGE],
 ) -> Result<Vec<u8>, Error> {
+    let address = match host {
+        Host::Address(address) => address,
+        Host::Name(name) => resolve(name, reply)?,
+    };
     let deadline = clock() + PATIENCE;
     let mut request = Vec::from(port.to_le_bytes());
     request.extend_from_slice(&address);
@@ -367,6 +447,11 @@ fn execute(line: &str, reply: &mut [u8; MAX_MESSAGE], console: &mut Console) -> 
                 Err(error) => writeln!(console, "error: {error:?}"),
             };
         }
+        Some(Err(error)) => return writeln!(console, "error: {error:?}"),
+        None => {}
+    }
+    match names(line) {
+        Some(Ok(found)) => return lookup(found, reply, console),
         Some(Err(error)) => return writeln!(console, "error: {error:?}"),
         None => {}
     }

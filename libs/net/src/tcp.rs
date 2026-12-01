@@ -359,6 +359,25 @@ impl Stack {
         (Ok(taken), sent)
     }
 
+    pub fn abandon(&mut self, owner: u8, out: &mut [u8; FRAME]) -> Option<usize> {
+        for slot in self.listening.iter_mut().chain(&mut self.bound) {
+            if slot.0 != 0 && slot.1 == owner {
+                *slot = (0, 0);
+            }
+        }
+        for slot in &mut self.datagrams {
+            if !open(&self.bound, slot.port) {
+                slot.len = 0;
+            }
+        }
+        let index = self
+            .connections
+            .iter()
+            .position(|connection| connection.accepted && connection.owner == owner)?;
+        let handle = self.connections[index].handle(index);
+        Some(self.close(owner, handle, out).0)
+    }
+
     pub fn close(
         &mut self,
         owner: u8,
