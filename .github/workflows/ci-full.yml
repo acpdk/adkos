@@ -31,7 +31,7 @@ jobs:
           nightly: "true"
           kani: "true"
           tools: cargo-deny,cargo-llvm-cov,cargo-fuzz
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: fuzz/corpus
           key: fuzz-corpus-${{ github.run_id }}
