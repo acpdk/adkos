@@ -21,7 +21,11 @@ const DMAR_STRUCTURES: usize = 48;
 const HARDWARE_UNIT: u16 = 0;
 const INCLUDE_ALL: u8 = 1;
 const ENDPOINT: u8 = 1;
+const BRIDGE: u8 = 2;
+const SCOPE_IO_APIC: u8 = 3;
+const SCOPE_HPET: u8 = 4;
 const MAX_SCOPE: usize = 64;
+pub const MAX_HOPS: usize = 4;
 const TPM_START_METHOD: usize = 48;
 const TPM_FIFO: u32 = 6;
 pub const TPM_REGISTERS: u64 = 0xfed4_0000;
@@ -90,18 +94,38 @@ pub struct PmTimer {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeKind {
+    Endpoint,
+    Bridge,
+    IoApic(u8),
+    Hpet(u8),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceScope {
+    pub kind: ScopeKind,
+    pub bus: u8,
+    pub path: [u8; MAX_HOPS],
+    pub hops: usize,
+}
+
+impl DeviceScope {
+    pub fn source(&self, mut secondary: impl FnMut(u16) -> Option<u8>) -> Option<u16> {
+        let (last, through) = self.path[..self.hops.min(MAX_HOPS)].split_last()?;
+        let mut bus = self.bus;
+        for &hop in through {
+            bus = secondary(u16::from(bus) << 8 | u16::from(hop))?;
+        }
+        Some(u16::from(bus) << 8 | u16::from(*last))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RemappingUnit {
     pub base: u64,
     pub segment: u16,
     pub all: bool,
-    pub devices: [Option<u16>; MAX_SCOPE],
-}
-
-impl RemappingUnit {
-    #[must_use]
-    pub fn covers(&self, segment: u16, source: u16) -> bool {
-        segment == self.segment && (self.all || self.devices.contains(&Some(source)))
-    }
+    pub scopes: [Option<DeviceScope>; MAX_SCOPE],
 }
 
 pub fn remapping(
@@ -125,7 +149,7 @@ pub fn remapping(
                 base: u64_at(entry, 8),
                 segment: u16::from_le_bytes([entry[6], entry[7]]),
                 all: entry[4] & INCLUDE_ALL != 0,
-                devices: scope(&entry[16..]),
+                scopes: scope(&entry[16..]),
             });
         }
         entries = &entries[len..];
@@ -133,22 +157,41 @@ pub fn remapping(
     Ok(true)
 }
 
-fn scope(mut bytes: &[u8]) -> [Option<u16>; MAX_SCOPE] {
-    let mut devices = [None; MAX_SCOPE];
-    let mut slots = devices.iter_mut();
-    while let [kind, len, _, _, _, bus, ..] = *bytes {
+fn scope<const N: usize>(mut bytes: &[u8]) -> [Option<DeviceScope>; N] {
+    let mut scopes = [None; N];
+    let mut slots = scopes.iter_mut();
+    while let [kind, len, _, _, id, bus, ..] = *bytes {
         let len = usize::from(len);
         let Some(entry) = bytes.get(..len).filter(|_| len >= 6) else {
             break;
         };
-        if let (ENDPOINT, [device, function]) = (kind, &entry[6..])
+        let kind = match kind {
+            ENDPOINT => Some(ScopeKind::Endpoint),
+            BRIDGE => Some(ScopeKind::Bridge),
+            SCOPE_IO_APIC => Some(ScopeKind::IoApic(id)),
+            SCOPE_HPET => Some(ScopeKind::Hpet(id)),
+            _ => None,
+        };
+        let hops = entry[6..].chunks_exact(2);
+        if let Some(kind) = kind
+            && hops.remainder().is_empty()
+            && (1..=MAX_HOPS).contains(&hops.len())
             && let Some(slot) = slots.next()
         {
-            *slot = Some(u16::from(bus) << 8 | u16::from(*device) << 3 | u16::from(*function));
+            let mut path = [0; MAX_HOPS];
+            for (at, hop) in path.iter_mut().zip(hops.clone()) {
+                *at = (hop[0] & 0x1f) << 3 | hop[1] & 7;
+            }
+            *slot = Some(DeviceScope {
+                kind,
+                bus,
+                path,
+                hops: hops.len(),
+            });
         }
         bytes = &bytes[len..];
     }
-    devices
+    scopes
 }
 
 pub fn topology(

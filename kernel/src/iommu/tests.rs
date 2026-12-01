@@ -17,6 +17,7 @@ struct Fake {
     freed: Vec<u64>,
     flushed: usize,
     stuck: bool,
+    frames: usize,
 }
 
 impl Fake {
@@ -29,6 +30,7 @@ impl Fake {
             freed: Vec::new(),
             flushed: 0,
             stuck: false,
+            frames: 16,
         }
     }
 
@@ -74,7 +76,7 @@ impl Hardware for Fake {
     }
 
     fn allocate(&mut self) -> Option<u64> {
-        if self.tables.len() >= 16 {
+        if self.tables.len() >= self.frames {
             return None;
         }
         self.next += PAGE;
@@ -202,4 +204,20 @@ fn three_level_units_get_narrower_domains() {
     assert_eq!(fake.entry(context, 2 * 0x18 + 1) & 7, 1);
     iommu.clear(&mut fake, 0x0018).unwrap();
     assert_eq!(fake.freed.len(), 3);
+}
+
+#[test]
+fn domain_ids_stop_at_the_unit_limit() {
+    let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+    fake.frames = 64;
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    for source in 1..16 {
+        iommu.attach(&mut fake, source).unwrap();
+    }
+    assert_eq!(iommu.attach(&mut fake, 16), Err(Error::NoDomains));
+    assert_eq!(iommu.attach(&mut fake, 1), Ok(()));
+    assert_eq!(
+        iommu.map(&mut fake, 1, 0, 0, u64::MAX / 2),
+        Err(Error::Unsupported)
+    );
 }

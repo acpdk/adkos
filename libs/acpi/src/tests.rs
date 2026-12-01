@@ -264,19 +264,45 @@ fn with_dmar(units: &[Vec<u8>]) -> Memory {
 fn remapping_units_list_their_registers_and_devices() {
     let endpoint = [1, 8, 0, 0, 0, 2, 3, 1];
     let bridge = [2, 8, 0, 0, 0, 0, 0x1c, 0];
+    let behind = [1, 10, 0, 0, 0, 0, 0x1c, 0, 0, 2];
+    let io_apic = [3, 8, 0, 0, 7, 0xf0, 0x1f, 0];
     let memory = with_dmar(&[
-        unit(0, 0xfed9_0000, &[&endpoint, &bridge, &[1, 3]]),
+        unit(
+            0,
+            0xfed9_0000,
+            &[&endpoint, &bridge, &behind, &io_apic, &[1, 3]],
+        ),
         unit(1, 0xfed9_1000, &[]),
     ]);
     let mut units = Vec::new();
     assert_eq!(remapping(&memory, RSDP, |unit| units.push(unit)), Ok(true));
     assert_eq!(units.len(), 2);
     assert_eq!(units[0].base, 0xfed9_0000);
-    assert_eq!(units[0].devices[..2], [Some(0x0219), None]);
-    assert!(
-        units[0].covers(0, 0x0219) && !units[0].covers(0, 0x0218) && !units[0].covers(1, 0x0219)
+    let scopes: Vec<_> = units[0].scopes.iter().flatten().collect();
+    assert_eq!(scopes.len(), 4);
+    assert_eq!(scopes[3].kind, ScopeKind::IoApic(7));
+    let direct = |_| None;
+    assert_eq!(scopes[0].kind, ScopeKind::Endpoint);
+    assert_eq!(scopes[0].source(direct), Some(0x0219));
+    assert_eq!(scopes[1].kind, ScopeKind::Bridge);
+    assert_eq!(scopes[1].source(direct), Some(0x00e0));
+    assert_eq!(scopes[2].source(direct), None);
+    assert_eq!(
+        scopes[2].source(|bridge| (bridge == 0x00e0).then_some(5)),
+        Some(0x0502)
     );
-    assert!(units[1].all && units[1].covers(0, 0x0300));
+    assert!(units[0].scopes[4].is_none() && units[1].all);
+    let mut units = Vec::new();
+    let memory = with_dmar(&[unit(0, 0, &[&io_apic, &[4, 8, 0, 0, 0, 0, 0xff, 7]])]);
+    assert_eq!(remapping(&memory, RSDP, |unit| units.push(unit)), Ok(true));
+    let kinds: Vec<_> = units[0]
+        .scopes
+        .iter()
+        .flatten()
+        .map(|scope| scope.kind)
+        .collect();
+    assert_eq!(kinds, [ScopeKind::IoApic(7), ScopeKind::Hpet(0)]);
+    assert_eq!(units[0].scopes[1].unwrap().source(direct), Some(0x00ff));
     assert_eq!(
         remapping(&machine(2, standard_madt()), RSDP, |_| {}),
         Ok(false)
