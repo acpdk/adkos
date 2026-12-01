@@ -75,9 +75,10 @@ fn main(disks: u64) -> u64 {
             let mut line = Text::<96>::new();
             let formatted = if formatted { "yes" } else { "no" };
             let blocks = fs.blocks();
+            let recovered = if fs.recovered() { "yes" } else { "no" };
             if write!(
                 line,
-                "files ok disk={index} blocks={blocks} formatted={formatted}"
+                "files ok disk={index} recovered={recovered} blocks={blocks} formatted={formatted}"
             )
             .is_err()
                 || write(CONSOLE, line.as_bytes()).is_err()
@@ -171,10 +172,15 @@ fn handle(
             if kind == Kind::Directory {
                 return Err(Error::IsDirectory);
             }
-            if size as usize > BODY {
+            let offset = match data {
+                [] => 0,
+                [a, b, c, d] => u32::from_le_bytes([*a, *b, *c, *d]),
+                _ => return Err(Error::BadName),
+            };
+            if offset > size {
                 return Err(Error::TooLarge);
             }
-            out.len = fs.read(inode, 0, &mut out.bytes)?;
+            out.len = fs.read(inode, offset, &mut out.bytes)?;
             Ok(())
         }
         file::NEW => fs.create(path, Kind::File).map(drop),

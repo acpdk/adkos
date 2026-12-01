@@ -318,7 +318,7 @@ fn starts_drivers(session: &mut Session, iommu: bool, disk: &str) -> Result {
     }
     session.sees(&format!("{disk} ok sectors=2048 first=adkos-scratch"))?;
     let mounted = session.sees("adkos: process 14 says files ok disk=")?;
-    if !mounted.ends_with("blocks=2048 formatted=yes") {
+    if !mounted.ends_with(" recovered=no blocks=2048 formatted=yes") {
         return Err(format!("unexpected mount {mounted:?}").into());
     }
     Ok(())

@@ -272,21 +272,35 @@ reach any memory, so DMA is only given to drivers.
 ## File system
 
 `libs/fs` is our own file system on 512-byte blocks, tested on the host.
-Block 0 holds the magic `adkfs`, the size and the inode count, then come the
-free-block bitmap and the inode table. An inode takes 64 bytes: kind, size,
-13 direct blocks and one indirect block, so a file holds up to 70.5 KiB.
-A directory is a file of 32-byte entries (inode and a name of 1 to 27
-characters from `A-Z a-z 0-9 . _ -`); the root is inode 0. Writing replaces
-the whole content and frees the blocks it no longer needs; removing a
-directory needs it empty.
+Block 0 holds the magic `adkfs`, the size, the inode count and the journal
+length, then come the journal, the free-block bitmap and the inode table. An
+inode takes 64 bytes: kind, size, 12 direct blocks, one indirect and one
+double-indirect block, so a file holds up to about 8 MiB. A directory is a
+file of 32-byte entries (inode and a name of 1 to 27 characters from
+`A-Z a-z 0-9 . _ -`); the root is inode 0. Writing replaces the whole content
+and frees the blocks it no longer needs; writing at an offset extends or
+changes part of a file; removing a directory needs it empty.
+
+Every create, write and remove is one transaction. Its blocks are kept in
+memory, then written to the journal, which is two descriptor blocks with the
+target block numbers and a CRC-32 over the descriptor and the data, followed
+by the data. Only then are the blocks written in place and the descriptor
+cleared. Mounting replays a journal whose checksum matches and ignores any
+other, so a crash leaves either the old or the new state. A transaction
+holds at most 250 blocks or the journal length, whichever is smaller (one
+eighth of the disk); larger writes are split with offsets. A failed operation
+changes nothing on disk. The disk's write cache is not flushed yet, so the
+guarantee holds only for devices that write in order.
 
 The `files` process holds one channel to each block driver and one to the
 shell. It mounts the first disk with a file system, and formats a disk only
 when its first sector starts with `adkos-scratch`, so a real disk is never
 written by accident. It serves the file protocol (5): `list`, `get`, `new`,
 `new directory`, `set` and `remove`, each with a path relative to `/file`, a
-zero byte and the data. The answer is `done` with the records or content, or
-`failed` with the error name.
+zero byte and the data. `get` takes an optional 4-byte little-endian offset
+as its data and answers with up to one message of content from there, so
+larger files are read in pieces. The answer is `done` with the records or
+content, or `failed` with the error name.
 
 The boot scenarios attach a 1 MiB scratch disk next to the boot disk: both
 block drivers must report and `files` must format the scratch disk.
