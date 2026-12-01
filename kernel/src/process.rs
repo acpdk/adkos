@@ -10,6 +10,10 @@ pub use adkos_abi::{
 
 const MAX_HANDLES: usize = 256;
 const MAX_QUEUED: usize = 64;
+const MAX_LAUNCHED: usize = 16;
+const MAX_NAME: usize = 32;
+const FIRST_LAUNCHED: u32 = 100;
+const RUNNABLE: [&str; 2] = ["hello", "fault"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Object {
@@ -22,6 +26,7 @@ pub enum Object {
     Pci(Pci),
     Interrupt { vector: u8 },
     Memory { id: usize },
+    Launcher,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +96,7 @@ pub trait UserAccess {
     fn interrupted(&mut self, vector: u8) -> bool;
     fn share(&mut self, pages: u64) -> Option<Vec<u64>>;
     fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64>;
+    fn start(&mut self, id: u32, image: &'static [u8], argument: u64) -> bool;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +161,8 @@ pub struct System {
     wakes: Vec<u32>,
     memories: Vec<Option<Memory>>,
     freed: Vec<u64>,
+    programs: &'static [u8],
+    launched: BTreeMap<u32, [Object; 2]>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -183,6 +191,8 @@ impl System {
             wakes: Vec::new(),
             memories: Vec::new(),
             freed: Vec::new(),
+            programs: &[],
+            launched: BTreeMap::new(),
         }
     }
 
@@ -281,7 +291,15 @@ impl System {
         self.finished.insert(id, None);
     }
 
+    pub fn programs(&mut self, initrd: &'static [u8]) {
+        self.programs = initrd;
+    }
+
     pub fn finish(&mut self, id: u32, run: crate::UserRun) -> bool {
+        if let Some([parent, child]) = self.launched.remove(&id) {
+            self.tell(parent, run.outcome);
+            self.release(child);
+        }
         self.remove(id);
         self.supervised.remove(&id);
         self.finished
@@ -335,6 +353,7 @@ impl System {
             call::ENTROPY => self.entropy(&mut call, first, second),
             call::ALLOCATE => self.allocate(&mut call, first),
             call::SHARE => self.share(&mut call, first),
+            call::SPAWN => self.spawn(&mut call, first, second, third, fourth),
             call::WAIT => match self.wait(&mut call, first, second, third) {
                 Ok(Some(index)) => Ok(index),
                 Ok(None) => return Outcome::Block(third),
@@ -903,6 +922,87 @@ impl System {
 }
 
 impl System {
+    fn spawn(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        address: u64,
+        len: u64,
+        argument: u64,
+    ) -> Result<u64, Error> {
+        let (Object::Launcher, _) = self.check(call, handle, Rights::WRITE, "spawn")? else {
+            return Err(Error::WrongObject);
+        };
+        let name = usize::try_from(len)
+            .ok()
+            .filter(|&len| len <= MAX_NAME)
+            .and_then(|len| call.user.read(address, len))
+            .ok_or(Error::BadAddress)?;
+        let name = core::str::from_utf8(&name).map_err(|_| Error::NotFound)?;
+        if !RUNNABLE.contains(&name) {
+            return Err(Error::NotFound);
+        }
+        let image = adkos_initrd::files(self.programs)
+            .find_map(|file| file.ok().filter(|file| file.name == name))
+            .ok_or(Error::NotFound)?
+            .data;
+        let caller = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
+        if self.launched.len() >= MAX_LAUNCHED || caller.free_slot().is_none() {
+            return Err(Error::NoMemory);
+        }
+        let id = (FIRST_LAUNCHED..u32::MAX)
+            .find(|id| !self.processes.contains_key(id) && !self.finished.contains_key(id))
+            .ok_or(Error::NoMemory)?;
+        let [parent, child] = self.channel();
+        let both = Rights::READ.with(Rights::WRITE);
+        self.create(id);
+        self.grant(id, Object::Console, Rights::ALL);
+        self.retain(child);
+        let slot = self.grant(call.id, parent, both).ok_or(Error::NoMemory)?;
+        self.launched.insert(id, [parent, child]);
+        if call.user.start(id, image, argument) {
+            Ok(slot)
+        } else {
+            self.launched.remove(&id);
+            self.release(child);
+            self.remove(id);
+            let _ = self.close(call, slot);
+            Err(Error::NoMemory)
+        }
+    }
+
+    fn tell(&mut self, parent: Object, outcome: Option<crate::UserOutcome>) {
+        let Object::Channel { id, end } = parent else {
+            return;
+        };
+        let (method, code, fault) = match outcome {
+            Some(crate::UserOutcome::Exited(code)) => (adkos_abi::process::EXITED, code, ""),
+            Some(crate::UserOutcome::Killed { fault, code, .. }) => {
+                (adkos_abi::process::KILLED, code, fault)
+            }
+            None => (adkos_abi::process::KILLED, 0, "not-started"),
+        };
+        let mut payload = Vec::from(code.to_le_bytes());
+        payload.extend_from_slice(fault.as_bytes());
+        let header = adkos_abi::message::Header {
+            protocol: adkos_abi::process::PROTOCOL,
+            method,
+        };
+        let mut bytes = alloc::vec![0; adkos_abi::message::HEADER_SIZE + payload.len()];
+        if header.encode(&payload, &mut bytes).is_none() {
+            return;
+        }
+        if let Some(Some(channel)) = self.channels.get_mut(id)
+            && channel.references[end] > 0
+        {
+            channel.inbox[end].push_back(Message {
+                bytes,
+                handle: None,
+            });
+            self.notify(parent);
+        }
+    }
+
     fn drop_memory(&mut self, id: usize) {
         let Some(Some(memory)) = self.memories.get_mut(id) else {
             return;

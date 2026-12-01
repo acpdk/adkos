@@ -450,6 +450,8 @@ fn start_drivers(
         system.grant(SHELL, reader, Rights::READ);
         system.grant(SHELL, Object::Console, Rights::WRITE);
         system.grant(SHELL, Object::Namespace, Rights::READ);
+        system.grant(SHELL, Object::Launcher, Rights::WRITE);
+        system.programs(initrd);
         let [service, client] = system.channel();
         system.grant(FILES, Object::Console, Rights::WRITE);
         system.grant(FILES, service, both);
@@ -492,15 +494,22 @@ fn start_drivers(
         }
     });
     launch(platform, &drivers, images, blocks, &interrupts)?;
-    let answer = |present: bool| if present { "yes" } else { "no" };
-    Ok(alloc::format!(
-        "display={} blocks={} net={} pci={} interrupts={}",
-        answer(display.is_some()),
+    Ok(summary(
+        display.is_some(),
         blocks,
-        answer(net),
+        net,
         functions.len(),
-        interrupts.len()
+        interrupts.len(),
     ))
+}
+
+fn summary(display: bool, blocks: usize, net: bool, pci: usize, interrupts: usize) -> String {
+    let answer = |present: bool| if present { "yes" } else { "no" };
+    alloc::format!(
+        "display={} blocks={blocks} net={} pci={pci} interrupts={interrupts}",
+        answer(display),
+        answer(net)
+    )
 }
 
 fn launch(

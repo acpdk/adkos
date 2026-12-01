@@ -2,7 +2,7 @@ extern crate std;
 
 use std::string::String;
 
-use super::{Command, Error, HELP, Verb};
+use super::{Command, Error, HELP, Verb, launch};
 
 const PROC: &str = "id=7 handles=2\nid=8 handles=3\nid=9 handles=3\nid=10 handles=1\n";
 const DEV: &str = "name=display kind=display width=1280\nname=serial kind=ports base=0x3f8\n";
@@ -125,4 +125,14 @@ fn file_commands_name_their_path_and_text() {
         assert_eq!(parse(line), Err(error), "{line}");
     }
     assert_eq!(run("set /file/a b", "").unwrap(), "ok\n");
+}
+
+#[test]
+fn run_takes_a_program_and_an_optional_number() {
+    assert_eq!(launch("ls /proc"), None);
+    assert_eq!(launch("  run hello "), Some(Ok(("hello", 0))));
+    assert_eq!(launch("run fault 2"), Some(Ok(("fault", 2))));
+    for line in ["run", "run fault x", "run a 1 2"] {
+        assert_eq!(launch(line), Some(Err(Error::BadArguments)));
+    }
 }

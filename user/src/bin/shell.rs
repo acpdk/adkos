@@ -4,10 +4,10 @@
 
 use core::fmt::{self, Write};
 
-use adkos_shell::{Command, Verb};
+use adkos_shell::{Command, Verb, launch};
 use adkos_user::{
-    Error, Header, MAX_MESSAGE, call_message, file, input, query, screen, send_message, sleep,
-    wait_message, write,
+    Error, Header, MAX_MESSAGE, call_message, close, file, input, process, query, screen,
+    send_message, sleep, spawn, wait_message, write,
 };
 
 adkos_user::entry!(main);
@@ -15,8 +15,9 @@ adkos_user::entry!(main);
 const INPUT: u64 = 0;
 const CONSOLE: u64 = 1;
 const NAMESPACE: u64 = 2;
-const FILES: u64 = 3;
-const SCREEN: u64 = 4;
+const LAUNCHER: u64 = 3;
+const FILES: u64 = 4;
+const SCREEN: u64 = 5;
 const LINE: usize = 80;
 const BACKSPACE: u8 = 0x08;
 
@@ -85,7 +86,46 @@ fn files<'a>(
     call_message(FILES, header, request, reply)
 }
 
+fn run(
+    name: &str,
+    argument: u64,
+    reply: &mut [u8; MAX_MESSAGE],
+    console: &mut Console,
+) -> fmt::Result {
+    let child = match spawn(LAUNCHER, name, argument) {
+        Ok(child) => child,
+        Err(error) => return writeln!(console, "error: {error:?}"),
+    };
+    let ended = loop {
+        match wait_message(child, reply) {
+            Ok((header, payload, handle)) => {
+                if let Some(handle) = handle {
+                    let _ = close(handle);
+                }
+                if header.protocol == process::PROTOCOL && payload.len() >= 8 {
+                    let mut code = [0; 8];
+                    code.copy_from_slice(&payload[..8]);
+                    let fault = core::str::from_utf8(&payload[8..]).unwrap_or_default();
+                    break Ok((header.method, u64::from_le_bytes(code), fault));
+                }
+            }
+            Err(error) => break Err(error),
+        }
+    };
+    let _ = close(child);
+    match ended {
+        Ok((process::EXITED, code, _)) => writeln!(console, "exited code={code}"),
+        Ok((_, _, fault)) => writeln!(console, "killed {fault}"),
+        Err(error) => writeln!(console, "error: {error:?}"),
+    }
+}
+
 fn execute(line: &str, reply: &mut [u8; MAX_MESSAGE], console: &mut Console) -> fmt::Result {
+    match launch(line) {
+        Some(Ok((name, argument))) => return run(name, argument, reply, console),
+        Some(Err(error)) => return writeln!(console, "error: {error:?}"),
+        None => {}
+    }
     let command = match Command::parse(line) {
         Ok(command) => command,
         Err(error) => return writeln!(console, "error: {error:?}"),

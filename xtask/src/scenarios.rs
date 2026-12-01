@@ -264,14 +264,14 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     session.sees("adkos: idle")?;
     session.reject("panic")?;
     session.reject("exception")?;
-    let usable_mib =
-        usable_kib(&report).ok_or_else(|| format!("unreadable report {report:?}"))? / 1024;
+    let available_mib =
+        available_kib(&report).ok_or_else(|| format!("unreadable report {report:?}"))? / 1024;
     let installed = u64::from(memory_mib);
-    if usable_mib <= installed && usable_mib + FIRMWARE_MEMORY_MIB >= installed {
+    if available_mib <= installed && available_mib + FIRMWARE_MEMORY_MIB >= installed {
         Ok(())
     } else {
         Err(
-            format!("kernel reports {usable_mib} MiB usable out of {installed} MiB installed")
+            format!("kernel reports {available_mib} MiB usable out of {installed} MiB installed")
                 .into(),
         )
     }
@@ -340,6 +340,24 @@ fn uses_the_console(session: &mut Session) -> Result {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
     shows(session, scale, &lines)?;
+    runs_programs(session)
+}
+
+fn runs_programs(session: &mut Session) -> Result {
+    session.type_serial("run hello\rrun fault 1\rrun net\rrun fault x\r")?;
+    for line in [
+        "process 9 says > run hello",
+        "process 100 says hello from user mode",
+        "process 9 says exited code=0",
+        "process 9 says > run fault 1",
+        "process 9 says killed page-fault",
+        "process 9 says > run net",
+        "process 9 says error: NotFound",
+        "process 9 says > run fault x",
+        "process 9 says error: BadArguments",
+    ] {
+        session.expect(line)?;
+    }
     Ok(())
 }
 
@@ -464,9 +482,12 @@ fn faults(esp: &Path, fault: &str, details: &[&str]) -> Result {
     }
 }
 
-fn usable_kib(report: &str) -> Option<u64> {
-    let value = report.split("usable=").nth(1)?;
-    value.split_whitespace().next()?.parse().ok()
+fn available_kib(report: &str) -> Option<u64> {
+    let field = |name: &str| -> Option<u64> {
+        let value = report.split(name).nth(1)?;
+        value.split_whitespace().next()?.parse().ok()
+    };
+    Some(field("usable=")? + field("reclaimable=").unwrap_or(0))
 }
 
 #[cfg(test)]
@@ -474,9 +495,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn usable_kib_reads_the_kernel_memory_report() {
+    fn available_kib_adds_usable_and_reclaimable_memory() {
         let line = "adkos: memory usable=118272 KiB reclaimable=1024 KiB regions=9";
-        assert_eq!(usable_kib(line), Some(118_272));
-        assert_eq!(usable_kib("adkos: idle"), None);
+        assert_eq!(available_kib(line), Some(119_296));
+        assert_eq!(available_kib("adkos: idle"), None);
     }
 }

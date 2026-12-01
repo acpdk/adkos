@@ -5,7 +5,7 @@ use core::cmp::Ordering;
 use core::fmt::{self, Write};
 
 pub const MAX_RECORDS: usize = 64;
-pub const HELP: &str = "verbs: help ls get new set rm\nbranches: /file /proc /sys /dev\nfilters: where sort pick count first\n";
+pub const HELP: &str = "verbs: help ls get new set rm run\nbranches: /file /proc /sys /dev\nfilters: where sort pick count first\n";
 const FILES: &str = "/file";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +27,23 @@ pub enum Error {
     NoField,
     ReadOnly,
     Output,
+}
+
+#[must_use]
+pub fn launch(line: &str) -> Option<Result<(&str, u64), Error>> {
+    let mut words = line.split_whitespace();
+    if words.next() != Some("run") {
+        return None;
+    }
+    let parsed = match (words.next(), words.next(), words.next()) {
+        (Some(name), None, None) => Ok((name, 0)),
+        (Some(name), Some(argument), None) => argument
+            .parse()
+            .map(|argument| (name, argument))
+            .map_err(|_| Error::BadArguments),
+        _ => Err(Error::BadArguments),
+    };
+    Some(parsed)
 }
 
 impl From<fmt::Error> for Error {

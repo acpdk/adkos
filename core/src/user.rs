@@ -118,6 +118,10 @@ impl UserAccess for Access<'_> {
         Some(frames)
     }
 
+    fn start(&mut self, id: u32, image: &'static [u8], argument: u64) -> bool {
+        spawn(id, image, argument)
+    }
+
     fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64> {
         (0..8).map(|_| random_page(CODE_START)).find(|&address| {
             self.space
