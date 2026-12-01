@@ -360,15 +360,13 @@ fn tick(stack: &mut Stack, now: u64) -> (Option<Answer>, Option<Event>) {
 }
 
 fn handshake(stack: &mut Stack, peer: u16) {
-    let (len, event) = {
-        let mut out = [0; FRAME];
-        let (len, event) = stack.receive(&from(peer, 100, 0, SYN), &mut out);
-        let packet = parse_ipv4(&out[ETHERNET..len]).unwrap();
-        (parse(&packet).unwrap().seq, event)
-    };
-    assert_eq!(event, Some(Event::Accepted(SERVER, peer)));
     let mut out = [0; FRAME];
-    stack.receive(&from(peer, 101, len + 1, ACK), &mut out);
+    let (len, event) = stack.receive(&from(peer, 100, 0, SYN), &mut out);
+    assert_eq!(event, Some(Event::Accepted(SERVER, peer)));
+    let start = parse(&parse_ipv4(&out[ETHERNET..len]).unwrap())
+        .unwrap()
+        .seq;
+    stack.receive(&from(peer, 101, start + 1, ACK), &mut out);
 }
 
 #[test]
