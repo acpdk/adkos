@@ -25,6 +25,17 @@ impl AddressSpace {
         self.physical(0)
     }
 
+    pub fn map_huge(
+        &mut self,
+        virtual_address: u64,
+        physical: u64,
+        flags: u64,
+    ) -> Result<(), Status> {
+        let pointers = self.walk(virtual_address, 1)?;
+        self.tables[pointers][index(virtual_address, 2)] = physical | flags | HUGE;
+        Ok(())
+    }
+
     pub fn map_large(
         &mut self,
         virtual_address: u64,
@@ -91,6 +102,14 @@ pub fn random() -> Option<u64> {
         }
         (ok != 0 && value != 0 && value != u64::MAX).then_some(value)
     })
+}
+
+/// Whether the CPU maps 1 GiB pages (CPUID `0x8000_0001`, EDX bit 26).
+pub fn huge_pages() -> bool {
+    use core::arch::x86_64::__cpuid;
+    const EXTENDED_FEATURES: u32 = 0x8000_0001;
+    const PAGE_1GB: u32 = 1 << 26;
+    __cpuid(0x8000_0000).eax >= EXTENDED_FEATURES && __cpuid(EXTENDED_FEATURES).edx & PAGE_1GB != 0
 }
 
 pub fn no_execute() -> u64 {

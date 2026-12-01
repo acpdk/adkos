@@ -65,7 +65,16 @@ fn expires() -> bool {
 
 fn heap() -> bool {
     let small: alloc::vec::Vec<u64> = (0..1000).collect();
-    let large = alloc::vec![7_u8; 3 << 20];
+    let mut large = alloc::vec![7_u8; 3 << 20];
     let again = alloc::boxed::Box::new([1_u8; 64]);
-    small.iter().sum::<u64>() == 499_500 && large.iter().all(|&byte| byte == 7) && again[63] == 1
+    let border = (2 << 20) - 16;
+    let filled = entropy(&mut large[..32]) == Ok(32)
+        && entropy(&mut large[border..border + 32]) == Ok(32)
+        && large[border..border + 32].iter().any(|&byte| byte != 7);
+    large[..32].fill(7);
+    large[border..border + 32].fill(7);
+    small.iter().sum::<u64>() == 499_500
+        && filled
+        && large.iter().all(|&byte| byte == 7)
+        && again[63] == 1
 }

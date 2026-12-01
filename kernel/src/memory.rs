@@ -3,9 +3,12 @@ use core::ops::Range;
 use adkos_bootinfo::{MemoryKind, MemoryRegion, PAGE_SIZE};
 
 pub const FRAME_SIZE: usize = 4096;
+/// Frames in one large page (2 MiB on `x86_64`).
+pub const LARGE_FRAMES: usize = 512;
 const _: () = assert!(FRAME_SIZE as u64 == PAGE_SIZE);
 const LOW_MEMORY: u64 = 1 << 20;
 const BITS: u64 = u64::BITS as u64;
+const LARGE_WORDS: usize = LARGE_FRAMES / u64::BITS as usize;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MemorySummary {
@@ -122,6 +125,18 @@ impl<'a> FrameAllocator<'a> {
         Some((word as u64 * BITS + u64::from(bit)) * PAGE_SIZE)
     }
 
+    /// Takes `LARGE_FRAMES` free frames aligned to their own size, so they can back one large page.
+    pub fn allocate_large(&mut self) -> Option<u64> {
+        let chunk = self
+            .free_map
+            .chunks_exact(LARGE_WORDS)
+            .position(|run| run.iter().all(|&bits| bits == u64::MAX))?;
+        let first = chunk * LARGE_WORDS;
+        self.free_map[first..first + LARGE_WORDS].fill(0);
+        self.free -= LARGE_FRAMES;
+        Some(first as u64 * BITS * PAGE_SIZE)
+    }
+
     #[expect(clippy::needless_pass_by_value, reason = "freeing consumes the frame")]
     pub fn free(&mut self, frame: Frame) {
         self.release(frame.0);
@@ -178,6 +193,41 @@ fn usable(regions: &[MemoryRegion]) -> impl Iterator<Item = Range<u64>> + '_ {
         .filter(|region| region.kind == MemoryKind::Usable)
         .map(|region| region.start.max(LOW_MEMORY)..region.end())
         .filter(|range| range.start < range.end)
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(17)]
+    fn large_runs_are_aligned_free_and_taken_whole() {
+        let mut map: [u64; 2 * LARGE_WORDS] = kani::any();
+        let before = map;
+        let free = map.iter().map(|bits| bits.count_ones() as usize).sum();
+        let mut allocator = FrameAllocator {
+            free_map: &mut map,
+            free,
+            next_word: 0,
+        };
+        match allocator.allocate_large() {
+            Some(address) => {
+                assert_eq!(address % (LARGE_FRAMES as u64 * PAGE_SIZE), 0);
+                let first = (address / PAGE_SIZE / BITS) as usize;
+                let run = first..first + LARGE_WORDS;
+                assert!(before[run.clone()].iter().all(|&bits| bits == u64::MAX));
+                assert_eq!(allocator.free, free - LARGE_FRAMES);
+                for (word, &bits) in allocator.free_map.iter().enumerate() {
+                    assert_eq!(bits, if run.contains(&word) { 0 } else { before[word] });
+                }
+            }
+            None => assert!(
+                before
+                    .chunks_exact(LARGE_WORDS)
+                    .all(|run| run.iter().any(|&bits| bits != u64::MAX))
+            ),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -268,6 +318,38 @@ mod tests {
                     .all(|frame| !(run..run + 512 * PAGE_SIZE).contains(&frame.address()))
             );
             assert_eq!(allocator.allocate_contiguous(64), None);
+        });
+    }
+
+    #[test]
+    fn large_runs_are_aligned_to_their_size_and_taken_whole() {
+        let large = (LARGE_FRAMES as u64) * PAGE_SIZE;
+        with_allocator(&machine(), |allocator, _| {
+            let free = allocator.free_frames();
+            let mut runs = Vec::new();
+            while let Some(run) = allocator.allocate_large() {
+                assert_eq!(run % large, 0);
+                assert!(runs.iter().all(|&other| other != run));
+                runs.push(run);
+                assert_eq!(allocator.free_frames(), free - runs.len() * LARGE_FRAMES);
+            }
+            assert!(!runs.is_empty());
+            let single = core::iter::from_fn(|| allocator.allocate())
+                .map(|frame| frame.address())
+                .collect::<Vec<_>>();
+            assert!(single.iter().all(|address| {
+                runs.iter()
+                    .all(|run| !(*run..run + large).contains(address))
+            }));
+            let first = runs[0];
+            for page in (0..LARGE_FRAMES as u64).filter(|&page| page != 1) {
+                allocator.free_address(first + page * PAGE_SIZE);
+            }
+            assert_eq!(allocator.allocate_large(), None);
+            allocator.free_address(first + PAGE_SIZE);
+            assert_eq!(allocator.allocate_large(), Some(first));
+            allocator.free_address(first);
+            assert_eq!(allocator.allocate_large(), None);
         });
     }
 

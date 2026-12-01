@@ -19,7 +19,7 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use adkos_bootinfo::MemoryRegion;
-pub use memory::{FRAME_SIZE, Frame, FrameAllocator, MemorySummary};
+pub use memory::{FRAME_SIZE, Frame, FrameAllocator, LARGE_FRAMES, MemorySummary};
 
 const DMA_PROBE: (u16, u16) = (0x1234, 0x11e8);
 const CHECKED_FRAMES: usize = 8;

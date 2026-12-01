@@ -111,7 +111,8 @@ fn test(profile: Profile) -> Result {
     scenarios::run_all(profile)
 }
 
-const VERIFIED: [&str; 7] = [
+const VERIFIED: [&str; 8] = [
+    "libs/bootinfo",
     "libs/ring",
     "libs/fs",
     "libs/keys",

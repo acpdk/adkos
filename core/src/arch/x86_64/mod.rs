@@ -20,7 +20,7 @@ pub use context::{enable_interrupts, initial_frame, switch};
 pub use interrupts::{claim as claim_vector, take as take_interrupt};
 pub use serial::Serial;
 pub use smp::{MAX_CPUS, start_processors};
-pub use user::{AddressSpace, PAGE, enter_user, leave_user, set_kernel_stack, set_root};
+pub use user::{AddressSpace, LARGE, PAGE, enter_user, leave_user, set_kernel_stack, set_root};
 
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 const LOWER_HALF_ENTRIES: usize = 256;
@@ -192,13 +192,24 @@ fn root_table() -> u64 {
 }
 
 fn leaf(
+    physical: u64,
+    virtual_address: u64,
+    user: bool,
+    allocate: impl FnMut() -> Option<u64>,
+) -> Option<*mut u64> {
+    entry(physical, virtual_address, 0, user, allocate)
+}
+
+/// The entry that maps `virtual_address` at `depth` (0 for the last level), creating the tables above it.
+fn entry(
     mut physical: u64,
     virtual_address: u64,
+    depth: u32,
     user: bool,
     mut allocate: impl FnMut() -> Option<u64>,
 ) -> Option<*mut u64> {
     let slot = |level: u32| ((virtual_address >> (12 + 9 * level)) & 511) as usize;
-    for level in (1..4).rev() {
+    for level in (depth + 1..4).rev() {
         // SAFETY: page tables are mapped through the physical window and only changed under the heap or stack locks.
         let entry = unsafe { &mut (*table(physical))[slot(level)] };
         if *entry & PRESENT == 0 {
@@ -211,8 +222,8 @@ fn leaf(
         }
         physical = *entry & ADDRESS;
     }
-    // SAFETY: the last level table is mapped through the physical window.
-    Some(unsafe { &raw mut (*table(physical))[slot(0)] })
+    // SAFETY: the table at `depth` is mapped through the physical window.
+    Some(unsafe { &raw mut (*table(physical))[slot(depth)] })
 }
 
 pub fn map_page(virtual_address: u64, mut allocate: impl FnMut() -> Option<u64>) -> bool {

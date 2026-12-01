@@ -1,6 +1,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+use core::ops::Range;
+
 pub const MAGIC: u64 = u64::from_le_bytes(*b"adkosBI\0");
 pub const VERSION: u32 = 5;
 pub const PAGE_SIZE: u64 = 4096;
@@ -156,6 +158,26 @@ pub fn normalize(regions: &mut [MemoryRegion]) -> usize {
     len
 }
 
+/// Whether `wanted` lies entirely inside the union of `ranges`, which may be unsorted, touch or overlap.
+pub fn covers(ranges: &(impl Iterator<Item = Range<u64>> + Clone), wanted: &Range<u64>) -> bool {
+    let mut cursor = wanted.start;
+    while cursor < wanted.end {
+        let reach = ranges
+            .clone()
+            .filter(|range| range.start <= cursor && cursor < range.end)
+            .map(|range| range.end)
+            .max();
+        match reach {
+            Some(end) => cursor = end,
+            None => return false,
+        }
+    }
+    true
+}
+
+#[cfg(kani)]
+mod proofs;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,5 +250,20 @@ mod tests {
             }
             .is_compatible()
         );
+    }
+
+    #[test]
+    fn covers_needs_every_byte_inside_some_range() {
+        let ranges = [0x3000..0x5000, 0..0x1000, 0x1000..0x2000, 0x4000..0x8000];
+        let covers = |wanted: core::ops::Range<u64>| covers(&ranges.iter().cloned(), &wanted);
+        assert!(covers(0..0x2000));
+        assert!(covers(0x3000..0x8000));
+        assert!(covers(0x4800..0x4801));
+        assert!(covers(0x9000..0x9000));
+        assert!(!covers(0..0x2001));
+        assert!(!covers(0x1fff..0x3001));
+        assert!(!covers(0x7fff..0x8001));
+        assert!(!covers(0x8000..0x8001));
+        assert!(!super::covers(&core::iter::empty(), &(0..1)));
     }
 }
