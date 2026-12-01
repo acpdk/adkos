@@ -318,9 +318,9 @@ fn starts_drivers(session: &mut Session, iommu: bool, disk: &str) -> Result {
     if !started.contains(&format!(" isolated={isolated} ")) {
         return Err(format!("drivers not isolated as expected: {started:?}").into());
     }
-    session.sees(&format!("{disk} ok sectors=2048 first=adkos-scratch"))?;
+    session.sees(&format!("{disk} ok sectors=2048 first=adkfs"))?;
     let mounted = session.sees("adkos: process 14 says files ok disk=")?;
-    if !mounted.ends_with(" recovered=no blocks=2048 formatted=yes") {
+    if !mounted.ends_with(" recovered=no blocks=2048 formatted=no") {
         return Err(format!("unexpected mount {mounted:?}").into());
     }
     Ok(())
@@ -371,6 +371,7 @@ fn uses_the_console(session: &mut Session) -> Result {
         "> rm /file/notes/a.txt",
         "ok",
         "> ls /file | pick name",
+        "name=bin",
         "name=notes",
     ];
     session.sees(&format!("adkos: process 9 says {}", lines[0]))?;
@@ -393,7 +394,7 @@ fn uses_the_console(session: &mut Session) -> Result {
 }
 
 fn runs_programs(session: &mut Session) -> Result {
-    session.type_serial("run hello\rrun fault 1\rrun net\rrun fault x\r")?;
+    session.type_serial("run hello\rrun fault 1\rrun net\rrun fault x\rrun /bin/hello\rrun /bin/bad\rrun /bin/none\r")?;
     for line in [
         "process 9 says > run hello",
         "process 100 says hello from user mode",
@@ -404,6 +405,14 @@ fn runs_programs(session: &mut Session) -> Result {
         "process 9 says error: NotFound",
         "process 9 says > run fault x",
         "process 9 says error: BadArguments",
+        "process 9 says > run /bin/hello",
+        "says hello from user mode",
+        "process 9 says exited code=0",
+        "process 9 says > run /bin/bad",
+        "adkos: audit process 9 loaded an unsigned program",
+        "process 9 says error: AccessDenied",
+        "process 9 says > run /bin/none",
+        "process 9 says error: NotFound",
     ] {
         session.expect(line)?;
     }

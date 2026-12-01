@@ -91,6 +91,13 @@ pub fn wait(handle: u64, buffer: &mut [u8]) -> Result<(usize, Option<u64>), Erro
     }
 }
 
+pub fn load(launcher: u64, image: &[u8], argument: u64) -> Result<u64, Error> {
+    checked(
+        call::LOAD,
+        [launcher, address(image), image.len() as u64, argument],
+    )
+}
+
 pub fn spawn(launcher: u64, name: &str, argument: u64) -> Result<u64, Error> {
     checked(
         call::SPAWN,

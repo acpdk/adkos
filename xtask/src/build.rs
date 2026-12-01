@@ -62,6 +62,7 @@ pub const INITRD_PATH: &str = "adkos/initrd";
 pub const SIGNATURE_PATH: &str = "adkos/signature";
 const SEED_VARIABLE: &str = "ADKOS_SIGNING_SEED";
 const BOOT_DOMAIN: &[u8] = b"adkos-boot-1\0";
+const PROGRAM_DOMAIN: &[u8] = b"adkos-program-1\0";
 
 #[derive(Debug, Clone, Copy)]
 pub enum Profile {
@@ -148,6 +149,12 @@ pub fn sign_images(esp: &Path) -> Result {
     let signature = adkos_sign::sign(&signing_seed()?, &message);
     fs::write(esp.join(SIGNATURE_PATH), signature)?;
     Ok(())
+}
+
+pub fn sign_program(program: &[u8]) -> Result<[u8; adkos_sign::SIGNATURE]> {
+    let mut message = Vec::from(PROGRAM_DOMAIN);
+    message.extend_from_slice(&adkos_sign::sha512(program));
+    Ok(adkos_sign::sign(&signing_seed()?, &message))
 }
 
 pub fn system(profile: Profile) -> Result<PathBuf> {

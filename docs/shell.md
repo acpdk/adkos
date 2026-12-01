@@ -179,5 +179,7 @@ The first shell runs `help`, `ls` and `get` with every filter over `/proc`,
 service (see [boot.md](boot.md#shell)). `run <program> [number]` starts an
 allowed program from the boot archive in the foreground, through a launcher
 handle that only the shell holds, and reports `exited code=N` or `killed
-<fault>`. The other verbs and branches arrive as the services behind them
+<fault>`. `run /bin/hello` instead reads `/bin/hello` and `/bin/hello.sig`
+from the file system and starts it only if the signature verifies (see
+[boot.md](boot.md#signed-programs)). The other verbs and branches arrive as the services behind them
 exist.

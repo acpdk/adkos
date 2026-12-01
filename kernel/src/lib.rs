@@ -115,6 +115,7 @@ pub struct Boot<'a> {
     pub initrd: &'static [u8],
     pub display: Option<process::Display>,
     pub hardware: Option<Hardware>,
+    pub program_key: Option<&'static [u8; adkos_sign::PUBLIC_KEY]>,
 }
 
 pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
@@ -166,7 +167,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 Ok(count) => writeln!(platform, "adkos: user mode ok processes={count} aslr=yes")?,
                 Err(error) => writeln!(platform, "adkos: user mode check failed: {error:?}")?,
             }
-            match start_drivers(platform, boot.initrd, boot.display) {
+            match start_drivers(platform, boot.initrd, boot.display, boot.program_key) {
                 Ok(started) => writeln!(platform, "adkos: drivers started {started}")?,
                 Err(error) => writeln!(platform, "adkos: drivers failed: {error:?}")?,
             }
@@ -408,6 +409,7 @@ fn start_drivers(
     platform: &mut impl Platform,
     initrd: &'static [u8],
     display: Option<process::Display>,
+    program_key: Option<&'static [u8; adkos_sign::PUBLIC_KEY]>,
 ) -> Result<String, UserCheckError> {
     use process::{Object, Rights};
     let functions = pci::enumerate(platform);
@@ -450,7 +452,7 @@ fn start_drivers(
         system.grant(SHELL, Object::Console, Rights::WRITE);
         system.grant(SHELL, Object::Namespace, Rights::READ);
         system.grant(SHELL, Object::Launcher, Rights::WRITE);
-        system.programs(initrd);
+        system.programs(initrd, program_key);
         let [service, client] = system.channel();
         system.grant(FILES, Object::Console, Rights::WRITE);
         system.grant(FILES, service, both);
@@ -996,6 +998,7 @@ mod tests {
                 memory: &MEMORY,
                 command_line,
                 initrd: initrd(),
+                program_key: None,
                 display: None,
                 hardware,
             },

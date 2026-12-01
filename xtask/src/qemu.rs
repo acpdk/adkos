@@ -15,7 +15,8 @@ const PORT_ATTEMPTS: usize = 200;
 
 const SHIFT_HOLD_MS: u64 = 20;
 const SCRATCH_SECTORS: usize = 2048;
-const SCRATCH_LABEL: &[u8] = b"adkos-scratch";
+const SCRATCH_PROGRAM: &str = "hello";
+const FILE_CHUNK: usize = 32 * 1024;
 const SCREEN_TIMEOUT: Duration = Duration::from_secs(5);
 const SCREEN_POLL: Duration = Duration::from_millis(100);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
@@ -444,10 +445,61 @@ impl Drop for Session {
 
 fn scratch_disk(esp: &Path) -> Result<PathBuf> {
     let path = sibling(esp, "scratch.img");
-    let mut disk = vec![0; SCRATCH_SECTORS * 512];
-    disk[..SCRATCH_LABEL.len()].copy_from_slice(SCRATCH_LABEL);
-    fs::write(&path, disk)?;
+    let initrd = fs::read(esp.join(crate::build::INITRD_PATH))?;
+    let program = adkos_initrd::files(&initrd)
+        .find_map(|file| file.ok().filter(|file| file.name == SCRATCH_PROGRAM))
+        .ok_or("initrd lacks the scratch program")?
+        .data;
+    let signature = crate::build::sign_program(program)?;
+    let mut tampered = program.to_vec();
+    if let Some(byte) = tampered.last_mut() {
+        *byte ^= 1;
+    }
+    let mut disk = Disk(vec![[0; adkos_fs::BLOCK]; SCRATCH_SECTORS]);
+    let mut volume = adkos_fs::Fs::format(&mut disk, SCRATCH_SECTORS as u64).map_err(fs_error)?;
+    volume
+        .create("/bin", adkos_fs::Kind::Directory)
+        .map_err(fs_error)?;
+    for (name, bytes) in [
+        ("/bin/hello", program),
+        ("/bin/hello.sig", &signature),
+        ("/bin/bad", &tampered),
+        ("/bin/bad.sig", &signature),
+    ] {
+        let inode = volume
+            .create(name, adkos_fs::Kind::File)
+            .map_err(fs_error)?;
+        for (index, chunk) in bytes.chunks(FILE_CHUNK).enumerate() {
+            let offset = u32::try_from(index * FILE_CHUNK)?;
+            volume.write_at(inode, offset, chunk).map_err(fs_error)?;
+        }
+    }
+    fs::write(&path, disk.0.concat())?;
     Ok(path)
+}
+
+struct Disk(Vec<[u8; adkos_fs::BLOCK]>);
+
+impl adkos_fs::Device for &mut Disk {
+    fn read(&mut self, block: u64, data: &mut [u8; adkos_fs::BLOCK]) -> bool {
+        let found = usize::try_from(block)
+            .ok()
+            .and_then(|block| self.0.get(block));
+        found
+            .inspect(|stored| data.copy_from_slice(&stored[..]))
+            .is_some()
+    }
+
+    fn write(&mut self, block: u64, data: &[u8; adkos_fs::BLOCK]) -> bool {
+        let found = usize::try_from(block)
+            .ok()
+            .and_then(|block| self.0.get_mut(block));
+        found.map(|stored| stored.copy_from_slice(data)).is_some()
+    }
+}
+
+fn fs_error(error: adkos_fs::Error) -> String {
+    format!("scratch file system: {error:?}")
 }
 
 #[cfg(test)]

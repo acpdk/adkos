@@ -60,6 +60,7 @@ dependencies = [
  "adkos-abi",
  "adkos-bootinfo",
  "adkos-initrd",
+ "adkos-sign",
 ]
 
 [[package]]
@@ -96,6 +97,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "adkos-console",
+ "adkos-fs",
  "adkos-initrd",
  "adkos-sign",
 ]

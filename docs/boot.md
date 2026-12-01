@@ -53,6 +53,26 @@ Not covered yet: the loader itself is trusted as it is, so its own signature
 by UEFI Secure Boot (with our key enrolled) and a measured boot into the TPM
 are still to come; the boot options in `\adkos\cmdline` are not signed.
 
+## Signed programs
+
+Programs on disk run only when signed with the same hybrid key. The shell
+reads a file and its `.sig` companion through the `files` service and hands
+both to the kernel in one `LOAD` call (handle with the launcher's WRITE right,
+at most 1 MiB of ELF plus the 3373-byte signature). The kernel copies the
+bytes into its own memory first, then checks the signature over
+`adkos-program-1`, a zero byte and the SHA-512 of the ELF, so the program
+that runs is the one that was checked and a boot signature can never pass as
+a program signature. A bad signature, or a kernel built without a key,
+answers `AccessDenied` and writes `adkos: audit process N loaded an unsigned
+program`.
+
+`cargo xtask` builds each QEMU scratch disk as adkfs with `/bin/hello`, its
+signature, and `/bin/bad`, a copy with one flipped byte that reuses hello's
+signature. The scenarios run both: the first prints its greeting and exits,
+the second is refused and audited.
+
+Not covered yet: key rotation and revocation, and per-user keys.
+
 ## Address space
 
 | Virtual range | Maps | Rights |
@@ -409,6 +429,6 @@ the QEMU monitor, then `help`, `get`, an unknown branch and an unknown verb on
 the serial line, then create, write, read, list and remove files under
 `/file`, and check every answer.
 
-Not done yet: `mv`, `run`, `watch`, `do` and the other branches wait for the services behind them,
+Not done yet: `mv`, `watch`, `do` and the other branches wait for the services behind them,
 records print as `field=value` lines instead of tables, and `--json` and the
 other common options are not parsed.

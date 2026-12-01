@@ -122,7 +122,7 @@ impl Platform for Machine {
     }
 
     fn start_process(&mut self, id: u32, image: &'static [u8], argument: u64) -> bool {
-        user::spawn(id, image, argument)
+        user::spawn(id, adkos_kernel::process::Image::Static(image), argument)
     }
 
     fn system(&mut self, work: &mut dyn FnMut(&mut System)) {
@@ -313,6 +313,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
             memory,
             command_line,
             initrd: slice::<u8>(info.initrd),
+            program_key: Some(include_bytes!(env!("ADKOS_PUBLIC_KEY"))),
             display: info
                 .display
                 .is_usable()
