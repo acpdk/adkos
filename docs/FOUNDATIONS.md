@@ -1,6 +1,6 @@
-# adkos — Foundations (proposal)
+# adkos — Foundations
 
-Status: draft for review. Nothing here is final until approved.
+Status: the reference for every design decision. Changes go through a reviewed pull request.
 
 ## Vision
 
@@ -16,14 +16,15 @@ with LLMs, and the project records what works and where they fall short.
 ## Goals
 
 1. **Security**: memory safety by construction, least privilege by default, a small audited trusted core.
-2. **Efficiency**: no unnecessary copies or context switches on hot paths; measurable performance budgets.
-3. **Compatibility**: existing software runs through our own compatibility layers, not by inheriting another system's internals.
+2. **Robustness**: a solid base before new features; no known fragility is carried forward.
+3. **Efficiency**: no unnecessary copies or context switches on hot paths; measurable performance budgets.
 4. **Maintainability**: small crates with clear boundaries, consistent style, automated checks.
 5. **Scalability**: multi-core from the first boot, several architectures through a thin hardware layer.
 6. **Full hardware use**: every core, memory node, CPU extension, queue and accelerator present is used, and nothing is wasted when idle.
 
 ## Principles
 
+- **Solidity before features.** No phase starts while the base has a known fragility. Every shortcut or fixed limit is recorded in [Known debt](#known-debt), and that list is emptied before new features are added. Work counts as done only with tests, boot scenarios and the phase audit; otherwise it is started.
 - **Maximum result with minimum code, well organized.** Every part must earn its place; one general mechanism beats many special cases.
 - **Own design, own code.** No third-party kernel code. External crates only for host tooling, and only when audited.
 - **Capabilities, not ambient authority.** A process can only touch what it was explicitly handed.
@@ -31,7 +32,6 @@ with LLMs, and the project records what works and where they fall short.
 - **Faults stay contained.** Drivers and services run isolated and are restarted on failure; one crash never takes down the system.
 - **Asynchronous by default.** Kernel interfaces are queue-based and non-blocking; blocking is a userspace convenience.
 - **One uniform model.** Every resource is a typed object reached through a handle and a per-process namespace.
-- **Compatibility is a guest.** Foreign ABIs are layers translated onto the native model, never part of it.
 - **IPC is network-transparent by design.** Nothing in a message assumes the peer shares the machine: payloads are plain bytes with a versioned, little-endian header (`libs/abi`), handles travel as capabilities rather than numbers or addresses, and no pointer, local address or node-specific identifier enters the protocol. A future network service can proxy channels to other nodes (a cluster of PCs or Raspberry Pis) and expose them as `/net/<node>/…`; shared memory will only be an optimisation between local peers, with copying as the fallback.
 - **A base, not a product.** adkos is a profile-neutral base: the same system runs a headless server today and carries a desktop, or any other environment, tomorrow as ordinary programs on top. The base never assumes a profile; it exposes stable, generic, versioned interfaces (display, input, audio, power, storage, network) that upper layers build on without kernel changes.
 - **Measure before optimizing, verify before trusting.**
@@ -47,10 +47,9 @@ with LLMs, and the project records what works and where they fall short.
 | L4 / seL4 | Minimal fast IPC, capability-based access control, formal verification of the core | Pushing every service into user space when it costs performance for little gain |
 | QNX | Real-time scheduling, message-passing services that can restart without a reboot | Proprietary, closed ecosystem |
 | MINIX 3 | Drivers as isolated processes, a reincarnation server that restarts them | Synchronous copying IPC that limits performance |
-| VMS / Windows NT | Object manager with handles and access control lists, layered drivers, subsystems hosting several ABIs, asynchronous I/O | Huge kernel surface, registry as a global mutable store, drivers running with full privilege |
+| VMS / Windows NT | Object manager with handles and access control lists, layered drivers, asynchronous I/O | Huge kernel surface, registry as a global mutable store, drivers running with full privilege |
 | BeOS | Pervasive threading, responsiveness, a file system with indexed metadata | Single user model and weak security |
 | Fuchsia | Capability handles everywhere, no global root, components with declared dependencies, updatable system | Complexity of the component framework and early churn |
-| Linux | Practical scalability, wide hardware support, the syscall ABI as a stable compatibility contract | Monolithic C codebase without memory safety, unstable internal driver API |
 | Rust OS research (Redox, Theseus, Tock, Asterinas) | Type system as an isolation mechanism, confining `unsafe` to a small core | Nothing copied; only ideas, which we rethink |
 
 ## Architecture decisions
@@ -73,7 +72,7 @@ real fault boundary is a separate address space. So the kernel is split in two:
   crate, which only sees the interfaces it defines. This keeps the kernel logic
   testable on the host.
 - **Everything else in user space, one process per component**: device drivers,
-  bus managers, file systems, network stack, compatibility personalities. Each
+  bus managers, file systems, network stack. Each
   one is safe Rust with `#![forbid(unsafe_code)]` and holds handles only to the
   resources it was given.
 
@@ -112,7 +111,7 @@ instead of crashing it.
 - Every resource is a kernel object (process, thread, memory region, channel, file, device).
 - Access is through handles that carry rights, can be duplicated with fewer rights and passed over channels.
 - Each process has its own namespace built from the handles it was granted; there is no global root user.
-- System calls submit work to per-process submission and completion queues.
+- Target: system calls submit work to per-process submission and completion queues; today they are direct calls (see Known debt).
 
 ### Three levels with minimal interfaces
 
@@ -121,18 +120,11 @@ instead of crashing it.
 - Interfaces between services are versioned: every IPC protocol carries a version, and a service states which versions it speaks, so components can be updated independently.
 - Every handle operation checks the rights carried by the handle, and grants, transfers and denials can be audited per process.
 
-### Compatibility: optional personality modules
-
-- The native interface is the only one the core system knows. Foreign ABIs are optional modules in user space, layered on top of it, as NT hosted several subsystems; none of them is part of the kernel or required to boot.
-- The first optional module will be Linux syscalls, written by us from the public ABI specification, so unmodified Linux binaries run.
-- Order of work: static musl binaries, busybox, dynamic linking, glibc programs, common servers.
-- Priorities come from measured usage (traces of target programs), not from the syscall table.
-
 ### Architectures and boot
 
 - Our own UEFI loader, written in Rust.
 - The loader is designed for A/B system images with automatic rollback: it boots the image marked good, tries a new one a limited number of times, and falls back when it does not confirm a healthy boot. Images are verified by signature before they run.
-- Secure Boot and a chain of trust from firmware to every component, signed and transactional updates, and automatic recovery come when there is a disk to hold images; the loader keeps room for them from now on.
+- Secure Boot, a chain of trust from firmware to every component, signed transactional updates and automatic recovery build on the signed, measured boot already in place.
 - Phase 1: `x86_64`. Phase 2: `aarch64`, with the Raspberry Pi 4 and 5 as the first boards. Phase 3: `riscv64`. Phases 2 and 3 are deferred until the base below is complete on `x86_64`.
 - Architecture-specific code lives only under `core/arch/<arch>`.
 
@@ -170,7 +162,7 @@ on the one below:
    bring-up and per-CPU state, page tables, interrupt controller, timers,
    atomics and barriers, context switch, user entry and exit. Adding an
    architecture means implementing these traits and nothing else.
-2. **Platform discovery** (`services/devmgr`, in user space; the kernel only
+2. **Platform discovery** (a device manager in user space; the kernel only
    reads what it needs to boot, such as CPUs and interrupt controllers): turns
    firmware descriptions into
    one device tree. Sources are ACPI tables on PCs and servers, Devicetree on
@@ -190,7 +182,7 @@ on the one below:
    - `ComputeDevice`: buffers, command queues and fences for GPUs and accelerators.
 
 Drivers implement a class trait. File systems, the network stack, the window
-system and the compatibility personalities only use class traits, so they work
+system and the apps only use class traits, so they work
 on any hardware that has a driver.
 
 Every driver is a user-space process in safe Rust with its own resource handles
@@ -219,7 +211,7 @@ traits, so nothing above them changes.
 
 ### Honest limits
 
-The approach is sound and is the same idea every serious OS uses (NT, Linux,
+The approach is sound and is the same idea every serious OS uses (NT,
 Fuchsia). It cannot make all hardware work by itself:
 
 - **GPUs**: there is no common standard for acceleration. Every vendor
@@ -290,47 +282,42 @@ queues, drivers and user memory.
 - **Formatting**: `rustfmt` with the repository config, enforced by `cargo xtask lint`.
 - **Lints**: `clippy::pedantic` denied by default, with explicit reviewed exceptions.
 - **Unsafe**: `#![forbid(unsafe_code)]` in every crate except `core`, `boot` (UEFI calls cannot be made safely) and the user runtime library (`user/src/lib.rs`, which issues the system call instruction); user programs themselves forbid it.
-- **Errors**: no `unwrap`, `expect` or `panic!` outside boot invariants; typed errors that each personality maps to its own codes.
+- **Errors**: no `unwrap`, `expect` or `panic!` outside boot invariants; typed errors in every interface.
 - **Dependencies**: `no_std`, written in-house for the kernel; toolchain pinned in `rust-toolchain.toml`.
 - **Size**: small modules and functions, one responsibility per crate.
 
-## Repository layout (target)
+## Repository layout
 
 ```
 adkos/
-├── boot/           UEFI loader
-├── core/           unsafe core: arch, memory, interrupts, iommu; builds the kernel image
-├── kernel/         safe kernel: objects, handles, scheduler, ipc
-├── supervisor/     starts, watches and restarts user-space components
-├── services/       user-space services: device manager, vfs, net, ...
-├── personalities/  compatibility layers (linux, ...)
-├── drivers/        user-space drivers grouped by bus and class (pci, usb, virtio, nvme, ...)
-├── libs/           shared no_std crates
-├── xtask/          build, image creation, run in QEMU, test
-├── tests/          integration tests run inside QEMU
+├── boot/     UEFI loader
+├── core/     unsafe core: arch, memory, interrupts, iommu; builds the kernel image
+├── kernel/   safe kernel: objects, handles, scheduler, ipc, supervisor
+├── user/     user runtime library and every user-space program: drivers, services, shell
+├── libs/     shared no_std crates (abi, acpi, fs, crypto, ...)
+├── xtask/    build, image creation, run in QEMU, test, boot scenarios
 └── docs/
 ```
 
 ## Security model
 
 - W^X everywhere: no page is writable and executable at once, in the kernel and in user space.
-- ASLR for user space and KASLR for the kernel arrive with user mode.
+- ASLR for user space; KASLR for the kernel is pending.
 - Process isolation by address space, capabilities and the IOMMU; no ambient authority.
 - Secrets and keys are kernel objects reached only through handles with explicit rights, never stored in plain files; a key service arrives with the drivers that need it.
-- Signed boot first: the loader verifies every image before running it, with a hybrid signature (ML-DSA-65 + Ed25519, or SLH-DSA for the root of trust), and measures each stage into the TPM. This is the next security step, before users. (started: a root key signs a versioned list of boot and program keys with revocations, checked by the loader against a version kept in a boot-only UEFI variable.)
+- Signed boot first: the loader verifies every image before running it, with a hybrid signature (ML-DSA-65 + Ed25519, or SLH-DSA for the root of trust), and measures each stage into the TPM. (started: a root key signs a versioned list of boot and program keys with revocations, checked by the loader against a version kept in a boot-only UEFI variable.)
 - Users are encrypted by default: each user key combines Argon2id over the password with a key sealed in the TPM to the measured boot, so a stolen disk or an offline brute force gets nothing. Each file has its own key wrapped by the user key, with protection classes such as "only while the session is open"; erasing a file destroys its key. Disks use AES-256-XTS, or Adiantum on CPUs without AES instructions. (started: the loader measures its signing key into PCR 12; `users` seals a machine secret to PCRs 12 and 15 through the TPM FIFO interface and caps PCR 15 after unsealing it; the file system is encrypted with AES-256-XTS under a key derived from it; user keys combine it with Argon2id, passwords can change, attempts are rate-limited and every file has its own sealed key; CRB firmware TPMs, protection classes and a recovery key pending).
 - Post-quantum cryptography is hybrid, as in TLS and OpenSSH: key exchange is X25519 + ML-KEM-768 (FIPS 203) and signatures are ML-DSA (FIPS 204) alongside Ed25519. Symmetric primitives use 256-bit keys (AES-256, ChaCha20, SHA-384/512), which already resist quantum attacks.
-- No formal proof of the kernel, unlike seL4: Rust rules out memory errors but not logic errors, so handles, rights and the IOMMU mappings are checked with Kani and fuzzing.
+- No formal proof of the whole kernel, unlike seL4: Rust rules out memory errors but not logic errors, so the pieces that guard isolation are checked with Kani and fuzzing.
 
 ### Users
 
 - Identity is separate from authority: a user is a random ID with a key pair and grants nothing by itself. Logging in starts a session service that hands the user's processes only their handles, so system services and guests are principals of the same kind.
 - Apps start with an empty sandbox. Access is granted through a powerbox, as in Genode, Capsicum and Fuchsia: the user picks a file in a system picker and the app receives a handle to that file only, never a broad category such as "storage". Sharing between users is passing handles, with no groups. (started: the shell acts as the session, programs get only the console and a channel back to it, `run <program> with <path>` grants one file through the shell, and creating or removing a user needs a confirmation typed on the keyboard.)
 - There is no sudo. Administration is a capability requested through a trusted path, a system screen no app can draw or imitate, with re-authentication; it is time-limited and audited.
-- Each user's data is an encrypted, portable volume with a key hierarchy: the user key is wrapped by Argon2id over the password combined with a TPM-sealed secret, so changing the password re-wraps one key. Files belong to protection classes, as in iOS: "only while unlocked" keys are wiped on lock, "after first unlock" keys stay for background work such as sync.
+- Each user's data is an encrypted, portable volume (keys and status in the security model above). Files belong to protection classes, as in iOS: "only while unlocked" keys are wiped on lock, "after first unlock" keys stay for background work such as sync.
 - The TPM rate-limits password attempts, as the Secure Enclave does, and talks to the system over encrypted sessions. A printed recovery key and FIDO2 keys are alternative unlock factors; passkeys authenticate to remote services.
 - Keys never leave the key service. For the cluster, a user's root key (Ed25519 + ML-DSA) signs one key per device, revocable when a device is lost.
-- Linux user IDs exist only inside the Linux personality, mapped onto this model.
 
 ## Native applications
 
@@ -348,9 +335,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 ## Quality and verification
 
 - Unit tests on the host for pure logic; integration tests inside QEMU, both run locally with `cargo xtask test`.
-- Compatibility tests for each personality with public conformance suites.
-- Fuzzing of the syscall layers once they are usable.
-- Miri and model checking (Kani) on critical structures in `core`.
+- Fuzzing of the system call layer and Kani proofs on rings and parsers in CI; Miri on `core`. The plan for deeper proofs is roadmap item 7.
 - Benchmarks for syscall latency, context switch and I/O, tracked over time.
 - Every phase ends with an audit in the same pull request, run with exactly
   this prompt, and the pull request summarizes what it found:
@@ -358,6 +343,19 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
   The `// SAFETY:` comments are not removed by this audit.
 
   > Antes de continuar, realiza una auditoria completa en busca de errores, fallos de diseño o malas practicas y corrige los todos. Busca posibles optimizaciones de código para reducir su tamaño y legibilidad. Encuentra posibles mejoras de rendimiento y seguridad y aplicalas. Encuentra y elimina todo tipo de comentario. Es importante no entrar en bucle y solo aplicar aquello que realmente es viable y aporta al proyecto. Optimiza al máximo tu uso de tokens.
+
+## Known debt
+
+Fixed limits and shortcuts that the base still carries. Each one is removed, or replaced by a limit granted as a capability, before new features are added.
+
+- Per-process memory: heap of 4096 pages (16 MiB), allocations of 1024 pages, 16 DMA pages, 256 shared pages, 64 mappings (`libs/abi`).
+- Per process: 256 handles, 64 queued messages, 16 launched programs; messages up to 4 KiB; waits on 16 handles at most (`kernel/src/process.rs`, `libs/abi`).
+- Program images up to 1 MiB; 64 CPUs; 4 I/O APICs.
+- `adkfs`: files up to 8 MiB through double-indirect blocks, names up to 27 bytes.
+- System calls are direct, not queue-based; bulk driver traffic does not use rings yet; rings are single-producer.
+- One VT-d remapping unit, no interrupt remapping, no AMD-Vi; no KASLR.
+- NVMe with one I/O queue; xHCI without hubs or mass storage; CRB firmware TPMs, protection classes and a recovery key pending.
+- Not yet tested on a physical machine.
 
 ## Roadmap
 
@@ -368,6 +366,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 - **Objects and user mode**: handles with audited rights, channels that move handles, blocking waits, shared memory with reference-counted frames and single-producer rings, user mode, position-independent ELF programs from the initrd with ASLR.
 - **Drivers in user space**: supervisor that restarts crashed drivers and stops their DMA while they are down; Intel VT-d with one DMA domain per driver (one remapping unit); PCI enumeration; display, PS/2 and serial input, virtio block and net, NVMe, AHCI with MSI, xHCI with a USB keyboard.
 - **Storage and network**: `adkfs` with a write-ahead journal and the `files` service; Ethernet, ARP, IPv4, ICMP, UDP, DHCP, TCP, DNS and a socket service open to any program, with outgoing connections.
+- **Verification**: Kani proofs for rings and parsers, fuzzing of system calls (with unreachable channels freed), a user library for writing programs.
 - **Security**: hybrid Ed25519 + ML-DSA-65 image signatures verified at boot, key rotation and revocation, measured boot, encrypted users bound to the TPM, disk encryption, password attempt limits, sessions, powerbox and trusted confirmation.
 
 ### Base, pending
@@ -378,7 +377,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 4. Attenuated, time-limited handles: a process can pass another a narrower right that expires.
 5. `adkfs` for large files through extents, on top of the page cache.
 6. Complete DMA and address isolation: several VT-d units, bridge scopes, interrupt remapping, AMD-Vi, and KASLR.
-7. Verification: Kani in CI on handle rights, rings and the network and ACPI parsers, and fuzzing of the system call layer. Later, once the kernel design stops changing, Verus for the frame allocator, page tables and IOMMU mappings, as Atmosphere and Asterinas do, and Aeneas with Lean for cryptography and parsers that need full proofs. Creusot and Prusti are not used, being less mature for kernel code. The whole kernel is out of reach (seL4 took about 20 person-years for 9,000 lines designed for the proof); drivers, hardware and configuration stay outside the proofs.
+7. Deeper verification: Kani on handle rights. Later, once the kernel design stops changing, Verus for the frame allocator, page tables and IOMMU mappings, as Atmosphere and Asterinas do, and Aeneas with Lean for cryptography and parsers that need full proofs. Creusot and Prusti are not used, being less mature for kernel code. The whole kernel is out of reach (seL4 took about 20 person-years for 9,000 lines designed for the proof); drivers, hardware and configuration stay outside the proofs.
 8. Real hardware: xHCI hubs and mass storage, and every phase tested on a physical machine.
 
 ### System services
@@ -397,7 +396,6 @@ Protocols such as HTTP are apps on top, never part of the base. The same service
 15. The `adk` tool on cargo (`new`, `build`, `run`, `sign`), the app manifest and lifecycle, system-scheduled background tasks, signed packages with atomic install and per-app storage.
 16. The official Rust UI toolkit and a compositor that isolates windows and input.
 
-### Optional, after the base
+### Later
 
-17. Linux personality: a static musl "hello world", busybox, then dynamic linking and glibc programs.
-18. Second and third architectures: `aarch64` with Devicetree, starting with the Raspberry Pi 4 and 5 (UEFI firmware, GIC, generic timer, PL011 serial, PSCI), then `riscv64`.
+17. Second and third architectures: `aarch64` with Devicetree, starting with the Raspberry Pi 4 and 5 (UEFI firmware, GIC, generic timer, PL011 serial, PSCI), then `riscv64`.
