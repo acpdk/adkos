@@ -69,3 +69,36 @@ fn directories_are_skipped() {
         }]
     );
 }
+
+fn reseal(header: &mut [u8]) {
+    header[CHECKSUM..CHECKSUM + 8].fill(b' ');
+    let sum = checksum(&header[..BLOCK]);
+    octal(&mut header[CHECKSUM..CHECKSUM + 7], sum);
+}
+
+#[test]
+fn sizes_are_octal_only() {
+    let mut archive = archive(&[("hello", b"hi")]);
+    archive[SIZE..SIZE + 12].copy_from_slice(b"00000000008\0");
+    reseal(&mut archive);
+    assert_eq!(collect(&archive), Err(Error::BadNumber));
+}
+
+#[test]
+fn the_checksum_is_the_byte_sum_with_its_field_as_spaces() {
+    let mut header = [0; BLOCK];
+    assert_eq!(checksum(&header), 8 * u64::from(b' '));
+    header[0] = b'a';
+    header[CHECKSUM] = 0xff;
+    assert_eq!(checksum(&header), 8 * u64::from(b' ') + u64::from(b'a'));
+}
+
+#[test]
+fn long_names_are_cut_to_fit_with_a_terminator_and_archives_end_with_two_blocks() {
+    let long = "n".repeat(NAME + 20);
+    let built = archive(&[(&long, b"x")]);
+    assert_eq!(built[NAME - 1], 0);
+    assert_eq!(collect(&built).unwrap()[0].name.len(), NAME - 1);
+    assert_eq!(built.len(), 4 * BLOCK);
+    assert_eq!(archive(&[]), [0; 2 * BLOCK]);
+}

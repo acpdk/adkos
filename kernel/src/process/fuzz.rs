@@ -8,13 +8,43 @@ use super::*;
 const ROUNDS: usize = 200_000;
 const LARGEST_READ: usize = 1 << 20;
 
-struct Machine;
+const QUEUE_AT: u64 = 0x6000_0000;
+const QUEUE_BYTES: usize = queue::WORDS * 8;
+
+struct Machine {
+    queue: Vec<u8>,
+}
+
+impl Machine {
+    fn page(&mut self, address: u64, len: usize) -> Option<&mut [u8]> {
+        let start = usize::try_from(address.checked_sub(QUEUE_AT)?).ok()?;
+        self.queue.get_mut(start..start.checked_add(len)?)
+    }
+
+    fn store(&mut self, word: u64, value: u64) {
+        if let Some(bytes) = self.page(QUEUE_AT + word * 8, 8) {
+            bytes.copy_from_slice(&value.to_le_bytes());
+        }
+    }
+
+    fn load(&mut self, word: u64) -> u64 {
+        self.page(QUEUE_AT + word * 8, 8).map_or(0, |bytes| {
+            u64::from_le_bytes(bytes.try_into().unwrap_or_default())
+        })
+    }
+}
 
 impl UserAccess for Machine {
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>> {
+        if let Some(bytes) = self.page(address, len) {
+            return Some(bytes.to_vec());
+        }
         (address >= 0x1000 && len <= LARGEST_READ).then(|| vec![0x5a; len])
     }
-    fn write(&mut self, address: u64, _: &[u8]) -> bool {
+    fn write(&mut self, address: u64, bytes: &[u8]) -> bool {
+        if let Some(page) = self.page(address, bytes.len()) {
+            page.copy_from_slice(bytes);
+        }
         address >= 0x1000
     }
     fn console(&mut self, _: u32, _: &[u8]) {}
@@ -122,17 +152,47 @@ fn random_system_calls_never_panic_or_leak() {
         system.grant(a, object, Rights::ALL);
     }
     let mut random = Random(0x9e37_79b9_7f4a_7c15);
+    let mut machine = Machine {
+        queue: vec![0; QUEUE_BYTES],
+    };
+    for id in [a, b] {
+        let placed = system.syscall(id, &mut machine, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
+        assert_eq!(placed, Outcome::Return(0));
+    }
     for _ in 0..ROUNDS {
         let caller = random.pick(&[a, b]);
-        let number = random.next() % 22;
-        let arguments = [(); 4].map(|()| {
+        let mut argument = || {
             if random.next().is_multiple_of(4) {
                 random.next()
             } else {
                 random.pick(&VALUES)
             }
-        });
-        let _ = system.syscall(caller, &mut Machine, number, arguments);
+        };
+        let arguments = [(); 4].map(|()| argument());
+        match random.next() % 32 {
+            0 => {
+                let number = random.next() % 24;
+                let _ = system.syscall(caller, &mut machine, number, arguments);
+                let _ = system.syscall(caller, &mut machine, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
+            }
+            1 => machine.store(random.next() % 4, random.pick(&VALUES)),
+            _ => {
+                let head = machine.load(0);
+                for step in 0..=random.next() % 4 {
+                    let at = head.wrapping_add(step) % queue::SLOTS;
+                    let entry = queue::SUBMISSIONS + at * queue::ENTRY_WORDS as u64;
+                    machine.store(entry, step);
+                    machine.store(entry + 1, random.next() % 24);
+                    for (offset, value) in (2..).zip([(); 4].map(|()| random.pick(&VALUES))) {
+                        machine.store(entry + offset, value);
+                    }
+                    machine.store(0, head.wrapping_add(step + 1));
+                }
+                let _ = system.syscall(caller, &mut machine, call::SUBMIT, [0; 4]);
+                let given = machine.load(2);
+                machine.store(3, given);
+            }
+        }
     }
     let ids: Vec<u32> = system.processes.keys().copied().collect();
     for id in ids {
