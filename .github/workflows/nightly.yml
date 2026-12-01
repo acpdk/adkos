@@ -34,7 +34,7 @@ jobs:
           restore-keys: fuzz-corpus-
       - run: cargo xtask nightly
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nightly-report
           path: |
