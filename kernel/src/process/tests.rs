@@ -12,6 +12,8 @@ struct User {
     audit: Vec<String>,
     memory: HashMap<u64, Vec<u8>>,
     ports: Vec<(u16, u32, u8)>,
+    interrupts: Vec<u8>,
+    now: u64,
 }
 
 impl UserAccess for User {
@@ -63,11 +65,20 @@ impl UserAccess for User {
         Stats {
             free_kib: 512,
             ticks: 9,
+            usage: (3, 5),
         }
     }
 
     fn clock(&mut self) -> u64 {
-        90
+        90 + self.now
+    }
+
+    fn interrupted(&mut self, vector: u8) -> bool {
+        let found = self
+            .interrupts
+            .iter()
+            .position(|&pending| pending == vector);
+        found.map(|index| self.interrupts.remove(index)).is_some()
     }
 
     fn entropy(&mut self) -> u64 {
@@ -421,7 +432,7 @@ fn the_namespace_answers_records_by_path() {
     assert_eq!(query("/sys/mem"), answer("name=mem free=512"));
     assert_eq!(
         query("/sys"),
-        answer("name=mem free=512\nname=time ticks=9\n")
+        answer("name=mem free=512\nname=time ticks=9\nname=cpu busy=3 idle=5\n")
     );
     assert_eq!(
         query("/dev"),
@@ -595,4 +606,144 @@ fn supervised_processes_keep_their_handles_across_restarts() {
     assert_eq!(system.restart(A, true), None);
     system.finish(A, crate::UserRun::default());
     assert_eq!((system.device(A), system.restart(A, true)), (None, None));
+}
+
+fn wait(system: &mut System, user: &mut User, id: u32, handles: &[u64], deadline: u64) -> Outcome {
+    let bytes = handles
+        .iter()
+        .flat_map(|handle| handle.to_le_bytes())
+        .collect();
+    user.memory.insert(0x4000, bytes);
+    system.syscall(
+        id,
+        user,
+        call::WAIT,
+        [0x4000, handles.len() as u64, deadline, 0],
+    )
+}
+
+#[test]
+fn waits_block_until_a_message_arrives_or_the_deadline_passes() {
+    let (mut system, mut user) = connected();
+    assert_eq!(
+        wait(&mut system, &mut user, A, &[1], FOREVER),
+        Outcome::Block(FOREVER)
+    );
+    assert!(system.wakes().is_empty());
+    call(
+        &mut system,
+        &mut user,
+        B,
+        call::SEND,
+        [0, 0x2000, 1, NO_HANDLE],
+    );
+    assert_eq!(system.wakes(), [A]);
+    call(
+        &mut system,
+        &mut user,
+        B,
+        call::SEND,
+        [0, 0x2000, 1, NO_HANDLE],
+    );
+    assert!(system.wakes().is_empty());
+    assert_eq!(
+        wait(&mut system, &mut user, A, &[1], FOREVER),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        wait(&mut system, &mut user, B, &[0], 100),
+        Outcome::Block(100)
+    );
+    user.now = 10;
+    assert_eq!(
+        wait(&mut system, &mut user, B, &[0], 100),
+        Outcome::Return(Error::TimedOut.code())
+    );
+    assert_eq!(
+        wait(&mut system, &mut user, B, &[], 0),
+        Outcome::Return(Error::TimedOut.code())
+    );
+    assert_eq!(
+        wait(&mut system, &mut user, B, &[], 200),
+        Outcome::Block(200)
+    );
+    call(
+        &mut system,
+        &mut user,
+        A,
+        call::SEND,
+        [1, 0x2000, 1, NO_HANDLE],
+    );
+    assert!(system.wakes().is_empty());
+}
+
+#[test]
+fn waits_check_every_handle_and_their_rights() {
+    let (mut system, mut user) = connected();
+    let handles = [0; MAX_WAIT + 1];
+    let cases: [(&[u64], Error); 4] = [
+        (&handles, Error::BadAddress),
+        (&[0], Error::WrongObject),
+        (&[1, 9], Error::BadHandle),
+        (&[2], Error::BadHandle),
+    ];
+    for (handles, error) in cases {
+        assert_eq!(
+            wait(&mut system, &mut user, A, handles, FOREVER),
+            Outcome::Return(error.code())
+        );
+    }
+    let [end, _] = system.channel();
+    let write_only = system.grant(A, end, Rights::WRITE).unwrap();
+    assert_eq!(
+        wait(&mut system, &mut user, A, &[write_only], FOREVER),
+        Outcome::Return(Error::AccessDenied.code())
+    );
+    assert_eq!(user.audit.len(), 3);
+}
+
+#[test]
+fn a_closing_peer_wakes_its_waiter() {
+    let (mut system, mut user) = connected();
+    assert_eq!(
+        wait(&mut system, &mut user, A, &[1], FOREVER),
+        Outcome::Block(FOREVER)
+    );
+    system.remove(B);
+    assert_eq!(system.wakes(), [A]);
+    assert_eq!(
+        wait(&mut system, &mut user, A, &[1], FOREVER),
+        Outcome::Return(0)
+    );
+    assert_eq!(
+        wait(&mut system, &mut user, A, &[1], FOREVER),
+        Outcome::Return(0)
+    );
+    system.remove(A);
+    assert!(system.wakes().is_empty());
+}
+
+#[test]
+fn interrupts_are_waited_on_and_consumed() {
+    let (mut system, mut user) = connected();
+    let line = system
+        .grant(A, Object::Interrupt { vector: 50 }, Rights::READ)
+        .unwrap();
+    assert_eq!(
+        wait(&mut system, &mut user, A, &[1, line], 300),
+        Outcome::Block(300)
+    );
+    user.interrupts.push(50);
+    assert_eq!(
+        wait(&mut system, &mut user, A, &[1, line], 300),
+        Outcome::Return(1)
+    );
+    assert_eq!(
+        wait(&mut system, &mut user, A, &[line], 300),
+        Outcome::Block(300)
+    );
+    assert_eq!(
+        call(&mut system, &mut user, A, call::MAP, [line, 1, 0x2000, 0]),
+        Error::AccessDenied.code()
+    );
 }

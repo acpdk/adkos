@@ -93,11 +93,16 @@ impl UserAccess for Access<'_> {
         Stats {
             free_kib: crate::free_frames() as u64 * (PAGE / 1024),
             ticks: arch::ticks(),
+            usage: arch::usage(),
         }
     }
 
     fn clock(&mut self) -> u64 {
-        arch::ticks() * 1000 / u64::from(crate::TIMER_HZ)
+        crate::clock()
+    }
+
+    fn interrupted(&mut self, vector: u8) -> bool {
+        arch::take_interrupt(vector)
     }
 
     fn entropy(&mut self) -> u64 {
@@ -142,7 +147,12 @@ pub fn spawn(id: u32, image: &'static [u8], argument: u64) -> bool {
                 );
                 continue;
             }
-            if !SYSTEM.lock().finish(id, run) {
+            let (finished, wakes) = {
+                let mut system = SYSTEM.lock();
+                (system.finish(id, run), system.wakes())
+            };
+            wake(&wakes);
+            if !finished {
                 report(id, &run);
             }
             return;
@@ -295,23 +305,40 @@ pub extern "sysv64" fn dispatch(
         space: session.space,
         output: String::new(),
     };
-    let outcome = SYSTEM.lock().syscall(
-        session.id,
-        &mut access,
-        number,
-        [first, second, third, fourth],
-    );
-    if !access.output.is_empty() {
-        let _guard = OUTPUT.lock();
-        let _ = Serial::attach().write_str(&access.output);
-    }
-    match outcome {
-        Outcome::Return(value) => value,
-        Outcome::Yield => {
-            scheduler::yield_now();
-            0
+    loop {
+        let (outcome, wakes) = {
+            let mut system = SYSTEM.lock();
+            let outcome = system.syscall(
+                session.id,
+                &mut access,
+                number,
+                [first, second, third, fourth],
+            );
+            (outcome, system.wakes())
+        };
+        wake(&wakes);
+        if !access.output.is_empty() {
+            let _guard = OUTPUT.lock();
+            let _ = Serial::attach().write_str(&core::mem::take(&mut access.output));
         }
-        Outcome::Exit(code) => leave(user, UserOutcome::Exited(code)),
+        return match outcome {
+            Outcome::Return(value) => value,
+            Outcome::Yield => {
+                scheduler::yield_now();
+                0
+            }
+            Outcome::Block(deadline) => {
+                scheduler::block(session.id, deadline);
+                continue;
+            }
+            Outcome::Exit(code) => leave(user, UserOutcome::Exited(code)),
+        };
+    }
+}
+
+fn wake(ids: &[u32]) {
+    for &id in ids {
+        scheduler::wake(id);
     }
 }
 

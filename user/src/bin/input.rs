@@ -2,7 +2,7 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
-use adkos_user::{Error, Header, input, port_in, send_message, yield_now};
+use adkos_user::{Error, Header, input, port_in, send_message, sleep};
 
 adkos_user::entry!(main);
 
@@ -24,6 +24,7 @@ const ROWS: [(u8, &[u8], &[u8]); 5] = [
 ];
 const ENTER: u8 = 0x1c;
 const SHIFTS: [u8; 2] = [0x2a, 0x36];
+const PAUSE: u64 = 10;
 
 fn translate(scancode: u8, shifted: bool) -> Option<u8> {
     if scancode == ENTER {
@@ -78,13 +79,13 @@ fn main(_: u64) -> u64 {
             loop {
                 match send_message(OUTPUT, header, &[key], None) {
                     Ok(_) => break,
-                    Err(Error::WouldBlock) => yield_now(),
+                    Err(Error::WouldBlock) => sleep(1),
                     Err(_) => return 1,
                 }
             }
         }
         if idle {
-            yield_now();
+            sleep(PAUSE);
         }
     }
 }

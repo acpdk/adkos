@@ -13,8 +13,9 @@ use core::arch::x86_64::{__cpuid, __cpuid_count};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_kernel::Fault;
-pub use apic::{start_timer, ticks, wait_for_interrupt};
+pub use apic::{message_address, start_timer, ticks, usage, wait_for_interrupt};
 pub use context::{enable_interrupts, initial_frame, switch};
+pub use interrupts::{claim as claim_vector, take as take_interrupt};
 pub use serial::Serial;
 pub use smp::{MAX_CPUS, start_processors};
 pub use user::{AddressSpace, PAGE, enter_user, leave_user, set_kernel_stack, set_root};

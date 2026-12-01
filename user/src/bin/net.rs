@@ -6,9 +6,10 @@ use core::fmt::{self, Display, Write};
 
 use adkos_net::{Address, DATAGRAM, Event, FRAME, Mac, Stack};
 use adkos_user::{
-    Dma, Error, Header, MAX_MESSAGE, Text, clock, entropy, port_in, receive, send_message, socket,
-    virtio::{self, CONFIG, DEVICE_WRITES, Queue},
-    write, yield_now,
+    Dma, Error, Header, MAX_MESSAGE, Text, clock, entropy, pause, port_in, receive, send_message,
+    socket,
+    virtio::{self, DEVICE_WRITES, Queue},
+    wait_any, write, yield_now,
 };
 
 adkos_user::entry!(main);
@@ -24,7 +25,9 @@ const SLOT: usize = 2048;
 const SLOT_LEN: u32 = 2048;
 const RECEIVE_PAGES: u64 = 8;
 const RETRY: u64 = 2000;
-const POLLS: usize = 1 << 20;
+const INTERRUPT: u64 = 4;
+const LIMIT: u64 = 2000;
+const PAUSE: u64 = 10;
 
 struct Hardware(Mac);
 
@@ -52,19 +55,20 @@ struct Card {
     transmit: Queue,
     slots: Dma,
     outgoing: Dma,
+    line: Option<u64>,
 }
 
 impl Card {
-    fn open() -> Result<(Self, Mac), Error> {
+    fn open(interrupts: bool) -> Result<(Self, Mac), Error> {
         if virtio::begin(DEVICE, MAC_FEATURE)? & MAC_FEATURE == 0 {
             return Err(Error::NotFound);
         }
         let mut mac = [0; 6];
-        for (offset, byte) in (CONFIG..).zip(&mut mac) {
+        for (offset, byte) in (virtio::config(interrupts)..).zip(&mut mac) {
             *byte = port_in(DEVICE, offset)?;
         }
-        let mut receive = Queue::open(DEVICE, MEMORY, 0)?;
-        let transmit = Queue::open(DEVICE, MEMORY, 1)?;
+        let mut receive = Queue::open(DEVICE, MEMORY, 0, interrupts)?;
+        let transmit = Queue::open(DEVICE, MEMORY, 1, interrupts)?;
         let slots = Dma::allocate(MEMORY, RECEIVE_PAGES)?;
         let outgoing = Dma::allocate(MEMORY, 1)?;
         let count = u16::try_from(slots.len / SLOT)
@@ -84,6 +88,7 @@ impl Card {
                 transmit,
                 slots,
                 outgoing,
+                line: interrupts.then_some(INTERRUPT),
             },
             mac,
         ))
@@ -99,11 +104,12 @@ impl Card {
             return Err(Error::BadAddress);
         }
         self.transmit.offer(0)?;
-        for _ in 0..POLLS {
+        let limit = clock() + LIMIT;
+        while clock() < limit {
             if self.transmit.take().is_some() {
                 return Ok(());
             }
-            yield_now();
+            pause(self.line, PAUSE);
         }
         Err(Error::WouldBlock)
     }
@@ -178,8 +184,8 @@ impl Pool {
     }
 }
 
-fn run() -> Result<(), Error> {
-    let (mut card, mac) = Card::open()?;
+fn run(interrupts: bool) -> Result<(), Error> {
+    let (mut card, mac) = Card::open(interrupts)?;
     let mut pool = Pool {
         bytes: [0; 256],
         used: 256,
@@ -202,7 +208,7 @@ fn run() -> Result<(), Error> {
         let served = serve(&mut stack, &mut card, &mut outgoing);
         let Some(len) = card.receive(&mut incoming)? else {
             if !served {
-                yield_now();
+                idle(card.line, now);
             }
             continue;
         };
@@ -300,8 +306,17 @@ fn handle(
     }
 }
 
-fn main(_: u64) -> u64 {
-    let failed = run().is_err();
+fn idle(line: Option<u64>, now: u64) {
+    match line {
+        Some(line) => {
+            let _ = wait_any(&[CLIENT, line], now + PAUSE);
+        }
+        None => yield_now(),
+    }
+}
+
+fn main(argument: u64) -> u64 {
+    let failed = run(argument == 1).is_err();
     if virtio::reset(DEVICE).is_err() || failed {
         return 1;
     }

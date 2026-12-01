@@ -5,7 +5,8 @@
 extern crate alloc;
 
 use adkos_user::{
-    Error, VERSION, call, checked, clock, close, duplicate, entropy, rights, version, write,
+    Error, FOREVER, VERSION, call, checked, clock, close, duplicate, entropy, rights, sleep,
+    version, wait_any, write,
 };
 
 adkos_user::entry!(main);
@@ -22,6 +23,10 @@ fn main(_: u64) -> u64 {
         entropy(&mut [0; 257]) == Err(Error::BadAddress),
         checked(call::ENTROPY, [KERNEL, 8, 0, 0]) == Err(Error::BadAddress),
         clock() >= start,
+        slept(),
+        wait_any(&[], 0) == Err(Error::TimedOut),
+        wait_any(&[CONSOLE], FOREVER) == Err(Error::WrongObject),
+        checked(call::WAIT, [KERNEL, 1, FOREVER, 0]) == Err(Error::BadAddress),
         heap(),
         version() == VERSION,
         duplicate(CONSOLE, rights::WRITE) == Ok(1),
@@ -38,6 +43,12 @@ fn main(_: u64) -> u64 {
         .iter()
         .position(|passed| !passed)
         .map_or(0, |failed| failed as u64 + 1)
+}
+
+fn slept() -> bool {
+    let start = clock();
+    sleep(50);
+    clock() >= start + 50
 }
 
 fn heap() -> bool {

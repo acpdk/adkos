@@ -3,7 +3,7 @@
 use core::arch::asm;
 
 pub use adkos_abi::message::Header;
-pub use adkos_abi::{Error, MAX_MESSAGE, NO_HANDLE, VERSION, call, display, rights};
+pub use adkos_abi::{Error, FOREVER, MAX_MESSAGE, NO_HANDLE, VERSION, call, display, rights};
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -80,9 +80,32 @@ pub fn receive(handle: u64, buffer: &mut [u8]) -> Result<(usize, Option<u64>), E
 pub fn wait(handle: u64, buffer: &mut [u8]) -> Result<(usize, Option<u64>), Error> {
     loop {
         match receive(handle, buffer) {
-            Err(Error::WouldBlock) => yield_now(),
+            Err(Error::WouldBlock) => {
+                wait_any(&[handle], FOREVER)?;
+            }
             result => return result,
         }
+    }
+}
+
+pub fn wait_any(handles: &[u64], deadline: u64) -> Result<usize, Error> {
+    let index = checked(
+        call::WAIT,
+        [address_of(handles), handles.len() as u64, deadline, 0],
+    )?;
+    usize::try_from(index).map_err(|_| Error::BadAddress)
+}
+
+pub fn sleep(milliseconds: u64) {
+    let _ = wait_any(&[], clock().saturating_add(milliseconds));
+}
+
+pub fn pause(line: Option<u64>, milliseconds: u64) {
+    match line {
+        Some(line) => {
+            let _ = wait_any(&[line], clock().saturating_add(milliseconds));
+        }
+        None => yield_now(),
     }
 }
 
@@ -214,7 +237,6 @@ pub mod virtio {
 
     pub const NEXT: u16 = 1;
     pub const DEVICE_WRITES: u16 = 2;
-    pub const CONFIG: u64 = 0x14;
     const HOST_FEATURES: u64 = 0x00;
     const GUEST_FEATURES: u64 = 0x04;
     const QUEUE_ADDRESS: u64 = 0x08;
@@ -222,6 +244,7 @@ pub mod virtio {
     const QUEUE_SELECT: u64 = 0x0e;
     const QUEUE_NOTIFY: u64 = 0x10;
     const STATUS: u64 = 0x12;
+    const QUEUE_VECTOR: u64 = 0x16;
     const ACKNOWLEDGE: u32 = 1;
     const DRIVER: u32 = 2;
     const DRIVER_OK: u32 = 4;
@@ -234,6 +257,11 @@ pub mod virtio {
         let features = port_read(device, HOST_FEATURES, 4)? & wanted;
         port_write(device, GUEST_FEATURES, features, 4)?;
         Ok(features)
+    }
+
+    #[must_use]
+    pub const fn config(interrupts: bool) -> u64 {
+        if interrupts { 0x18 } else { 0x14 }
     }
 
     pub fn ready(device: u64) -> Result<u64, Error> {
@@ -257,8 +285,14 @@ pub mod virtio {
     }
 
     impl Queue {
-        pub fn open(device: u64, memory: u64, index: u16) -> Result<Self, Error> {
+        pub fn open(device: u64, memory: u64, index: u16, interrupts: bool) -> Result<Self, Error> {
             port_write(device, QUEUE_SELECT, index.into(), 2)?;
+            if interrupts {
+                port_write(device, QUEUE_VECTOR, 0, 2)?;
+                if port_read(device, QUEUE_VECTOR, 2)? != 0 {
+                    return Err(Error::NotFound);
+                }
+            }
             let size =
                 u16::try_from(port_read(device, QUEUE_SIZE, 2)?).map_err(|_| Error::BadAddress)?;
             if size == 0 {
@@ -548,6 +582,10 @@ pub fn entropy(buffer: &mut [u8]) -> Result<u64, Error> {
 
 pub fn yield_now() {
     syscall(call::YIELD, [0; 4]);
+}
+
+fn address_of(handles: &[u64]) -> u64 {
+    handles.as_ptr().addr() as u64
 }
 
 fn address(bytes: &[u8]) -> u64 {

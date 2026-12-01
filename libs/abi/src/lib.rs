@@ -1,7 +1,9 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 7;
+pub const VERSION: u64 = 8;
+pub const MAX_WAIT: usize = 16;
+pub const FOREVER: u64 = u64::MAX;
 pub const MAX_DMA_PAGES: u64 = 16;
 pub const MAX_ALLOCATION_PAGES: u64 = 1024;
 pub const MAX_HEAP_PAGES: u64 = 4096;
@@ -25,6 +27,7 @@ pub mod call {
     pub const CLOCK: u64 = 13;
     pub const ENTROPY: u64 = 14;
     pub const ALLOCATE: u64 = 15;
+    pub const WAIT: u64 = 16;
 }
 
 pub mod rights {
@@ -48,10 +51,11 @@ pub enum Error {
     WrongObject = 7,
     NoMemory = 8,
     NotFound = 9,
+    TimedOut = 10,
 }
 
 impl Error {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::BadCall,
         Self::BadHandle,
         Self::AccessDenied,
@@ -61,6 +65,7 @@ impl Error {
         Self::WrongObject,
         Self::NoMemory,
         Self::NotFound,
+        Self::TimedOut,
     ];
 
     #[must_use]

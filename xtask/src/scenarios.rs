@@ -109,6 +109,7 @@ const FIRMWARE_MEMORY_MIB: u64 = 24;
 const SCREEN_ATTEMPTS: usize = 20;
 const ECHO_ATTEMPTS: usize = 20;
 const STREAM_BYTES: usize = 100_000;
+const MIN_IDLE_PERCENT: u64 = 90;
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 
 pub fn run_all(profile: Profile) -> Result {
@@ -247,7 +248,10 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     if !SLEEP_RANGE.contains(&slept) {
         return Err(format!("a 1 s sleep took {slept:?}").into());
     }
-    session.expect("adkos: drivers started display=yes blocks=2 net=yes pci=")?;
+    let started = session.expect("adkos: drivers started display=yes blocks=2 net=yes pci=")?;
+    if !started.ends_with(" interrupts=3") {
+        return Err(format!("drivers lack interrupts: {started:?}").into());
+    }
     session.sees("block ok sectors=2048 first=adkos-scratch")?;
     let mounted = session.sees("adkos: process 14 says files ok disk=")?;
     if !mounted.ends_with("blocks=2048 formatted=yes") {
@@ -255,6 +259,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     }
     uses_the_console(&mut session)?;
     uses_the_network(&mut session)?;
+    stays_idle(&mut session)?;
     session.sees("adkos: idle")?;
     session.reject("panic")?;
     session.reject("exception")?;
@@ -356,6 +361,30 @@ fn uses_the_network(session: &mut Session) -> Result {
         }
     }
     Err("no udp echo from the guest".into())
+}
+
+fn stays_idle(session: &mut Session) -> Result {
+    let mut usage = || -> Result<(u64, u64)> {
+        session.type_serial("get /sys/cpu\r")?;
+        let line = session.expect("says name=cpu busy=")?;
+        let mut fields = line
+            .split(' ')
+            .filter_map(|field| field.split_once('='))
+            .filter_map(|(_, value)| value.trim().parse::<u64>().ok());
+        match (fields.next(), fields.next()) {
+            (Some(busy), Some(idle)) => Ok((busy, idle)),
+            _ => Err(format!("unreadable cpu line {line:?}").into()),
+        }
+    };
+    let (busy, idle) = usage()?;
+    std::thread::sleep(Duration::from_secs(2));
+    let (later_busy, later_idle) = usage()?;
+    let (busy, idle) = (later_busy - busy, later_idle - idle);
+    if idle * 100 >= (busy + idle) * MIN_IDLE_PERCENT {
+        Ok(())
+    } else {
+        Err(format!("cpus stayed busy: busy={busy} idle={idle} ticks").into())
+    }
 }
 
 fn streams(session: &mut Session) -> Result {

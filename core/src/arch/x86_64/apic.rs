@@ -11,6 +11,7 @@ use super::port::Port;
 use super::{cpu, read_msr, write_msr};
 
 const APIC_BASE: u32 = 0x1b;
+const MESSAGE_ADDRESS: u64 = 0xfee0_0000;
 const GLOBAL_ENABLE: u64 = 1 << 11;
 const X2APIC_ENABLE: u64 = 1 << 10;
 const X2APIC_SUPPORTED: u32 = 1 << 21;
@@ -49,6 +50,7 @@ static X2APIC: AtomicBool = AtomicBool::new(false);
 static REGISTERS: AtomicU64 = AtomicU64::new(0);
 static PERIOD: AtomicU32 = AtomicU32::new(0);
 static TICKS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static IDLE: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 
 #[derive(Debug, Clone, Copy)]
 pub struct Timer {
@@ -67,8 +69,32 @@ pub fn cpu_ticks(cpu: usize) -> u64 {
 
 pub extern "sysv64" fn tick() {
     TICKS[cpu()].fetch_add(1, Ordering::Relaxed);
+    if crate::scheduler::idle() {
+        IDLE[cpu()].fetch_add(1, Ordering::Relaxed);
+    }
     write(END_OF_INTERRUPT, 0);
+    if cpu() == 0 {
+        crate::scheduler::expire(crate::clock());
+    }
     crate::scheduler::preempt();
+}
+
+pub fn usage() -> (u64, u64) {
+    TICKS
+        .iter()
+        .zip(&IDLE)
+        .fold((0, 0), |(busy, idle), (ticks, idled)| {
+            let (ticks, idled) = (ticks.load(Ordering::Relaxed), idled.load(Ordering::Relaxed));
+            (busy + ticks.saturating_sub(idled), idle + idled)
+        })
+}
+
+pub fn end_of_interrupt() {
+    write(END_OF_INTERRUPT, 0);
+}
+
+pub fn message_address() -> u64 {
+    MESSAGE_ADDRESS | u64::from(id()) << 12
 }
 
 pub fn start_timer(

@@ -90,6 +90,7 @@ pub trait Platform: Write {
     fn system(&mut self, work: &mut dyn FnMut(&mut process::System));
     fn pci_read(&mut self, address: u32) -> u32;
     fn pci_write(&mut self, address: u32, value: u32);
+    fn interrupt(&mut self, table: u64, owner: u32) -> Option<u8>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -429,6 +430,10 @@ fn start_drivers(
         .iter()
         .map(|&(_, name)| program(initrd, name))
         .collect::<Result<Vec<_>, _>>()?;
+    let interrupts = hardware
+        .iter()
+        .filter_map(|&(id, _, pci)| Some((id, interrupt(platform, &pci, id)?)))
+        .collect::<Vec<_>>();
     platform.system(&mut |system| {
         let [keys, reader] = system.channel();
         let both = Rights::READ.with(Rights::WRITE);
@@ -475,6 +480,9 @@ fn start_drivers(
             system.grant(id, own, both);
             system.grant(if id == NET { ECHO } else { FILES }, peer, both);
         }
+        for &(id, vector) in &interrupts {
+            system.grant(id, Object::Interrupt { vector }, Rights::READ);
+        }
         for &(id, _) in &drivers {
             let device = hardware
                 .iter()
@@ -483,20 +491,43 @@ fn start_drivers(
             system.supervise(id, device, DRIVER_RESTARTS);
         }
     });
+    launch(platform, &drivers, images, blocks, &interrupts)?;
+    let answer = |present: bool| if present { "yes" } else { "no" };
+    Ok(alloc::format!(
+        "display={} blocks={} net={} pci={} interrupts={}",
+        answer(display.is_some()),
+        blocks,
+        answer(net),
+        functions.len(),
+        interrupts.len()
+    ))
+}
+
+fn launch(
+    platform: &mut impl Platform,
+    drivers: &[(u32, &str)],
+    images: Vec<&'static [u8]>,
+    blocks: usize,
+    interrupts: &[(u32, u8)],
+) -> Result<(), UserCheckError> {
     for (&(id, _), image) in drivers.iter().zip(images) {
-        let argument = if id == FILES { blocks as u64 } else { 0 };
+        let argument = if id == FILES {
+            blocks as u64
+        } else {
+            u64::from(interrupts.iter().any(|entry| entry.0 == id))
+        };
         if !platform.start_process(id, image, argument) {
             return Err(UserCheckError::NotStarted(id));
         }
     }
-    let answer = |present: bool| if present { "yes" } else { "no" };
-    Ok(alloc::format!(
-        "display={} blocks={} net={} pci={}",
-        answer(display.is_some()),
-        blocks,
-        answer(net),
-        functions.len()
-    ))
+    Ok(())
+}
+
+fn interrupt(platform: &mut impl Platform, pci: &process::Pci, owner: u32) -> Option<u8> {
+    let (at, table) = pci::message_interrupts(platform, pci)?;
+    let vector = platform.interrupt(table, owner);
+    pci::finish_message_interrupts(platform, pci, at, vector.is_some());
+    vector
 }
 
 fn check_user(
@@ -682,6 +713,8 @@ mod tests {
         layouts: u64,
         user_flaw: Option<UserFlaw>,
         system: process::System,
+        config: HashMap<u32, u32>,
+        tables: Vec<(u64, u32)>,
     }
 
     #[derive(Clone, Copy, PartialEq)]
@@ -816,11 +849,20 @@ mod tests {
             work(&mut self.system);
         }
 
-        fn pci_read(&mut self, _: u32) -> u32 {
-            u32::MAX
+        fn pci_read(&mut self, address: u32) -> u32 {
+            self.config.get(&address).copied().unwrap_or(u32::MAX)
         }
 
-        fn pci_write(&mut self, _: u32, _: u32) {}
+        fn pci_write(&mut self, address: u32, value: u32) {
+            if self.config.contains_key(&address) {
+                self.config.insert(address, value);
+            }
+        }
+
+        fn interrupt(&mut self, table: u64, owner: u32) -> Option<u8> {
+            self.tables.push((table, owner));
+            (owner != 0).then_some(48)
+        }
     }
 
     const HARDWARE: Hardware = Hardware {
@@ -886,7 +928,7 @@ mod tests {
              adkos: process 5 code=0x600000000 stack=0x60000000000 exited code=0\n\
              adkos: process 6 code=0x700000000 stack=0x70000000000 exited code=0\n\
              adkos: user mode ok processes=6 aslr=yes\n\
-             adkos: drivers started display=no blocks=0 net=no pci=0\n\
+             adkos: drivers started display=no blocks=0 net=no pci=0 interrupts=0\n\
              adkos: idle\n"
         );
     }
@@ -997,5 +1039,41 @@ mod tests {
                 after: 8192
             })
         );
+    }
+
+    #[test]
+    fn message_interrupts_are_found_programmed_and_unmasked() {
+        let pci = process::Pci {
+            bus: 0,
+            device: 3,
+            function: 0,
+            vendor: 0x1af4,
+            id: 0x1000,
+            class: 0x0200,
+        };
+        let at = |offset: u32| 0x8000_1800 | offset;
+        let mut platform = FakePlatform::new();
+        for (offset, value) in [
+            (0x04, 0x0010_0005),
+            (0x14, 0xfebd_1000),
+            (0x18, 0xfebd_100c),
+            (0x1c, 0x0000_0001),
+            (0x34, 0x50),
+            (0x50, 0x0000_6009),
+            (0x60, 0x0002_0011),
+            (0x64, 0x0000_2002),
+        ] {
+            platform.config.insert(at(offset), value);
+        }
+        assert_eq!(interrupt(&mut platform, &pci, NET), Some(48));
+        assert_eq!(platform.tables, [(0x1_febd_3000, NET)]);
+        assert_eq!(platform.config[&at(0x60)] >> 30, 0b10);
+        assert_eq!(platform.config[&at(0x04)], 0x0000_0007);
+        platform.config.insert(at(0x04), 0x0010_0007);
+        assert_eq!(interrupt(&mut platform, &pci, 0), None);
+        assert_eq!(platform.config[&at(0x60)] >> 30, 0);
+        platform.config.insert(at(0x04), 0x0000_0005);
+        assert_eq!(interrupt(&mut platform, &pci, NET), None);
+        assert_eq!(platform.tables.len(), 2);
     }
 }

@@ -136,6 +136,25 @@ impl Platform for Machine {
         arch::port_out(PCI_ADDRESS, address, 4);
         arch::port_out(PCI_DATA, value, 4);
     }
+
+    fn interrupt(&mut self, table: u64, owner: u32) -> Option<u8> {
+        if !table.is_multiple_of(16) || table + 16 > adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW {
+            return None;
+        }
+        let vector = arch::claim_vector(owner)?;
+        let entry = self.direct_map::<u32>(table);
+        let address = arch::message_address();
+        let words = [address as u32, (address >> 32) as u32, u32::from(vector), 0];
+        for (index, word) in words.into_iter().enumerate() {
+            // SAFETY: the entry lies in the device's message table, a memory BAR inside the physical window.
+            unsafe { entry.add(index).write_volatile(word) };
+        }
+        Some(vector)
+    }
+}
+
+fn clock() -> u64 {
+    arch::ticks() * 1000 / u64::from(TIMER_HZ)
 }
 
 const TIMER_HZ: u32 = 100;

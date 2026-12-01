@@ -1,5 +1,6 @@
 use core::arch::{asm, global_asm};
 use core::fmt::Write;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use super::gdt::{DOUBLE_FAULT_STACK, KERNEL_CODE, Pointer};
 use super::{Serial, halt};
@@ -114,20 +115,78 @@ global_asm!(
     "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rax",
     "iretq",
+    ".macro device_stub vector",
+    ".p2align 4",
+    "push rax",
+    "mov eax, \\vector",
+    "jmp 4f",
+    ".endm",
+    ".p2align 4",
+    ".global adkos_device_stubs",
+    "adkos_device_stubs:",
+    ".irp vector, 48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63",
+    "device_stub \\vector",
+    ".endr",
+    "4:",
+    "push rcx", "push rdx", "push rsi", "push rdi",
+    "push r8", "push r9", "push r10", "push r11",
+    "pushfq",
+    "and qword ptr [rsp], -0x40401",
+    "popfq",
+    "mov edi, eax",
+    "call {device}",
+    "pop r11", "pop r10", "pop r9", "pop r8",
+    "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rax",
+    "iretq",
     ".global adkos_spurious_stub",
     "adkos_spurious_stub:",
     "iretq",
     tick = sym super::apic::tick,
+    device = sym device,
 );
 
 unsafe extern "C" {
     static adkos_exception_stubs: u8;
     static adkos_timer_stub: u8;
     static adkos_spurious_stub: u8;
+    static adkos_device_stubs: u8;
 }
 
 pub const TIMER_VECTOR: u8 = 32;
 pub const SPURIOUS_VECTOR: u8 = 255;
+const FIRST_DEVICE: u8 = 48;
+const DEVICES: usize = 16;
+
+static OWNERS: [AtomicU32; DEVICES] = [const { AtomicU32::new(0) }; DEVICES];
+static PENDING: [AtomicBool; DEVICES] = [const { AtomicBool::new(false) }; DEVICES];
+
+pub fn claim(owner: u32) -> Option<u8> {
+    let slot = OWNERS.iter().position(|slot| {
+        slot.compare_exchange(0, owner, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+    })?;
+    Some(FIRST_DEVICE + slot as u8)
+}
+
+pub fn take(vector: u8) -> bool {
+    usize::from(vector.wrapping_sub(FIRST_DEVICE)) < DEVICES
+        && PENDING[usize::from(vector - FIRST_DEVICE)].swap(false, Ordering::AcqRel)
+}
+
+extern "sysv64" fn device(vector: u32) {
+    let slot = vector.wrapping_sub(u32::from(FIRST_DEVICE)) as usize;
+    if let (Some(pending), Some(owner)) = (PENDING.get(slot), OWNERS.get(slot)) {
+        pending.store(true, Ordering::Release);
+        super::apic::end_of_interrupt();
+        let owner = owner.load(Ordering::Acquire);
+        if owner != 0 {
+            crate::scheduler::wake(owner);
+            crate::scheduler::run_if_idle();
+        }
+    } else {
+        super::apic::end_of_interrupt();
+    }
+}
 
 static mut TABLE: [[u64; 2]; 256] = [[0; 2]; 256];
 
@@ -166,6 +225,13 @@ pub fn load() {
             0,
             INTERRUPT_GATE,
         );
+        let devices = (&raw const adkos_device_stubs).addr() as u64;
+        for (slot, entry) in entries[usize::from(FIRST_DEVICE)..][..DEVICES]
+            .iter_mut()
+            .enumerate()
+        {
+            *entry = gate(devices + slot as u64 * STUB_SIZE, 0, INTERRUPT_GATE);
+        }
         entries[SYSCALL_VECTOR] = gate(
             (&raw const super::user::adkos_syscall_stub).addr() as u64,
             0,

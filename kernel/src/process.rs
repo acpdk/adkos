@@ -4,8 +4,8 @@ use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 pub use adkos_abi::{
-    Error, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_HEAP_PAGES, MAX_MESSAGE, NO_HANDLE, VERSION,
-    call,
+    Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_HEAP_PAGES, MAX_MESSAGE, MAX_WAIT,
+    NO_HANDLE, VERSION, call,
 };
 
 const MAX_HANDLES: usize = 256;
@@ -20,6 +20,7 @@ pub enum Object {
     Namespace,
     Dma,
     Pci(Pci),
+    Interrupt { vector: u8 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +37,7 @@ pub struct Pci {
 pub struct Stats {
     pub free_kib: u64,
     pub ticks: u64,
+    pub usage: (u64, u64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +87,7 @@ pub trait UserAccess {
     fn stats(&mut self) -> Stats;
     fn clock(&mut self) -> u64;
     fn entropy(&mut self) -> u64;
+    fn interrupted(&mut self, vector: u8) -> bool;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +95,7 @@ pub enum Outcome {
     Return(u64),
     Exit(u64),
     Yield,
+    Block(u64),
 }
 
 #[derive(Debug)]
@@ -137,6 +141,8 @@ pub struct System {
     finished: BTreeMap<u32, Option<crate::UserRun>>,
     random: crate::random::Generator,
     supervised: BTreeMap<u32, Supervision>,
+    waiting: BTreeMap<u32, Vec<Object>>,
+    wakes: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -161,6 +167,8 @@ impl System {
             finished: BTreeMap::new(),
             random: crate::random::Generator::new(),
             supervised: BTreeMap::new(),
+            waiting: BTreeMap::new(),
+            wakes: Vec::new(),
         }
     }
 
@@ -197,6 +205,7 @@ impl System {
     }
 
     pub fn remove(&mut self, id: u32) {
+        self.waiting.remove(&id);
         if let Some(process) = self.processes.remove(&id) {
             for (object, _) in process.handles.into_iter().flatten() {
                 self.release(object);
@@ -238,6 +247,10 @@ impl System {
             supervision.attempts - supervision.left,
             supervision.attempts,
         ))
+    }
+
+    pub fn wakes(&mut self) -> Vec<u32> {
+        core::mem::take(&mut self.wakes)
     }
 
     pub fn watch(&mut self, id: u32) {
@@ -297,6 +310,11 @@ impl System {
             call::CLOCK => Ok(call.user.clock()),
             call::ENTROPY => self.entropy(&mut call, first, second),
             call::ALLOCATE => self.allocate(&mut call, first),
+            call::WAIT => match self.wait(&mut call, first, second, third) {
+                Ok(Some(index)) => Ok(index),
+                Ok(None) => return Outcome::Block(third),
+                Err(error) => Err(error),
+            },
             _ => Err(Error::BadCall),
         };
         Outcome::Return(result.unwrap_or_else(Error::code))
@@ -419,7 +437,73 @@ impl System {
         if let Some(channel) = self.channels[id].as_mut() {
             channel.inbox[peer].push_back(Message { bytes, handle });
         }
+        self.notify(Object::Channel { id, end: peer });
         Ok(len)
+    }
+
+    fn wait(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        address: u64,
+        count: u64,
+        deadline: u64,
+    ) -> Result<Option<u64>, Error> {
+        let count = usize::try_from(count)
+            .ok()
+            .filter(|&count| count <= MAX_WAIT)
+            .ok_or(Error::BadAddress)?;
+        let bytes = if count == 0 {
+            Vec::new()
+        } else {
+            call.user
+                .read(address, count * 8)
+                .ok_or(Error::BadAddress)?
+        };
+        let mut objects = Vec::with_capacity(count);
+        for chunk in bytes.chunks_exact(8) {
+            let mut handle = [0; 8];
+            handle.copy_from_slice(chunk);
+            let (object, _) = self.check(call, u64::from_le_bytes(handle), Rights::READ, "wait")?;
+            if !matches!(object, Object::Channel { .. } | Object::Interrupt { .. }) {
+                return Err(Error::WrongObject);
+            }
+            objects.push(object);
+        }
+        for (index, &object) in objects.iter().enumerate() {
+            if self.ready(call, object) {
+                self.waiting.remove(&call.id);
+                return Ok(Some(index as u64));
+            }
+        }
+        if deadline != FOREVER && call.user.clock() >= deadline {
+            self.waiting.remove(&call.id);
+            return Err(Error::TimedOut);
+        }
+        self.waiting.insert(call.id, objects);
+        Ok(None)
+    }
+
+    fn ready(&self, call: &mut Call<'_, impl UserAccess>, object: Object) -> bool {
+        match object {
+            Object::Channel { id, end } => self.channels[id].as_ref().is_none_or(|channel| {
+                !channel.inbox[end].is_empty() || channel.references[1 - end] == 0
+            }),
+            Object::Interrupt { vector } => call.user.interrupted(vector),
+            _ => false,
+        }
+    }
+
+    fn notify(&mut self, object: Object) {
+        let woken = self
+            .waiting
+            .iter()
+            .filter(|(_, objects)| objects.contains(&object))
+            .map(|(&id, _)| id)
+            .collect::<Vec<_>>();
+        for id in woken {
+            self.waiting.remove(&id);
+            self.wakes.push(id);
+        }
     }
 
     fn receive(
@@ -641,8 +725,15 @@ impl System {
                 }
             }
             Some("sys") => {
-                let Stats { free_kib, ticks } = stats;
-                let _ = write!(out, "name=mem free={free_kib}\nname=time ticks={ticks}\n");
+                let Stats {
+                    free_kib,
+                    ticks,
+                    usage: (busy, idle),
+                } = stats;
+                let _ = write!(
+                    out,
+                    "name=mem free={free_kib}\nname=time ticks={ticks}\nname=cpu busy={busy} idle={idle}\n"
+                );
             }
             Some("dev") => {
                 for (name, object) in &self.devices {
@@ -687,6 +778,12 @@ impl System {
                 continue;
             };
             channel.references[end] = channel.references[end].saturating_sub(1);
+            if channel.references[end] == 0 {
+                self.notify(Object::Channel { id, end: 1 - end });
+            }
+            let Some(Some(channel)) = self.channels.get_mut(id) else {
+                continue;
+            };
             if channel.references == [0, 0]
                 && let Some(channel) = self.channels[id].take()
             {
