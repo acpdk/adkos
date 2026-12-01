@@ -1,22 +1,25 @@
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
+use adkos_abi::message::{HEADER_SIZE, Header};
+use adkos_abi::process::{Launch, Start};
 pub use adkos_abi::{
     Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_IMAGE, MAX_MAPPINGS, MAX_MESSAGE,
-    MAX_SHARED_PAGES, MAX_WAIT, NO_HANDLE, PROGRAM_DOMAIN, VERSION, call,
+    MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call,
 };
 
-const MAX_HANDLES: usize = 256;
-const MAX_QUEUED: usize = 64;
-const MAX_LAUNCHED: usize = 16;
-const MAX_NAME: usize = 32;
+mod handles;
+
+use handles::Table;
+
 const FIRST_LAUNCHED: u32 = 100;
 const RESERVE_PAGES: u64 = 2048;
 const LAUNCH_SHARE: u64 = 4;
-const UNBOUNDED: u64 = u64::MAX;
+const PAGE_BYTES: u64 = 4096;
+pub const UNBOUNDED: u64 = u64::MAX;
 const RUNNABLE: [&str; 4] = ["hello", "fault", "shout", "fetch"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +35,7 @@ pub enum Object {
     Memory { id: usize },
     Launcher,
     Registers { base: u64, size: u64 },
+    Process { id: usize },
 }
 
 #[derive(Debug, Clone)]
@@ -94,6 +98,11 @@ impl Rights {
         Self(self.0 | other.0)
     }
 
+    #[must_use]
+    pub const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
     const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
     }
@@ -127,12 +136,17 @@ pub enum Outcome {
     Exit(u64),
     Yield,
     Block(u64),
+    Killed,
 }
+
+type Owner = (u32, u64);
 
 #[derive(Debug)]
 struct Message {
     bytes: Vec<u8>,
     handle: Option<Handle>,
+    sender: Option<Owner>,
+    pages: u64,
 }
 
 #[derive(Debug, Default)]
@@ -143,16 +157,20 @@ struct Channel {
 
 #[derive(Debug, Clone, Copy)]
 struct Launched {
-    ends: [Object; 2],
-    parent: u32,
-    pages: u64,
+    channel: Object,
+    exit: usize,
+    parent: Owner,
+    lent: Quota,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Process {
-    handles: Vec<Option<Handle>>,
+    handles: Table<Object>,
     used: u64,
     budget: u64,
+    messages: u64,
+    programs: u64,
+    serial: u64,
     mapped: Vec<usize>,
 }
 
@@ -162,21 +180,11 @@ struct Memory {
     references: usize,
 }
 
-impl Process {
-    fn free_slot(&self) -> Option<usize> {
-        self.handles
-            .iter()
-            .position(Option::is_none)
-            .or_else(|| (self.handles.len() < MAX_HANDLES).then_some(self.handles.len()))
-    }
-
-    fn install(&mut self, slot: usize, handle: Handle) {
-        if slot == self.handles.len() {
-            self.handles.push(Some(handle));
-        } else if let Some(entry) = self.handles.get_mut(slot) {
-            *entry = Some(handle);
-        }
-    }
+#[derive(Debug)]
+struct Exit {
+    child: Option<u32>,
+    report: Option<Vec<u8>>,
+    references: usize,
 }
 
 #[derive(Debug, Default)]
@@ -194,6 +202,9 @@ pub struct System {
     programs: &'static [u8],
     program_keys: Option<adkos_keys::List<'static>>,
     launched: BTreeMap<u32, Launched>,
+    exits: Vec<Option<Exit>>,
+    doomed: BTreeSet<u32>,
+    serial: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -225,29 +236,50 @@ impl System {
             programs: &[],
             program_keys: None,
             launched: BTreeMap::new(),
+            exits: Vec::new(),
+            doomed: BTreeSet::new(),
+            serial: 0,
         }
     }
 
-    pub fn create(&mut self, id: u32) -> bool {
+    pub fn create(&mut self, id: u32, quota: Quota) -> bool {
         if self.processes.contains_key(&id) {
             return false;
         }
+        self.serial += 1;
         self.processes.insert(
             id,
             Process {
-                budget: UNBOUNDED,
-                ..Process::default()
+                handles: Table::new(usize::try_from(quota.handles).unwrap_or(usize::MAX)),
+                used: 0,
+                budget: quota.pages,
+                messages: quota.messages,
+                programs: quota.programs,
+                serial: self.serial,
+                mapped: Vec::new(),
             },
         );
         true
     }
 
     pub fn grant(&mut self, id: u32, object: Object, rights: Rights) -> Option<u64> {
-        let process = self.processes.get_mut(&id)?;
-        let slot = process.free_slot()?;
-        process.install(slot, (object, rights));
+        let slot = self
+            .processes
+            .get_mut(&id)?
+            .handles
+            .insert((object, rights))?;
         self.retain(object);
-        Some(slot as u64)
+        Some(slot)
+    }
+
+    #[must_use]
+    pub fn doomed(&self, id: u32) -> bool {
+        self.doomed.contains(&id)
+    }
+
+    #[must_use]
+    pub fn killing(&self) -> bool {
+        !self.doomed.is_empty()
     }
 
     pub fn channel(&mut self) -> [Object; 2] {
@@ -268,8 +300,9 @@ impl System {
 
     pub fn remove(&mut self, id: u32) {
         self.waiting.remove(&id);
-        if let Some(process) = self.processes.remove(&id) {
-            for (object, _) in process.handles.into_iter().flatten() {
+        if let Some(mut process) = self.processes.remove(&id) {
+            let objects: Vec<Object> = process.handles.drain().collect();
+            for object in objects {
                 self.release(object);
             }
             for memory in process.mapped {
@@ -307,6 +340,7 @@ impl System {
             .filter(|supervision| killed && supervision.left > 0)?;
         let process = self.processes.get_mut(&id)?;
         process.used = 0;
+        self.doomed.remove(&id);
         let mapped = core::mem::take(&mut process.mapped);
         supervision.left -= 1;
         let attempt = supervision.attempts - supervision.left;
@@ -336,11 +370,12 @@ impl System {
 
     pub fn finish(&mut self, id: u32, run: crate::UserRun) -> bool {
         if let Some(launched) = self.launched.remove(&id) {
-            let [parent, child] = launched.ends;
-            self.tell(parent, run.outcome);
-            self.release(child);
-            self.refund(launched.parent, launched.pages);
+            self.report(launched.exit, run.outcome);
+            self.release(launched.channel);
+            self.release(Object::Process { id: launched.exit });
+            self.repay(launched.parent, launched.lent);
         }
+        self.doomed.remove(&id);
         self.remove(id);
         self.supervised.remove(&id);
         self.finished
@@ -375,6 +410,9 @@ impl System {
         number: u64,
         [first, second, third, fourth]: [u64; 4],
     ) -> Outcome {
+        if self.doomed.contains(&id) {
+            return Outcome::Killed;
+        }
         let mut call = Call { id, user };
         let result = match number {
             call::EXIT => return Outcome::Exit(first),
@@ -397,6 +435,7 @@ impl System {
             call::SPAWN => self.spawn(&mut call, first, second, third, fourth),
             call::LOAD => self.load(&mut call, first, second, third, fourth),
             call::CHANNEL => self.pair(&mut call),
+            call::KILL => self.kill(&mut call, first),
             call::WAIT => match self.wait(&mut call, first, second, third) {
                 Ok(Some(index)) => Ok(index),
                 Ok(None) => return Outcome::Block(third),
@@ -415,25 +454,21 @@ impl System {
         operation: &str,
     ) -> Result<Handle, Error> {
         let id = call.id;
-        let Some(&(object, rights)) = self
+        let checked = self
             .processes
             .get(&id)
-            .zip(usize::try_from(handle).ok())
-            .and_then(|(process, index)| process.handles.get(index)?.as_ref())
-        else {
-            call.user.audit(format_args!(
-                "process {id} used bad handle {handle} to {operation}"
-            ));
-            return Err(Error::BadHandle);
-        };
-        if rights.contains(needed) {
-            Ok((object, rights))
-        } else {
-            call.user.audit(format_args!(
+            .ok_or(Error::BadHandle)
+            .and_then(|process| process.handles.check(handle, needed));
+        match checked {
+            Err(Error::AccessDenied) => call.user.audit(format_args!(
                 "process {id} denied {operation} on handle {handle}"
-            ));
-            Err(Error::AccessDenied)
+            )),
+            Err(_) => call.user.audit(format_args!(
+                "process {id} used bad handle {handle} to {operation}"
+            )),
+            Ok(_) => {}
         }
+        checked
     }
 
     fn write(
@@ -464,7 +499,10 @@ impl System {
                 .audit(format_args!("process {id} denied widening handle {handle}"));
             return Err(Error::AccessDenied);
         }
-        self.grant(call.id, object, rights).ok_or(Error::NoMemory)
+        let process = self.processes.get_mut(&call.id).ok_or(Error::BadHandle)?;
+        let slot = process.handles.duplicate(handle, rights)?;
+        self.retain(object);
+        Ok(slot)
     }
 
     fn pair(&mut self, call: &mut Call<'_, impl UserAccess>) -> Result<u64, Error> {
@@ -483,7 +521,9 @@ impl System {
     }
 
     fn close(&mut self, call: &mut Call<'_, impl UserAccess>, handle: u64) -> Result<u64, Error> {
-        let (object, _) = self.take(call, handle, Rights::NONE, "close")?;
+        self.check(call, handle, Rights::NONE, "close")?;
+        let process = self.processes.get_mut(&call.id).ok_or(Error::BadHandle)?;
+        let object = process.handles.close(handle)?;
         self.release(object);
         Ok(0)
     }
@@ -495,16 +535,11 @@ impl System {
         needed: Rights,
         operation: &str,
     ) -> Result<Handle, Error> {
-        let taken = self.check(call, handle, needed, operation)?;
-        if let Some(slot) = self
-            .processes
+        self.check(call, handle, needed, operation)?;
+        self.processes
             .get_mut(&call.id)
-            .zip(usize::try_from(handle).ok())
-            .and_then(|(process, index)| process.handles.get_mut(index))
-        {
-            *slot = None;
-        }
-        Ok(taken)
+            .and_then(|process| process.handles.take(handle))
+            .ok_or(Error::BadHandle)
     }
 
     fn send(
@@ -524,20 +559,46 @@ impl System {
         if channel.references[peer] == 0 {
             return Err(Error::PeerClosed);
         }
-        if channel.inbox[peer].len() >= MAX_QUEUED {
+        let sender = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
+        if sender.messages == 0 {
             return Err(Error::WouldBlock);
         }
-        let bytes = read_message(call, address, len)?;
+        let owner = (call.id, sender.serial);
+        if transfer == handle {
+            return Err(Error::AccessDenied);
+        }
+        if transfer != NO_HANDLE {
+            self.check(call, transfer, Rights::TRANSFER, "transfer")?;
+        }
+        let pages = if len > MAX_MESSAGE as u64 {
+            let pages = len.div_ceil(PAGE_BYTES);
+            self.charge(call, pages)?;
+            pages
+        } else {
+            0
+        };
+        let Some(bytes) = usize::try_from(len)
+            .ok()
+            .and_then(|len| call.user.read(address, len))
+        else {
+            self.refund(call.id, pages);
+            return Err(Error::BadAddress);
+        };
         let handle = if transfer == NO_HANDLE {
             None
         } else {
-            if transfer == handle {
-                return Err(Error::AccessDenied);
-            }
             Some(self.take(call, transfer, Rights::TRANSFER, "transfer")?)
         };
         if let Some(channel) = self.channels[id].as_mut() {
-            channel.inbox[peer].push_back(Message { bytes, handle });
+            channel.inbox[peer].push_back(Message {
+                bytes,
+                handle,
+                sender: Some(owner),
+                pages,
+            });
+        }
+        if let Some(sender) = self.processes.get_mut(&call.id) {
+            sender.messages -= 1;
         }
         self.notify(Object::Channel { id, end: peer });
         Ok(len)
@@ -550,9 +611,13 @@ impl System {
         count: u64,
         deadline: u64,
     ) -> Result<Option<u64>, Error> {
+        let limit = self
+            .processes
+            .get(&call.id)
+            .map_or(0, |process| process.handles.limit());
         let count = usize::try_from(count)
             .ok()
-            .filter(|&count| count <= MAX_WAIT)
+            .filter(|&count| count <= limit)
             .ok_or(Error::BadAddress)?;
         let bytes = if count == 0 {
             Vec::new()
@@ -566,7 +631,10 @@ impl System {
             let mut handle = [0; 8];
             handle.copy_from_slice(chunk);
             let (object, _) = self.check(call, u64::from_le_bytes(handle), Rights::READ, "wait")?;
-            if !matches!(object, Object::Channel { .. } | Object::Interrupt { .. }) {
+            if !matches!(
+                object,
+                Object::Channel { .. } | Object::Interrupt { .. } | Object::Process { .. }
+            ) {
                 return Err(Error::WrongObject);
             }
             objects.push(object);
@@ -591,6 +659,7 @@ impl System {
                 !channel.inbox[end].is_empty() || channel.references[1 - end] == 0
             }),
             Object::Interrupt { vector } => call.user.interrupted(vector),
+            Object::Process { id } => self.exit(id).is_none_or(|exit| exit.report.is_some()),
             _ => false,
         }
     }
@@ -616,9 +685,23 @@ impl System {
         capacity: u64,
         received: u64,
     ) -> Result<u64, Error> {
-        let (Object::Channel { id, end }, _) = self.check(call, handle, Rights::READ, "receive")?
-        else {
-            return Err(Error::WrongObject);
+        let (id, end) = match self.check(call, handle, Rights::READ, "receive")? {
+            (Object::Channel { id, end }, _) => (id, end),
+            (Object::Process { id }, _) => {
+                let report = self
+                    .exit(id)
+                    .and_then(|exit| exit.report.as_ref())
+                    .ok_or(Error::WouldBlock)?;
+                return if report.len() as u64 <= capacity
+                    && call.user.write(address, report)
+                    && call.user.write(received, &NO_HANDLE.to_le_bytes())
+                {
+                    Ok(report.len() as u64)
+                } else {
+                    Err(Error::BadAddress)
+                };
+            }
+            _ => return Err(Error::WrongObject),
         };
         let channel = self.channels[id].as_ref().ok_or(Error::BadHandle)?;
         let Some(message) = channel.inbox[end].front() else {
@@ -628,27 +711,36 @@ impl System {
                 Error::WouldBlock
             });
         };
-        if message.bytes.len() as u64 > capacity || !call.user.write(address, &message.bytes) {
+        let len = message.bytes.len() as u64;
+        if len > capacity {
+            return if call.user.write(received, &len.to_le_bytes()) {
+                Err(Error::NoMemory)
+            } else {
+                Err(Error::BadAddress)
+            };
+        }
+        if !call.user.write(address, &message.bytes) {
             return Err(Error::BadAddress);
         }
         let process = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
         let slot = match message.handle {
-            Some(_) => Some(process.free_slot().ok_or(Error::NoMemory)?),
+            Some(_) => Some(process.handles.vacant().ok_or(Error::NoMemory)?),
             None => None,
         };
-        let value = slot.map_or(NO_HANDLE, |slot| slot as u64);
-        if !call.user.write(received, &value.to_le_bytes()) {
+        if !call
+            .user
+            .write(received, &slot.unwrap_or(NO_HANDLE).to_le_bytes())
+        {
             return Err(Error::BadAddress);
         }
         let message = self.channels[id]
             .as_mut()
             .and_then(|channel| channel.inbox[end].pop_front())
             .ok_or(Error::WouldBlock)?;
-        if let (Some(handle), Some(slot), Some(process)) =
-            (message.handle, slot, self.processes.get_mut(&call.id))
-        {
-            process.install(slot, handle);
+        if let (Some(handle), Some(process)) = (message.handle, self.processes.get_mut(&call.id)) {
+            process.handles.insert(handle);
         }
+        self.repay_message(&message);
         Ok(message.bytes.len() as u64)
     }
 
@@ -728,7 +820,9 @@ impl System {
             return Err(Error::BadAddress);
         }
         let process = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
-        let slot = process.free_slot().ok_or(Error::NoMemory)?;
+        if process.handles.spare() == 0 {
+            return Err(Error::NoMemory);
+        }
         self.charge(call, pages)?;
         let Some(frames) = call.user.share(pages) else {
             self.refund(call.id, pages);
@@ -746,11 +840,8 @@ impl System {
             frames,
             references: 0,
         });
-        if let Some(process) = self.processes.get_mut(&call.id) {
-            process.install(slot, (Object::Memory { id }, Rights::ALL));
-        }
-        self.retain(Object::Memory { id });
-        Ok(slot as u64)
+        self.grant(call.id, Object::Memory { id }, Rights::ALL)
+            .ok_or(Error::NoMemory)
     }
 
     fn allocate(&mut self, call: &mut Call<'_, impl UserAccess>, pages: u64) -> Result<u64, Error> {
@@ -914,7 +1005,7 @@ impl System {
             None => out.push_str("name=file\nname=proc\nname=sys\nname=dev\n"),
             Some("proc") => {
                 for (id, process) in &self.processes {
-                    let handles = process.handles.iter().flatten().count();
+                    let handles = process.handles.held();
                     let _ = writeln!(out, "id={id} handles={handles}");
                 }
             }
@@ -972,6 +1063,11 @@ impl System {
                     memory.references += 1;
                 }
             }
+            Object::Process { id } => {
+                if let Some(Some(exit)) = self.exits.get_mut(id) {
+                    exit.references += 1;
+                }
+            }
             _ => {}
         }
     }
@@ -987,8 +1083,8 @@ impl System {
         let mut pending: Vec<(usize, usize)> = self
             .processes
             .values()
-            .flat_map(|process| process.handles.iter().flatten().map(|handle| handle.0))
-            .chain(self.launched.values().flat_map(|launched| launched.ends))
+            .flat_map(|process| process.handles.objects())
+            .chain(self.launched.values().map(|launched| launched.channel))
             .filter_map(|object| match object {
                 Object::Channel { id, end } => Some((id, end)),
                 _ => None,
@@ -1013,25 +1109,23 @@ impl System {
                 continue;
             };
             for (end, _) in ends.iter().enumerate().filter(|(_, reached)| !**reached) {
-                orphans.extend(
-                    channel.inbox[end]
-                        .drain(..)
-                        .filter_map(|message| Some(message.handle?.0)),
-                );
+                orphans.extend(channel.inbox[end].drain(..));
             }
             if *ends == [false, false] {
                 self.channels[id] = None;
             }
         }
+        let orphans = self.discard(orphans);
         self.drop_references(orphans);
     }
 
     fn drop_references(&mut self, mut pending: Vec<Object>) -> bool {
         let mut orphaned = false;
         while let Some(object) = pending.pop() {
-            if let Object::Memory { id } = object {
-                self.drop_memory(id);
-                continue;
+            match object {
+                Object::Memory { id } => self.drop_memory(id),
+                Object::Process { id } => self.drop_exit(id),
+                _ => {}
             }
             let Object::Channel { id, end } = object else {
                 continue;
@@ -1050,29 +1144,50 @@ impl System {
             if channel.references == [0, 0]
                 && let Some(channel) = self.channels[id].take()
             {
-                pending.extend(
-                    channel
-                        .inbox
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|message| Some(message.handle?.0)),
-                );
+                let messages = channel.inbox.into_iter().flatten().collect();
+                pending.extend(self.discard(messages));
             }
         }
         orphaned
     }
 }
 
-fn launch_options(call: &mut Call<'_, impl UserAccess>, address: u64) -> Result<(u64, u64), Error> {
-    let bytes = call.user.read(address, 16).ok_or(Error::BadAddress)?;
-    let word = |at: usize| {
-        bytes
-            .get(at..at + 8)
-            .and_then(|word| word.try_into().ok())
-            .map(u64::from_le_bytes)
-            .ok_or(Error::BadAddress)
-    };
-    Ok((word(0)?, word(8)?))
+fn words(
+    call: &mut Call<'_, impl UserAccess>,
+    address: u64,
+    count: u64,
+) -> Result<Vec<u64>, Error> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let bytes = usize::try_from(count)
+        .ok()
+        .and_then(|count| count.checked_mul(8))
+        .and_then(|len| call.user.read(address, len))
+        .ok_or(Error::BadAddress)?;
+    Ok(bytes
+        .chunks_exact(8)
+        .map(|chunk| {
+            let mut word = [0; 8];
+            word.copy_from_slice(chunk);
+            u64::from_le_bytes(word)
+        })
+        .collect())
+}
+
+fn launch_options(call: &mut Call<'_, impl UserAccess>, address: u64) -> Result<Launch, Error> {
+    call.user
+        .read(address, Launch::SIZE)
+        .and_then(|bytes| Launch::decode(&bytes))
+        .ok_or(Error::BadAddress)
+}
+
+const fn share(spare: u64, asked: u64) -> u64 {
+    if asked == 0 {
+        spare / LAUNCH_SHARE
+    } else {
+        asked
+    }
 }
 
 impl System {
@@ -1088,11 +1203,13 @@ impl System {
             return Err(Error::WrongObject);
         };
         let options = launch_options(call, options)?;
-        let name = usize::try_from(len)
-            .ok()
-            .filter(|&len| len <= MAX_NAME)
+        let name = RUNNABLE
+            .iter()
+            .any(|name| name.len() as u64 == len)
+            .then(|| usize::try_from(len).ok())
+            .flatten()
             .and_then(|len| call.user.read(address, len))
-            .ok_or(Error::BadAddress)?;
+            .ok_or(Error::NotFound)?;
         let name = core::str::from_utf8(&name).map_err(|_| Error::NotFound)?;
         if !RUNNABLE.contains(&name) {
             return Err(Error::NotFound);
@@ -1144,73 +1261,207 @@ impl System {
         self.launch(call, Image::Loaded(Arc::from(image)), options)
     }
 
+    fn arguments(
+        call: &mut Call<'_, impl UserAccess>,
+        (address, len): (u64, u64),
+    ) -> Result<Option<Vec<u8>>, Error> {
+        if len == 0 {
+            return Ok(None);
+        }
+        let text = usize::try_from(len)
+            .ok()
+            .filter(|&len| len <= MAX_MESSAGE - HEADER_SIZE)
+            .and_then(|len| call.user.read(address, len))
+            .ok_or(Error::BadAddress)?;
+        let header = Header {
+            protocol: adkos_abi::process::PROTOCOL,
+            method: adkos_abi::process::ARGUMENTS,
+        };
+        let mut bytes = alloc::vec![0; HEADER_SIZE + text.len()];
+        header.encode(&text, &mut bytes).ok_or(Error::BadAddress)?;
+        Ok(Some(bytes))
+    }
+
+    fn lendable(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        asked: Quota,
+        moved: usize,
+    ) -> Result<Quota, Error> {
+        let free = call.user.stats().free_kib / 4 / LAUNCH_SHARE;
+        let caller = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
+        let remaining = caller.budget.saturating_sub(caller.used);
+        let spare = (caller.handles.spare() + moved).saturating_sub(2) as u64;
+        let quota = Quota {
+            pages: if asked.pages == 0 {
+                remaining.min(free)
+            } else {
+                asked.pages
+            },
+            handles: share(spare, asked.handles).max(moved as u64 + 1),
+            messages: share(caller.messages, asked.messages),
+            programs: share(caller.programs.saturating_sub(1), asked.programs),
+        };
+        if quota.pages > remaining
+            || quota.handles > spare
+            || quota.messages > caller.messages
+            || quota.programs >= caller.programs
+        {
+            call.user
+                .audit(format_args!("process {} exceeded its quota", call.id));
+            return Err(Error::NoMemory);
+        }
+        Ok(quota)
+    }
+
     fn launch(
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
         image: Image,
-        (argument, pages): (u64, u64),
+        options: Launch,
     ) -> Result<u64, Error> {
-        let caller = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
-        if self.launched.len() >= MAX_LAUNCHED || caller.free_slot().is_none() {
-            return Err(Error::NoMemory);
+        let arguments = Self::arguments(call, options.arguments)?;
+        let limit = self
+            .processes
+            .get(&call.id)
+            .map_or(0, |caller| caller.handles.limit() as u64);
+        if options.handles.1 >= limit {
+            return Err(Error::BadAddress);
         }
+        let moved = words(call, options.handles.0, options.handles.1)?;
+        for (index, &handle) in moved.iter().enumerate() {
+            if moved[..index].contains(&handle) {
+                return Err(Error::AccessDenied);
+            }
+            self.check(call, handle, Rights::TRANSFER, "transfer")?;
+        }
+        let start = Start {
+            parent: u32::try_from(moved.len()).map_err(|_| Error::BadAddress)?,
+            arguments: u32::try_from(options.arguments.1).map_err(|_| Error::BadAddress)?,
+        };
+        let quota = self.lendable(call, options.quota, moved.len())?;
         let id = (FIRST_LAUNCHED..u32::MAX)
             .find(|id| !self.processes.contains_key(id) && !self.finished.contains_key(id))
             .ok_or(Error::NoMemory)?;
-        let remaining = caller.budget.saturating_sub(caller.used);
-        let share = call.user.stats().free_kib / 4 / LAUNCH_SHARE;
-        let budget = if pages == 0 {
-            remaining.min(share)
-        } else {
-            pages
+        self.create(id, quota);
+        let (Some(mut caller), Some(mut child)) =
+            (self.processes.remove(&call.id), self.processes.remove(&id))
+        else {
+            return Err(Error::BadHandle);
         };
-        if budget > remaining {
-            call.user.audit(format_args!(
-                "process {} exceeded its memory budget",
-                call.id
-            ));
-            return Err(Error::NoMemory);
+        for &handle in &moved {
+            if let Some(taken) = caller.handles.take(handle) {
+                child.handles.insert(taken);
+            }
         }
-        let [parent, child] = self.channel();
-        let both = Rights::READ.with(Rights::WRITE);
-        self.create(id);
-        if let Some(process) = self.processes.get_mut(&id) {
-            process.budget = budget;
-        }
-        self.grant(id, Object::Console, Rights::ALL);
-        self.grant(id, child, both);
-        self.retain(child);
-        let slot = self.grant(call.id, parent, both).ok_or(Error::NoMemory)?;
-        let charged = self
-            .processes
-            .get_mut(&call.id)
-            .filter(|caller| caller.budget != UNBOUNDED)
-            .map_or(0, |caller| {
-                caller.used += budget;
-                budget
-            });
-        let launched = Launched {
-            ends: [parent, child],
-            parent: call.id,
+        let charged = if caller.budget == UNBOUNDED {
+            0
+        } else {
+            quota.pages
+        };
+        let lent = Quota {
             pages: charged,
+            programs: quota.programs + 1,
+            ..quota
         };
-        self.launched.insert(id, launched);
-        if call.user.start(id, image, argument) {
-            Ok(slot)
-        } else {
-            self.launched.remove(&id);
-            self.refund(call.id, charged);
-            self.release(child);
-            self.remove(id);
-            let _ = self.close(call, slot);
-            Err(Error::NoMemory)
+        caller.used += lent.pages;
+        caller
+            .handles
+            .lend(usize::try_from(quota.handles).unwrap_or(usize::MAX));
+        caller.messages -= lent.messages;
+        caller.programs -= lent.programs;
+        let owner = (call.id, caller.serial);
+        self.processes.insert(call.id, caller);
+        self.processes.insert(id, child);
+        let [parent, channel] = self.channel();
+        let both = Rights::READ.with(Rights::WRITE);
+        self.grant(id, channel, both);
+        self.retain(channel);
+        if let (Some(bytes), Object::Channel { id, end }) = (arguments.as_ref(), channel)
+            && let Some(Some(channel)) = self.channels.get_mut(id)
+        {
+            channel.inbox[end].push_back(Message {
+                bytes: bytes.clone(),
+                handle: None,
+                sender: None,
+                pages: 0,
+            });
         }
+        let exit = self
+            .exits
+            .iter()
+            .position(Option::is_none)
+            .unwrap_or_else(|| {
+                self.exits.push(None);
+                self.exits.len() - 1
+            });
+        self.exits[exit] = Some(Exit {
+            child: Some(id),
+            report: None,
+            references: 1,
+        });
+        let process = Object::Process { id: exit };
+        let watch = self.grant(call.id, process, Rights::ALL.without(Rights::MAP));
+        let talk = self.grant(call.id, parent, both);
+        self.launched.insert(
+            id,
+            Launched {
+                channel,
+                exit,
+                parent: owner,
+                lent,
+            },
+        );
+        if let (Some(watch), Some(talk)) = (watch, talk)
+            && call.user.start(id, image, start.word())
+        {
+            return Ok(watch | talk << 32);
+        }
+        self.unlaunch(call, id, &moved, [watch, talk]);
+        Err(Error::NoMemory)
     }
 
-    fn tell(&mut self, parent: Object, outcome: Option<crate::UserOutcome>) {
-        let Object::Channel { id, end } = parent else {
-            return;
+    fn unlaunch(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        id: u32,
+        moved: &[u64],
+        granted: [Option<u64>; 2],
+    ) {
+        for handle in granted.into_iter().flatten() {
+            let _ = self.close(call, handle);
+        }
+        if let (Some(mut caller), Some(mut child)) =
+            (self.processes.remove(&call.id), self.processes.remove(&id))
+        {
+            for (slot, &handle) in moved.iter().enumerate() {
+                if let Some(taken) = child.handles.take(slot as u64) {
+                    caller.handles.place(handle, taken);
+                }
+            }
+            self.processes.insert(call.id, caller);
+            self.processes.insert(id, child);
+        }
+        self.finish(id, crate::UserRun::default());
+    }
+
+    fn kill(&mut self, call: &mut Call<'_, impl UserAccess>, handle: u64) -> Result<u64, Error> {
+        let (Object::Process { id }, _) = self.check(call, handle, Rights::WRITE, "kill")? else {
+            return Err(Error::WrongObject);
         };
+        if let Some(child) = self.exit(id).and_then(|exit| exit.child) {
+            self.doomed.insert(child);
+            self.waiting.remove(&child);
+            self.wakes.push(child);
+        }
+        Ok(0)
+    }
+
+    fn exit(&self, id: usize) -> Option<&Exit> {
+        self.exits.get(id)?.as_ref()
+    }
+
+    fn report(&mut self, exit: usize, outcome: Option<crate::UserOutcome>) {
         let (method, code, fault) = match outcome {
             Some(crate::UserOutcome::Exited(code)) => (adkos_abi::process::EXITED, code, ""),
             Some(crate::UserOutcome::Killed { fault, code, .. }) => {
@@ -1220,22 +1471,61 @@ impl System {
         };
         let mut payload = Vec::from(code.to_le_bytes());
         payload.extend_from_slice(fault.as_bytes());
-        let header = adkos_abi::message::Header {
+        let header = Header {
             protocol: adkos_abi::process::PROTOCOL,
             method,
         };
-        let mut bytes = alloc::vec![0; adkos_abi::message::HEADER_SIZE + payload.len()];
-        if header.encode(&payload, &mut bytes).is_none() {
-            return;
+        let mut bytes = alloc::vec![0; HEADER_SIZE + payload.len()];
+        let _ = header.encode(&payload, &mut bytes);
+        if let Some(Some(entry)) = self.exits.get_mut(exit) {
+            entry.child = None;
+            entry.report = Some(bytes);
+            self.notify(Object::Process { id: exit });
         }
-        if let Some(Some(channel)) = self.channels.get_mut(id)
-            && channel.references[end] > 0
-        {
-            channel.inbox[end].push_back(Message {
-                bytes,
-                handle: None,
-            });
-            self.notify(parent);
+    }
+
+    fn repay(&mut self, (id, serial): Owner, lent: Quota) {
+        let Some(process) = self
+            .processes
+            .get_mut(&id)
+            .filter(|process| process.serial == serial)
+        else {
+            return;
+        };
+        process.used = process.used.saturating_sub(lent.pages);
+        process
+            .handles
+            .repay(usize::try_from(lent.handles).unwrap_or(usize::MAX));
+        process.messages = process.messages.saturating_add(lent.messages);
+        process.programs = process.programs.saturating_add(lent.programs);
+    }
+
+    fn repay_message(&mut self, message: &Message) {
+        if let Some(sender) = message.sender {
+            let lent = Quota {
+                messages: 1,
+                pages: message.pages,
+                ..Quota::default()
+            };
+            self.repay(sender, lent);
+        }
+    }
+
+    fn discard(&mut self, messages: Vec<Message>) -> Vec<Object> {
+        let mut objects = Vec::new();
+        for message in messages {
+            self.repay_message(&message);
+            objects.extend(message.handle.map(|handle| handle.0));
+        }
+        objects
+    }
+
+    fn drop_exit(&mut self, id: usize) {
+        if let Some(Some(exit)) = self.exits.get_mut(id) {
+            exit.references = exit.references.saturating_sub(1);
+            if exit.references == 0 {
+                self.exits[id] = None;
+            }
         }
     }
 

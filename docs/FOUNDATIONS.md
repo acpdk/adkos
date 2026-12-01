@@ -337,19 +337,20 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 - Unit tests on the host for pure logic; integration tests inside QEMU, both run locally with `cargo xtask test`.
 - Fuzzing of the system call layer and Kani proofs on rings and parsers in CI; Miri on `core`. The plan for deeper proofs is roadmap item 7.
 - Benchmarks for syscall latency, context switch and I/O, tracked over time.
-- Every phase ends with an audit in the same pull request, run with exactly
-  this prompt, and the pull request summarizes what it found:
-
-  The `// SAFETY:` comments are not removed by this audit.
-
-  > Antes de continuar, realiza una auditoria completa en busca de errores, fallos de diseño o malas practicas y corrige los todos. Busca posibles optimizaciones de código para reducir su tamaño y legibilidad. Encuentra posibles mejoras de rendimiento y seguridad y aplicalas. Encuentra y elimina todo tipo de comentario. Es importante no entrar en bucle y solo aplicar aquello que realmente es viable y aporta al proyecto. Optimiza al máximo tu uso de tokens.
+- Every phase ends with an audit in the same pull request, and the pull
+  request summarizes what it found. The audit looks for bugs, design flaws and
+  bad practices and fixes them; looks for ways to make the code smaller and
+  easier to read, and for performance and security improvements, and applies
+  them; and removes comments. It applies only what is viable and adds value to
+  the project, and does not repeat passes in a loop. The `// SAFETY:` comments
+  are not removed by this audit.
 
 ## Known debt
 
 Fixed limits and shortcuts that the base still carries. Each one is removed, or replaced by a limit granted as a capability, before new features are added.
 
 - Per-process memory: services started at boot are unbounded above an 8 MiB reserve; heap pages are only returned when the process ends; allocations of 1024 pages, 16 DMA pages, 256 shared pages and 64 mappings per call (`libs/abi`).
-- Per process: 256 handles, 64 queued messages, 16 launched programs; messages up to 4 KiB; waits on 16 handles at most (`kernel/src/process.rs`, `libs/abi`).
+- Quotas: handles, queued messages and launched programs are quotas a parent lends out of its own when it launches a program (`Quota` in `libs/abi`), returned when the child ends; boot services start with 1024 handles, 256 messages and 64 programs. A wait covers up to the caller's handle quota. Messages over 4 KiB are copied by the kernel and charged to the sender's memory budget until received; zero-copy transfer of large messages waits for unmapping shared memory. `kill` takes effect at the target's next system call or timer tick in user mode.
 - Program images up to 1 MiB; 64 CPUs; 4 I/O APICs.
 - `adkfs`: names up to 27 bytes; volumes up to 2 TiB (32-bit block numbers); a replacing write fits one journal transaction (about 120 KiB, larger files are written in parts); directories and free inodes are searched linearly.
 - System calls are direct, not queue-based; bulk driver traffic does not use rings yet; rings are single-producer.
@@ -357,7 +358,7 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 - Up to 8 VT-d units on PCI segment 0; requests from conventional PCI behind a bridge are not aliased to the bridge; if a unit with an explicit scope cannot start, devices no longer fall back to the include-all unit and only explicitly scoped devices are isolated; interrupt remapping only when every unit supports it and lists every I/O APIC, all device interrupts go to the boot processor, HPET is not remapped; no AMD-Vi; no KASLR.
 - NVMe with one I/O queue; xHCI without hubs or mass storage; CRB firmware TPMs, protection classes and a recovery key pending.
 - `unsafe` beyond the three allowed places: `libs/heap` (allocator free lists, 10 blocks) and the user runtime's DMA, shared-memory and allocator code (18 blocks). Every block carries a `// SAFETY:` comment enforced by clippy; none is proved.
-- Verification: Kani covers rings and the key list, initrd, the FADT, DMAR and MADT parsers, the IPv4, UDP, TCP, DHCP and DNS parsers, and the kernel's handle rights check. Kani found the short TCP header crash fixed in #69. `duplicate` and `close` through the whole kernel `System` still exhaust memory (over 13 GiB: handle table growth and channel collection), so they are covered only by tests and a 200,000-call system call fuzzer.
+- Verification: Kani covers rings and the key list, initrd, the FADT, DMAR and MADT parsers, the IPv4, UDP, TCP, DHCP and DNS parsers, the kernel's handle rights check and the handle table on its own (`duplicate`, `close` and lending, with a bounded table). Kani found the short TCP header crash fixed in #69. Reference counting and channel collection through the whole `System` are covered only by tests and a 200,000-call system call fuzzer.
 - Miri skips `crypto`, `fs`, `keys`, `sign`, `vault` and the kernel: their tests take minutes or do not finish under it (the kernel's `iommu` hang tests spin), and the user runtime's `unsafe` has no host tests.
 - Mutation testing (`cargo xtask mutants`, parsers and handles only) leaves 114 changes no test notices: 60 in `libs/net/src/tcp.rs`, 16 in `dns.rs`, 15 in `kernel/src/process.rs`, about 6 each in the abi, ACPI, ELF and initrd parsers (list in `mutants.out/missed.txt` after a run).
 - Coverage gaps in critical code: `kernel/src/pci.rs` 71 % of lines, `libs/crypto/src/aes.rs` 79 %, `libs/abi` 81 %.
@@ -383,7 +384,7 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 4. Attenuated, time-limited handles: a process can pass another a narrower right that expires.
 5. `adkfs` on top of the page cache.
 6. Complete DMA and address isolation: AMD-Vi and KASLR.
-7. Deeper verification: Kani on `duplicate` and `close` once the handle table can be checked apart from `System`. Later, once the kernel design stops changing, Verus for the frame allocator, page tables and IOMMU mappings, as Atmosphere and Asterinas do, and Aeneas with Lean for cryptography and parsers that need full proofs. Creusot and Prusti are not used, being less mature for kernel code. The whole kernel is out of reach (seL4 took about 20 person-years for 9,000 lines designed for the proof); drivers, hardware and configuration stay outside the proofs.
+7. Deeper verification: Kani on channel collection. Later, once the kernel design stops changing, Verus for the frame allocator, page tables and IOMMU mappings, as Atmosphere and Asterinas do, and Aeneas with Lean for cryptography and parsers that need full proofs. Creusot and Prusti are not used, being less mature for kernel code. The whole kernel is out of reach (seL4 took about 20 person-years for 9,000 lines designed for the proof); drivers, hardware and configuration stay outside the proofs.
 8. Real hardware: xHCI hubs and mass storage, and every phase tested on a physical machine.
 
 ### System services

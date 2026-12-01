@@ -1,93 +1,93 @@
-# CI: runners de GitHub y runner propio (opcional)
+# CI: GitHub-hosted runners and an optional self-hosted runner
 
-El repositorio es público, así que los workflows de `.github/workflows/` corren
-en runners alojados de GitHub (`ubuntu-latest`), gratis y sin límite de
-minutos. La preparación común (Rust, caché de cargo con `Swatinem/rust-cache`,
-herramientas de cargo, QEMU/OVMF con KVM, Kani en caché) está en
-`.github/actions/setup`.
+The repository is public, so the workflows in `.github/workflows/` run on
+GitHub-hosted runners (`ubuntu-latest`). The shared setup (Rust, the cargo
+cache with `Swatinem/rust-cache`, cargo tools, QEMU/OVMF with KVM, Kani in a
+cache) lives in `.github/actions/setup`.
 
-| Workflow  | Cuándo                                   | Qué ejecuta            | Tiempo aprox.      |
+| Workflow  | When                                     | Runs                   | Approximate time   |
 |-----------|------------------------------------------|------------------------|--------------------|
-| `ci-fast` | cada pull request a `main`               | `cargo xtask ci-fast`  | unos minutos       |
-| `ci-full` | cada pull request y cada fusión en `main`| `cargo xtask ci-full`  | según QEMU y Kani  |
-| `nightly` | cada noche a las 03:00 UTC               | `cargo xtask nightly`  | ~1 h               |
+| `ci-fast` | every pull request to `main`             | `cargo xtask ci-fast`  | a few minutes      |
+| `ci-full` | every pull request and every merge to `main` | `cargo xtask ci-full` | depends on QEMU and Kani |
+| `nightly` | every night at 03:00 UTC                 | `cargo xtask nightly`  | ~1 h               |
 
-`ci-fast` es el check obligatorio para fusionar en `main`. `nightly` seguirá en
-rojo mientras queden mutantes sin detectar (ver *Known debt* en
-`docs/FOUNDATIONS.md`); el informe queda como artefacto del run.
+`ci-fast` is the required check for merging into `main`. `nightly` stays red
+while undetected mutants remain (see *Known debt* in `docs/FOUNDATIONS.md`);
+the report is kept as an artifact of the run.
 
-## Runner propio (opcional)
+## Self-hosted runner (optional)
 
-Ya no hace falta. Sirve si quieres correr los workflows en tu equipo (por
-ejemplo, para conservar `target/` y el corpus del fuzz entre ejecuciones). En un
-repositorio público, **nunca** lo uses para pull requests: cualquiera podría
-proponer código que se ejecute en tu equipo. Úsalo solo con `workflow_dispatch`
-o en un fork privado.
+It is not required. It is useful for running the workflows on a local
+machine, for example to keep `target/` and the fuzz corpus between runs. In a
+public repository, **never** use it for pull requests: anyone could propose
+code that would run on that machine. Use it only with `workflow_dispatch` or
+in a private fork.
 
-## 1. Paquetes del sistema y usuario dedicado
+## 1. System packages and a dedicated user
 
-Con tu usuario (necesita `sudo`):
+As an administrator (needs `sudo`):
 
 ```sh
-# Debian/Ubuntu; en Arch: sudo pacman -S qemu-full edk2-ovmf base-devel
+# Debian/Ubuntu; on Arch: sudo pacman -S qemu-full edk2-ovmf base-devel
 sudo apt install build-essential curl git qemu-system-x86 ovmf
 sudo adduser --disabled-password adkos-ci
 ```
 
-`adkos-ci` no tiene `sudo`, así un trabajo no puede tocar tus archivos ni el
-sistema.
+`adkos-ci` has no `sudo`, so a job cannot touch other users' files or the
+system.
 
-## 2. Herramientas de Rust (una sola vez, como `adkos-ci`)
+## 2. Rust tools (once, as `adkos-ci`)
 
 ```sh
 sudo -iu adkos-ci
 
-# Rust: la versión fija de rust-toolchain.toml se instala sola al compilar
+# Rust: the version pinned in rust-toolchain.toml installs itself on the first build
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
 . ~/.cargo/env
 rustup toolchain install nightly --profile minimal -c miri,rust-src
 rustup component add llvm-tools-preview --toolchain 1.97.0
 
-# Herramientas de cargo
+# Cargo tools
 cargo install --locked cargo-deny cargo-llvm-cov cargo-mutants cargo-fuzz kani-verifier
 cargo kani setup
 ```
 
-## 3. Registrar el runner
+## 3. Register the runner
 
-1. En GitHub: **Settings → Actions → Runners → New self-hosted runner**, elige
-   *Linux* y *x64*. La página da los comandos de descarga y un token temporal.
-2. Ejecuta la descarga en `~/actions-runner` y luego, con el token de esa página:
+1. On GitHub: **Settings → Actions → Runners → New self-hosted runner**,
+   choose *Linux* and *x64*. The page gives the download commands and a
+   temporary token.
+2. Run the download in `~/actions-runner`, then, with the token from that page:
 
    ```sh
-   ./config.sh --url https://github.com/acpdk/adkos --token <TOKEN> \
-     --name adkos-pc --labels adkos --unattended
+   ./config.sh --url https://github.com/<owner>/adkos --token <TOKEN> \
+     --name adkos-runner --labels adkos --unattended
    ```
 
-   Para usarlo, cambia `runs-on: ubuntu-latest` por
-   `runs-on: [self-hosted, linux, x64, adkos]` en el workflow que quieras.
-3. Instálalo como servicio para que arranque con el equipo:
+   To use it, change `runs-on: ubuntu-latest` to
+   `runs-on: [self-hosted, linux, x64, adkos]` in the workflow you want.
+3. Install it as a service so it starts with the machine:
 
    ```sh
-   exit                                  # vuelve a tu usuario
+   exit                                  # back to the administrator user
    cd /home/adkos-ci/actions-runner
    sudo ./svc.sh install adkos-ci && sudo ./svc.sh start
    ```
 
-   El servicio usa el `PATH` guardado en `.path` al configurar; si `cargo` no
-   aparece, añade `/home/adkos-ci/.cargo/bin` a ese archivo y reinicia el
-   servicio (`sudo ./svc.sh stop && sudo ./svc.sh start`).
+   The service uses the `PATH` saved in `.path` during configuration; if
+   `cargo` is not found, add `/home/adkos-ci/.cargo/bin` to that file and
+   restart the service (`sudo ./svc.sh stop && sudo ./svc.sh start`).
 
-Para probarlo: **Actions → ci-fast → Run workflow**. El runner descarga el
-repositorio con su propio token, así que `adkos-ci` no necesita credenciales
-de GitHub. Los builds, las claves de desarrollo y el corpus del fuzz se quedan
-en `~/actions-runner/_work` entre ejecuciones.
+To try it: **Actions → ci-fast → Run workflow**. The runner checks out the
+repository with its own token, so `adkos-ci` needs no GitHub credentials.
+Builds, development keys and the fuzz corpus stay in `~/actions-runner/_work`
+between runs.
 
-## Seguridad
+## Security
 
-- **Settings → Actions → General** pide aprobación antes de ejecutar workflows
-  de colaboradores externos y de pull requests desde forks.
-- Los workflows solo leen el repositorio (`permissions: contents: read`), no
-  guardan credenciales en el checkout y no usan secretos.
-- Si registras un runner propio, que pertenezca solo a este repositorio, corra
-  como `adkos-ci` sin `sudo` y no atienda eventos `pull_request`.
+- **Settings → Actions → General** requires approval before running workflows
+  from outside collaborators and from pull requests from forks.
+- The workflows only read the repository (`permissions: contents: read`), keep
+  no credentials in the checkout and use no secrets.
+- A self-hosted runner should belong to this repository only, run as
+  `adkos-ci` without `sudo` and not serve `pull_request` events.
