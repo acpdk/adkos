@@ -88,6 +88,13 @@ name = "adkos-net"
 version = "0.1.0"
 
 [[package]]
+name = "adkos-proto"
+version = "0.1.0"
+dependencies = [
+ "adkos-wire",
+]
+
+[[package]]
 name = "adkos-ring"
 version = "0.1.0"
 
@@ -129,6 +136,10 @@ version = "0.1.0"
 dependencies = [
  "adkos-crypto",
 ]
+
+[[package]]
+name = "adkos-wire"
+version = "0.1.0"
 
 [[package]]
 name = "xtask"

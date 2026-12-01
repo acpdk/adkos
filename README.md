@@ -105,7 +105,7 @@ CI runs in three tiers on a self-hosted runner, set up as described in
 
 | Tier      | When                | What it runs                                                      |
 |-----------|---------------------|-------------------------------------------------------------------|
-| `ci-fast` | every pull request  | lint, dependency checks and host unit tests                       |
+| `ci-fast` | every pull request  | generated protocol code, lint, dependency checks, host unit tests |
 | `ci-full` | every merge         | `ci-fast`, boot scenarios, coverage, Miri, short fuzzing and Kani |
 | `nightly` | every night         | long fuzzing and mutation testing                                 |
 
@@ -119,13 +119,14 @@ boot/     UEFI loader
 core/     unsafe core: architecture, memory, interrupts, IOMMU; builds the kernel image
 kernel/   safe kernel: objects, handles, scheduler, IPC
 user/     user runtime and every user program: drivers, services, shell
-libs/     shared no_std crates (abi, acpi, fs, net, crypto, ...)
-xtask/    build, run in QEMU, tests and boot scenarios
+libs/     shared no_std crates (abi, acpi, fs, net, crypto, wire, proto, ...)
+idl/      every system protocol in the IDL, and their identifiers
+xtask/    build, run in QEMU, tests, boot scenarios and the IDL generator
 docs/     design and guides
 ```
 
-Further reading: [boot](docs/boot.md), [writing a program](docs/programs.md)
-and [the shell](docs/shell.md).
+Further reading: [boot](docs/boot.md), [writing a program](docs/programs.md),
+[the shell](docs/shell.md) and [protocols and the wire format](docs/wire.md).
 
 ## License
 
