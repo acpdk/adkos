@@ -1,5 +1,5 @@
-# Runs on Ivan's machine (self-hosted runner), so it uses no GitHub minutes.
-# Setup: docs/runner.md.
+# GitHub-hosted runner (free and unlimited in a public repository).
+# Runner on your own machine: docs/runner.md.
 name: ci-fast
 
 on:
@@ -16,14 +16,13 @@ concurrency:
 
 jobs:
   ci-fast:
-    # Never run code from a fork on the self-hosted machine.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, linux, x64, adkos]
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          # Keep target/, the dev keys and the fuzz corpus between runs.
-          clean: false
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: ci-fast
       - run: cargo xtask ci-fast
