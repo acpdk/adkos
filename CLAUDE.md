@@ -1,6 +1,8 @@
 # Notes for agents
 
-Commit messages, pull request text and files in the repository describe the
-code only. Do not add session links (claude.ai or similar) or `Claude-Session`
-trailers, names or details of people, local paths of any machine, or quotes
-from conversations and prompts.
+Nothing in the repository, in commit messages or in pull request text may
+expose private or security-sensitive details of any machine or person: no
+local paths (home directories, user folders), host or device names, IP
+addresses, system user names, personal email addresses, tokens, keys or other
+secrets. Use placeholders such as `<owner>`, `<TOKEN>` or `~/` instead.
+Names, the GitHub login and Claude attribution trailers are fine.
