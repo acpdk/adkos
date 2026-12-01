@@ -1,0 +1,68 @@
+# Shared setup for the hosted ubuntu-latest jobs: Rust with a cargo cache,
+# and on request QEMU/OVMF with KVM, the nightly toolchain, cargo tools and Kani.
+name: setup
+description: Prepare an ubuntu-latest runner for cargo xtask
+inputs:
+  qemu:
+    description: Install QEMU and OVMF and open /dev/kvm
+    default: "false"
+  nightly:
+    description: Install the nightly toolchain with miri and rust-src
+    default: "false"
+  tools:
+    description: Extra cargo tools, comma separated (taiki-e/install-action)
+    default: cargo-deny
+  kani:
+    description: Install Kani (cached in ~/.kani)
+    default: "false"
+  cache-key:
+    description: Cargo cache key, one per workflow
+    required: true
+runs:
+  using: composite
+  steps:
+    # rustup reads rust-toolchain.toml; llvm-tools is for cargo-llvm-cov.
+    - shell: bash
+      run: |
+        rustup show active-toolchain || rustup toolchain install
+        rustup component add llvm-tools-preview
+    - if: inputs.nightly == 'true'
+      shell: bash
+      run: rustup toolchain install nightly --profile minimal -c miri,rust-src
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: ${{ inputs.cache-key }}
+        workspaces: |
+          . -> target
+          fuzz -> target
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: ${{ inputs.tools }}
+    - if: inputs.qemu == 'true'
+      uses: awalsh128/cache-apt-pkgs-action@v1
+      with:
+        packages: qemu-system-x86 ovmf
+        version: "1"
+    # Standard rule so the runner user can open /dev/kvm.
+    - if: inputs.qemu == 'true'
+      shell: bash
+      run: |
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+          | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --name-match=kvm
+        ls -l /dev/kvm
+    - if: inputs.kani == 'true'
+      id: kani-cache
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.kani
+          ~/.cargo/bin/kani
+          ~/.cargo/bin/cargo-kani
+        key: kani-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-v1
+    - if: inputs.kani == 'true' && steps.kani-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        cargo install --locked kani-verifier
+        cargo kani setup

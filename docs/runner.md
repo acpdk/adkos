@@ -1,18 +1,28 @@
-# Runner de CI en tu equipo
+# CI: runners de GitHub y runner propio (opcional)
 
-El repositorio es privado y no gasta minutos de GitHub Actions: los tres
-workflows de `.github/workflows/` corren en un *self-hosted runner*, tu propio
-equipo Linux x86-64. Mientras el equipo está apagado, los trabajos esperan en
-cola (GitHub los cancela si pasan 24 horas sin runner).
+El repositorio es público, así que los workflows de `.github/workflows/` corren
+en runners alojados de GitHub (`ubuntu-latest`), gratis y sin límite de
+minutos. La preparación común (Rust, caché de cargo con `Swatinem/rust-cache`,
+herramientas de cargo, QEMU/OVMF con KVM y Kani en caché) está en
+`.github/actions/setup`.
 
-| Workflow  | Cuándo                      | Qué ejecuta            | Tiempo aprox.      |
-|-----------|-----------------------------|------------------------|--------------------|
-| `ci-fast` | cada pull request a `main`  | `cargo xtask ci-fast`  | unos minutos       |
-| `ci-full` | cada fusión en `main`       | `cargo xtask ci-full`  | según QEMU y Kani  |
-| `nightly` | cada noche a las 03:00 UTC  | `cargo xtask nightly`  | ~1 h               |
+| Workflow  | Cuándo                                   | Qué ejecuta            | Tiempo aprox.      |
+|-----------|------------------------------------------|------------------------|--------------------|
+| `ci-fast` | cada pull request a `main`               | `cargo xtask ci-fast`  | unos minutos       |
+| `ci-full` | cada pull request y cada fusión en `main`| `cargo xtask ci-full`  | según QEMU y Kani  |
+| `nightly` | cada noche a las 03:00 UTC               | `cargo xtask nightly`  | ~1 h               |
 
-`nightly` seguirá en rojo mientras queden mutantes sin detectar (ver *Known
-debt* en `docs/FOUNDATIONS.md`); el informe queda como artefacto del run.
+`ci-fast` es el check obligatorio para fusionar en `main`. `nightly` seguirá en
+rojo mientras queden mutantes sin detectar (ver *Known debt* en
+`docs/FOUNDATIONS.md`); el informe queda como artefacto del run.
+
+## Runner propio (opcional)
+
+Ya no hace falta. Sirve si quieres correr los workflows en tu equipo (por
+ejemplo, para conservar `target/` y el corpus del fuzz entre ejecuciones). En un
+repositorio público, **nunca** lo uses para pull requests: cualquiera podría
+proponer código que se ejecute en tu equipo. Úsalo solo con `workflow_dispatch`
+o en un fork privado.
 
 ## 1. Paquetes del sistema y usuario dedicado
 
@@ -54,7 +64,8 @@ cargo kani setup
      --name adkos-pc --labels adkos --unattended
    ```
 
-   La etiqueta `adkos` es la que piden los workflows.
+   Para usarlo, cambia `runs-on: ubuntu-latest` por
+   `runs-on: [self-hosted, linux, x64, adkos]` en el workflow que quieras.
 3. Instálalo como servicio para que arranque con el equipo:
 
    ```sh
@@ -74,14 +85,9 @@ en `~/actions-runner/_work` entre ejecuciones.
 
 ## Seguridad
 
-- El repositorio es privado: solo tú y tus colaboradores podéis lanzar trabajos.
-- Los workflows no ejecutan pull requests que vengan de un fork, y en
-  **Settings → Actions → General** deja desactivado *Run workflows from fork
-  pull requests*.
-- El runner pertenece solo a este repositorio y corre como `adkos-ci`, sin
-  `sudo` ni acceso a tus archivos.
+- **Settings → Actions → General** pide aprobación antes de ejecutar workflows
+  de colaboradores externos y de pull requests desde forks.
 - Los workflows solo leen el repositorio (`permissions: contents: read`), no
   guardan credenciales en el checkout y no usan secretos.
-- Si algún día el repositorio pasa a público, quita el runner propio antes: en
-  un repositorio público cualquiera podría proponer código que se ejecute en
-  tu equipo.
+- Si registras un runner propio, que pertenezca solo a este repositorio, corra
+  como `adkos-ci` sin `sudo` y no atienda eventos `pull_request`.
