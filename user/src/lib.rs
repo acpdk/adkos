@@ -1124,11 +1124,41 @@ pub mod socket {
     pub const WRITABLE: u32 = 15;
 }
 
-pub mod echo {
-    pub const PROTOCOL: u32 = 1;
-    pub const LEND: u32 = 0;
-    pub const PING: u32 = 1;
-    pub const PONG: u32 = 2;
+/// Messages in the IDL wire format (`docs/wire.md`), whose types `adkos_proto`
+/// generates. The kernel moves at most one handle per message for now.
+pub mod protocol {
+    use adkos_wire::{Header, MAX_MESSAGE};
+
+    use super::{ARGUMENTS, Error, send, wait};
+
+    /// Sends what `encode` writes into a message buffer and a handle list.
+    pub fn send_with(
+        channel: u64,
+        encode: impl FnOnce(&mut [u8], &mut [u64]) -> Result<(usize, usize), adkos_wire::Error>,
+    ) -> Result<u64, Error> {
+        let mut bytes = [0; MAX_MESSAGE];
+        let mut handles = [0; 1];
+        let (len, count) = encode(&mut bytes, &mut handles).map_err(|_| Error::BadCall)?;
+        send(channel, &bytes[..len], (count == 1).then_some(handles[0]))
+    }
+
+    /// Waits for the next message, skipping the arguments a parent sends,
+    /// and returns its header, its body and the handle it carried.
+    pub fn wait_message(
+        channel: u64,
+        buffer: &mut [u8; MAX_MESSAGE],
+    ) -> Result<(Header, &[u8], Option<u64>), Error> {
+        let (len, received) = loop {
+            let (len, received) = wait(channel, buffer)?;
+            let arguments = super::Header::decode(&buffer[..len])
+                .is_some_and(|(header, _)| (header.protocol, header.method) == ARGUMENTS);
+            if !arguments {
+                break (len, received);
+            }
+        };
+        let (header, body) = Header::decode(&buffer[..len]).map_err(|_| Error::BadAddress)?;
+        Ok((header, body, received))
+    }
 }
 
 pub fn send_message(
