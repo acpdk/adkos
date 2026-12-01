@@ -11,8 +11,8 @@ use core::arch::asm;
 pub use adkos_abi::message::Header;
 pub use adkos_abi::process::Start;
 pub use adkos_abi::{
-    Error, FOREVER, MAX_MESSAGE, NO_HANDLE, Quota, VERSION, call, display, pressure, process,
-    queue, rights,
+    Error, FOREVER, MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, Quota, VERSION, call, display,
+    pressure, process, queue, rights,
 };
 pub use adkos_ring::Ring;
 
@@ -423,6 +423,38 @@ impl Shared {
             ),
             words: usize::try_from(pages * 1024).map_err(|_| Error::BadAddress)?,
         })
+    }
+
+    /// Copies the bytes from `offset` into `out`, as many as fit and exist, and returns how many.
+    #[must_use]
+    pub fn read_bytes(&self, offset: usize, out: &mut [u8]) -> usize {
+        let words = self.words();
+        let len = out.len().min((words.len() * 4).saturating_sub(offset));
+        for (index, byte) in out[..len].iter_mut().enumerate() {
+            let at = offset + index;
+            let word = words[at / 4].load(core::sync::atomic::Ordering::Relaxed);
+            *byte = word.to_le_bytes()[at % 4];
+        }
+        len
+    }
+
+    /// Stores `bytes` from `offset`, as many as fit, and returns how many.
+    #[must_use]
+    pub fn write_bytes(&self, offset: usize, bytes: &[u8]) -> usize {
+        let words = self.words();
+        let len = bytes.len().min((words.len() * 4).saturating_sub(offset));
+        for (index, &byte) in bytes[..len].iter().enumerate() {
+            let at = offset + index;
+            let mut word = words[at / 4]
+                .load(core::sync::atomic::Ordering::Relaxed)
+                .to_le_bytes();
+            word[at % 4] = byte;
+            words[at / 4].store(
+                u32::from_le_bytes(word),
+                core::sync::atomic::Ordering::Relaxed,
+            );
+        }
+        len
     }
 
     #[must_use]
@@ -1057,6 +1089,8 @@ pub mod file {
     pub const FAILED: u32 = 7;
     pub const RENAME: u32 = 8;
     pub const WRITE: u32 = 9;
+    /// Answers with the file's size and a read-only shared-memory handle holding a copy of it.
+    pub const MAP: u32 = 10;
 }
 
 pub fn call_message<'a>(
@@ -1065,11 +1099,28 @@ pub fn call_message<'a>(
     payload: &[u8],
     reply: &'a mut [u8; MAX_MESSAGE],
 ) -> Result<(u32, &'a [u8]), Error> {
+    let (method, payload, received) = call_message_handle(handle, header, payload, reply)?;
+    if let Some(received) = received {
+        let _ = close(received);
+    }
+    Ok((method, payload))
+}
+
+/// Like `call_message`, but hands over the handle the answer carries, if any.
+pub fn call_message_handle<'a>(
+    handle: u64,
+    header: Header,
+    payload: &[u8],
+    reply: &'a mut [u8; MAX_MESSAGE],
+) -> Result<(u32, &'a [u8], Option<u64>), Error> {
     send_message(handle, header, payload, None)?;
-    let (answer, payload, _) = wait_message(handle, reply)?;
+    let (answer, payload, received) = wait_message(handle, reply)?;
     if answer.protocol == header.protocol {
-        Ok((answer.method, payload))
+        Ok((answer.method, payload, received))
     } else {
+        if let Some(received) = received {
+            let _ = close(received);
+        }
         Err(Error::WrongObject)
     }
 }
@@ -1125,11 +1176,41 @@ pub mod socket {
     pub const WRITABLE: u32 = 15;
 }
 
-pub mod echo {
-    pub const PROTOCOL: u32 = 1;
-    pub const LEND: u32 = 0;
-    pub const PING: u32 = 1;
-    pub const PONG: u32 = 2;
+/// Messages in the IDL wire format (`docs/wire.md`), whose types `adkos_proto`
+/// generates. The kernel moves at most one handle per message for now.
+pub mod protocol {
+    use adkos_wire::{Header, MAX_MESSAGE};
+
+    use super::{ARGUMENTS, Error, send, wait};
+
+    /// Sends what `encode` writes into a message buffer and a handle list.
+    pub fn send_with(
+        channel: u64,
+        encode: impl FnOnce(&mut [u8], &mut [u64]) -> Result<(usize, usize), adkos_wire::Error>,
+    ) -> Result<u64, Error> {
+        let mut bytes = [0; MAX_MESSAGE];
+        let mut handles = [0; 1];
+        let (len, count) = encode(&mut bytes, &mut handles).map_err(|_| Error::BadCall)?;
+        send(channel, &bytes[..len], (count == 1).then_some(handles[0]))
+    }
+
+    /// Waits for the next message, skipping the arguments a parent sends,
+    /// and returns its header, its body and the handle it carried.
+    pub fn wait_message(
+        channel: u64,
+        buffer: &mut [u8; MAX_MESSAGE],
+    ) -> Result<(Header, &[u8], Option<u64>), Error> {
+        let (len, received) = loop {
+            let (len, received) = wait(channel, buffer)?;
+            let arguments = super::Header::decode(&buffer[..len])
+                .is_some_and(|(header, _)| (header.protocol, header.method) == ARGUMENTS);
+            if !arguments {
+                break (len, received);
+            }
+        };
+        let (header, body) = Header::decode(&buffer[..len]).map_err(|_| Error::BadAddress)?;
+        Ok((header, body, received))
+    }
 }
 
 pub fn send_message(

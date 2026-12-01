@@ -545,6 +545,7 @@ fn runs_programs(session: &mut Session) -> Result {
     for line in [
         "process 9 says > run shout with /file/shout.txt",
         "says shout cannot reach other files",
+        "says shout mapped its file read-only",
         "says shout wrote its file",
         "process 9 says exited code=0",
         "process 9 says HOLA!",

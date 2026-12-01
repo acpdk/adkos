@@ -444,12 +444,19 @@ The `files` process holds one lane to each block driver and a channel to the
 shell. It mounts the first disk with a file system, and formats a disk only
 when its first sector starts with `adkos-scratch`, so a real disk is never
 written by accident. It serves the file protocol (5): `list`, `get`, `new`,
-`new directory`, `set`, `remove`, `rename` and `write`, each with a path relative to `/file`, a
+`new directory`, `set`, `remove`, `rename`, `write` and `map`, each with a path relative to `/file`, a
 zero byte and the data. `get` takes an optional 4- or 8-byte little-endian offset
 as its data and answers with up to one message of content from there, so
 larger files are read in pieces. `write` takes an 8-byte offset, at most the
 file's size, and the bytes to write there, in as many transactions as they
-need, so larger files are written in pieces. The answer is `done` with the records or
+need, so larger files are written in pieces. `map` answers with the file's
+size (8 bytes) and moves a shared-memory handle without the write right that
+holds a copy of the file, up to 1 MiB (256 shared pages); mapping it gives a
+read-only view, and a store into it faults. `files` keeps up to eight such
+copies and hands the same one to every reader until any request other than
+`list` or `get` drops them all, so a copy is a snapshot: later writes do not
+change it, and the next `map` makes a new one. The shell forwards `map` for
+files lent from `/file` only. The answer is `done` with the records or
 content, or `failed` with the error name.
 
 The boot scenarios attach a 1 MiB scratch disk next to the boot disk: both

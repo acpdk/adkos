@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use crate::{
-    Error, Header, MAX_MESSAGE, call_message, close, file as files,
+    Error, Header, MAX_MESSAGE, Shared, call_message, call_message_handle, close, file as files,
     lane::{self, Lane},
     send_message, socket, wait_message, write,
 };
@@ -59,7 +59,9 @@ fn ask(handle: u64, protocol: u32, method: u32, payload: &[u8]) -> Result<Vec<u8
 }
 
 pub mod file {
-    use super::{Error, PARENT, Vec, ask, files};
+    use super::{
+        Error, Handle, Header, MAX_MESSAGE, PARENT, Shared, Vec, ask, call_message_handle, files,
+    };
 
     const PIECE: usize = 2048;
 
@@ -85,6 +87,29 @@ pub mod file {
             ask(PARENT, files::PROTOCOL, files::WRITE, &request)?;
         }
         Ok(())
+    }
+
+    /// Maps a read-only copy of the lent file and returns it with the file's size. Writes to the
+    /// file after the call do not change the copy; storing into it faults.
+    pub fn map() -> Result<(Shared, usize), Error> {
+        let mut reply = [0; MAX_MESSAGE];
+        let header = Header {
+            protocol: files::PROTOCOL,
+            method: files::MAP,
+        };
+        let (answer, bytes, handle) = call_message_handle(PARENT, header, &[0], &mut reply)?;
+        let handle = handle.map(Handle).ok_or(Error::AccessDenied)?;
+        let size = bytes
+            .try_into()
+            .ok()
+            .filter(|_| answer == files::DONE)
+            .map(u64::from_le_bytes)
+            .ok_or(Error::NotFound)?;
+        let shared = Shared::map(handle.raw())?;
+        Ok((
+            shared,
+            usize::try_from(size).map_err(|_| Error::BadAddress)?,
+        ))
     }
 
     pub fn read_path(path: &str) -> Result<Vec<u8>, Error> {
