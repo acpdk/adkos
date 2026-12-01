@@ -87,7 +87,7 @@ const SCENARIOS: [(&str, Check); 23] = [
                 .option("-device", AMD_IOMMU)
                 .option("-device", "edu")
                 .nvme(),
-            "cpus=2 online=2 io-apics=1 apic=xapic clock=acpi-pm",
+            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
     ("boots_without_acpi", |esp| {
