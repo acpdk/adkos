@@ -236,7 +236,7 @@ fn granted(grant: Option<&str>, method: u32, payload: &[u8]) -> (u32, Vec<u8>) {
         let Some(path) = path.strip_prefix("/file") else {
             return denied;
         };
-        if method != file::GET && method != file::SET {
+        if ![file::GET, file::SET, file::WRITE].contains(&method) {
             return denied;
         }
         let request = [path.as_bytes(), &[0], data].concat();

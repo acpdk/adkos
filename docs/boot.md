@@ -421,10 +421,12 @@ The `files` process holds one lane to each block driver and a channel to the
 shell. It mounts the first disk with a file system, and formats a disk only
 when its first sector starts with `adkos-scratch`, so a real disk is never
 written by accident. It serves the file protocol (5): `list`, `get`, `new`,
-`new directory`, `set`, `remove` and `rename`, each with a path relative to `/file`, a
-zero byte and the data. `get` takes an optional 4-byte little-endian offset
+`new directory`, `set`, `remove`, `rename` and `write`, each with a path relative to `/file`, a
+zero byte and the data. `get` takes an optional 4- or 8-byte little-endian offset
 as its data and answers with up to one message of content from there, so
-larger files are read in pieces. The answer is `done` with the records or
+larger files are read in pieces. `write` takes an 8-byte offset, at most the
+file's size, and the bytes to write there, in as many transactions as they
+need, so larger files are written in pieces. The answer is `done` with the records or
 content, or `failed` with the error name.
 
 The boot scenarios attach a 1 MiB scratch disk next to the boot disk: both
@@ -494,9 +496,9 @@ and every program it starts gets just the console and a channel back to the
 shell (handle 1). `run <program> [number] with <path>` is the powerbox: the
 person picks one file under `/file` or `/user/<name>`, and the shell answers
 `get` and `set` from that child (file protocol with an empty path) for that
-file only; any request that names a path, or comes from a child given no file,
+file only, and `write` too for a file under `/file`; any request that names a path, or comes from a child given no file,
 answers `Denied`. `shout`, an allowed program, tries another path, then
-reads its file and writes it back in capitals; the boot scenarios run it on
+reads its file, writes it back in capitals and appends `!` with `write_at`; the boot scenarios run it on
 `/file/shout.txt`, and the TPM scenario on an encrypted note.
 
 Creating and removing a user are administrative: the shell prints

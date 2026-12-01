@@ -1033,6 +1033,7 @@ pub mod file {
     pub const DONE: u32 = 6;
     pub const FAILED: u32 = 7;
     pub const RENAME: u32 = 8;
+    pub const WRITE: u32 = 9;
 }
 
 pub fn call_message<'a>(

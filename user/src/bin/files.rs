@@ -302,6 +302,18 @@ fn handle(
             };
             fs.write(inode, data)
         }
+        file::WRITE => {
+            let (offset, data) = data.split_first_chunk::<8>().ok_or(Error::BadName)?;
+            let (inode, kind, size) = fs.lookup(path)?;
+            if kind == Kind::Directory {
+                return Err(Error::IsDirectory);
+            }
+            let offset = u64::from_le_bytes(*offset);
+            if offset > size {
+                return Err(Error::TooLarge);
+            }
+            fs.write_at(inode, offset, data)
+        }
         file::REMOVE => fs.remove(path),
         file::RENAME => fs.rename(
             path,

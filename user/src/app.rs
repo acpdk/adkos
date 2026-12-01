@@ -61,6 +61,8 @@ fn ask(handle: u64, protocol: u32, method: u32, payload: &[u8]) -> Result<Vec<u8
 pub mod file {
     use super::{Error, PARENT, Vec, ask, files};
 
+    const PIECE: usize = 2048;
+
     pub fn read() -> Result<Vec<u8>, Error> {
         ask(PARENT, files::PROTOCOL, files::GET, &[0])
     }
@@ -68,6 +70,21 @@ pub mod file {
     pub fn write(bytes: &[u8]) -> Result<(), Error> {
         let request = [&[0], bytes].concat();
         ask(PARENT, files::PROTOCOL, files::SET, &request).map(drop)
+    }
+
+    pub fn read_at(offset: u64) -> Result<Vec<u8>, Error> {
+        let request = [&[0], &offset.to_le_bytes()[..]].concat();
+        ask(PARENT, files::PROTOCOL, files::GET, &request)
+    }
+
+    /// Writes in pieces at `offset`, which may be at most the file's size; a
+    /// failure leaves the pieces already written.
+    pub fn write_at(offset: u64, bytes: &[u8]) -> Result<(), Error> {
+        for (at, piece) in (offset..).step_by(PIECE).zip(bytes.chunks(PIECE)) {
+            let request = [&[0], &at.to_le_bytes()[..], piece].concat();
+            ask(PARENT, files::PROTOCOL, files::WRITE, &request)?;
+        }
+        Ok(())
     }
 
     pub fn read_path(path: &str) -> Result<Vec<u8>, Error> {
