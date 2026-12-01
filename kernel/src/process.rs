@@ -8,7 +8,7 @@ use adkos_abi::message::{HEADER_SIZE, Header};
 use adkos_abi::process::{Launch, Start};
 pub use adkos_abi::{
     Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_IMAGE, MAX_MAPPINGS, MAX_MESSAGE,
-    MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call,
+    MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call, queue,
 };
 
 mod handles;
@@ -19,6 +19,7 @@ const FIRST_LAUNCHED: u32 = 100;
 const RESERVE_PAGES: u64 = 2048;
 const LAUNCH_SHARE: u64 = 4;
 const PAGE_BYTES: u64 = 4096;
+const USER_END: u64 = 1 << 47;
 pub const UNBOUNDED: u64 = u64::MAX;
 const RUNNABLE: [&str; 4] = ["hello", "fault", "shout", "fetch"];
 
@@ -172,6 +173,7 @@ struct Process {
     programs: u64,
     serial: u64,
     mapped: Vec<usize>,
+    queue: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -257,6 +259,7 @@ impl System {
                 programs: quota.programs,
                 serial: self.serial,
                 mapped: Vec::new(),
+                queue: None,
             },
         );
         true
@@ -404,6 +407,85 @@ impl System {
     }
 
     pub fn syscall(
+        &mut self,
+        id: u32,
+        user: &mut impl UserAccess,
+        number: u64,
+        arguments: [u64; 4],
+    ) -> Outcome {
+        if self.doomed.contains(&id) {
+            return Outcome::Killed;
+        }
+        let result = match number {
+            call::EXIT => return Outcome::Exit(arguments[0]),
+            call::SUBMIT => return self.submit(id, user),
+            call::QUEUE => self.place_queue(id, arguments[0]),
+            _ => Err(Error::BadCall),
+        };
+        Outcome::Return(result.unwrap_or_else(Error::code))
+    }
+
+    fn place_queue(&mut self, id: u32, address: u64) -> Result<u64, Error> {
+        if address == 0 || !address.is_multiple_of(PAGE_BYTES) || address >= USER_END {
+            return Err(Error::BadAddress);
+        }
+        let process = self.processes.get_mut(&id).ok_or(Error::BadHandle)?;
+        process.queue = Some(address);
+        Ok(0)
+    }
+
+    fn submit(&mut self, id: u32, user: &mut impl UserAccess) -> Outcome {
+        let bad = Outcome::Return(Error::BadAddress.code());
+        let Some(base) = self.processes.get(&id).and_then(|process| process.queue) else {
+            return Outcome::Return(Error::BadCall.code());
+        };
+        let Some(mut header) = read_words::<{ queue::HEADER_WORDS }>(user, base) else {
+            return bad;
+        };
+        let mut done = 0;
+        let mut outcome = None;
+        while done < queue::SLOTS
+            && header[0] != header[1]
+            && header[2].wrapping_sub(header[3]) < queue::SLOTS
+        {
+            let entry = base
+                + 8 * (queue::SUBMISSIONS + header[1] % queue::SLOTS * queue::ENTRY_WORDS as u64);
+            let Some([tag, number, arguments @ ..]) =
+                read_words::<{ queue::ENTRY_WORDS }>(user, entry)
+            else {
+                outcome = Some(bad);
+                break;
+            };
+            let value = match self.run(id, user, number, arguments) {
+                Outcome::Return(value) => value,
+                Outcome::Yield => {
+                    outcome = Some(Outcome::Yield);
+                    0
+                }
+                stop => {
+                    outcome = Some(stop);
+                    break;
+                }
+            };
+            let completion = base + 8 * (queue::COMPLETIONS + header[2] % queue::SLOTS * 2);
+            if !write_words(user, completion, [tag, value]) {
+                outcome = Some(bad);
+                break;
+            }
+            header[1] = header[1].wrapping_add(1);
+            header[2] = header[2].wrapping_add(1);
+            done += 1;
+            if outcome.is_some() {
+                break;
+            }
+        }
+        if !write_words(user, base, header) {
+            return bad;
+        }
+        outcome.unwrap_or(Outcome::Return(done))
+    }
+
+    fn run(
         &mut self,
         id: u32,
         user: &mut impl UserAccess,
@@ -1556,6 +1638,25 @@ fn read_message(
 
 fn key(record: &str) -> Option<&str> {
     Some(record.split(' ').next()?.split_once('=')?.1)
+}
+
+fn read_words<const N: usize>(user: &mut impl UserAccess, address: u64) -> Option<[u64; N]> {
+    let bytes = user.read(address, N * 8)?;
+    let mut words = [0; N];
+    for (word, chunk) in words.iter_mut().zip(bytes.chunks_exact(8)) {
+        *word = u64::from_le_bytes(chunk.try_into().ok()?);
+    }
+    (bytes.len() == N * 8).then_some(words)
+}
+
+fn write_words<const N: usize>(user: &mut impl UserAccess, address: u64, words: [u64; N]) -> bool {
+    let mut bytes = [0; 64];
+    for (chunk, word) in bytes.chunks_exact_mut(8).zip(words) {
+        chunk.copy_from_slice(&word.to_le_bytes());
+    }
+    bytes
+        .get(..N * 8)
+        .is_some_and(|bytes| user.write(address, bytes))
 }
 
 #[cfg(test)]

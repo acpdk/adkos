@@ -862,6 +862,8 @@ fn fill(bytes: &mut [u8; FRAME_SIZE], address: u64) {
 mod tests {
     extern crate std;
 
+    mod pci_tests;
+
     use std::boxed::Box;
     use std::collections::HashMap;
     use std::string::String;

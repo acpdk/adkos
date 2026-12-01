@@ -11,11 +11,11 @@ use core::arch::asm;
 pub use adkos_abi::message::Header;
 pub use adkos_abi::process::Start;
 pub use adkos_abi::{
-    Error, FOREVER, MAX_MESSAGE, NO_HANDLE, Quota, VERSION, call, display, process, rights,
+    Error, FOREVER, MAX_MESSAGE, NO_HANDLE, Quota, VERSION, call, display, process, queue, rights,
 };
 pub use adkos_ring::Ring;
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 #[macro_export]
 macro_rules! entry {
@@ -27,13 +27,53 @@ macro_rules! entry {
     };
 }
 
-fn syscall(number: u64, [first, second, third, fourth]: [u64; 4]) -> u64 {
+fn enter(number: u64, [first, second, third, fourth]: [u64; 4]) -> u64 {
     let result;
     // SAFETY: the kernel checks every argument and only touches memory of this process that it validated first.
     unsafe {
         asm!("int 0x80", inlateout("rax") number => result, in("rdi") first, in("rsi") second, in("rdx") third, in("r10") fourth, options(nostack));
     }
     result
+}
+
+#[repr(C, align(4096))]
+struct Queue([AtomicU64; queue::WORDS]);
+
+static QUEUE: Queue = Queue([const { AtomicU64::new(0) }; queue::WORDS]);
+static PLACED: AtomicBool = AtomicBool::new(false);
+
+fn syscall(number: u64, arguments: [u64; 4]) -> u64 {
+    if number == call::EXIT {
+        return enter(number, arguments);
+    }
+    let words = &QUEUE.0;
+    if !PLACED.load(Ordering::Relaxed) {
+        let placed = enter(
+            call::QUEUE,
+            [core::ptr::from_ref(words).addr() as u64, 0, 0, 0],
+        );
+        if placed != 0 {
+            return placed;
+        }
+        PLACED.store(true, Ordering::Relaxed);
+    }
+    let word = |index: u64| &words[usize::try_from(index).unwrap_or(0)];
+    let head = word(0).load(Ordering::Relaxed);
+    let entry = queue::SUBMISSIONS + head % queue::SLOTS * queue::ENTRY_WORDS as u64;
+    for (offset, value) in (0..).zip([head, number].into_iter().chain(arguments)) {
+        word(entry + offset).store(value, Ordering::Relaxed);
+    }
+    word(0).store(head.wrapping_add(1), Ordering::Release);
+    let submitted = enter(call::SUBMIT, [0; 4]);
+    let tail = word(3).load(Ordering::Relaxed);
+    if word(2).load(Ordering::Acquire) == tail {
+        word(0).store(head, Ordering::Relaxed);
+        return submitted;
+    }
+    let completion = queue::COMPLETIONS + tail % queue::SLOTS * 2;
+    let value = word(completion + 1).load(Ordering::Relaxed);
+    word(3).store(tail.wrapping_add(1), Ordering::Release);
+    value
 }
 
 pub fn checked(number: u64, arguments: [u64; 4]) -> Result<u64, Error> {
