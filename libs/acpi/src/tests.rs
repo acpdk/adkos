@@ -85,7 +85,7 @@ fn machine(revision: u8, madt_bytes: Vec<u8>) -> Memory {
 }
 
 fn standard_madt() -> Vec<u8> {
-    let io_apic = [IO_APIC, 12, 0, 0, 0, 0, 0xc0, 0xfe, 0, 0, 0, 0];
+    let io_apic = [IO_APIC, 12, 2, 0, 0, 0, 0xc0, 0xfe, 0, 0, 0, 0];
     let timer = [2, 10, 0, 0, 2, 0, 0, 0, 0, 0];
     let shared = [2, 10, 0, 9, 9, 0, 0, 0, 0x0f, 0];
     madt(&[
@@ -113,6 +113,7 @@ fn lists_enabled_processors_and_counts_io_apics_through_the_xsdt() {
         topology.controllers[..2],
         [
             Some(super::IoApic {
+                id: 2,
                 address: 0xfec0_0000,
                 base: 0
             }),

@@ -160,13 +160,18 @@ impl Platform for Machine {
         })
     }
 
-    fn interrupt(&mut self, table: u64, owner: u32) -> Option<u8> {
+    fn interrupt(
+        &mut self,
+        table: u64,
+        pci: &adkos_kernel::process::Pci,
+        owner: u32,
+    ) -> Option<u8> {
         if !table.is_multiple_of(16) {
             return None;
         }
         let entry = with_exposed_provenance_mut::<u32>(map_page(table)? as usize);
         let vector = arch::claim_vector(owner)?;
-        let address = arch::message_address();
+        let address = iommu::message_address(pci, vector)?;
         let words = [address as u32, (address >> 32) as u32, u32::from(vector), 0];
         for (index, word) in words.into_iter().enumerate() {
             // SAFETY: the entry lies in the device's message table, a memory BAR inside the physical window.
@@ -175,8 +180,9 @@ impl Platform for Machine {
         Some(vector)
     }
 
-    fn message(&mut self, owner: u32) -> Option<(u64, u8)> {
-        Some((arch::message_address(), arch::claim_vector(owner)?))
+    fn message(&mut self, pci: &adkos_kernel::process::Pci, owner: u32) -> Option<(u64, u8)> {
+        let vector = arch::claim_vector(owner)?;
+        Some((iommu::message_address(pci, vector)?, vector))
     }
 
     fn legacy_interrupt(&mut self, line: u8, owner: u32) -> Option<u8> {
@@ -251,8 +257,14 @@ fn route_legacy(line: u8, owner: u32) -> Option<u8> {
         if route.level {
             low |= LEVEL;
         }
-        apic.write(REDIRECTIONS + 2 * index + 1, destination << 24);
-        apic.write(REDIRECTIONS + 2 * index, low);
+        let entry = iommu::io_apic_entry(controller.id, vector, route.level)?;
+        let high = if entry == 0 {
+            destination << 24
+        } else {
+            (entry >> 32) as u32
+        };
+        apic.write(REDIRECTIONS + 2 * index + 1, high);
+        apic.write(REDIRECTIONS + 2 * index, low | entry as u32);
         return Some(vector);
     }
     None
@@ -311,6 +323,13 @@ fn discover(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) -> Option
         machine,
         "adkos: iommu units={units} active={}",
         if started > 0 { "yes" } else { "no" }
+    );
+    let remapped =
+        iommu::start_remapping(topology.controllers.iter().flatten().map(|apic| apic.id));
+    let _ = writeln!(
+        machine,
+        "adkos: interrupt remapping={}",
+        if remapped { "yes" } else { "no" }
     );
     let timer = arch::start_timer(machine.physical_offset, TIMER_HZ, pm_timer)
         .inspect_err(|reason| {

@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use core::ops::RangeInclusive;
 
 use adkos_acpi::{RemappingUnit, ScopeKind};
-use adkos_kernel::iommu::{Hardware, Iommu};
+use adkos_kernel::iommu::{Error, Hardware, Iommu};
 use adkos_kernel::process::Pci;
 
 use crate::arch::{self, Serial};
@@ -42,6 +42,7 @@ struct Remapper {
     all: bool,
     devices: Vec<u16>,
     buses: Vec<RangeInclusive<u8>>,
+    io_apics: Vec<(u8, u16)>,
 }
 
 impl Remapper {
@@ -122,6 +123,11 @@ impl Hardware for Unit {
     fn flush(&mut self, frame: u64) {
         arch::flush_frame(window::<u8>(frame));
     }
+
+    fn load(&mut self, frame: u64, index: usize) -> u64 {
+        // SAFETY: the frame belongs to the IOMMU, is mapped through the physical window and `index` is below 512.
+        unsafe { window::<u64>(frame).add(index.min(511)).read_volatile() }
+    }
 }
 
 pub fn start(scope: &RemappingUnit) -> bool {
@@ -138,7 +144,7 @@ pub fn start(scope: &RemappingUnit) -> bool {
     let Ok(iommu) = Iommu::new(&mut unit) else {
         return false;
     };
-    let (mut devices, mut buses) = (Vec::new(), Vec::new());
+    let (mut devices, mut buses, mut io_apics) = (Vec::new(), Vec::new(), Vec::new());
     for device in scope.scopes.iter().flatten() {
         let Some(source) = device.source(|bridge| bridge_buses(bridge).map(|range| *range.start()))
         else {
@@ -150,7 +156,8 @@ pub fn start(scope: &RemappingUnit) -> bool {
                 devices.push(source);
                 buses.extend(bridge_buses(source));
             }
-            ScopeKind::IoApic(_) | ScopeKind::Hpet(_) => {}
+            ScopeKind::IoApic(id) => io_apics.push((id, source)),
+            ScopeKind::Hpet(_) => {}
         }
     }
     units.push(Remapper {
@@ -159,8 +166,73 @@ pub fn start(scope: &RemappingUnit) -> bool {
         all: scope.all,
         devices,
         buses,
+        io_apics,
     });
     true
+}
+
+pub fn start_remapping(io_apics: impl Iterator<Item = u8>) -> bool {
+    let mut units = IOMMU.lock();
+    let x2apic = arch::x2apic();
+    let mut io_apics = io_apics;
+    let listed = io_apics.all(|id| {
+        units
+            .iter()
+            .any(|remapper| remapper.io_apics.iter().any(|&(apic, _)| apic == id))
+    });
+    if units.is_empty()
+        || !listed
+        || !units
+            .iter()
+            .all(|remapper| remapper.iommu.can_remap(x2apic))
+    {
+        return false;
+    }
+    units
+        .iter_mut()
+        .fold(true, |started, Remapper { iommu, unit, .. }| {
+            iommu.start_remapping(unit, x2apic).is_ok() && started
+        })
+}
+
+fn remap(
+    remapper: &mut Remapper,
+    source: u16,
+    vector: u8,
+    level: bool,
+) -> Result<Option<u64>, Error> {
+    if !remapper.iommu.remapping() {
+        return Ok(None);
+    }
+    let Remapper { iommu, unit, .. } = remapper;
+    let handle = iommu.remap(unit, vector, source, vector, arch::apic_id(), level);
+    handle.map(|handle| Some(u64::from(handle)))
+}
+
+pub fn message_address(pci: &Pci, vector: u8) -> Option<u64> {
+    let mut units = IOMMU.lock();
+    let handle = match owner(&mut units, source(pci)) {
+        Some(remapper) => remap(remapper, source(pci), vector, false).ok()?,
+        None => None,
+    };
+    Some(handle.map_or_else(arch::message_address, |handle| {
+        0xfee0_0000 | (handle & 0x7fff) << 5 | 1 << 4 | (handle >> 15) << 2
+    }))
+}
+
+pub fn io_apic_entry(id: u8, vector: u8, level: bool) -> Option<u64> {
+    let mut units = IOMMU.lock();
+    let found = units.iter().enumerate().find_map(|(at, remapper)| {
+        let &(_, source) = remapper.io_apics.iter().find(|&&(apic, _)| apic == id)?;
+        Some((at, source))
+    });
+    let handle = match found {
+        Some((at, source)) => remap(&mut units[at], source, vector, level).ok()?,
+        None => None,
+    };
+    Some(handle.map_or(0, |handle| {
+        1 << 48 | (handle & 0x7fff) << 49 | (handle >> 15) << 11
+    }))
 }
 
 pub const fn source(pci: &Pci) -> u16 {

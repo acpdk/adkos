@@ -92,8 +92,8 @@ pub trait Platform: Write {
     fn system(&mut self, work: &mut dyn FnMut(&mut process::System));
     fn pci_read(&mut self, address: u32) -> u32;
     fn pci_write(&mut self, address: u32, value: u32);
-    fn interrupt(&mut self, table: u64, owner: u32) -> Option<u8>;
-    fn message(&mut self, owner: u32) -> Option<(u64, u8)>;
+    fn interrupt(&mut self, table: u64, pci: &process::Pci, owner: u32) -> Option<u8>;
+    fn message(&mut self, pci: &process::Pci, owner: u32) -> Option<(u64, u8)>;
     fn legacy_interrupt(&mut self, line: u8, owner: u32) -> Option<u8>;
     fn isolate(&mut self, pci: &process::Pci) -> bool;
     fn probe_isolation(&mut self, pci: &process::Pci) -> Option<(bool, bool)>;
@@ -686,12 +686,12 @@ fn launch(
 
 fn interrupt(platform: &mut impl Platform, pci: &process::Pci, owner: u32) -> Option<u8> {
     if let Some((at, table)) = pci::message_interrupts(platform, pci) {
-        let vector = platform.interrupt(table, owner);
+        let vector = platform.interrupt(table, pci, owner);
         pci::finish_message_interrupts(platform, pci, at, vector.is_some());
         return vector;
     }
     let at = pci::message_capability(platform, pci)?;
-    let (address, vector) = platform.message(owner)?;
+    let (address, vector) = platform.message(pci, owner)?;
     pci::enable_message(platform, pci, at, address, vector);
     Some(vector)
 }
@@ -1039,12 +1039,12 @@ mod tests {
             None
         }
 
-        fn interrupt(&mut self, table: u64, owner: u32) -> Option<u8> {
+        fn interrupt(&mut self, table: u64, _: &process::Pci, owner: u32) -> Option<u8> {
             self.tables.push((table, owner));
             (owner != 0).then_some(48)
         }
 
-        fn message(&mut self, owner: u32) -> Option<(u64, u8)> {
+        fn message(&mut self, _: &process::Pci, owner: u32) -> Option<(u64, u8)> {
             (owner != 0).then_some((0xfee0_0000, 49))
         }
 
