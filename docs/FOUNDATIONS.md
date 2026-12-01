@@ -356,6 +356,8 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 - Network: 16 TCP connections and 16 ports in all, 4 of each per program; 8 datagram buffers; `write_all` still retries while the send window is full.
 - One VT-d remapping unit, no interrupt remapping, no AMD-Vi; no KASLR.
 - NVMe with one I/O queue; xHCI without hubs or mass storage; CRB firmware TPMs, protection classes and a recovery key pending.
+- `unsafe` beyond the three allowed places: `libs/heap` (allocator free lists, 10 blocks) and the user runtime's DMA, shared-memory and allocator code (18 blocks). Every block carries a `// SAFETY:` comment enforced by clippy; none is proved.
+- Verification: Kani covers rings and the key list, initrd, FADT and DMAR parsers; kernel handle rights, the MADT walk and the network parsers are covered only by tests and a 200,000-call system call fuzzer, since their harnesses exhausted memory.
 - Not yet tested on a physical machine.
 
 ## Roadmap
