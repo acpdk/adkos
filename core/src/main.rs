@@ -148,7 +148,7 @@ impl Platform for Machine {
             | u32::from(pci.bus) << 16
             | u32::from(pci.device) << 11
             | u32::from(pci.function) << 8;
-        iommu::probe(pci, &mut |offset, value| {
+        let (allowed, blocked) = iommu::probe(pci, &mut |offset, value| {
             let address = base | u32::from(offset);
             match value {
                 Some(value) => {
@@ -157,7 +157,11 @@ impl Platform for Machine {
                 }
                 None => self.pci_read(address),
             }
-        })
+        })?;
+        if let Err(step) = allowed {
+            let _ = writeln!(self, "adkos: iommu probe failed at {step}");
+        }
+        Some((allowed.is_ok(), blocked))
     }
 
     fn interrupt(
