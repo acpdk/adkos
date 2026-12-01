@@ -23,6 +23,24 @@ const fn address(pci: &Pci, offset: u8) -> u32 {
         | (offset & 0xfc) as u32
 }
 
+pub fn bus_master(
+    pci: &Pci,
+    on: bool,
+    read: impl FnOnce(u32) -> u32,
+    write: impl FnOnce(u32, u32),
+) {
+    let at = address(pci, COMMAND);
+    let command = read(at) & 0xffff;
+    write(
+        at,
+        if on {
+            command | BUS_MASTER
+        } else {
+            command & !BUS_MASTER
+        },
+    );
+}
+
 fn read(platform: &mut impl Platform, pci: &Pci, offset: u8) -> u32 {
     platform.pci_read(address(pci, offset))
 }
@@ -72,7 +90,7 @@ pub fn claim_io(platform: &mut impl Platform, pci: &Pci) -> Option<(u16, u16)> {
     let count = u16::try_from(mask.wrapping_neg() & 0xffff)
         .ok()
         .filter(|&count| count > 0)?;
-    let command = read(platform, pci, COMMAND);
+    let command = read(platform, pci, COMMAND) & 0xffff;
     platform.pci_write(address(pci, COMMAND), command | IO_SPACE | BUS_MASTER);
     Some((base, count))
 }

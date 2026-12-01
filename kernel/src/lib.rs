@@ -4,7 +4,7 @@
 extern crate alloc;
 
 mod memory;
-mod pci;
+pub mod pci;
 pub mod process;
 mod random;
 
@@ -61,7 +61,7 @@ pub enum UserOutcome {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct UserRun {
     pub code: u64,
     pub size: u64,
@@ -321,6 +321,9 @@ const PROCESSES: [(u32, &str, u64, Expected); 6] = [
     (PING, "ping", 0, Expected::Exit),
     (PONG, "pong", 0, Expected::Exit),
 ];
+const FAULT_RESTARTED: u32 = 4;
+const FAULT_RESTARTS: u8 = 2;
+const DRIVER_RESTARTS: u8 = 3;
 const PING: u32 = 5;
 const PONG: u32 = 6;
 
@@ -378,6 +381,20 @@ fn program(initrd: &'static [u8], name: &'static str) -> Result<&'static [u8], U
         .unwrap_or(Err(UserCheckError::MissingProgram(name)))
 }
 
+fn claim(
+    platform: &mut impl Platform,
+    functions: &[process::Pci],
+    device: u16,
+    limit: usize,
+) -> Vec<((u16, u16), process::Pci)> {
+    functions
+        .iter()
+        .filter(|pci| (pci.vendor, pci.id) == (VIRTIO, device))
+        .filter_map(|pci| pci::claim_io(platform, pci).map(|ports| (ports, *pci)))
+        .take(limit)
+        .collect()
+}
+
 fn start_drivers(
     platform: &mut impl Platform,
     initrd: &'static [u8],
@@ -385,25 +402,28 @@ fn start_drivers(
 ) -> Result<String, UserCheckError> {
     use process::{Object, Rights};
     let functions = pci::enumerate(platform);
-    let blocks: Vec<(u32, (u16, u16))> = functions
-        .iter()
-        .filter(|pci| (pci.vendor, pci.id) == (VIRTIO, VIRTIO_BLOCK))
-        .filter_map(|pci| pci::claim_io(platform, pci))
-        .take(MAX_BLOCKS)
-        .zip(BLOCK..)
-        .map(|(ports, id)| (id, ports))
-        .collect();
-    let net = functions
-        .iter()
-        .filter(|pci| (pci.vendor, pci.id) == (VIRTIO, VIRTIO_NET))
-        .find_map(|pci| pci::claim_io(platform, pci));
+    let mut hardware: Vec<(u32, (u16, u16), process::Pci)> =
+        claim(platform, &functions, VIRTIO_BLOCK, MAX_BLOCKS)
+            .into_iter()
+            .zip(BLOCK..)
+            .map(|((ports, pci), id)| (id, ports, pci))
+            .collect();
+    let blocks = hardware.len();
+    let net = claim(platform, &functions, VIRTIO_NET, 1)
+        .pop()
+        .map(|(ports, pci)| hardware.push((NET, ports, pci)))
+        .is_some();
     let mut drivers = Vec::from([(INPUT, "input"), (SHELL, "shell"), (FILES, "files")]);
     if display.is_some() {
         drivers.push((DISPLAY, "display"));
     }
-    drivers.extend(blocks.iter().map(|&(id, _)| (id, "block")));
-    if net.is_some() {
-        drivers.extend([(NET, "net"), (ECHO, "echo")]);
+    drivers.extend(
+        hardware
+            .iter()
+            .map(|&(id, ..)| (id, if id == NET { "net" } else { "block" })),
+    );
+    if net {
+        drivers.push((ECHO, "echo"));
     }
     let images = drivers
         .iter()
@@ -444,26 +464,27 @@ fn start_drivers(
         for &function in &functions {
             system.register("pci", Object::Pci(function));
         }
-        for &(id, range) in &blocks {
+        if net {
+            system.grant(ECHO, Object::Console, Rights::WRITE);
+        }
+        for &(id, range, _) in &hardware {
             system.grant(id, ports(range), both);
             system.grant(id, Object::Dma, Rights::MAP);
             system.grant(id, Object::Console, Rights::WRITE);
-            let [disk, server] = system.channel();
-            system.grant(id, server, both);
-            system.grant(FILES, disk, both);
+            let [own, peer] = system.channel();
+            system.grant(id, own, both);
+            system.grant(if id == NET { ECHO } else { FILES }, peer, both);
         }
-        if let Some(range) = net {
-            system.grant(NET, ports(range), both);
-            system.grant(NET, Object::Dma, Rights::MAP);
-            system.grant(NET, Object::Console, Rights::WRITE);
-            let [service, client] = system.channel();
-            system.grant(NET, service, both);
-            system.grant(ECHO, Object::Console, Rights::WRITE);
-            system.grant(ECHO, client, both);
+        for &(id, _) in &drivers {
+            let device = hardware
+                .iter()
+                .find(|entry| entry.0 == id)
+                .map(|entry| entry.2);
+            system.supervise(id, device, DRIVER_RESTARTS);
         }
     });
     for (&(id, _), image) in drivers.iter().zip(images) {
-        let argument = if id == FILES { blocks.len() as u64 } else { 0 };
+        let argument = if id == FILES { blocks as u64 } else { 0 };
         if !platform.start_process(id, image, argument) {
             return Err(UserCheckError::NotStarted(id));
         }
@@ -472,8 +493,8 @@ fn start_drivers(
     Ok(alloc::format!(
         "display={} blocks={} net={} pci={}",
         answer(display.is_some()),
-        blocks.len(),
-        answer(net.is_some()),
+        blocks,
+        answer(net),
         functions.len()
     ))
 }
@@ -507,6 +528,7 @@ fn check_user(
         }
         system.grant(PING, left, both);
         system.grant(PONG, right, both);
+        system.supervise(FAULT_RESTARTED, None, FAULT_RESTARTS);
     });
     for ((id, _, argument, _), image) in PROCESSES.iter().zip(images) {
         if !platform.start_process(*id, image, *argument) {

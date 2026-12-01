@@ -226,6 +226,9 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         }
     }
     session.expect("adkos: user mode ok processes=6 aslr=yes")?;
+    for attempt in 1..=2 {
+        session.sees(&format!("adkos: process 4 restarted {attempt} of 2"))?;
+    }
     for line in [
         "adkos: process 1 says hello from user mode",
         "adkos: audit process 1 denied duplicate on handle 1",

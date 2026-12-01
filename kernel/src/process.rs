@@ -136,6 +136,14 @@ pub struct System {
     devices: Vec<(&'static str, Object)>,
     finished: BTreeMap<u32, Option<crate::UserRun>>,
     random: crate::random::Generator,
+    supervised: BTreeMap<u32, Supervision>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Supervision {
+    left: u8,
+    attempts: u8,
+    device: Option<Pci>,
 }
 
 struct Call<'a, U> {
@@ -152,6 +160,7 @@ impl System {
             devices: Vec::new(),
             finished: BTreeMap::new(),
             random: crate::random::Generator::new(),
+            supervised: BTreeMap::new(),
         }
     }
 
@@ -199,12 +208,45 @@ impl System {
         self.devices.push((name, object));
     }
 
+    pub fn supervise(&mut self, id: u32, device: Option<Pci>, restarts: u8) {
+        self.supervised.insert(
+            id,
+            Supervision {
+                left: restarts,
+                attempts: restarts,
+                device,
+            },
+        );
+    }
+
+    #[must_use]
+    pub fn device(&self, id: u32) -> Option<Pci> {
+        self.supervised
+            .get(&id)
+            .and_then(|supervision| supervision.device)
+    }
+
+    pub fn restart(&mut self, id: u32, killed: bool) -> Option<(u8, u8)> {
+        let supervision = self
+            .supervised
+            .get_mut(&id)
+            .filter(|supervision| killed && supervision.left > 0)?;
+        let process = self.processes.get_mut(&id)?;
+        process.heap_pages = 0;
+        supervision.left -= 1;
+        Some((
+            supervision.attempts - supervision.left,
+            supervision.attempts,
+        ))
+    }
+
     pub fn watch(&mut self, id: u32) {
         self.finished.insert(id, None);
     }
 
     pub fn finish(&mut self, id: u32, run: crate::UserRun) -> bool {
         self.remove(id);
+        self.supervised.remove(&id);
         self.finished
             .get_mut(&id)
             .map(|slot| *slot = Some(run))
