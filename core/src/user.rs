@@ -49,6 +49,22 @@ impl UserAccess for Access<'_> {
         address.map(|address| (address, physical))
     }
 
+    fn map_heap(&mut self, pages: u64) -> Option<u64> {
+        let size = pages.checked_mul(PAGE)?;
+        let start = (0..8).map(|_| random_page(CODE_START)).find(|&start| {
+            start
+                .checked_add(size)
+                .is_some_and(|end| self.space.free(start, end))
+        })?;
+        (0..pages)
+            .all(|page| {
+                self.space
+                    .map(start + page * PAGE, true, false, crate::allocate_frame)
+                    .is_some()
+            })
+            .then_some(start)
+    }
+
     fn port_in(&mut self, port: u16, width: u8) -> u32 {
         arch::port_in(port, width)
     }

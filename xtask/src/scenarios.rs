@@ -108,7 +108,7 @@ impl std::error::Error for Skipped {}
 const FIRMWARE_MEMORY_MIB: u64 = 24;
 const SCREEN_ATTEMPTS: usize = 20;
 const ECHO_ATTEMPTS: usize = 20;
-const STREAM_BYTES: usize = 10_000;
+const STREAM_BYTES: usize = 100_000;
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 
 pub fn run_all(profile: Profile) -> Result {

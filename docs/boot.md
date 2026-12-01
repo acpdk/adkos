@@ -155,6 +155,14 @@ kernel stack of the next thread on every switch.
   `close`, `version`, `send`, `receive`, `yield`, `map`, `describe`,
   `port_in`, `port_out` (1, 2 or 4 bytes) and `query` (a fourth argument goes in `r10`). The numbers, rights and errors live in `libs/abi`, versioned.
   Denied calls and bad handles are written to the audit log.
+- **Heap.** `allocate` maps 1 to 1024 fresh pages (4 MiB), cleared, writable
+  and never executable, at a random address, and counts them against a limit
+  of 4096 pages (16 MiB) per process; going over is audited. The pages are
+  freed with the process. The user runtime turns them into a global
+  allocator (`libs/heap`, tested on the host): blocks of 16 to 2048 bytes
+  come from per-size free lists carved out of 64 KiB chunks, and larger
+  blocks take whole page runs, first fit and split, which are reused once
+  freed. Every program can use `alloc` (`Vec`, `Box`).
 - **Clock and entropy.** Two calls need no handle. `clock` returns the
   milliseconds since boot, counted by the timer interrupt. `entropy` fills 1
   to 256 bytes from a ChaCha20 generator in the kernel (checked against RFC
@@ -294,7 +302,8 @@ checksum before it trusts a byte, and drops IPv4 fragments.
   subnet, otherwise the router) in a small neighbor cache learned from ARP and
   incoming packets, and sends an ARP request first when it is missing.
 - **TCP.** Listening ports accept up to four connections, each with a
-  1.5 KiB receive buffer (the advertised window) and a 1.5 KiB send buffer.
+  16 KiB receive buffer (the advertised window) and a 16 KiB send buffer on
+  the heap.
   The stack acknowledges in-order data, answers out-of-order or duplicate
   segments with the expected sequence number, and sends a window update when
   reading opens room for a full segment. Either side may close first. Unacked
@@ -314,7 +323,7 @@ sends every byte back. `net` reports `net ok mac=... ip=... mask=...
 router=...`, then the router's MAC, and logs every TCP connection it accepts
 and closes. The boot scenarios attach a QEMU user network that forwards a
 host UDP and a host TCP port to port 7. They expect the lease, the router, an
-echoed datagram, and 10 000 bytes sent over TCP to come back intact before
+echoed datagram, and 100 000 bytes sent over TCP to come back intact before
 the connection closes.
 
 Timeouts use the `clock` call (one second before a retransmission, two
@@ -322,8 +331,7 @@ seconds between DHCP discovers), and DHCP transaction ids and initial
 sequence numbers come from `entropy`.
 
 Not done yet: interrupts instead of polling, the peer's receive window,
-round-trip estimates, outgoing connections, larger buffers (they live on the
-driver's stack until user space has a heap), more than one socket client,
+round-trip estimates, outgoing connections, more than one socket client,
 lease renewal, and other network cards.
 
 ## Shell

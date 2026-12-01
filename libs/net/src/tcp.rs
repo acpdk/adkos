@@ -1,3 +1,6 @@
+use alloc::vec;
+use alloc::vec::Vec;
+
 use super::{
     Address, ETHERNET, Event, FRAME, IP, IPV4, Ipv4, Mac, Stack, be16, checksum, ethernet, ipv4,
     pseudo, take,
@@ -6,7 +9,7 @@ use super::{
 pub const PROTOCOL: u8 = 6;
 pub const CONNECTIONS: usize = 4;
 pub const RETRANSMIT: u64 = 1000;
-pub const BUFFER: usize = 1536;
+pub const BUFFER: usize = 16 * 1024;
 const LINGER: u64 = 30 * RETRANSMIT;
 const MSS: usize = 1460;
 const RETRIES: u8 = 8;
@@ -30,7 +33,7 @@ enum State {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Closed;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub struct Connection {
     state: State,
     generation: u8,
@@ -43,9 +46,9 @@ pub struct Connection {
     unacked: u32,
     next: u32,
     expected: u32,
-    pending: [u8; BUFFER],
+    pending: Vec<u8>,
     len: usize,
-    incoming: [u8; BUFFER],
+    incoming: Vec<u8>,
     filled: usize,
     advertised: usize,
     sent_at: u64,
@@ -66,9 +69,9 @@ impl Connection {
         unacked: 0,
         next: 0,
         expected: 0,
-        pending: [0; BUFFER],
+        pending: Vec::new(),
         len: 0,
-        incoming: [0; BUFFER],
+        incoming: Vec::new(),
         filled: 0,
         advertised: 0,
         sent_at: 0,
@@ -389,6 +392,8 @@ impl Stack {
                     next: start.wrapping_add(1),
                     expected: segment.seq.wrapping_add(1),
                     sent_at: self.now,
+                    pending: vec![0; BUFFER],
+                    incoming: vec![0; BUFFER],
                     ..Connection::FREE
                 };
                 let sent = local.send(connection, start, SYN | ACK, (0, 0), out);

@@ -3,7 +3,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
-pub use adkos_abi::{Error, MAX_DMA_PAGES, MAX_MESSAGE, NO_HANDLE, VERSION, call};
+pub use adkos_abi::{
+    Error, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_HEAP_PAGES, MAX_MESSAGE, NO_HANDLE, VERSION,
+    call,
+};
 
 const MAX_HANDLES: usize = 256;
 const MAX_QUEUED: usize = 64;
@@ -77,6 +80,7 @@ pub trait UserAccess {
     fn port_in(&mut self, port: u16, width: u8) -> u32;
     fn port_out(&mut self, port: u16, value: u32, width: u8);
     fn map_memory(&mut self, pages: u64) -> Option<(u64, u64)>;
+    fn map_heap(&mut self, pages: u64) -> Option<u64>;
     fn audit(&mut self, event: fmt::Arguments<'_>);
     fn stats(&mut self) -> Stats;
     fn clock(&mut self) -> u64;
@@ -105,6 +109,7 @@ struct Channel {
 #[derive(Debug, Default)]
 struct Process {
     handles: Vec<Option<Handle>>,
+    heap_pages: u64,
 }
 
 impl Process {
@@ -249,6 +254,7 @@ impl System {
             call::QUERY => self.query(&mut call, first, second, third, fourth),
             call::CLOCK => Ok(call.user.clock()),
             call::ENTROPY => self.entropy(&mut call, first, second),
+            call::ALLOCATE => self.allocate(&mut call, first),
             _ => Err(Error::BadCall),
         };
         Outcome::Return(result.unwrap_or_else(Error::code))
@@ -441,6 +447,22 @@ impl System {
             Object::Dma => Err(Error::BadAddress),
             _ => Err(Error::WrongObject),
         }
+    }
+
+    fn allocate(&mut self, call: &mut Call<'_, impl UserAccess>, pages: u64) -> Result<u64, Error> {
+        if !(1..=MAX_ALLOCATION_PAGES).contains(&pages) {
+            return Err(Error::BadAddress);
+        }
+        let process = self.processes.get_mut(&call.id).ok_or(Error::BadHandle)?;
+        let total = process.heap_pages + pages;
+        if total > MAX_HEAP_PAGES {
+            call.user
+                .audit(format_args!("process {} exceeded its heap", call.id));
+            return Err(Error::NoMemory);
+        }
+        let address = call.user.map_heap(pages).ok_or(Error::NoMemory)?;
+        process.heap_pages = total;
+        Ok(address)
     }
 
     fn entropy(

@@ -45,6 +45,10 @@ name = "adkos-fs"
 version = "0.1.0"
 
 [[package]]
+name = "adkos-heap"
+version = "0.1.0"
+
+[[package]]
 name = "adkos-initrd"
 version = "0.1.0"
 
@@ -72,6 +76,7 @@ dependencies = [
  "adkos-abi",
  "adkos-console",
  "adkos-fs",
+ "adkos-heap",
  "adkos-net",
  "adkos-shell",
 ]

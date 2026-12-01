@@ -233,6 +233,15 @@ impl AddressSpace {
         })
     }
 
+    pub fn free(&self, address: u64, end: u64) -> bool {
+        end <= USER_END
+            && (address..end).step_by(PAGE as usize).all(|page| {
+                leaf(self.root, page, false, || None)
+                    // SAFETY: `leaf` returns a valid entry of this space's page tables.
+                    .is_none_or(|entry| unsafe { *entry } & PRESENT == 0)
+            })
+    }
+
     pub fn map_physical(
         &mut self,
         address: u64,
@@ -248,11 +257,7 @@ impl AddressSpace {
             return false;
         };
         let pages = (address..end).step_by(PAGE as usize);
-        let free = pages.clone().all(|page| {
-            leaf(self.root, page, false, || None)
-                // SAFETY: `leaf` returns a valid entry of this space's page tables.
-                .is_none_or(|entry| unsafe { *entry } & PRESENT == 0)
-        });
+        let free = self.free(address, end);
         let mut allocated = 0;
         let tables = free
             && pages.clone().all(|page| {

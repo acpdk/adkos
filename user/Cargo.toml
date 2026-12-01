@@ -68,6 +68,7 @@ bench = false
 adkos-abi.workspace = true
 adkos-console.workspace = true
 adkos-fs.workspace = true
+adkos-heap.workspace = true
 adkos-net.workspace = true
 adkos-shell.workspace = true
 

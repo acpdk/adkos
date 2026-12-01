@@ -328,6 +328,55 @@ pub mod virtio {
     }
 }
 
+struct Kernel;
+
+impl adkos_heap::Source for Kernel {
+    fn pages(&mut self, count: usize) -> Option<core::ptr::NonNull<u8>> {
+        let address = checked(call::ALLOCATE, [u64::try_from(count).ok()?, 0, 0, 0]).ok()?;
+        core::ptr::NonNull::new(core::ptr::with_exposed_provenance_mut(
+            usize::try_from(address).ok()?,
+        ))
+    }
+}
+
+struct Global {
+    busy: AtomicBool,
+    heap: core::cell::UnsafeCell<adkos_heap::Heap<Kernel>>,
+}
+
+// SAFETY: `busy` gives one caller at a time exclusive access to `heap`.
+unsafe impl Sync for Global {}
+
+impl Global {
+    fn with<T>(&self, work: impl FnOnce(&mut adkos_heap::Heap<Kernel>) -> T) -> T {
+        while self.busy.swap(true, Ordering::Acquire) {
+            core::hint::spin_loop();
+        }
+        // SAFETY: `busy` is held, so no other reference to the heap exists.
+        let result = work(unsafe { &mut *self.heap.get() });
+        self.busy.store(false, Ordering::Release);
+        result
+    }
+}
+
+// SAFETY: the heap hands out distinct blocks that fit the layout and takes back only what it gave.
+unsafe impl core::alloc::GlobalAlloc for Global {
+    unsafe fn alloc(&self, layout: core::alloc::Layout) -> *mut u8 {
+        self.with(|heap| heap.allocate(layout))
+    }
+
+    unsafe fn dealloc(&self, block: *mut u8, layout: core::alloc::Layout) {
+        // SAFETY: the caller returns a block from `alloc` with the same layout.
+        self.with(|heap| unsafe { heap.release(block, layout) });
+    }
+}
+
+#[global_allocator]
+static HEAP: Global = Global {
+    busy: AtomicBool::new(false),
+    heap: core::cell::UnsafeCell::new(adkos_heap::Heap::new(Kernel)),
+};
+
 pub fn barrier() {
     core::sync::atomic::fence(Ordering::SeqCst);
 }

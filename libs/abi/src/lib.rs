@@ -1,8 +1,10 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 6;
+pub const VERSION: u64 = 7;
 pub const MAX_DMA_PAGES: u64 = 16;
+pub const MAX_ALLOCATION_PAGES: u64 = 1024;
+pub const MAX_HEAP_PAGES: u64 = 4096;
 pub const MAX_MESSAGE: usize = 4096;
 pub const NO_HANDLE: u64 = u64::MAX;
 
@@ -22,6 +24,7 @@ pub mod call {
     pub const QUERY: u64 = 12;
     pub const CLOCK: u64 = 13;
     pub const ENTROPY: u64 = 14;
+    pub const ALLOCATE: u64 = 15;
 }
 
 pub mod rights {
