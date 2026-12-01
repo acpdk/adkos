@@ -124,6 +124,21 @@ pub fn random() -> u64 {
     value ^ (value >> 31)
 }
 
+pub fn physical_window(physical: u64) -> usize {
+    (PHYSICAL_OFFSET.load(Ordering::Relaxed) + physical) as usize
+}
+
+pub fn flush_frame(frame: *mut u8) {
+    for line in (0..PAGE as usize).step_by(64) {
+        // SAFETY: flushing cache lines of a mapped frame only writes them back to memory.
+        unsafe {
+            asm!("clflush [{}]", in(reg) frame.wrapping_add(line), options(nostack, preserves_flags));
+        };
+    }
+    // SAFETY: a fence has no other effect.
+    unsafe { asm!("mfence", options(nostack, preserves_flags)) };
+}
+
 pub fn clear_frame(physical: u64) {
     // SAFETY: the frame was just allocated, so nothing else uses it, and it is mapped through the physical window.
     unsafe { (*table(physical)).fill(0) };
