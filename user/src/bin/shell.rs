@@ -237,7 +237,7 @@ fn granted(child: u64, grant: Option<&str>, header: &wire::Header, body: &[u8]) 
     }
 }
 
-/// Reads or sets an account item for a child, which sees it as a file.
+/// Reads, sets or writes an account item for a child, which sees it as a file.
 fn account_item(
     child: u64,
     header: &wire::Header,
@@ -246,16 +246,23 @@ fn account_item(
 ) -> Result<(), u32> {
     let denied = file::Failure::Denied.value();
     let (name, item) = rest.split_once('/').ok_or(denied)?;
-    let (method, text) = match request {
+    let mut at = None;
+    let (method, data) = match request {
         FileRequest::Get(_) => (accounts::GET, None),
-        FileRequest::Set(set) => (
-            accounts::SET,
-            Some(core::str::from_utf8(set.data.0).map_err(|_| denied)?),
-        ),
+        FileRequest::Set(set) => (accounts::SET, Some(set.data.0)),
+        FileRequest::Write(write) => {
+            at = Some(alloc::format!("{}", write.offset));
+            (accounts::WRITE, Some(write.data.0))
+        }
         _ => return Err(denied),
     };
+    let text = match data.map(core::str::from_utf8) {
+        Some(Ok(text)) if !text.contains('\0') => Some(text),
+        Some(_) => return Err(denied),
+        None => None,
+    };
     let mut payload = Vec::from(name.as_bytes());
-    for field in [Some(item), text].into_iter().flatten() {
+    for field in [Some(item), at.as_deref(), text].into_iter().flatten() {
         payload.push(0);
         payload.extend_from_slice(field.as_bytes());
     }
@@ -267,18 +274,20 @@ fn account_item(
     let Ok((accounts::DONE, bytes)) = call_message(USERS, account, &payload, &mut reply) else {
         return Err(denied);
     };
-    if header.transaction == 0 {
-        return Ok(());
-    }
     let sent = match request {
         FileRequest::Get(get) => {
             let start = usize::try_from(get.offset)
-                .unwrap_or(usize::MAX)
-                .min(bytes.len());
+                .ok()
+                .filter(|&start| start <= bytes.len())
+                .ok_or(file::Failure::TooLarge.value())?;
+            if header.transaction == 0 {
+                return Ok(());
+            }
             let data = &bytes[start..bytes.len().min(start + file::MAX_DATA)];
             let response = file::GetResponse { data: Bytes(data) };
             protocol::answer(child, header, Ok(&response), file::SINCE)
         }
+        _ if header.transaction == 0 => return Ok(()),
         _ => protocol::answer(child, header, Ok(&file::SetResponse), file::SINCE),
     };
     sent.map(drop).map_err(|_| denied)

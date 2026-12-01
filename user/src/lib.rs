@@ -1300,6 +1300,7 @@ pub mod account {
     pub const ERASE: u32 = 9;
     pub const KEEP: u32 = 10;
     pub const RECOVER: u32 = 11;
+    pub const WRITE: u32 = 12;
 }
 
 pub mod volume {

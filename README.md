@@ -85,8 +85,8 @@ You need `rustup` (the toolchain is pinned in `rust-toolchain.toml` and
 installed automatically), QEMU and OVMF.
 
 ```sh
-sudo apt install qemu-system-x86 ovmf   # Debian, Ubuntu
-brew install qemu                       # macOS, ships OVMF
+sudo apt install qemu-system-x86 ovmf swtpm   # Debian, Ubuntu
+brew install qemu swtpm                       # macOS, ships OVMF
 
 cargo xtask build   # loader and kernel into target/esp/debug
 cargo xtask run     # boot in QEMU, serial console here (Ctrl-A X quits)
@@ -94,7 +94,10 @@ cargo xtask test    # host unit tests, then boot scenarios in QEMU
 ```
 
 Add `--release` to `build`, `run` or `test` for an optimised build. If OVMF is
-somewhere unusual, set `ADKOS_OVMF_CODE` and `ADKOS_OVMF_VARS`. Run
+somewhere unusual, set `ADKOS_OVMF_CODE` and `ADKOS_OVMF_VARS`. Without
+swtpm the TPM scenarios are skipped; `ADKOS_REQUIRE_TOOLS=1`, which CI sets,
+makes a missing tool fail instead. Scenarios that need a CPU feature the host
+lacks are still skipped. Run
 `cargo xtask` with no command to list them all, including `lint`, `verify`
 (Kani), `deny`, `miri`, `coverage`, `fuzz` and `mutants`.
 
