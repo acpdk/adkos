@@ -181,7 +181,7 @@ pub struct System {
     memories: Vec<Option<Memory>>,
     freed: Vec<u64>,
     programs: &'static [u8],
-    program_key: Option<&'static [u8; adkos_sign::PUBLIC_KEY]>,
+    program_keys: Option<adkos_keys::List<'static>>,
     launched: BTreeMap<u32, [Object; 2]>,
 }
 
@@ -212,7 +212,7 @@ impl System {
             memories: Vec::new(),
             freed: Vec::new(),
             programs: &[],
-            program_key: None,
+            program_keys: None,
             launched: BTreeMap::new(),
         }
     }
@@ -312,13 +312,9 @@ impl System {
         self.finished.insert(id, None);
     }
 
-    pub fn programs(
-        &mut self,
-        initrd: &'static [u8],
-        key: Option<&'static [u8; adkos_sign::PUBLIC_KEY]>,
-    ) {
+    pub fn programs(&mut self, initrd: &'static [u8], keys: Option<adkos_keys::List<'static>>) {
         self.programs = initrd;
-        self.program_key = key;
+        self.program_keys = keys;
     }
 
     pub fn finish(&mut self, id: u32, run: crate::UserRun) -> bool {
@@ -1016,10 +1012,10 @@ impl System {
         let mut message = Vec::from(PROGRAM_DOMAIN);
         message.extend_from_slice(&adkos_sign::sha512(image));
         let signed = match (
-            self.program_key,
+            self.program_keys,
             <&[u8; adkos_sign::SIGNATURE]>::try_from(signature),
         ) {
-            (Some(key), Ok(signature)) => adkos_sign::verify(key, &message, signature),
+            (Some(keys), Ok(signature)) => keys.accepts(adkos_keys::PROGRAMS, &message, signature),
             _ => false,
         };
         if !signed {

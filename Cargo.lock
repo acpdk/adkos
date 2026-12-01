@@ -16,6 +16,7 @@ version = "0.1.0"
 dependencies = [
  "adkos-bootinfo",
  "adkos-elf",
+ "adkos-keys",
  "adkos-sign",
 ]
 
@@ -71,6 +72,14 @@ dependencies = [
  "adkos-abi",
  "adkos-bootinfo",
  "adkos-initrd",
+ "adkos-keys",
+ "adkos-sign",
+]
+
+[[package]]
+name = "adkos-keys"
+version = "0.1.0"
+dependencies = [
  "adkos-sign",
 ]
 
@@ -128,5 +137,6 @@ dependencies = [
  "adkos-console",
  "adkos-fs",
  "adkos-initrd",
+ "adkos-keys",
  "adkos-sign",
 ]

@@ -108,10 +108,48 @@ pub struct SystemTable {
     console_out: *mut TextOutput,
     standard_error_handle: Handle,
     standard_error: *mut TextOutput,
-    runtime_services: *mut c_void,
+    runtime_services: *const RuntimeServices,
     boot_services: *mut BootServicesTable,
     configuration_table_len: usize,
     configuration_table: *const ConfigurationTable,
+}
+
+#[repr(C)]
+#[derive(Debug)]
+pub struct RuntimeServices {
+    header: TableHeader,
+    time: [usize; 4],
+    set_virtual_address_map: usize,
+    convert_pointer: usize,
+    get_variable: unsafe extern "efiapi" fn(
+        *const u16,
+        *const Guid,
+        *mut u32,
+        *mut usize,
+        *mut c_void,
+    ) -> Status,
+    get_next_variable_name: usize,
+    set_variable:
+        unsafe extern "efiapi" fn(*const u16, *const Guid, u32, usize, *const c_void) -> Status,
+}
+
+const ADKOS_VARIABLES: Guid = Guid(
+    0x6164_6b6f,
+    0x7376,
+    0x4172,
+    [0x8a, 0x5d, 0x2f, 0x41, 0x6b, 0x65, 0x79, 0x73],
+);
+const KEY_VERSION: [u16; 16] = utf16(b"AdkosKeyVersion");
+const NON_VOLATILE_BOOT_ONLY: u32 = 0x1 | 0x2;
+
+const fn utf16<const N: usize>(text: &[u8]) -> [u16; N] {
+    let mut units = [0; N];
+    let mut at = 0;
+    while at < text.len() {
+        units[at] = text[at] as u16;
+        at += 1;
+    }
+    units
 }
 
 #[repr(C)]
@@ -372,6 +410,46 @@ impl Firmware {
             stride: info.pixels_per_scan_line,
             format: format as u32,
         }
+    }
+
+    fn runtime(&self) -> Option<&RuntimeServices> {
+        // SAFETY: the system table holds a valid runtime services pointer or null.
+        unsafe { self.system_table.runtime_services.as_ref() }
+    }
+
+    pub fn key_version(&self) -> Option<u32> {
+        let runtime = self.runtime()?;
+        let mut value = [0u8; 4];
+        let mut size = value.len();
+        // SAFETY: the name is null terminated UTF-16, the GUID is valid and `value` holds `size` bytes.
+        let status = unsafe {
+            (runtime.get_variable)(
+                KEY_VERSION.as_ptr(),
+                &ADKOS_VARIABLES,
+                ptr::null_mut(),
+                &raw mut size,
+                value.as_mut_ptr().cast(),
+            )
+        };
+        (status.result().is_ok() && size == value.len()).then(|| u32::from_le_bytes(value))
+    }
+
+    pub fn set_key_version(&self, version: u32) -> bool {
+        let Some(runtime) = self.runtime() else {
+            return false;
+        };
+        let value = version.to_le_bytes();
+        // SAFETY: the name is null terminated UTF-16, the GUID is valid and `value` lives across the call.
+        let status = unsafe {
+            (runtime.set_variable)(
+                KEY_VERSION.as_ptr(),
+                &ADKOS_VARIABLES,
+                NON_VOLATILE_BOOT_ONLY,
+                value.len(),
+                value.as_ptr().cast(),
+            )
+        };
+        status.result().is_ok()
     }
 
     pub fn measure(&self, pcr: u32, data: &[u8]) -> bool {

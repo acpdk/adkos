@@ -6,7 +6,7 @@ use std::process::Command;
 
 use crate::{Result, run};
 
-pub const HOST_PACKAGES: [&str; 18] = [
+pub const HOST_PACKAGES: [&str; 19] = [
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
@@ -18,6 +18,7 @@ pub const HOST_PACKAGES: [&str; 18] = [
     "adkos-hid",
     "adkos-initrd",
     "adkos-kernel",
+    "adkos-keys",
     "adkos-net",
     "adkos-ring",
     "adkos-shell",
@@ -65,6 +66,8 @@ pub const COMMAND_LINE_PATH: &str = "adkos/cmdline";
 pub const INITRD_PATH: &str = "adkos/initrd";
 pub const SIGNATURE_PATH: &str = "adkos/signature";
 const SEED_VARIABLE: &str = "ADKOS_SIGNING_SEED";
+const ROOT_VARIABLE: &str = "ADKOS_ROOT_SEED";
+pub const KEYS_PATH: &str = "adkos/keys";
 const BOOT_DOMAIN: &[u8] = b"adkos-boot-1\0";
 const PROGRAM_DOMAIN: &[u8] = b"adkos-program-1\0";
 
@@ -109,12 +112,10 @@ fn public_key_path() -> PathBuf {
     target_directory().join("keys").join("boot.public")
 }
 
-fn signing_seed() -> Result<[u8; adkos_sign::SEED]> {
-    let path = std::env::var_os(SEED_VARIABLE).map_or_else(
-        || target_directory().join("keys").join("boot.seed"),
-        PathBuf::from,
-    );
-    if !path.exists() && std::env::var_os(SEED_VARIABLE).is_none() {
+fn seed(name: &str, variable: &str) -> Result<[u8; adkos_sign::SEED]> {
+    let path = std::env::var_os(variable)
+        .map_or_else(|| target_directory().join("keys").join(name), PathBuf::from);
+    if !path.exists() && std::env::var_os(variable).is_none() {
         let mut seed = [0; adkos_sign::SEED];
         fs::File::open("/dev/urandom")?.read_exact(&mut seed)?;
         if let Some(parent) = path.parent() {
@@ -132,8 +133,39 @@ fn signing_seed() -> Result<[u8; adkos_sign::SEED]> {
         .map_err(|_| format!("{} must hold {} bytes", path.display(), adkos_sign::SEED).into())
 }
 
+fn root_seed() -> Result<[u8; adkos_sign::SEED]> {
+    seed("boot.seed", ROOT_VARIABLE)
+}
+
+pub fn signing_seed() -> Result<[u8; adkos_sign::SEED]> {
+    seed("signing.seed", SEED_VARIABLE)
+}
+
+pub fn write_keys(
+    esp: &Path,
+    version: u32,
+    keys: &[(u8, [u8; adkos_sign::SEED])],
+    revoked: &[[u8; adkos_sign::SEED]],
+) -> Result {
+    let keys: Vec<(u8, adkos_keys::Key)> = keys
+        .iter()
+        .map(|(purpose, seed)| (*purpose, adkos_sign::public_key(seed)))
+        .collect();
+    let revoked: Vec<adkos_keys::Key> = revoked.iter().map(adkos_sign::public_key).collect();
+    let listed: Vec<(u8, &adkos_keys::Key)> =
+        keys.iter().map(|(purpose, key)| (*purpose, key)).collect();
+    let gone: Vec<&adkos_keys::Key> = revoked.iter().collect();
+    let mut bytes = vec![0; 1 << 16];
+    let len = adkos_keys::encode(version, &listed, &gone, &mut bytes).ok_or("too many keys")?;
+    bytes.truncate(len);
+    let signature = adkos_sign::sign(&root_seed()?, &bytes);
+    bytes.extend_from_slice(&signature);
+    fs::write(esp.join(KEYS_PATH), bytes)?;
+    Ok(())
+}
+
 pub fn prepare_keys() -> Result {
-    let public = adkos_sign::public_key(&signing_seed()?);
+    let public = adkos_sign::public_key(&root_seed()?);
     let path = public_key_path();
     if fs::read(&path).ok().as_deref() != Some(&public[..]) {
         if let Some(parent) = path.parent() {
@@ -145,12 +177,16 @@ pub fn prepare_keys() -> Result {
 }
 
 pub fn sign_images(esp: &Path) -> Result {
+    sign_images_with(esp, &signing_seed()?)
+}
+
+pub fn sign_images_with(esp: &Path, seed: &[u8; adkos_sign::SEED]) -> Result {
     let mut message = Vec::from(BOOT_DOMAIN);
     for path in [KERNEL_PATH, INITRD_PATH] {
         let bytes = fs::read(esp.join(path)).unwrap_or_default();
         message.extend_from_slice(&adkos_sign::sha512(&bytes));
     }
-    let signature = adkos_sign::sign(&signing_seed()?, &message);
+    let signature = adkos_sign::sign(seed, &message);
     fs::write(esp.join(SIGNATURE_PATH), signature)?;
     Ok(())
 }
@@ -186,6 +222,12 @@ pub fn system(profile: Profile) -> Result<PathBuf> {
         install(&built, &esp.join(artifact.destination))?;
     }
     fs::write(esp.join(INITRD_PATH), initrd(profile)?)?;
+    write_keys(
+        &esp,
+        1,
+        &[(adkos_keys::BOOT | adkos_keys::PROGRAMS, signing_seed()?)],
+        &[],
+    )?;
     sign_images(&esp)?;
     Ok(esp)
 }

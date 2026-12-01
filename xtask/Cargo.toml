@@ -9,6 +9,7 @@ publish.workspace = true
 adkos-console.workspace = true
 adkos-fs.workspace = true
 adkos-initrd.workspace = true
+adkos-keys.workspace = true
 adkos-sign.workspace = true
 
 [lints]

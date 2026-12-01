@@ -42,12 +42,31 @@ the images stay protected if either algorithm is broken. Any change to the
 kernel, the initrd or the signature stops the boot with `kernel or initrd
 signature is invalid`.
 
-`cargo xtask` creates a random 64-byte development seed in
-`target/keys/boot.seed` on first use, builds the loader with its public key
-and signs every image it builds. `ADKOS_SIGNING_SEED` points it at another
-seed file, such as a release key kept off the build machine. Signing is
-deterministic and runs only on the build host; it is not hardened against
-timing attacks.
+The loader embeds one root public key, which signs nothing but the key list
+`\adkos\keys`: `adkos-keys-1`, a zero byte, a version, the listed keys, each
+with its purposes (boot images, programs or both), the SHA-512 of every
+revoked key, and the root's hybrid signature over all of it (`libs/keys`,
+tested on the host). The loader refuses a list that the root did not sign,
+then compares its version with the highest one it has seen, kept in the
+`AdkosKeyVersion` UEFI variable (non-volatile, boot services only, so the
+running system cannot lower it): an older list stops the boot with `key list
+version N is older than version M seen before`, and a newer one raises the
+stored version. The kernel and initrd must then be signed by a boot key in
+the list that is not revoked. The verified list goes to the kernel in the boot
+information, and programs must be signed by one of its program keys.
+
+Rotating a signing key is publishing a new list, with a higher version, that
+adds the new key and revokes the old one; the root key stays offline.
+`cargo xtask` keeps a development root seed in `target/keys/boot.seed`
+(`ADKOS_ROOT_SEED` points elsewhere) and a signing seed in
+`target/keys/signing.seed` (`ADKOS_SIGNING_SEED`), writes list version 1 with
+the signing key for both purposes, and signs every image with it. The
+`rotates_and_revokes_signing_keys` scenario boots a version 2 list that
+revokes that key with images signed by a new key (the system starts and a
+program signed by the old key is refused), the same list with images signed
+by the revoked key (refused), the version 1 list again (refused as a
+rollback), and a forged list (refused). Signing is deterministic and runs only
+on the build host; it is not hardened against timing attacks.
 
 Not covered yet: the loader itself is trusted as it is, so its own signature
 by UEFI Secure Boot (with our key enrolled) and a measured boot into the TPM
@@ -71,7 +90,7 @@ signature, and `/bin/bad`, a copy with one flipped byte that reuses hello's
 signature. The scenarios run both: the first prints its greeting and exits,
 the second is refused and audited.
 
-Not covered yet: key rotation and revocation, and per-user keys.
+Not covered yet: per-user keys, and a TPM counter for the list version.
 
 ## Address space
 

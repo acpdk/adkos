@@ -1,6 +1,5 @@
 extern crate std;
 
-use std::boxed::Box;
 use std::collections::HashMap;
 use std::string::String;
 use std::vec;
@@ -898,10 +897,24 @@ fn a_restart_drops_the_mappings_of_the_killed_run() {
 fn launcher() -> (System, User, u64) {
     let (mut system, mut user) = system();
     let launcher = system.grant(A, Object::Launcher, Rights::WRITE).unwrap();
-    let key = Box::leak(Box::new(adkos_sign::public_key(&SEED)));
+    let key = adkos_sign::public_key(&SEED);
+    let revoked = adkos_sign::public_key(&[9; adkos_sign::SEED]);
+    let mut list = vec![0; 1 << 14];
+    let len = adkos_keys::encode(
+        1,
+        &[
+            (adkos_keys::PROGRAMS, &key),
+            (adkos_keys::PROGRAMS, &revoked),
+        ],
+        &[&revoked],
+        &mut list,
+    )
+    .unwrap();
+    list.truncate(len);
+    let keys = adkos_keys::List::parse(list.leak()).map(|(keys, _)| keys);
     system.programs(
         adkos_initrd::archive(&[("hello", b"xyz"), ("net", b"n")]).leak(),
-        Some(key),
+        keys,
     );
     user.memory.insert(0x2000, b"hello".to_vec());
     user.memory.insert(0x2100, b"net".to_vec());
@@ -1020,10 +1033,14 @@ fn only_allowed_programs_start_and_failures_leave_nothing_behind() {
 const SEED: [u8; adkos_sign::SEED] = [7; adkos_sign::SEED];
 
 fn signed(program: &[u8]) -> Vec<u8> {
+    signed_by(&SEED, program)
+}
+
+fn signed_by(seed: &[u8; adkos_sign::SEED], program: &[u8]) -> Vec<u8> {
     let mut message = adkos_abi::PROGRAM_DOMAIN.to_vec();
     message.extend_from_slice(&adkos_sign::sha512(program));
     let mut bytes = program.to_vec();
-    bytes.extend_from_slice(&adkos_sign::sign(&SEED, &message));
+    bytes.extend_from_slice(&adkos_sign::sign(seed, &message));
     bytes
 }
 
@@ -1061,6 +1078,11 @@ fn signed_programs_load_and_others_are_refused_and_audited() {
     assert_eq!(
         load(&mut system, &mut user, 0, signed(b"program")),
         Error::WrongObject.code()
+    );
+    let revoked = signed_by(&[9; adkos_sign::SEED], b"program");
+    assert_eq!(
+        load(&mut system, &mut user, launcher, revoked),
+        Error::AccessDenied.code()
     );
     system.programs(&[], None);
     assert_eq!(

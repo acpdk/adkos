@@ -183,7 +183,9 @@ impl Machine {
         let stream_port = free_port(|port| TcpListener::bind(("127.0.0.1", port)).is_ok())?;
         let firmware = Firmware::locate()?;
         let variables = sibling(&self.esp, "ovmf-vars.fd");
-        fs::write(&variables, fs::read(&firmware.variables)?)?;
+        if !variables.exists() {
+            fs::write(&variables, fs::read(&firmware.variables)?)?;
+        }
         let mut command = Command::new("qemu-system-x86_64");
         command
             .args([

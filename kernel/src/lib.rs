@@ -118,7 +118,7 @@ pub struct Boot<'a> {
     pub initrd: &'static [u8],
     pub display: Option<process::Display>,
     pub hardware: Option<Hardware>,
-    pub program_key: Option<&'static [u8; adkos_sign::PUBLIC_KEY]>,
+    pub program_keys: &'static [u8],
 }
 
 pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
@@ -174,7 +174,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 platform,
                 boot.initrd,
                 boot.display,
-                boot.program_key,
+                adkos_keys::List::parse(boot.program_keys).map(|(keys, _)| keys),
                 hardware.tpm,
             ) {
                 Ok(started) => writeln!(platform, "adkos: drivers started {started}")?,
@@ -434,7 +434,7 @@ fn start_drivers(
     platform: &mut impl Platform,
     initrd: &'static [u8],
     display: Option<process::Display>,
-    program_key: Option<&'static [u8; adkos_sign::PUBLIC_KEY]>,
+    program_keys: Option<adkos_keys::List<'static>>,
     tpm: Option<u64>,
 ) -> Result<String, UserCheckError> {
     use process::{Object, Rights};
@@ -465,7 +465,7 @@ fn start_drivers(
             system.create(id);
         }
         terminal(system, keys, reader);
-        system.programs(initrd, program_key);
+        system.programs(initrd, program_keys);
         let [service, client] = system.channel();
         system.grant(FILES, Object::Console, Rights::WRITE);
         system.grant(FILES, service, both);
@@ -1090,7 +1090,7 @@ mod tests {
                 memory: &MEMORY,
                 command_line,
                 initrd: initrd(),
-                program_key: None,
+                program_keys: &[],
                 display: None,
                 hardware,
             },
