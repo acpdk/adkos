@@ -5,9 +5,9 @@
 use core::fmt::Write;
 
 use adkos_user::{
-    Dma, Error, Header, MAX_MESSAGE, Text, block, port_read, send_message,
+    Dma, Error, Header, MAX_MESSAGE, Text, block, clock, pause, port_read, send_message,
     virtio::{self, DEVICE_WRITES, NEXT, Queue},
-    wait_message, write, yield_now,
+    wait_message, write,
 };
 
 adkos_user::entry!(main);
@@ -16,7 +16,6 @@ const DEVICE: u64 = 0;
 const MEMORY: u64 = 1;
 const CONSOLE: u64 = 2;
 const CLIENT: u64 = 3;
-const CAPACITY: u64 = virtio::CONFIG;
 const SECTOR: usize = 512;
 const SECTOR_LEN: u32 = 512;
 const READ: u32 = 0;
@@ -24,20 +23,28 @@ const WRITE: u32 = 1;
 const HEADER: usize = 0;
 const RESULT: usize = 16;
 const DATA: usize = SECTOR;
-const POLLS: usize = 1 << 20;
+const INTERRUPT: u64 = 4;
+const LIMIT: u64 = 2000;
+const PAUSE: u64 = 10;
 
 struct Disk {
     queue: Queue,
     buffer: Dma,
+    line: Option<u64>,
 }
 
 impl Disk {
-    fn open() -> Result<Self, Error> {
+    fn open(interrupts: bool) -> Result<Self, Error> {
         virtio::begin(DEVICE, 0)?;
-        let queue = Queue::open(DEVICE, MEMORY, 0)?;
+        let queue = Queue::open(DEVICE, MEMORY, 0, interrupts)?;
         let buffer = Dma::allocate(MEMORY, 1)?;
         virtio::ready(DEVICE)?;
-        Ok(Self { queue, buffer })
+        let line = interrupts.then_some(INTERRUPT);
+        Ok(Self {
+            queue,
+            buffer,
+            line,
+        })
     }
 
     fn request(&mut self, kind: u32, sector: u64, data: &mut [u8; SECTOR]) -> Result<(), Error> {
@@ -57,7 +64,8 @@ impl Disk {
             return Err(Error::BadAddress);
         }
         self.queue.offer(0)?;
-        for _ in 0..POLLS {
+        let limit = clock() + LIMIT;
+        while clock() < limit {
             if self.queue.take().is_some() {
                 if self.buffer.read::<1>(RESULT) != Some([0]) {
                     return Err(Error::BadAddress);
@@ -65,26 +73,27 @@ impl Disk {
                 *data = self.buffer.read(DATA).ok_or(Error::BadAddress)?;
                 return Ok(());
             }
-            yield_now();
+            pause(self.line, PAUSE);
         }
         Err(Error::WouldBlock)
     }
 }
 
-fn main(_: u64) -> u64 {
-    let code = serve();
+fn main(argument: u64) -> u64 {
+    let code = serve(argument == 1);
     if virtio::reset(DEVICE).is_err() {
         return 6;
     }
     code
 }
 
-fn serve() -> u64 {
-    let Ok(mut queue) = Disk::open() else {
+fn serve(interrupts: bool) -> u64 {
+    let Ok(mut queue) = Disk::open(interrupts) else {
         return 1;
     };
+    let capacity = virtio::config(interrupts);
     let capacity =
-        [CAPACITY, CAPACITY + 4].map(|offset| port_read(DEVICE, offset, 4).map(u64::from));
+        [capacity, capacity + 4].map(|offset| port_read(DEVICE, offset, 4).map(u64::from));
     let [Ok(low), Ok(high)] = capacity else {
         return 2;
     };

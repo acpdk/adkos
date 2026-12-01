@@ -1,5 +1,5 @@
 use alloc::boxed::Box;
-use alloc::collections::VecDeque;
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::ptr::{null_mut, with_exposed_provenance_mut};
@@ -46,18 +46,27 @@ static STACKS: SpinLock<Stacks> = SpinLock::new(Stacks {
     next: STACKS_START,
 });
 
-struct Queue(VecDeque<*mut Thread>);
+struct Queue {
+    ready: VecDeque<*mut Thread>,
+    blocked: BTreeMap<u32, (*mut Thread, u64)>,
+    tokens: BTreeSet<u32>,
+}
 
 // SAFETY: the queue only holds threads that no CPU is running, and it is only used under its lock.
 unsafe impl Send for Queue {}
 
-static QUEUE: SpinLock<Queue> = SpinLock::new(Queue(VecDeque::new()));
+static QUEUE: SpinLock<Queue> = SpinLock::new(Queue {
+    ready: VecDeque::new(),
+    blocked: BTreeMap::new(),
+    tokens: BTreeSet::new(),
+});
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum After {
     Requeue,
     Exit,
     Keep,
+    Block(u32, u64),
 }
 
 struct Cpu {
@@ -112,7 +121,7 @@ pub fn spawn(work: Work) -> bool {
         .copy_from_slice(&frame);
         (*thread).rsp = rsp;
     }
-    QUEUE.lock().0.push_back(thread);
+    QUEUE.lock().ready.push_back(thread);
     true
 }
 
@@ -137,12 +146,59 @@ fn allocate_stack() -> Option<u64> {
 
 pub fn yield_now() {
     let interrupts = arch::disable_interrupts();
-    schedule(After::Requeue);
+    if idle() && QUEUE.lock().ready.is_empty() {
+        arch::wait_for_interrupt();
+    } else {
+        schedule(After::Requeue);
+    }
     arch::restore_interrupts(interrupts);
 }
 
 pub fn preempt() {
     schedule(After::Requeue);
+}
+
+pub fn block(id: u32, deadline: u64) {
+    let interrupts = arch::disable_interrupts();
+    if !QUEUE.lock().tokens.remove(&id) {
+        schedule(After::Block(id, deadline));
+    }
+    arch::restore_interrupts(interrupts);
+}
+
+pub fn wake(id: u32) {
+    let mut queue = QUEUE.lock();
+    match queue.blocked.remove(&id) {
+        Some((thread, _)) => queue.ready.push_back(thread),
+        None => {
+            queue.tokens.insert(id);
+        }
+    }
+}
+
+pub fn expire(now: u64) {
+    let mut queue = QUEUE.lock();
+    while let Some(id) = queue
+        .blocked
+        .iter()
+        .find(|(_, (_, deadline))| *deadline <= now)
+        .map(|(&id, _)| id)
+    {
+        if let Some((thread, _)) = queue.blocked.remove(&id) {
+            queue.ready.push_back(thread);
+        }
+    }
+}
+
+pub fn idle() -> bool {
+    let (current, home) = running(this_cpu());
+    current == home
+}
+
+pub fn run_if_idle() {
+    if idle() {
+        schedule(After::Requeue);
+    }
 }
 
 fn running(cpu: *mut Cpu) -> (*mut Thread, *mut Thread) {
@@ -169,9 +225,9 @@ pub fn user() -> Option<*mut UserThread> {
 fn schedule(after: After) {
     let cpu = this_cpu();
     let (current, home) = running(cpu);
-    let next = match QUEUE.lock().0.pop_front() {
+    let next = match QUEUE.lock().ready.pop_front() {
         Some(next) => next,
-        None if after == After::Exit => home,
+        None if matches!(after, After::Exit | After::Block(..)) => home,
         None => return,
     };
     // SAFETY: interrupts are disabled, `current` is running here and `next` was taken off the queue, so no other CPU uses either.
@@ -199,7 +255,15 @@ fn finish() {
         )
     };
     match after {
-        After::Requeue => QUEUE.lock().0.push_back(previous),
+        After::Requeue => QUEUE.lock().ready.push_back(previous),
+        After::Block(id, deadline) => {
+            let mut queue = QUEUE.lock();
+            if queue.tokens.remove(&id) {
+                queue.ready.push_back(previous);
+            } else {
+                queue.blocked.insert(id, (previous, deadline));
+            }
+        }
         // SAFETY: the thread finished and was switched away from, so nothing references it.
         After::Exit => drop(unsafe { Box::from_raw(previous) }),
         After::Keep => {}

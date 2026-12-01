@@ -14,6 +14,14 @@ const MULTIFUNCTION: u32 = 0x80 << 16;
 const IO_BAR: u32 = 1;
 const IO_SPACE: u32 = 1;
 const BUS_MASTER: u32 = 1 << 2;
+const MEMORY_SPACE: u32 = 1 << 1;
+const CAPABILITIES: u32 = 1 << 20;
+const CAPABILITY_POINTER: u8 = 0x34;
+const MSIX: u32 = 0x11;
+const MSIX_ENABLE: u32 = 1 << 31;
+const FUNCTION_MASK: u32 = 1 << 30;
+const MEMORY_64: u32 = 0b100;
+const MAX_CAPABILITIES: usize = 48;
 
 const fn address(pci: &Pci, offset: u8) -> u32 {
     ENABLE
@@ -93,6 +101,56 @@ pub fn claim_io(platform: &mut impl Platform, pci: &Pci) -> Option<(u16, u16)> {
     let command = read(platform, pci, COMMAND) & 0xffff;
     platform.pci_write(address(pci, COMMAND), command | IO_SPACE | BUS_MASTER);
     Some((base, count))
+}
+
+pub fn message_interrupts(platform: &mut impl Platform, pci: &Pci) -> Option<(u8, u64)> {
+    let status = read(platform, pci, COMMAND);
+    if status & CAPABILITIES == 0 {
+        return None;
+    }
+    let mut at = (read(platform, pci, CAPABILITY_POINTER) & 0xfc) as u8;
+    for _ in 0..MAX_CAPABILITIES {
+        if at < 0x40 {
+            return None;
+        }
+        let header = read(platform, pci, at);
+        if header & 0xff == MSIX {
+            let location = read(platform, pci, at + 4);
+            let bar = BAR0 + 4 * (location & 7) as u8;
+            if bar > BAR0 + 20 {
+                return None;
+            }
+            let low = read(platform, pci, bar);
+            if low & IO_BAR != 0 {
+                return None;
+            }
+            let high = if low & 0b110 == MEMORY_64 && bar < BAR0 + 20 {
+                read(platform, pci, bar + 4)
+            } else {
+                0
+            };
+            let base = u64::from(high) << 32 | u64::from(low & !0xf);
+            let table = base.checked_add(u64::from(location & !7))?;
+            if base == 0 {
+                return None;
+            }
+            platform.pci_write(address(pci, COMMAND), status & 0xffff | MEMORY_SPACE);
+            platform.pci_write(address(pci, at), header | MSIX_ENABLE | FUNCTION_MASK);
+            return Some((at, table));
+        }
+        at = ((header >> 8) & 0xfc) as u8;
+    }
+    None
+}
+
+pub fn finish_message_interrupts(platform: &mut impl Platform, pci: &Pci, at: u8, enabled: bool) {
+    let header = read(platform, pci, at) & !FUNCTION_MASK;
+    let header = if enabled {
+        header
+    } else {
+        header & !MSIX_ENABLE
+    };
+    platform.pci_write(address(pci, at), header);
 }
 
 fn split(word: u32) -> [u16; 2] {

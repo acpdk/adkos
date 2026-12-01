@@ -6,8 +6,8 @@ use core::fmt::{self, Write};
 
 use adkos_shell::{Command, Verb};
 use adkos_user::{
-    Error, Header, MAX_MESSAGE, call_message, file, input, query, screen, send_message,
-    wait_message, write, yield_now,
+    Error, Header, MAX_MESSAGE, call_message, file, input, query, screen, send_message, sleep,
+    wait_message, write,
 };
 
 adkos_user::entry!(main);
@@ -53,7 +53,7 @@ fn show(line: &[u8]) -> bool {
     text[line.len()] = b'\n';
     loop {
         match send_message(SCREEN, header, &text[..=line.len()], None) {
-            Err(Error::WouldBlock) => yield_now(),
+            Err(Error::WouldBlock) => sleep(1),
             result => return result.is_ok(),
         }
     }

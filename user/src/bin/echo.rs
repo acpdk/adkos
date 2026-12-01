@@ -2,7 +2,7 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
-use adkos_user::{Error, Header, MAX_MESSAGE, call_message, socket, write, yield_now};
+use adkos_user::{Error, Header, MAX_MESSAGE, call_message, sleep, socket, write};
 
 adkos_user::entry!(main);
 
@@ -10,6 +10,7 @@ const CONSOLE: u64 = 0;
 const NET: u64 = 1;
 const PORT: u16 = 7;
 const CONNECTIONS: usize = 4;
+const PAUSE: u64 = 10;
 
 fn call<'a>(
     method: u32,
@@ -32,7 +33,7 @@ fn with_id(id: u16, data: &[u8], request: &mut [u8; MAX_MESSAGE]) -> usize {
     2 + data.len()
 }
 
-fn echo(id: u16, reply: &mut [u8; MAX_MESSAGE]) -> Result<bool, Error> {
+fn echo(id: u16, reply: &mut [u8; MAX_MESSAGE]) -> Result<Option<usize>, Error> {
     let mut data = [0; MAX_MESSAGE];
     let len = match call(socket::READ, &id.to_le_bytes(), reply) {
         Ok(bytes) => {
@@ -41,7 +42,7 @@ fn echo(id: u16, reply: &mut [u8; MAX_MESSAGE]) -> Result<bool, Error> {
         }
         Err(Error::NotFound) => {
             call(socket::CLOSE, &id.to_le_bytes(), reply)?;
-            return Ok(false);
+            return Ok(None);
         }
         Err(error) => return Err(error),
     };
@@ -52,12 +53,14 @@ fn echo(id: u16, reply: &mut [u8; MAX_MESSAGE]) -> Result<bool, Error> {
         match call(socket::WRITE, &request[..size], reply) {
             Ok(&[low, high]) => sent += usize::from(u16::from_le_bytes([low, high])),
             Ok(_) => return Err(Error::BadAddress),
-            Err(Error::NotFound) => return Ok(false),
+            Err(Error::NotFound) => return Ok(None),
             Err(error) => return Err(error),
         }
-        yield_now();
+        if sent < len {
+            sleep(1);
+        }
     }
-    Ok(true)
+    Ok(Some(len))
 }
 
 fn run() -> Result<(), Error> {
@@ -68,29 +71,36 @@ fn run() -> Result<(), Error> {
     let mut open = [None; CONNECTIONS];
     let mut request = [0; MAX_MESSAGE];
     loop {
+        let mut busy = false;
         if let Ok(&[low, high, ..]) = call(socket::ACCEPT, &PORT.to_le_bytes(), &mut reply)
             && let Some(slot) = open.iter_mut().find(|slot| slot.is_none())
         {
             *slot = Some(u16::from_le_bytes([low, high]));
+            busy = true;
         }
         let datagram = call(socket::RECEIVE_FROM, &PORT.to_le_bytes(), &mut reply)?;
         if datagram.len() >= 6 {
+            busy = true;
             let size = with_id(PORT, datagram, &mut request);
             for _ in 0..4 {
                 if call(socket::SEND_TO, &request[..size], &mut reply).is_ok() {
                     break;
                 }
-                yield_now();
+                sleep(1);
             }
         }
         for slot in &mut open {
-            if let Some(id) = *slot
-                && !echo(id, &mut reply)?
-            {
-                *slot = None;
+            if let Some(id) = *slot {
+                match echo(id, &mut reply)? {
+                    Some(0) => {}
+                    Some(_) => busy = true,
+                    None => *slot = None,
+                }
             }
         }
-        yield_now();
+        if !busy {
+            sleep(PAUSE);
+        }
     }
 }
 
