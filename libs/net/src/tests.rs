@@ -364,3 +364,23 @@ fn datagrams_queue_per_port_in_order_and_go_with_their_port() {
     assert_eq!(stack.abandon(3, &mut out), None);
     assert!(stack.datagrams.is_empty());
 }
+
+#[test]
+fn loans_go_back_up_even_when_the_lender_ends_first() {
+    let mut stack = Stack::new(OWN, ID);
+    stack.grant(1, Limit::new(16, 32));
+    assert_eq!(stack.lend(1, 2, Limit::new(8, 8)), Limit::new(8, 8));
+    assert_eq!(stack.lend(2, 3, Limit::new(9, 2)), Limit::new(8, 2));
+    assert_eq!(stack.limit(2), Limit::new(0, 6));
+    stack.release(2);
+    assert_eq!(
+        (stack.limit(1), stack.limit(2)),
+        (Limit::new(8, 30), Limit::NONE)
+    );
+    stack.release(3);
+    assert_eq!(stack.limit(1), Limit::new(16, 32));
+    stack.lend(1, 4, Limit::new(1, 1));
+    stack.release(1);
+    stack.release(4);
+    assert_eq!(stack.limit(1), Limit::NONE);
+}
