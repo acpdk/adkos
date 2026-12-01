@@ -1,10 +1,9 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 12;
+pub const VERSION: u64 = 13;
 pub const MAX_SHARED_PAGES: u64 = 256;
 pub const MAX_MAPPINGS: usize = 64;
-pub const MAX_WAIT: usize = 16;
 pub const FOREVER: u64 = u64::MAX;
 pub const MAX_DMA_PAGES: u64 = 16;
 pub const MAX_ALLOCATION_PAGES: u64 = 1024;
@@ -35,6 +34,7 @@ pub mod call {
     pub const SPAWN: u64 = 18;
     pub const LOAD: u64 = 19;
     pub const CHANNEL: u64 = 20;
+    pub const KILL: u64 = 21;
 }
 
 pub mod rights {
@@ -88,10 +88,93 @@ impl Error {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Quota {
+    pub pages: u64,
+    pub handles: u64,
+    pub messages: u64,
+    pub programs: u64,
+}
+
 pub mod process {
+    use super::Quota;
+
     pub const PROTOCOL: u32 = 7;
     pub const EXITED: u32 = 0;
     pub const KILLED: u32 = 1;
+    pub const ARGUMENTS: u32 = 2;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub struct Launch {
+        pub arguments: (u64, u64),
+        pub handles: (u64, u64),
+        pub quota: Quota,
+    }
+
+    impl Launch {
+        pub const SIZE: usize = 64;
+
+        #[must_use]
+        pub const fn words(self) -> [u64; 8] {
+            let Quota {
+                pages,
+                handles,
+                messages,
+                programs,
+            } = self.quota;
+            [
+                self.arguments.0,
+                self.arguments.1,
+                self.handles.0,
+                self.handles.1,
+                pages,
+                handles,
+                messages,
+                programs,
+            ]
+        }
+
+        #[must_use]
+        pub fn decode(bytes: &[u8]) -> Option<Self> {
+            let word = |index: usize| {
+                let at = index * 8;
+                Some(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?))
+            };
+            Some(Self {
+                arguments: (word(0)?, word(1)?),
+                handles: (word(2)?, word(3)?),
+                quota: Quota {
+                    pages: word(4)?,
+                    handles: word(5)?,
+                    messages: word(6)?,
+                    programs: word(7)?,
+                },
+            })
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Start {
+        pub parent: u32,
+        pub arguments: u32,
+    }
+
+    impl Start {
+        #[must_use]
+        pub const fn word(self) -> u64 {
+            self.parent as u64 | (self.arguments as u64) << 32
+        }
+
+        #[must_use]
+        pub fn decode(word: u64) -> Self {
+            let [low, high] = [word & u64::from(u32::MAX), word >> 32]
+                .map(|half| u32::try_from(half).unwrap_or_default());
+            Self {
+                parent: low,
+                arguments: high,
+            }
+        }
+    }
 }
 
 pub mod display {

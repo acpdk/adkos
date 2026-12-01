@@ -45,3 +45,31 @@ fn errors_are_small_negative_codes_that_decode_back() {
 fn an_image_may_span_whole_pages() {
     assert!(MAX_IMAGE >= 4096 && MAX_IMAGE.is_multiple_of(4096));
 }
+
+#[test]
+fn launch_options_and_start_words_round_trip() {
+    use super::Quota;
+    use super::process::{Launch, Start};
+    let launch = Launch {
+        arguments: (0x1000, 3),
+        handles: (0x2000, 2),
+        quota: Quota {
+            pages: 4,
+            handles: 5,
+            messages: 6,
+            programs: 7,
+        },
+    };
+    let mut bytes = [0; Launch::SIZE];
+    for (chunk, word) in bytes.chunks_exact_mut(8).zip(launch.words()) {
+        chunk.copy_from_slice(&word.to_le_bytes());
+    }
+    assert_eq!(Launch::decode(&bytes), Some(launch));
+    assert_eq!(Launch::decode(&bytes[..Launch::SIZE - 1]), None);
+    let start = Start {
+        parent: 2,
+        arguments: 9,
+    };
+    assert_eq!(Start::decode(start.word()), start);
+    assert_eq!(start.word(), 2 | 9 << 32);
+}
