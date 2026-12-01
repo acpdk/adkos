@@ -15,6 +15,7 @@ const COMMAND_LINE_PATH: &str = "\\adkos\\cmdline";
 const INITRD_PATH: &str = "\\adkos\\initrd";
 const SIGNATURE_PATH: &str = "\\adkos\\signature";
 const BOOT_DOMAIN: &[u8] = b"adkos-boot-1\0";
+const MEASURED_PCR: u32 = 12;
 const PUBLIC_KEY: &[u8; adkos_sign::PUBLIC_KEY] = include_bytes!(env!("ADKOS_PUBLIC_KEY"));
 
 #[derive(Debug)]
@@ -130,6 +131,12 @@ fn verified(firmware: &Firmware) -> Result<(&'static [u8], &'static [u8]), BootE
         Console(firmware),
         "adkos-boot: kernel and initrd signatures verified (ed25519 + ml-dsa-65)"
     );
+    if firmware.measure(MEASURED_PCR, PUBLIC_KEY) {
+        let _ = writeln!(
+            Console(firmware),
+            "adkos-boot: signing key measured into pcr {MEASURED_PCR}"
+        );
+    }
     Ok((kernel, initrd))
 }
 

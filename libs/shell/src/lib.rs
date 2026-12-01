@@ -74,6 +74,7 @@ pub enum Account {
     Create,
     Unlock,
     Lock,
+    Password,
     Get,
     Set,
 }
@@ -92,6 +93,7 @@ impl Request<'_> {
         match self.action {
             Account::Create => Some("create"),
             Account::Unlock => Some("unlock"),
+            Account::Password => Some("password"),
             _ => None,
         }
     }
@@ -114,6 +116,13 @@ pub fn account(line: &str) -> Option<Result<Request<'_>, Error>> {
                 ("create", false) => (Account::Create, password),
                 ("unlock", false) => (Account::Unlock, password),
                 ("lock", true) => (Account::Lock, ""),
+                ("password", false)
+                    if password
+                        .split_once(' ')
+                        .is_some_and(|(_, new)| !new.trim().is_empty()) =>
+                {
+                    (Account::Password, password)
+                }
                 _ => return Some(Err(Error::BadArguments)),
             }
         }

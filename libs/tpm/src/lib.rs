@@ -24,6 +24,7 @@ const POLICY: u8 = 0x01;
 const CLEAR: u16 = 0;
 const POLICY_PCR: u32 = 0x17f;
 pub const PCR: u32 = 15;
+pub const MEASURED: u32 = 12;
 pub const INITIALIZE: u32 = 0x100;
 pub const MALFORMED: u32 = u32::MAX;
 pub const DIGEST: usize = 32;
@@ -72,7 +73,9 @@ impl Command {
 
 fn selection() -> [u8; 10] {
     let mut bitmap = [0; 3];
-    bitmap[PCR as usize / 8] = 1 << (PCR % 8);
+    for pcr in [MEASURED, PCR] {
+        bitmap[pcr as usize / 8] |= 1 << (pcr % 8);
+    }
     let mut bytes = [0; 10];
     bytes[..4].copy_from_slice(&1u32.to_be_bytes());
     bytes[4..6].copy_from_slice(&SHA256.to_be_bytes());
@@ -82,8 +85,8 @@ fn selection() -> [u8; 10] {
 }
 
 #[must_use]
-pub fn policy() -> [u8; DIGEST] {
-    let values = adkos_crypto::sha256(&[0; DIGEST]);
+pub fn policy(measured: &[u8; DIGEST]) -> [u8; DIGEST] {
+    let values = adkos_crypto::sha256(&[&measured[..], &[0; DIGEST]].concat());
     adkos_crypto::sha256(
         &[
             &[0; DIGEST][..],
@@ -132,13 +135,13 @@ pub fn primary() -> Vec<u8> {
 }
 
 #[must_use]
-pub fn create(parent: u32, secret: &[u8]) -> Vec<u8> {
+pub fn create(parent: u32, secret: &[u8], policy: &[u8; DIGEST]) -> Vec<u8> {
     let sensitive = Command(Vec::new()).u16(0).sized(secret).0;
     let public = Command(Vec::new())
         .u16(KEYED_HASH)
         .u16(SHA256)
         .u32(SEALED)
-        .sized(&policy())
+        .sized(policy)
         .u16(NULL)
         .u16(0)
         .0;
@@ -208,6 +211,11 @@ pub fn extend(digest: &[u8; DIGEST]) -> Vec<u8> {
 }
 
 #[must_use]
+pub fn read_pcrs() -> Vec<u8> {
+    Command::new(false, 0x17e).bytes(&selection()).finish()
+}
+
+#[must_use]
 pub fn flush(handle: u32) -> Vec<u8> {
     Command::new(false, 0x165).u32(handle).finish()
 }
@@ -269,6 +277,22 @@ pub fn sealed(response: &[u8]) -> Result<&[u8], u32> {
     let private = reader.sized().ok_or(MALFORMED)?.len();
     let public = reader.sized().ok_or(MALFORMED)?.len();
     Ok(&start[..private + public + 4])
+}
+
+pub fn pcr_values(response: &[u8]) -> Result<[[u8; DIGEST]; 2], u32> {
+    let mut reader = body(response)?;
+    reader.u32().ok_or(MALFORMED)?;
+    if reader.take(selection().len()) != Some(&selection()[..]) || reader.u32() != Some(2) {
+        return Err(MALFORMED);
+    }
+    let mut values = [[0; DIGEST]; 2];
+    for value in &mut values {
+        *value = reader
+            .sized()
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or(MALFORMED)?;
+    }
+    Ok(values)
 }
 
 pub fn unsealed(response: &[u8]) -> Result<&[u8], u32> {

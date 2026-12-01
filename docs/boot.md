@@ -404,49 +404,56 @@ HMAC-SHA-512 over the nonce and ciphertext cut to 32 bytes, compared in
 constant time). Its tests check the published vectors and values computed
 with Python's `cryptography` and `hashlib`.
 
+After verifying the kernel and initrd, the loader extends PCR 12 with the
+public key that verified them, through the firmware's TCG2 protocol when it
+has one (`signing key measured into pcr 12`). Measuring the key instead of the
+images keeps the seal valid across signed updates.
+
 When the ACPI `TPM2` table names the FIFO interface (start method 6), the
 kernel hands the TPM registers at `0xfed40000` (locality 0, 4 KiB) to
 `users` as an uncached register handle and tells it so in its argument.
 `users` drives the TIS FIFO with byte accesses and burst counts, and builds
 TPM 2.0 commands with `libs/tpm` (tested against the specification encoding
-and, during development, against swtpm):
+and, during development, against swtpm). The machine secret is 32 random
+bytes, kernel entropy mixed with `GetRandom`, sealed under an ECC P-256
+storage primary as a keyed-hash object whose only authorization is a
+`PolicyPCR` on PCR 12 at its value when sealed and PCR 15 at its reset value.
+After unsealing it, `users` extends PCR 15 and checks that a second unseal
+fails, so no later program can get the secret before a reboot. Without a TPM
+the machine secret is zero and only the password protects the keys.
 
-- on first boot it takes 32 random bytes, kernel entropy mixed with
-  `GetRandom`, and seals them under an ECC P-256 storage primary as a
-  keyed-hash object whose only authorization is a `PolicyPCR` on PCR 15 at
-  its reset value; the sealed blob goes to `/file/users/machine`;
-- on every boot it loads that blob, unseals the machine secret through a
-  policy session, extends PCR 15 and checks that a second unseal now fails,
-  so no later program can get the secret before a reboot. Without a TPM the
-  machine secret is zero and only the password protects the keys.
+`files` asks `users` for the volume key before mounting (volume protocol 9):
 
-Each user has `/file/users/<name>/key`: a random 16-byte salt and a 64-byte
-user key sealed with HKDF(Argon2id(password, salt, 4 MiB, 4 passes) and the
-machine secret, salt, name). A stolen disk without the TPM gives an offline
-attacker nothing to brute-force. Each file under
-`/file/users/<name>/files/` has its own random 64-byte key, sealed with a key
-derived from the user key and the file name, and its content is sealed with
-that key, so changing, swapping or renaming a file is detected. Unlocked user
-keys live only in `users` and are wiped on `lock`.
+- a disk whose first sector starts with `adkos-scratch` is formatted
+  encrypted: `users` makes and seals a new machine secret, `files` writes
+  `adkos-crypt`, the length and the sealed blob to sector 0, and the file
+  system lives from sector 1 on, every block encrypted with AES-256-XTS under
+  a key derived from the machine secret, with the block number as the tweak;
+- a disk whose first sector starts with `adkos-crypt` is opened by sending
+  the blob to `users`, which unseals it;
+- a plain `adkfs` disk mounts unencrypted (`encrypted=no`), and `users` keeps
+  its sealed blob in `/file/users/machine`.
 
 The shell talks to `users` over the account protocol (8):
 `do /user/<name> create <password>`, `do /user/<name> unlock <password>`,
-`do /user/<name> lock`, `set /user/<name>/<file> <text>` and
+`do /user/<name> lock`, `do /user/<name> password <old> <new>`,
+`set /user/<name>/<file> <text>` and
 `get /user/<name>/<file>`. It echoes those lines with the password replaced by
 `***`. Every boot scenario expects `users ok tpm=no`; the
 `keeps_users_encrypted_with_a_tpm` scenario (skipped without swtpm) attaches a
-`tpm-tis` backed by swtpm, expects `users ok tpm=yes`, creates a user, stores
-a note, locks, fails with a wrong password, unlocks, reads the note back,
-checks that the shell cannot read `/file/users` and that neither the note nor
-the password reach the disk or the console in clear text.
+`tpm-tis` backed by swtpm and a blank scratch disk, expects the measurement,
+an encrypted format and `users ok tpm=yes`, creates a user, stores a note,
+locks, fails with a wrong password, unlocks, reads the note back, checks that
+the shell cannot read `/file/users`, hits the attempt limit, changes the
+password and unlocks with the new one, and checks that neither the note, the
+file system magic, the names nor the passwords reach the disk or the console
+in clear text.
 
 Not done yet: the CRB interface used by firmware TPMs (Intel PTT, AMD fTPM),
-measured boot (the loader does not extend PCRs yet, so the seal only proves
-that nothing after `users` started can unseal), TPM rate-limiting of password
-attempts and encrypted TPM sessions, changing a password, protection classes,
-session services that hand a user's handles to their programs, and disk
-encryption with AES-256-XTS. A restarted `users` cannot unseal again until a
-reboot.
+TPM dictionary-attack counters and encrypted TPM sessions, a recovery key,
+protection classes, session services that hand a user's handles to their
+programs, and Adiantum for CPUs without AES instructions. A restarted `users`
+cannot unseal again until a reboot.
 
 ## Network
 

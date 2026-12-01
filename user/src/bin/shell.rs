@@ -244,10 +244,12 @@ fn user(
     reply: &mut [u8; MAX_MESSAGE],
     console: &mut Console,
 ) -> fmt::Result {
+    let (old, new) = request.text.split_once(' ').unwrap_or_default();
     let (method, fields): (u32, &[&str]) = match request.action {
         Account::Create => (accounts::CREATE, &[request.text]),
         Account::Unlock => (accounts::UNLOCK, &[request.text]),
         Account::Lock => (accounts::LOCK, &[]),
+        Account::Password => (accounts::PASSWORD, &[old, new.trim()]),
         Account::Get => (accounts::GET, &[request.item]),
         Account::Set => (accounts::SET, &[request.item, request.text]),
     };

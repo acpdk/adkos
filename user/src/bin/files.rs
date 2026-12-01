@@ -2,11 +2,15 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
+use alloc::vec::Vec;
 use core::fmt::Write;
 
+use adkos_crypto::Xts;
 use adkos_fs::{BLOCK, Device, Error, Fs, Kind};
 use adkos_user::{
-    FOREVER, Header, MAX_MESSAGE, Text, block, call_message, file, send_message, wait_any,
+    FOREVER, Header, MAX_MESSAGE, Text, block, call_message, file, send_message, volume, wait_any,
     wait_message, write,
 };
 
@@ -19,6 +23,8 @@ const MAX_DISKS: u64 = 4;
 const SCRATCH: &[u8] = b"adkos-scratch";
 const BODY: usize = MAX_MESSAGE - 12;
 const PRIVATE: &str = "users";
+const CRYPT: &[u8] = b"adkos-crypt\0";
+const KEY: usize = 64;
 
 struct Disk(u64);
 
@@ -60,28 +66,113 @@ impl Device for Disk {
 
 type Reply = Text<BODY>;
 
+struct Volume {
+    disk: Disk,
+    cipher: Option<Xts>,
+    first: u64,
+}
+
+impl Device for Volume {
+    fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool {
+        let read = self.disk.read(block + self.first, data);
+        if let (true, Some(cipher)) = (read, &self.cipher) {
+            cipher.decrypt(block, data);
+        }
+        read
+    }
+
+    fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
+        let Some(cipher) = &self.cipher else {
+            return self.disk.write(block + self.first, data);
+        };
+        let mut sealed = *data;
+        cipher.encrypt(block, &mut sealed);
+        self.disk.write(block + self.first, &sealed)
+    }
+}
+
+fn ask(users: u64, method: u32, blob: &[u8]) -> Option<Vec<u8>> {
+    let mut reply = [0; MAX_MESSAGE];
+    let header = Header {
+        protocol: volume::PROTOCOL,
+        method,
+    };
+    match call_message(users, header, blob, &mut reply) {
+        Ok((volume::KEY, answer)) => Some(Vec::from(answer)),
+        _ => None,
+    }
+}
+
+fn open(users: u64, disk: Disk, first: &[u8; BLOCK], sectors: u64) -> Option<Fs<Volume>> {
+    let fresh = first.starts_with(SCRATCH);
+    let blob = first
+        .strip_prefix(CRYPT)
+        .and_then(|rest| {
+            let len = usize::from(u16::from_le_bytes([*rest.first()?, *rest.get(1)?]));
+            rest.get(2..2 + len)
+        })
+        .filter(|_| !fresh);
+    let method = if fresh { volume::NEW } else { volume::OPEN };
+    let answer = ask(users, method, blob.unwrap_or_default())?;
+    let (key, sealed) = answer.split_first_chunk::<KEY>()?;
+    let mut volume = Volume {
+        disk,
+        cipher: Some(Xts::new(key)),
+        first: 1,
+    };
+    if !fresh {
+        return Fs::mount(volume).ok();
+    }
+    let mut header = [0; BLOCK];
+    let len = u16::try_from(sealed.len()).ok()?;
+    header[..CRYPT.len()].copy_from_slice(CRYPT);
+    header[CRYPT.len()..CRYPT.len() + 2].copy_from_slice(&len.to_le_bytes());
+    header
+        .get_mut(CRYPT.len() + 2..CRYPT.len() + 2 + sealed.len())?
+        .copy_from_slice(sealed);
+    volume.disk.write(0, &header).then_some(())?;
+    Fs::format(volume, sectors - 1).ok()
+}
+
 fn main(disks: u64) -> u64 {
-    let clients = [SHELL, FIRST_DISK + disks];
+    let users = FIRST_DISK + disks;
+    let clients = [SHELL, users];
+    let mut asked = false;
     for index in 0..disks.min(MAX_DISKS) {
         let mut disk = Disk(FIRST_DISK + index);
         let mut first = [0; BLOCK];
         let (Some(sectors), true) = (disk.sectors(), disk.read(0, &mut first)) else {
             continue;
         };
-        let formatted = first.starts_with(SCRATCH);
-        let mounted = if formatted {
-            Fs::format(disk, sectors)
+        let encrypted = first.starts_with(SCRATCH) || first.starts_with(CRYPT);
+        let mounted = if encrypted {
+            if asked {
+                continue;
+            }
+            asked = true;
+            open(users, disk, &first, sectors)
         } else {
-            Fs::mount(disk)
+            Fs::mount(Volume {
+                disk,
+                cipher: None,
+                first: 0,
+            })
+            .ok()
+            .inspect(|_| {
+                asked = true;
+                let _ = ask(users, volume::NONE, &[]);
+            })
         };
-        if let Ok(fs) = mounted {
-            let mut line = Text::<96>::new();
-            let formatted = if formatted { "yes" } else { "no" };
-            let blocks = fs.blocks();
-            let recovered = if fs.recovered() { "yes" } else { "no" };
+        if let Some(fs) = mounted {
+            let mut line = Text::<128>::new();
+            let answer = |yes: bool| if yes { "yes" } else { "no" };
             if write!(
                 line,
-                "files ok disk={index} recovered={recovered} blocks={blocks} formatted={formatted}"
+                "files ok disk={index} recovered={} blocks={} formatted={} encrypted={}",
+                answer(fs.recovered()),
+                fs.blocks(),
+                answer(first.starts_with(SCRATCH)),
+                answer(encrypted)
             )
             .is_err()
                 || write(CONSOLE, line.as_bytes()).is_err()
@@ -91,13 +182,16 @@ fn main(disks: u64) -> u64 {
             return serve(fs, clients);
         }
     }
+    if !asked {
+        let _ = ask(users, volume::NONE, &[]);
+    }
     if write(CONSOLE, b"files found no file system").is_err() {
         return 1;
     }
     0
 }
 
-fn serve(mut fs: Fs<Disk>, clients: [u64; 2]) -> u64 {
+fn serve(mut fs: Fs<Volume>, clients: [u64; 2]) -> u64 {
     let mut request = [0; MAX_MESSAGE];
     let mut reply = Reply::new();
     loop {
@@ -149,7 +243,7 @@ fn serve(mut fs: Fs<Disk>, clients: [u64; 2]) -> u64 {
 }
 
 fn handle(
-    fs: &mut Fs<Disk>,
+    fs: &mut Fs<Volume>,
     method: u32,
     path: &str,
     data: &[u8],

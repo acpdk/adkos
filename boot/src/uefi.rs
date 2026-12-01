@@ -56,6 +56,23 @@ const GRAPHICS_OUTPUT: Guid = Guid(
     0x4a38,
     [0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a],
 );
+const TCG2: Guid = Guid(
+    0x607f_766c,
+    0x7455,
+    0x42be,
+    [0x93, 0x0b, 0xe4, 0xd7, 0x6d, 0xb2, 0x72, 0x0f],
+);
+const EVENT_HEADER: u32 = 14;
+const LOADER_EVENT: u32 = 0x0d;
+const EVENT_NAME: &[u8] = b"adkos signing key";
+
+#[repr(C)]
+struct Tcg2 {
+    get_capability: usize,
+    get_event_log: usize,
+    hash_log_extend_event: unsafe extern "efiapi" fn(*mut Self, u64, u64, u64, *mut u8) -> Status,
+}
+
 const ACPI_20_TABLE: Guid = Guid(
     0x8868_e871,
     0xe4f1,
@@ -355,6 +372,36 @@ impl Firmware {
             stride: info.pixels_per_scan_line,
             format: format as u32,
         }
+    }
+
+    pub fn measure(&self, pcr: u32, data: &[u8]) -> bool {
+        let mut interface = ptr::null_mut();
+        // SAFETY: the GUID is valid, no registration is passed and `interface` is a valid output location.
+        let status = unsafe {
+            (self.boot_services.locate_protocol)(&TCG2, ptr::null_mut(), &raw mut interface)
+        };
+        let tcg2 = interface.cast::<Tcg2>();
+        if status.result().is_err() || tcg2.is_null() {
+            return false;
+        }
+        let mut event = [0; 4 + EVENT_HEADER as usize + EVENT_NAME.len()];
+        let size = u32::try_from(event.len()).unwrap_or(0);
+        for (at, field) in [(0, size), (4, EVENT_HEADER), (10, pcr), (14, LOADER_EVENT)] {
+            event[at..at + 4].copy_from_slice(&field.to_le_bytes());
+        }
+        event[8..10].copy_from_slice(&1u16.to_le_bytes());
+        event[4 + EVENT_HEADER as usize..].copy_from_slice(EVENT_NAME);
+        // SAFETY: the firmware returned a TCG2 protocol that stays valid until boot services exit, and the data and event buffers live across the call.
+        let status = unsafe {
+            ((*tcg2).hash_log_extend_event)(
+                tcg2,
+                0,
+                data.as_ptr() as u64,
+                data.len() as u64,
+                event.as_mut_ptr(),
+            )
+        };
+        status.result().is_ok()
     }
 
     pub fn acpi_rsdp(&self) -> u64 {
