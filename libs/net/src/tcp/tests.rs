@@ -272,3 +272,45 @@ fn a_silent_or_refused_connection_ends() {
     );
     assert_eq!(stack.close(1, handle, &mut out), (0, None));
 }
+
+fn from(peer: u16, seq: u32, ack: u32, flags: u8) -> [u8; FRAME] {
+    let mut frame = [0; FRAME];
+    let reply = Reply {
+        mac: OWN,
+        route: (SERVER, GIVEN),
+        ports: (peer, 7),
+        seq,
+        ack,
+        flags,
+        window: 4096,
+        data: &[],
+    };
+    emit(ROUTER, &reply, &mut frame);
+    frame
+}
+
+#[test]
+fn a_listener_queues_and_an_owner_accepts_at_most_a_quota() {
+    let mut stack = bound();
+    assert!(stack.listen(0, 7));
+    let mut out = [0; FRAME];
+    let mut starts = Vec::new();
+    for peer in 6000..6006 {
+        let (len, event) = stack.receive(&from(peer, 100, 0, SYN), &mut out);
+        if event == Some(Event::Accepted(SERVER, peer)) {
+            let packet = parse_ipv4(&out[ETHERNET..len]).unwrap();
+            starts.push((peer, parse(&packet).unwrap().seq));
+        }
+    }
+    assert_eq!(starts.len(), crate::QUOTA);
+    for &(peer, start) in &starts {
+        stack.receive(&from(peer, 101, start + 1, ACK), &mut out);
+    }
+    let accepted = (0..6).filter_map(|_| stack.accept(0, 7)).count();
+    assert_eq!(accepted, crate::QUOTA);
+    let (len, _) = stack.receive(&from(6100, 100, 0, SYN), &mut out);
+    let packet = parse_ipv4(&out[ETHERNET..len]).unwrap();
+    let start = parse(&packet).unwrap().seq;
+    stack.receive(&from(6100, 101, start + 1, ACK), &mut out);
+    assert_eq!(stack.accept(0, 7), None);
+}

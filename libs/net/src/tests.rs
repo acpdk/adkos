@@ -277,3 +277,16 @@ fn abandoning_an_owner_frees_its_ports() {
     assert!(stack.bind(4, 53));
     assert!(stack.listen(4, 80));
 }
+
+#[test]
+fn each_owner_holds_at_most_a_quota_of_ports() {
+    let mut stack = Stack::new(OWN, ID);
+    for port in 1..=4 {
+        assert!(stack.bind(3, port));
+        assert!(stack.listen(3, port));
+    }
+    assert!(!stack.bind(3, 5));
+    assert!(!stack.listen(3, 5));
+    assert!(stack.bind(3, 4));
+    assert!(stack.bind(4, 5));
+}
