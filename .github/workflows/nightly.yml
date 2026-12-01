@@ -1,6 +1,5 @@
-# Runs on Ivan's machine (self-hosted runner), so it uses no GitHub minutes.
-# A scheduled run waits in the queue while the machine is off and starts
-# when the runner comes back. Setup: docs/runner.md.
+# GitHub-hosted runner (free and unlimited in a public repository).
+# Runner on your own machine: docs/runner.md.
 name: nightly
 
 on:
@@ -17,14 +16,22 @@ concurrency:
 
 jobs:
   nightly:
-    runs-on: [self-hosted, linux, x64, adkos]
-    timeout-minutes: 300
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          # Keep target/, the dev keys and the fuzz corpus between runs.
-          clean: false
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: nightly
+          nightly: "true"
+          tools: cargo-deny,cargo-fuzz,cargo-mutants
+      - uses: actions/cache@v4
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
       - run: cargo xtask nightly
       - if: always()
         uses: actions/upload-artifact@v4
