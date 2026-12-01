@@ -4,12 +4,15 @@
 extern crate alloc;
 
 use alloc::collections::BTreeMap;
+use alloc::vec;
+use alloc::vec::Vec;
 
 pub const BLOCK: usize = 512;
 pub const MAX_NAME: usize = 27;
-pub const MAX_FILE: usize = (DIRECT + POINTERS + POINTERS * POINTERS) * BLOCK;
+pub const MAX_FILE: u64 = (u32::MAX as u64 + 1) * BLOCK as u64;
+pub const MAX_BLOCKS: u64 = u32::MAX as u64;
 
-const MAGIC: [u8; 8] = *b"adkfs\0\0\x02";
+const MAGIC: [u8; 8] = *b"adkfs\0\0\x03";
 const JOURNAL_MAGIC: [u8; 8] = *b"adkjrnl\x01";
 const JOURNAL_START: u64 = 1;
 const DESCRIPTORS: u64 = 2;
@@ -20,16 +23,21 @@ const MAX_TRANSACTION: usize = (DESCRIPTOR - DESCRIPTOR_HEADER) / 4;
 const MIN_TRANSACTION: u64 = 8;
 const INODE: usize = 64;
 const INODES_PER_BLOCK: u32 = 8;
-const DIRECT: usize = 12;
-const INDIRECT: usize = DIRECT;
-const DOUBLE: usize = DIRECT + 1;
-const POINTERS: usize = BLOCK / 4;
+const INLINE: usize = 3;
+const EXTENT: usize = 12;
+const CHAIN_HEADER: usize = 8;
+const PER_CHAIN: usize = (BLOCK - CHAIN_HEADER) / EXTENT;
 const ENTRY: usize = 32;
-const ENTRY_STEP: u32 = 32;
-const _: () = assert!(INODES_PER_BLOCK as usize * INODE == BLOCK && ENTRY_STEP as usize == ENTRY);
+const ENTRY_STEP: u64 = 32;
+const _: () = assert!(INODES_PER_BLOCK as usize * INODE == BLOCK && ENTRY_STEP == ENTRY as u64);
+const _: () = assert!(16 + INLINE * EXTENT + 4 <= INODE);
 const BITS: u64 = (BLOCK * 8) as u64;
 const ROOT: u32 = 0;
 const FREE: u8 = 0;
+const ORPHAN: u8 = 3;
+const ORPHANS: usize = 28;
+const CACHE: usize = 128;
+const RESERVE: usize = 6;
 
 pub trait Device {
     fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool;
@@ -62,14 +70,49 @@ pub enum Kind {
 pub struct Entry<'a> {
     pub name: &'a str,
     pub kind: Kind,
-    pub size: u32,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Extent {
+    logical: u32,
+    start: u32,
+    len: u32,
+}
+
+impl Extent {
+    fn read(raw: &[u8]) -> Self {
+        Self {
+            logical: word(raw, 0),
+            start: word(raw, 4),
+            len: word(raw, 8),
+        }
+    }
+
+    fn write(self, raw: &mut [u8]) {
+        raw[..4].copy_from_slice(&self.logical.to_le_bytes());
+        raw[4..8].copy_from_slice(&self.start.to_le_bytes());
+        raw[8..12].copy_from_slice(&self.len.to_le_bytes());
+    }
+
+    fn end(self) -> u64 {
+        u64::from(self.start) + u64::from(self.len)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Slot {
+    Inline(usize),
+    Chain(u32, usize),
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Inode {
     kind: u8,
-    size: u32,
-    blocks: [u32; DIRECT + 2],
+    size: u64,
+    chain: u32,
+    next: u32,
+    extents: [Extent; INLINE],
 }
 
 impl Inode {
@@ -80,6 +123,10 @@ impl Inode {
             _ => None,
         }
     }
+
+    fn small(&self) -> bool {
+        self.chain == 0 && self.extents.iter().map(|e| u64::from(e.len)).sum::<u64>() <= BITS
+    }
 }
 
 #[derive(Debug)]
@@ -89,6 +136,8 @@ pub struct Fs<D> {
     inodes: u32,
     journal: u64,
     pending: BTreeMap<u64, [u8; BLOCK]>,
+    cache: Vec<(u64, [u8; BLOCK])>,
+    cursor: u64,
     journaling: bool,
     failed: bool,
     sequence: u64,
@@ -99,6 +148,9 @@ type Result<T> = core::result::Result<T, Error>;
 
 impl<D: Device> Fs<D> {
     pub fn format(device: D, blocks: u64) -> Result<Self> {
+        if blocks > MAX_BLOCKS {
+            return Err(Error::TooLarge);
+        }
         let inodes = u32::try_from(blocks / 16)
             .map_err(|_| Error::TooLarge)?
             .next_multiple_of(INODES_PER_BLOCK)
@@ -113,9 +165,7 @@ impl<D: Device> Fs<D> {
         for block in 1..fs.data_start() {
             fs.put(block, &zero)?;
         }
-        for block in 0..fs.data_start() {
-            fs.mark(block, true)?;
-        }
+        fs.mark(0, fs.data_start(), true)?;
         let mut root = Inode {
             kind: Kind::Directory as u8,
             ..Inode::default()
@@ -140,15 +190,16 @@ impl<D: Device> Fs<D> {
             return Err(Error::Corrupt);
         }
         let blocks = u64::from_le_bytes(first[8..16].try_into().map_err(|_| Error::Corrupt)?);
-        let inodes = u32::from_le_bytes(first[16..20].try_into().map_err(|_| Error::Corrupt)?);
+        let inodes = word(&first, 16);
         let journal = u64::from_le_bytes(first[20..28].try_into().map_err(|_| Error::Corrupt)?);
         let mut fs = Self::new(device, blocks, inodes, journal);
         let journal_fits = (DESCRIPTORS + MIN_TRANSACTION..=DESCRIPTORS + MAX_TRANSACTION as u64)
             .contains(&journal);
-        if inodes == 0 || !journal_fits || fs.data_start() >= blocks {
+        if inodes == 0 || !journal_fits || blocks > MAX_BLOCKS || fs.data_start() >= blocks {
             return Err(Error::Corrupt);
         }
         fs.replay()?;
+        fs.reap()?;
         Ok(fs)
     }
 
@@ -159,6 +210,8 @@ impl<D: Device> Fs<D> {
             inodes,
             journal,
             pending: BTreeMap::new(),
+            cache: vec![(u64::MAX, [0; BLOCK]); CACHE],
+            cursor: 0,
             journaling: true,
             failed: false,
             sequence: 0,
@@ -205,18 +258,18 @@ impl<D: Device> Fs<D> {
         let mut written = pending
             .values()
             .zip(first_data..)
-            .all(|(data, slot)| self.device.write(slot, data));
+            .all(|(data, slot)| self.device_write(slot, data));
         for index in (0..DESCRIPTORS).rev() {
             let at = usize::try_from(index).map_err(|_| Error::Corrupt)? * BLOCK;
             let mut half = [0; BLOCK];
             half.copy_from_slice(&descriptor[at..at + BLOCK]);
-            written = written && self.device.write(JOURNAL_START + index, &half);
+            written = written && self.device_write(JOURNAL_START + index, &half);
         }
         written = written
             && pending
                 .iter()
-                .all(|(&block, data)| self.device.write(block, data))
-            && self.device.write(JOURNAL_START, &[0; BLOCK]);
+                .all(|(&block, data)| self.device_write(block, data))
+            && self.device_write(JOURNAL_START, &[0; BLOCK]);
         if written {
             Ok(())
         } else {
@@ -234,19 +287,11 @@ impl<D: Device> Fs<D> {
         if descriptor[..8] != JOURNAL_MAGIC {
             return Ok(());
         }
-        let word = |descriptor: &[u8; DESCRIPTOR], at: usize| {
-            u32::from_le_bytes([
-                descriptor[at],
-                descriptor[at + 1],
-                descriptor[at + 2],
-                descriptor[at + 3],
-            ])
-        };
         let (count, stored) = (word(&descriptor, 16) as usize, word(&descriptor, 20));
         if count == 0 || count > self.capacity() {
             return Ok(());
         }
-        let mut blocks = alloc::vec![[0; BLOCK]; count];
+        let mut blocks = vec![[0; BLOCK]; count];
         for (data, slot) in blocks.iter_mut().zip(JOURNAL_START + DESCRIPTORS..) {
             self.get(slot, data)?;
         }
@@ -256,7 +301,7 @@ impl<D: Device> Fs<D> {
         }
         for (index, data) in blocks.iter().enumerate() {
             let target = u64::from(word(&descriptor, DESCRIPTOR_HEADER + 4 * index));
-            if target < JOURNAL_START + self.journal || target >= self.blocks {
+            if (1..JOURNAL_START + self.journal).contains(&target) || target >= self.blocks {
                 return Err(Error::Corrupt);
             }
             self.raw_put(target, data)?;
@@ -275,7 +320,7 @@ impl<D: Device> Fs<D> {
         self.blocks
     }
 
-    pub fn lookup(&mut self, path: &str) -> Result<(u32, Kind, u32)> {
+    pub fn lookup(&mut self, path: &str) -> Result<(u32, Kind, u64)> {
         let mut inode = ROOT;
         for name in segments(path) {
             inode = self.find(inode, name)?.ok_or(Error::NotFound)?.1;
@@ -293,13 +338,7 @@ impl<D: Device> Fs<D> {
         if self.find(parent, name)?.is_some() {
             return Err(Error::Exists);
         }
-        let inode = (1..self.inodes)
-            .find_map(|inode| match self.load(inode) {
-                Ok(node) if node.kind == FREE => Some(Ok(inode)),
-                Ok(_) => None,
-                Err(error) => Some(Err(error)),
-            })
-            .ok_or(Error::Full)??;
+        let inode = self.free_inode()?;
         let mut node = Inode {
             kind: kind as u8,
             ..Inode::default()
@@ -316,17 +355,33 @@ impl<D: Device> Fs<D> {
         Ok(inode)
     }
 
-    pub fn read(&mut self, inode: u32, offset: u32, buffer: &mut [u8]) -> Result<usize> {
+    fn free_inode(&mut self) -> Result<u32> {
+        for inode in 1..self.inodes {
+            if self.load(inode)?.kind == FREE {
+                return Ok(inode);
+            }
+        }
+        Err(Error::Full)
+    }
+
+    pub fn read(&mut self, inode: u32, offset: u64, buffer: &mut [u8]) -> Result<usize> {
         let node = self.load(inode)?;
-        let len = buffer.len().min(node.size.saturating_sub(offset) as usize);
+        let len = usize::try_from(node.size.saturating_sub(offset))
+            .map_or(buffer.len(), |left| left.min(buffer.len()));
+        let mut run = None;
         let mut done = 0;
         while done < len {
-            let position = offset as usize + done;
-            let (index, within) = (position / BLOCK, position % BLOCK);
+            let position = offset + done as u64;
+            let (index, within) = place(position)?;
             let chunk = (BLOCK - within).min(len - done);
+            let block = match run {
+                Some((next, block, left)) if next == index && left > 0 => Some((block, left)),
+                _ => self.locate(&node, index)?,
+            };
+            run = block.map(|(block, left)| (index.wrapping_add(1), block + 1, left - 1));
             let mut data = [0; BLOCK];
-            if let Some(block) = self.block_of(&node, index)? {
-                self.get(u64::from(block), &mut data)?;
+            if let Some((block, _)) = block {
+                self.get(block, &mut data)?;
             }
             buffer[done..done + chunk].copy_from_slice(&data[within..within + chunk]);
             done += chunk;
@@ -335,7 +390,8 @@ impl<D: Device> Fs<D> {
     }
 
     pub fn write(&mut self, inode: u32, data: &[u8]) -> Result<()> {
-        self.transaction(|fs| fs.write_now(inode, data))
+        self.transaction(|fs| fs.write_now(inode, data))?;
+        self.reap()
     }
 
     fn write_now(&mut self, inode: u32, data: &[u8]) -> Result<()> {
@@ -343,15 +399,24 @@ impl<D: Device> Fs<D> {
         if node.kind() != Some(Kind::File) {
             return Err(Error::IsDirectory);
         }
-        if data.len() > MAX_FILE {
+        if data.len() as u64 > MAX_FILE {
             return Err(Error::TooLarge);
         }
-        self.truncate(&mut node)?;
+        if node.small() {
+            self.release(&mut node)?;
+        } else {
+            let spare = self.free_inode()?;
+            self.orphan(spare, &node)?;
+            node = Inode {
+                kind: node.kind,
+                ..Inode::default()
+            };
+        }
         self.store(inode, &mut node)?;
         self.write_range(inode, 0, data)
     }
 
-    pub fn write_at(&mut self, inode: u32, offset: u32, data: &[u8]) -> Result<()> {
+    pub fn write_at(&mut self, inode: u32, offset: u64, data: &[u8]) -> Result<()> {
         self.transaction(|fs| {
             if fs.load(inode)?.kind() != Some(Kind::File) {
                 return Err(Error::IsDirectory);
@@ -370,7 +435,7 @@ impl<D: Device> Fs<D> {
             let mut entry = [0; ENTRY];
             self.read(inode, slot, &mut entry)?;
             slot += ENTRY_STEP;
-            let stored = u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
+            let stored = word(&entry, 0);
             if stored == 0 {
                 continue;
             }
@@ -385,7 +450,8 @@ impl<D: Device> Fs<D> {
     }
 
     pub fn remove(&mut self, path: &str) -> Result<()> {
-        self.transaction(|fs| fs.remove_now(path))
+        self.transaction(|fs| fs.remove_now(path))?;
+        self.reap()
     }
 
     fn remove_now(&mut self, path: &str) -> Result<()> {
@@ -400,7 +466,10 @@ impl<D: Device> Fs<D> {
             }
         }
         self.write_range(parent, slot, &[0; ENTRY])?;
-        self.truncate(&mut node)?;
+        if !node.small() {
+            return self.orphan(inode, &node);
+        }
+        self.release(&mut node)?;
         node.kind = FREE;
         self.store(inode, &mut node)
     }
@@ -423,7 +492,7 @@ impl<D: Device> Fs<D> {
         Ok((parent, name))
     }
 
-    fn find(&mut self, directory: u32, name: &str) -> Result<Option<(u32, u32)>> {
+    fn find(&mut self, directory: u32, name: &str) -> Result<Option<(u64, u32)>> {
         if self.load(directory)?.kind() != Some(Kind::Directory) {
             return Err(Error::NotDirectory);
         }
@@ -438,13 +507,13 @@ impl<D: Device> Fs<D> {
         &mut self,
         directory: u32,
         matches: impl Fn(u32, &[u8; ENTRY]) -> bool,
-    ) -> Result<Option<(u32, u32)>> {
+    ) -> Result<Option<(u64, u32)>> {
         let size = self.load(directory)?.size;
         let mut slot = 0;
         while slot < size {
             let mut entry = [0; ENTRY];
             self.read(directory, slot, &mut entry)?;
-            let stored = u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
+            let stored = word(&entry, 0);
             if matches(stored, &entry) {
                 return Ok(Some((slot, stored)));
             }
@@ -453,9 +522,12 @@ impl<D: Device> Fs<D> {
         Ok(None)
     }
 
-    fn write_range(&mut self, inode: u32, offset: u32, data: &[u8]) -> Result<()> {
+    fn write_range(&mut self, inode: u32, offset: u64, data: &[u8]) -> Result<()> {
         let mut node = self.load(inode)?;
-        if offset as usize + data.len() > MAX_FILE {
+        if offset
+            .checked_add(data.len() as u64)
+            .is_none_or(|end| end > MAX_FILE)
+        {
             return Err(Error::TooLarge);
         }
         let mut done = 0;
@@ -463,8 +535,8 @@ impl<D: Device> Fs<D> {
             if done == data.len() {
                 break Ok(());
             }
-            let position = offset as usize + done;
-            let (index, within) = (position / BLOCK, position % BLOCK);
+            let position = offset + done as u64;
+            let (index, within) = place(position)?;
             let chunk = (BLOCK - within).min(data.len() - done);
             if let Err(error) =
                 self.write_chunk(&mut node, index, within, &data[done..done + chunk])
@@ -473,8 +545,7 @@ impl<D: Device> Fs<D> {
             }
             done += chunk;
         };
-        let end = u32::try_from(offset as usize + done).map_err(|_| Error::TooLarge)?;
-        node.size = node.size.max(end);
+        node.size = node.size.max(offset + done as u64);
         self.store(inode, &mut node)?;
         result
     }
@@ -482,132 +553,290 @@ impl<D: Device> Fs<D> {
     fn write_chunk(
         &mut self,
         node: &mut Inode,
-        index: usize,
+        index: u32,
         within: usize,
         chunk: &[u8],
     ) -> Result<()> {
-        let block = match self.block_of(node, index)? {
+        let mapped = if u64::from(index) < node.size.div_ceil(BLOCK as u64) {
+            self.locate(node, index)?.map(|(block, _)| block)
+        } else {
+            None
+        };
+        let block = match mapped {
             Some(block) => block,
             None => self.attach(node, index)?,
         };
         let mut buffer = [0; BLOCK];
-        self.get(u64::from(block), &mut buffer)?;
+        if chunk.len() < BLOCK {
+            self.get(block, &mut buffer)?;
+        }
         buffer[within..within + chunk.len()].copy_from_slice(chunk);
-        self.put(u64::from(block), &buffer)
+        self.put(block, &buffer)
     }
 
-    fn block_of(&mut self, node: &Inode, index: usize) -> Result<Option<u32>> {
-        self.map(&mut node.clone(), index, false)
-    }
-
-    fn attach(&mut self, node: &mut Inode, index: usize) -> Result<u32> {
-        self.map(node, index, true)?.ok_or(Error::Corrupt)
-    }
-
-    fn map(&mut self, node: &mut Inode, index: usize, create: bool) -> Result<Option<u32>> {
-        let (top, steps, depth) = if index < DIRECT {
-            (index, [0, 0], 0)
-        } else if index < DIRECT + POINTERS {
-            (INDIRECT, [index - DIRECT, 0], 1)
-        } else if index < DIRECT + POINTERS + POINTERS * POINTERS {
-            let rest = index - DIRECT - POINTERS;
-            (DOUBLE, [rest / POINTERS, rest % POINTERS], 2)
-        } else {
-            return Err(Error::TooLarge);
+    fn locate(&mut self, node: &Inode, index: u32) -> Result<Option<(u64, u32)>> {
+        let hit = |extent: &Extent| {
+            let offset = index.wrapping_sub(extent.logical);
+            (offset < extent.len).then(|| {
+                (
+                    u64::from(extent.start) + u64::from(offset),
+                    extent.len - offset,
+                )
+            })
         };
-        if node.blocks[top] == 0 {
-            if !create {
-                return Ok(None);
-            }
-            node.blocks[top] = self.allocate()?;
+        if let Some(found) = node.extents.iter().find_map(hit) {
+            return Ok(Some(found));
         }
-        let mut block = node.blocks[top];
-        for &step in &steps[..depth] {
-            let mut pointers = [0; BLOCK];
-            self.get(u64::from(block), &mut pointers)?;
-            let at = step * 4;
-            let mut next = u32::from_le_bytes([
-                pointers[at],
-                pointers[at + 1],
-                pointers[at + 2],
-                pointers[at + 3],
-            ]);
-            if next == 0 {
-                if !create {
-                    return Ok(None);
-                }
-                next = self.allocate()?;
-                pointers[at..at + 4].copy_from_slice(&next.to_le_bytes());
-                self.put(u64::from(block), &pointers)?;
+        let mut chain = node.chain;
+        let mut hops = 0;
+        while chain != 0 {
+            let data = self.chain(chain)?;
+            if let Some(found) = (0..count(&data))
+                .map(|at| extent_at(&data, at))
+                .find_map(|extent| hit(&extent))
+            {
+                return Ok(Some(found));
             }
-            block = next;
+            chain = word(&data, 0);
+            hops += 1;
+            if hops > self.blocks {
+                return Err(Error::Corrupt);
+            }
         }
-        Ok(Some(block))
+        Ok(None)
     }
 
-    fn truncate(&mut self, node: &mut Inode) -> Result<()> {
-        for (index, &block) in node.blocks.iter().enumerate() {
-            let depth = index.saturating_sub(DIRECT - 1);
-            self.release(block, depth)?;
+    fn attach(&mut self, node: &mut Inode, index: u32) -> Result<u64> {
+        let mut goal = self.cursor;
+        if let Some((slot, mut extent)) = self.last(node)? {
+            goal = extent.end();
+            if extent.logical.checked_add(extent.len) == Some(index)
+                && extent.len < u32::MAX
+                && goal < self.blocks
+                && !self.used(goal)?
+            {
+                self.claim(goal)?;
+                extent.len += 1;
+                self.set(node, slot, extent)?;
+                return Ok(goal);
+            }
         }
-        node.blocks = [0; DIRECT + 2];
+        let block = self.allocate(goal)?;
+        let extent = Extent {
+            logical: index,
+            start: u32::try_from(block).map_err(|_| Error::Full)?,
+            len: 1,
+        };
+        if let Some(free) = node
+            .extents
+            .iter_mut()
+            .find(|extent| extent.len == 0)
+            .filter(|_| node.chain == 0)
+        {
+            *free = extent;
+            return Ok(block);
+        }
+        if node.chain != 0 {
+            let mut data = self.chain(node.chain)?;
+            let at = count(&data);
+            if at < PER_CHAIN {
+                extent.write(&mut data[CHAIN_HEADER + at * EXTENT..]);
+                set_count(&mut data, at + 1);
+                self.put(u64::from(node.chain), &data)?;
+                return Ok(block);
+            }
+        }
+        let fresh = self.allocate(block + 1)?;
+        let mut data = [0; BLOCK];
+        data[..4].copy_from_slice(&node.chain.to_le_bytes());
+        set_count(&mut data, 1);
+        extent.write(&mut data[CHAIN_HEADER..]);
+        self.put(fresh, &data)?;
+        node.chain = u32::try_from(fresh).map_err(|_| Error::Full)?;
+        Ok(block)
+    }
+
+    fn last(&mut self, node: &Inode) -> Result<Option<(Slot, Extent)>> {
+        if node.chain != 0 {
+            let data = self.chain(node.chain)?;
+            let at = count(&data).checked_sub(1).ok_or(Error::Corrupt)?;
+            return Ok(Some((Slot::Chain(node.chain, at), extent_at(&data, at))));
+        }
+        Ok(node
+            .extents
+            .iter()
+            .rposition(|extent| extent.len != 0)
+            .map(|at| (Slot::Inline(at), node.extents[at])))
+    }
+
+    fn set(&mut self, node: &mut Inode, slot: Slot, extent: Extent) -> Result<()> {
+        match slot {
+            Slot::Inline(at) => {
+                node.extents[at] = extent;
+                Ok(())
+            }
+            Slot::Chain(block, at) => {
+                let mut data = self.chain(block)?;
+                if extent.len == 0 {
+                    set_count(&mut data, at);
+                    if at == 0 {
+                        node.chain = word(&data, 0);
+                        return self.mark(u64::from(block), 1, false);
+                    }
+                }
+                extent.write(&mut data[CHAIN_HEADER + at * EXTENT..]);
+                self.put(u64::from(block), &data)
+            }
+        }
+    }
+
+    fn chain(&mut self, block: u32) -> Result<[u8; BLOCK]> {
+        let mut data = [0; BLOCK];
+        self.get(u64::from(block), &mut data)?;
+        let valid = count(&data) <= PER_CHAIN
+            && (0..count(&data)).all(|at| {
+                let extent = extent_at(&data, at);
+                extent.len != 0 && self.holds(extent)
+            });
+        if valid { Ok(data) } else { Err(Error::Corrupt) }
+    }
+
+    fn holds(&self, extent: Extent) -> bool {
+        extent.len == 0
+            || (u64::from(extent.start) >= self.data_start() && extent.end() <= self.blocks)
+    }
+
+    fn release(&mut self, node: &mut Inode) -> Result<()> {
+        for extent in node.extents.into_iter().filter(|extent| extent.len != 0) {
+            self.mark(u64::from(extent.start), u64::from(extent.len), false)?;
+        }
+        node.extents = [Extent::default(); INLINE];
         node.size = 0;
         Ok(())
     }
 
-    fn release(&mut self, block: u32, depth: usize) -> Result<()> {
-        if block == 0 {
-            return Ok(());
-        }
-        if depth > 0 {
-            let mut pointers = [0; BLOCK];
-            self.get(u64::from(block), &mut pointers)?;
-            for pointer in pointers.chunks_exact(4) {
-                let child = u32::from_le_bytes([pointer[0], pointer[1], pointer[2], pointer[3]]);
-                self.release(child, depth - 1)?;
-            }
-        }
-        self.mark(u64::from(block), false)
+    fn orphan(&mut self, inode: u32, node: &Inode) -> Result<()> {
+        let mut orphan = Inode {
+            kind: ORPHAN,
+            next: self.orphans()?,
+            ..*node
+        };
+        self.store(inode, &mut orphan)?;
+        self.set_orphans(inode + 1)
     }
 
-    fn allocate(&mut self) -> Result<u32> {
-        for map in 0..self.bitmap_blocks() {
-            let mut bits = [0; BLOCK];
-            self.get(self.bitmap_start() + map, &mut bits)?;
-            let Some((byte, bit)) = bits
-                .iter()
-                .enumerate()
-                .find(|&(_, &byte)| byte != u8::MAX)
-                .map(|(byte, &value)| (byte, value.trailing_ones()))
-            else {
-                continue;
-            };
-            let block = map * BITS + byte as u64 * 8 + u64::from(bit);
-            if block >= self.blocks {
-                break;
+    fn reap(&mut self) -> Result<()> {
+        loop {
+            let head = self.orphans()?;
+            if head == 0 {
+                return Ok(());
             }
-            self.mark(block, true)?;
-            self.put(block, &[0; BLOCK])?;
-            return u32::try_from(block).map_err(|_| Error::Full);
+            self.transaction(|fs| fs.reap_step(head - 1))?;
+        }
+    }
+
+    fn reap_step(&mut self, inode: u32) -> Result<()> {
+        let mut node = self.load(inode)?;
+        if node.kind != ORPHAN {
+            return Err(Error::Corrupt);
+        }
+        while self.pending.len() + RESERVE <= self.capacity() {
+            let Some((slot, mut extent)) = self.last(&node)? else {
+                let next = node.next;
+                node = Inode::default();
+                self.store(inode, &mut node)?;
+                return self.set_orphans(next);
+            };
+            let end = extent.end();
+            let piece = u32::try_from((end - 1) % BITS + 1)
+                .map_or(extent.len, |piece| piece.min(extent.len));
+            self.mark(end - u64::from(piece), u64::from(piece), false)?;
+            extent.len -= piece;
+            self.set(&mut node, slot, extent)?;
+        }
+        self.store(inode, &mut node)
+    }
+
+    fn orphans(&mut self) -> Result<u32> {
+        let mut first = [0; BLOCK];
+        self.get(0, &mut first)?;
+        Ok(word(&first, ORPHANS))
+    }
+
+    fn set_orphans(&mut self, head: u32) -> Result<()> {
+        let mut first = [0; BLOCK];
+        self.get(0, &mut first)?;
+        first[ORPHANS..ORPHANS + 4].copy_from_slice(&head.to_le_bytes());
+        self.put(0, &first)
+    }
+
+    fn allocate(&mut self, goal: u64) -> Result<u64> {
+        let first = self.data_start();
+        let goal = if (first..self.blocks).contains(&goal) {
+            goal
+        } else {
+            first
+        };
+        for (from, to) in [(goal, self.blocks), (first, goal)] {
+            let mut block = from;
+            while block < to {
+                let stop = to.min((block / BITS + 1) * BITS);
+                let mut bits = [0; BLOCK];
+                self.get(self.bitmap_start() + block / BITS, &mut bits)?;
+                while block < stop {
+                    let bit = block % BITS;
+                    let byte = bits[(bit / 8) as usize];
+                    if byte & (1 << (bit % 8)) == 0 {
+                        self.claim(block)?;
+                        self.cursor = block + 1;
+                        return Ok(block);
+                    }
+                    block = if byte == u8::MAX {
+                        (block | 7) + 1
+                    } else {
+                        block + 1
+                    };
+                }
+                block = stop;
+            }
         }
         Err(Error::Full)
     }
 
-    fn mark(&mut self, block: u64, used: bool) -> Result<()> {
-        if block >= self.blocks {
-            return Err(Error::Corrupt);
-        }
-        let map = self.bitmap_start() + block / BITS;
-        let bit = block % BITS;
+    fn claim(&mut self, block: u64) -> Result<()> {
+        self.mark(block, 1, true)?;
+        self.put(block, &[0; BLOCK])
+    }
+
+    fn used(&mut self, block: u64) -> Result<bool> {
         let mut bits = [0; BLOCK];
-        self.get(map, &mut bits)?;
-        let (byte, mask) = ((bit / 8) as usize, 1 << (bit % 8));
-        if used {
-            bits[byte] |= mask;
-        } else {
-            bits[byte] &= !mask;
+        self.get(self.bitmap_start() + block / BITS, &mut bits)?;
+        let bit = block % BITS;
+        Ok(bits[(bit / 8) as usize] & (1 << (bit % 8)) != 0)
+    }
+
+    fn mark(&mut self, mut block: u64, len: u64, used: bool) -> Result<()> {
+        let end = block
+            .checked_add(len)
+            .filter(|&end| end <= self.blocks && (used || block >= self.data_start()))
+            .ok_or(Error::Corrupt)?;
+        while block < end {
+            let map = self.bitmap_start() + block / BITS;
+            let stop = end.min((block / BITS + 1) * BITS);
+            let mut bits = [0; BLOCK];
+            self.get(map, &mut bits)?;
+            for bit in (block % BITS)..(block % BITS + stop - block) {
+                let (byte, mask) = ((bit / 8) as usize, 1 << (bit % 8));
+                if used {
+                    bits[byte] |= mask;
+                } else {
+                    bits[byte] &= !mask;
+                }
+            }
+            self.put(map, &bits)?;
+            block = stop;
         }
-        self.put(map, &bits)
+        Ok(())
     }
 
     fn load(&mut self, inode: u32) -> Result<Inode> {
@@ -617,12 +846,18 @@ impl<D: Device> Fs<D> {
         let mut data = [0; BLOCK];
         self.get(self.inode_block(inode), &mut data)?;
         let raw = &data[(inode % INODES_PER_BLOCK) as usize * INODE..][..INODE];
-        let word = |at: usize| u32::from_le_bytes([raw[at], raw[at + 1], raw[at + 2], raw[at + 3]]);
-        Ok(Inode {
+        let node = Inode {
             kind: raw[0],
-            size: word(4),
-            blocks: core::array::from_fn(|index| word(8 + 4 * index)),
-        })
+            chain: word(raw, 4),
+            size: u64::from_le_bytes(raw[8..16].try_into().map_err(|_| Error::Corrupt)?),
+            extents: core::array::from_fn(|at| Extent::read(&raw[16 + at * EXTENT..])),
+            next: word(raw, 16 + INLINE * EXTENT),
+        };
+        if node.extents.iter().all(|&extent| self.holds(extent)) {
+            Ok(node)
+        } else {
+            Err(Error::Corrupt)
+        }
     }
 
     fn store(&mut self, inode: u32, node: &mut Inode) -> Result<()> {
@@ -632,10 +867,12 @@ impl<D: Device> Fs<D> {
         let raw = &mut data[(inode % INODES_PER_BLOCK) as usize * INODE..][..INODE];
         raw.fill(0);
         raw[0] = node.kind;
-        raw[4..8].copy_from_slice(&node.size.to_le_bytes());
-        for (index, pointer) in node.blocks.iter().enumerate() {
-            raw[8 + 4 * index..12 + 4 * index].copy_from_slice(&pointer.to_le_bytes());
+        raw[4..8].copy_from_slice(&node.chain.to_le_bytes());
+        raw[8..16].copy_from_slice(&node.size.to_le_bytes());
+        for (at, extent) in node.extents.iter().enumerate() {
+            extent.write(&mut raw[16 + at * EXTENT..]);
         }
+        raw[16 + INLINE * EXTENT..][..4].copy_from_slice(&node.next.to_le_bytes());
         self.put(block, &data)
     }
 
@@ -660,18 +897,26 @@ impl<D: Device> Fs<D> {
             *data = *pending;
             return Ok(());
         }
-        if block < self.blocks && self.device.read(block, data) {
-            Ok(())
-        } else {
-            Err(Error::Device)
+        if block >= self.blocks {
+            return Err(Error::Device);
         }
+        let slot = &mut self.cache[line(block)];
+        if slot.0 == block {
+            *data = slot.1;
+            return Ok(());
+        }
+        if !self.device.read(block, data) {
+            return Err(Error::Device);
+        }
+        *slot = (block, *data);
+        Ok(())
     }
 
     fn put(&mut self, block: u64, data: &[u8; BLOCK]) -> Result<()> {
         if !self.journaling {
             return self.raw_put(block, data);
         }
-        if block >= self.blocks || block < self.bitmap_start() {
+        if block >= self.blocks || (1..self.bitmap_start()).contains(&block) {
             return Err(Error::Corrupt);
         }
         if !self.pending.contains_key(&block) && self.pending.len() >= self.capacity() {
@@ -682,12 +927,51 @@ impl<D: Device> Fs<D> {
     }
 
     fn raw_put(&mut self, block: u64, data: &[u8; BLOCK]) -> Result<()> {
-        if block < self.blocks && self.device.write(block, data) {
+        if block < self.blocks && self.device_write(block, data) {
             Ok(())
         } else {
             Err(Error::Device)
         }
     }
+
+    fn device_write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
+        let written = self.device.write(block, data);
+        let slot = &mut self.cache[line(block)];
+        if slot.0 == block {
+            *slot = if written {
+                (block, *data)
+            } else {
+                (u64::MAX, [0; BLOCK])
+            };
+        }
+        written
+    }
+}
+
+fn word(raw: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([raw[at], raw[at + 1], raw[at + 2], raw[at + 3]])
+}
+
+fn place(position: u64) -> Result<(u32, usize)> {
+    let index = u32::try_from(position / BLOCK as u64).map_err(|_| Error::TooLarge)?;
+    let within = usize::try_from(position % BLOCK as u64).map_err(|_| Error::Corrupt)?;
+    Ok((index, within))
+}
+
+fn line(block: u64) -> usize {
+    usize::try_from(block % CACHE as u64).unwrap_or(0)
+}
+
+fn set_count(chain: &mut [u8; BLOCK], count: usize) {
+    chain[4..8].copy_from_slice(&u32::try_from(count).unwrap_or(u32::MAX).to_le_bytes());
+}
+
+fn count(chain: &[u8; BLOCK]) -> usize {
+    word(chain, 4) as usize
+}
+
+fn extent_at(chain: &[u8; BLOCK], at: usize) -> Extent {
+    Extent::read(&chain[CHAIN_HEADER + at * EXTENT..])
 }
 
 fn checksum<'a>(descriptor: &[u8], blocks: impl Iterator<Item = &'a [u8; BLOCK]>) -> u32 {
