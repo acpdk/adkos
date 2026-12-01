@@ -51,6 +51,7 @@ const CRB_LOCALITY: usize = 0x08;
 const CRB_LOCALITY_STATUS: usize = 0x0c;
 const CRB_REQUEST: usize = 0x40;
 const CRB_STATUS: usize = 0x44;
+const CRB_CANCEL: usize = 0x48;
 const CRB_START: usize = 0x4c;
 const CRB_COMMAND_SIZE: usize = 0x58;
 const CRB_COMMAND: usize = 0x5c;
@@ -164,6 +165,11 @@ impl Tpm {
         }
         self.0.write(CRB_START, 1);
         let answered = self.until(|tpm| tpm.0.read(CRB_START) & 1 == 0);
+        if answered.is_none() {
+            self.0.write(CRB_CANCEL, 1);
+            let _ = self.until(|tpm| tpm.0.read(CRB_START) & 1 == 0);
+            self.0.write(CRB_CANCEL, 0);
+        }
         let failed = self.0.read(CRB_STATUS) & CRB_ERROR != 0;
         let read = |at: usize| self.0.read_byte(buffers.response + at);
         let header: Vec<u8> = (0..HEADER).map(read).collect();
