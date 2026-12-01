@@ -34,6 +34,8 @@ const PATIENCE: u64 = 10_000;
 const MAX_UNLOCKED: usize = 8;
 const MAX_NAME: usize = 32;
 const LARGEST: usize = 1 << 16;
+/// The largest item in clear, so that GET can always answer it.
+const ITEM: usize = 256;
 const ACCESS: usize = 0x00;
 const STATUS: usize = 0x18;
 const BURST: usize = 0x19;
@@ -507,17 +509,52 @@ impl Service {
         }
     }
 
-    fn store(&mut self, name: &str, item: &str, text: &str, class: u8) -> Result<usize, Failure> {
+    fn store(&mut self, name: &str, item: &str, plain: &[u8], class: u8) -> Result<usize, Failure> {
+        if plain.len() > ITEM {
+            return Err("too large");
+        }
         let key = self.class_key(name, class)?;
         let random = self.random::<FILE_RANDOM>()?;
         let sealed = [
             &[class][..],
-            &adkos_vault::seal_file(&key, item, &random, text.as_bytes()),
+            &adkos_vault::seal_file(&key, item, &random, plain),
         ]
         .concat();
         self.files
             .write(&alloc::format!("{ROOT}/{name}/files/{item}"), &sealed)?;
         Ok(sealed.len())
+    }
+
+    /// Opens an item and returns its class with the text in clear.
+    fn load(&mut self, name: &str, item: &str) -> Result<(u8, Vec<u8>), Failure> {
+        let sealed = self
+            .files
+            .read(&alloc::format!("{ROOT}/{name}/files/{item}"))?;
+        let (&class, sealed) = sealed.split_first().ok_or("tampered")?;
+        let key = self.class_key(name, class)?;
+        let plain = adkos_vault::open_file(&key, item, sealed).ok_or("tampered")?;
+        Ok((class, plain))
+    }
+
+    /// Writes at `offset`, at most the item's size, keeping its class.
+    fn write_at(
+        &mut self,
+        name: &str,
+        item: &str,
+        offset: usize,
+        bytes: &[u8],
+    ) -> Result<usize, Failure> {
+        let (class, mut plain) = self.load(name, item)?;
+        if offset > plain.len() {
+            return Err("past the end");
+        }
+        let end = offset.checked_add(bytes.len()).ok_or("too large")?;
+        plain.resize(plain.len().max(end), 0);
+        plain
+            .get_mut(offset..end)
+            .ok_or("too large")?
+            .copy_from_slice(bytes);
+        self.store(name, item, &plain, class)
     }
 
     fn key(&self, name: &str) -> Result<&Key, Failure> {
@@ -546,7 +583,12 @@ impl Service {
         Ok(())
     }
 
-    fn handle(&mut self, method: u32, fields: &[&str], out: &mut Text<256>) -> Result<(), Failure> {
+    fn handle(
+        &mut self,
+        method: u32,
+        fields: &[&str],
+        out: &mut Text<ITEM>,
+    ) -> Result<(), Failure> {
         let machine = self.machine?;
         let (&name, rest) = fields.split_first().ok_or("bad request")?;
         if !valid(name) {
@@ -619,16 +661,16 @@ impl Service {
                 } else {
                     AFTER_FIRST_UNLOCK
                 };
-                let sealed = self.store(name, item, text, class)?;
+                let sealed = self.store(name, item, text.as_bytes(), class)?;
+                write!(out, "stored {item} sealed={sealed}").map_err(|_| "output")
+            }
+            (account::WRITE, &[item, offset, text]) if valid(item) => {
+                let offset = offset.parse().map_err(|_| "bad request")?;
+                let sealed = self.write_at(name, item, offset, text.as_bytes())?;
                 write!(out, "stored {item} sealed={sealed}").map_err(|_| "output")
             }
             (account::GET, &[item]) if valid(item) => {
-                let sealed = self
-                    .files
-                    .read(&alloc::format!("{ROOT}/{name}/files/{item}"))?;
-                let (&class, sealed) = sealed.split_first().ok_or("tampered")?;
-                let key = self.class_key(name, class)?;
-                let plain = adkos_vault::open_file(&key, item, sealed).ok_or("tampered")?;
+                let (_, plain) = self.load(name, item)?;
                 out.bytes
                     .get_mut(..plain.len())
                     .ok_or("too large")?
@@ -705,7 +747,7 @@ fn main(tpm: u64) -> u64 {
 
 fn serve(service: &mut Service) -> u64 {
     let mut request = [0; MAX_MESSAGE];
-    let mut out = Text::<256>::new();
+    let mut out = Text::<ITEM>::new();
     loop {
         let (method, payload) = match wait_message(SHELL, &mut request) {
             Ok((header, payload, None)) if header.protocol == account::PROTOCOL => {

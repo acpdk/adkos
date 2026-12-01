@@ -31,8 +31,8 @@ in a private fork.
 As an administrator (needs `sudo`):
 
 ```sh
-# Debian/Ubuntu; on Arch: sudo pacman -S qemu-full edk2-ovmf base-devel
-sudo apt install build-essential curl git qemu-system-x86 ovmf
+# Debian/Ubuntu; on Arch: sudo pacman -S qemu-full edk2-ovmf swtpm base-devel
+sudo apt install build-essential curl git qemu-system-x86 ovmf swtpm
 sudo adduser --disabled-password adkos-ci
 ```
 
