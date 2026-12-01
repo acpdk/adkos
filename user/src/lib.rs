@@ -698,8 +698,11 @@ impl Framebuffer {
 
 pub mod block {
     use core::fmt::Write;
+    use core::sync::atomic::{AtomicU32, Ordering};
 
-    use super::{Error, Header, MAX_MESSAGE, Text, send_message, wait_message};
+    use super::{
+        Error, Header, MAX_MESSAGE, Ring, Shared, Text, call_message, send_message, wait_message,
+    };
 
     pub const PROTOCOL: u32 = 4;
     pub const READ: u32 = 0;
@@ -707,7 +710,17 @@ pub mod block {
     pub const SIZE: u32 = 2;
     pub const DONE: u32 = 3;
     pub const FAILED: u32 = 4;
+    pub const OPEN: u32 = 5;
+    pub const KICK: u32 = 6;
     pub const SECTOR: usize = 512;
+
+    const PAGES: u64 = 2;
+    const RING: usize = 512;
+    const DATA: usize = 2 * RING;
+    const SLOT: usize = SECTOR / 4;
+    const SLOTS: u32 = 8;
+    const REQUEST: usize = 16;
+    const RESPONSE: usize = 8;
 
     pub trait Disk {
         fn sectors(&self) -> u64;
@@ -717,6 +730,148 @@ pub mod block {
             sector: u64,
             data: &mut [u8; SECTOR],
         ) -> Result<(), Error>;
+    }
+
+    struct Rings<'a> {
+        requests: Ring<'a>,
+        responses: Ring<'a>,
+        data: &'a [AtomicU32],
+    }
+
+    impl<'a> Rings<'a> {
+        fn new(words: &'a [AtomicU32]) -> Option<Self> {
+            Some(Self {
+                requests: Ring::new(words.get(..RING)?)?,
+                responses: Ring::new(words.get(RING..DATA)?)?,
+                data: words.get(DATA..DATA + SLOT * SLOTS as usize)?,
+            })
+        }
+
+        fn slot(&self, tag: u32) -> &'a [AtomicU32] {
+            let at = (tag % SLOTS) as usize * SLOT;
+            &self.data[at..at + SLOT]
+        }
+
+        fn put(&self, tag: u32, data: &[u8; SECTOR]) {
+            for (word, chunk) in self.slot(tag).iter().zip(data.chunks_exact(4)) {
+                word.store(
+                    u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
+                    Ordering::Relaxed,
+                );
+            }
+        }
+
+        fn get(&self, tag: u32, data: &mut [u8; SECTOR]) {
+            for (word, chunk) in self.slot(tag).iter().zip(data.chunks_exact_mut(4)) {
+                chunk.copy_from_slice(&word.load(Ordering::Relaxed).to_le_bytes());
+            }
+        }
+    }
+
+    fn header(method: u32) -> Header {
+        Header {
+            protocol: PROTOCOL,
+            method,
+        }
+    }
+
+    #[derive(Debug)]
+    pub struct Client {
+        channel: u64,
+        shared: Shared,
+        next: u32,
+    }
+
+    impl Client {
+        pub fn open(channel: u64) -> Result<Self, Error> {
+            let (memory, shared) = Shared::create(PAGES)?;
+            Rings::new(shared.words()).ok_or(Error::NoMemory)?;
+            let mut reply = [0; MAX_MESSAGE];
+            send_message(channel, header(OPEN), &[], Some(memory))?;
+            match wait_message(channel, &mut reply)? {
+                (answer, _, None) if answer == header(DONE) => Ok(Self {
+                    channel,
+                    shared,
+                    next: 0,
+                }),
+                _ => Err(Error::WrongObject),
+            }
+        }
+
+        #[must_use]
+        pub fn sectors(&self) -> Option<u64> {
+            let mut reply = [0; MAX_MESSAGE];
+            match call_message(self.channel, header(SIZE), &[], &mut reply) {
+                Ok((DONE, bytes)) => Some(u64::from_le_bytes(bytes.try_into().ok()?)),
+                _ => None,
+            }
+        }
+
+        pub fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8; SECTOR]) -> bool {
+            let Some(rings) = Rings::new(self.shared.words()) else {
+                return false;
+            };
+            let tag = self.next;
+            self.next = self.next.wrapping_add(1);
+            if write {
+                rings.put(tag, data);
+            }
+            let mut request = [0; REQUEST];
+            request[..4].copy_from_slice(&tag.to_le_bytes());
+            request[4..8].copy_from_slice(&u32::from(write).to_le_bytes());
+            request[8..].copy_from_slice(&sector.to_le_bytes());
+            let mut reply = [0; MAX_MESSAGE];
+            if !rings.requests.push(&request)
+                || !matches!(
+                    call_message(self.channel, header(KICK), &[], &mut reply),
+                    Ok((DONE, _))
+                )
+            {
+                return false;
+            }
+            let mut response = [0; RESPONSE];
+            let answered = rings.responses.pop(&mut response) == Some(RESPONSE)
+                && response[..4] == tag.to_le_bytes()
+                && response[4..] == DONE.to_le_bytes();
+            if answered && !write {
+                rings.get(tag, data);
+            }
+            answered
+        }
+    }
+
+    fn drain(disk: &mut impl Disk, rings: &Rings<'_>) -> bool {
+        let mut request = [0; REQUEST];
+        while let Some(len) = rings.requests.pop(&mut request) {
+            let tag = u32::from_le_bytes([request[0], request[1], request[2], request[3]]);
+            let sector = u64::from_le_bytes(request[8..].try_into().unwrap_or_default());
+            let write = match request[4..8] {
+                [0, 0, 0, 0] => Some(false),
+                [1, 0, 0, 0] => Some(true),
+                _ => None,
+            };
+            let mut data = [0; SECTOR];
+            let done = match write.filter(|_| len == REQUEST && sector < disk.sectors()) {
+                Some(write) => {
+                    if write {
+                        rings.get(tag, &mut data);
+                    }
+                    let done = disk.transfer(write, sector, &mut data).is_ok();
+                    if done && !write {
+                        rings.put(tag, &data);
+                    }
+                    done
+                }
+                None => false,
+            };
+            let mut response = [0; RESPONSE];
+            response[..4].copy_from_slice(&tag.to_le_bytes());
+            response[4..].copy_from_slice(&(if done { DONE } else { FAILED }).to_le_bytes());
+            if !rings.responses.push(&response) {
+                return false;
+            }
+        }
+        true
     }
 
     pub fn serve(disk: &mut impl Disk, name: &str, console: u64, client: u64) -> u64 {
@@ -738,40 +893,34 @@ pub mod block {
             return 4;
         }
         let mut buffer = [0; MAX_MESSAGE];
+        let mut shared = None;
         loop {
-            let (method, payload) = match wait_message(client, &mut buffer) {
-                Ok((header, payload, None)) if header.protocol == PROTOCOL => {
-                    (header.method, payload)
-                }
+            let (method, memory) = match wait_message(client, &mut buffer) {
+                Ok((header, _, memory)) if header.protocol == PROTOCOL => (header.method, memory),
                 Err(Error::PeerClosed | Error::BadHandle) => return 0,
                 _ => return 5,
             };
-            let sector = payload
-                .get(..8)
-                .and_then(|bytes| bytes.try_into().ok())
-                .map(u64::from_le_bytes)
-                .filter(|&sector| sector < sectors);
-            let mut data = [0; SECTOR];
-            let len = match (method, sector, payload.get(8..)) {
-                (SIZE, _, _) => {
-                    data[..8].copy_from_slice(&sectors.to_le_bytes());
-                    Some(8)
+            let mut size = [0; 8];
+            let reply = match (method, memory) {
+                (SIZE, None) => {
+                    size = sectors.to_le_bytes();
+                    Some(&size[..])
                 }
-                (READ, Some(sector), _) => disk
-                    .transfer(false, sector, &mut data)
-                    .ok()
-                    .map(|()| SECTOR),
-                (WRITE, Some(sector), Some(bytes)) if bytes.len() == SECTOR => {
-                    data.copy_from_slice(bytes);
-                    disk.transfer(true, sector, &mut data).ok().map(|()| 0)
+                (OPEN, Some(memory)) => {
+                    shared = Shared::map(memory)
+                        .ok()
+                        .filter(|shared| Rings::new(shared.words()).is_some());
+                    shared.as_ref().map(|_| &size[..0])
                 }
+                (KICK, None) => shared
+                    .as_ref()
+                    .and_then(|shared| Rings::new(shared.words()))
+                    .filter(|rings| drain(disk, rings))
+                    .map(|_| &size[..0]),
                 _ => None,
             };
-            let header = Header {
-                protocol: PROTOCOL,
-                method: if len.is_some() { DONE } else { FAILED },
-            };
-            if send_message(client, header, &data[..len.unwrap_or(0)], None).is_err() {
+            let method = if reply.is_some() { DONE } else { FAILED };
+            if send_message(client, header(method), reply.unwrap_or_default(), None).is_err() {
                 return 0;
             }
         }
