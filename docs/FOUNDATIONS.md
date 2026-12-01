@@ -111,7 +111,7 @@ instead of crashing it.
 - Every resource is a kernel object (process, thread, memory region, channel, file, device).
 - Access is through handles that carry rights, can be duplicated with fewer rights and passed over channels.
 - Each process has its own namespace built from the handles it was granted; there is no global root user.
-- Target: system calls submit work to per-process submission and completion queues; today they are direct calls (see Known debt).
+- System calls go through a per-process submission and completion queue in a page the process names with `queue`; `submit` runs up to 32 entries in order, and only `queue`, `submit` and `exit` enter the kernel directly. The user runtime sends each call through the queue one at a time (see Known debt).
 
 ### Three levels with minimal interfaces
 
@@ -437,15 +437,14 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 - Quotas: handles, queued messages and launched programs are quotas a parent lends out of its own when it launches a program (`Quota` in `libs/abi`), returned when the child ends; boot services start with 1024 handles, 256 messages and 64 programs. A wait covers up to the caller's handle quota. Messages over 4 KiB are copied by the kernel and charged to the sender's memory budget until received; zero-copy transfer of large messages waits for unmapping shared memory. `kill` takes effect at the target's next system call or timer tick in user mode.
 - Program images up to 1 MiB; 64 CPUs; 4 I/O APICs.
 - `adkfs`: volumes up to 128 PiB (48-bit block numbers); directory tries use an unkeyed 64-bit hash, so 16 levels of colliding names end in `Full`, and emptied leaves are kept; free inodes are searched linearly from a cursor; the Kani proof of directory leaf parsing times out in CBMC and is pending (tests cover it). The `files` service moves one message (about 4 KiB) per request and has no write-at method, so large files are written from the host only.
-- System calls are direct, not queue-based; bulk driver traffic does not use rings yet; rings are single-producer.
+- The user runtime submits one call per `submit` and does not batch yet; bulk driver traffic does not use rings yet. A ring producer that stops after reserving space stalls the consumer at that message.
 - One VT-d remapping unit, no interrupt remapping, no AMD-Vi; no KASLR.
 - Up to 8 VT-d units on PCI segment 0; requests from conventional PCI behind a bridge are not aliased to the bridge; if a unit with an explicit scope cannot start, devices no longer fall back to the include-all unit and only explicitly scoped devices are isolated; interrupt remapping only when every unit supports it and lists every I/O APIC, all device interrupts go to the boot processor, HPET is not remapped; AMD-Vi isolates DMA but does not remap interrupts or follow IVRS aliases, and QEMU's AMD-Vi logs no page faults, so its probe only checks that stray DMA left memory untouched; KASLR moves only the kernel image (about 9 bits), not the physical window, heap or stacks, and is off on CPUs without RDRAND.
 - NVMe with one I/O queue; xHCI hubs only up to USB 2 (no SuperSpeed hubs, five tiers, eight devices), and mass storage only probed (capacity and first sector, read-only) and not mounted until files serves more than one volume; CRB TPMs only with buffers in the register page (not AMD firmware TPMs); the recovery key is shown once on the console and cannot be printed or replaced yet.
 - `unsafe` beyond the three allowed places: `libs/heap` (allocator free lists, 10 blocks) and the user runtime's DMA, shared-memory and allocator code (18 blocks). Every block carries a `// SAFETY:` comment enforced by clippy; none is proved.
 - Verification: Kani covers rings and the key list, the `adkfs` journal (hostile descriptors and the crash order of a commit; directory leaves are too large for CBMC and are covered by tests), initrd, the FADT, DMAR and MADT parsers, the IPv4, UDP, TCP, DHCP and DNS parsers, the kernel's handle rights check and the handle table on its own (`duplicate`, `close` and lending, with a bounded table). Kani found the short TCP header crash fixed in #69. Reference counting and channel collection through the whole `System` are covered only by tests and a 200,000-call system call fuzzer.
-- Miri skips `crypto`, `fs`, `keys`, `sign`, `vault` and the kernel: their tests take minutes or do not finish under it (the kernel's `iommu` hang tests spin), and the user runtime's `unsafe` has no host tests.
-- Mutation testing (`cargo xtask mutants`, parsers and handles only) leaves 114 changes no test notices: 60 in `libs/net/src/tcp.rs`, 16 in `dns.rs`, 15 in `kernel/src/process.rs`, about 6 each in the abi, ACPI, ELF and initrd parsers (list in `mutants.out/missed.txt` after a run).
-- Coverage gaps in critical code: `kernel/src/pci.rs` 71 % of lines, `libs/crypto/src/aes.rs` 79 %, `libs/abi` 81 %.
+- Miri skips `fs`, `keys`, `sign`, `vault`, the kernel and the Argon2 test in `crypto`: their tests take minutes or do not finish under it (the kernel's `iommu` hang tests spin), and the user runtime's `unsafe` has no host tests.
+- Mutation testing (`cargo xtask mutants`, parsers and handles only) leaves 33 changes no test notices, 32 in `kernel/src/process.rs` and 1 in `libs/abi`; the equivalent mutants elsewhere are listed with their reason in `.cargo/mutants.toml`.
 - Not yet tested on a physical machine.
 
 ## Roadmap
@@ -477,8 +476,10 @@ After the known debt and the base items below, in this order:
 
 - **Boot and tooling**: workspace, `cargo xtask lint`, `test` and `run`, our UEFI loader, boot scenarios across CPU models.
 - **Kernel core**: physical and virtual memory, frame allocator, exceptions, ACPI discovery, local APIC timer, SMP start-up, kernel heap, preemptive SMP scheduler, I/O APIC routing, MSI and MSI-X.
-- **Objects and user mode**: handles with audited rights, channels that move handles, blocking waits, shared memory with reference-counted frames and single-producer rings, user mode, position-independent ELF programs from the initrd with ASLR.
+- **Objects and user mode**: handles with audited rights, channels that move handles, blocking waits, shared memory with reference-counted frames and multi-producer rings, user mode, position-independent ELF programs from the initrd with ASLR.
+=======
 - **Drivers in user space**: supervisor that restarts crashed drivers and stops their DMA while they are down; Intel VT-d with one DMA domain per driver across several remapping units, with endpoint and bridge scopes, queued invalidation and interrupt remapping that checks each interrupt's source; AMD-Vi with one DMA domain per driver from the IVRS device ranges; PCI enumeration; display, PS/2 and serial input, virtio block and net, NVMe, AHCI with MSI, xHCI with USB 2 hubs, a USB keyboard and bulk-only mass storage probing.
+>>>>>>> work-6
 - **Storage and network**: `adkfs` v2 with a write-ahead journal, 64-bit block numbers, names up to 255 bytes, directories indexed by a hash trie, atomic `rename` (`mv`), replacing writes of any size spread over several transactions and swapped in atomically, a block cache and crash-safe removal of large files, and the `files` service; Ethernet, ARP, IPv4, ICMP, UDP, DHCP, TCP, DNS and a socket service open to any program, with outgoing connections.
 - **Verification**: Kani proofs for rings and parsers, fuzzing of system calls (with unreachable channels freed), a user library for writing programs.
 - **Security**: hybrid Ed25519 + ML-DSA-65 image signatures verified at boot, key rotation and revocation, measured boot, encrypted users bound to the TPM, disk encryption, password attempt limits, sessions, powerbox and trusted confirmation.
