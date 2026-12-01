@@ -1,10 +1,12 @@
 use std::fs;
+use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::{Result, run};
 
-pub const HOST_PACKAGES: [&str; 13] = [
+pub const HOST_PACKAGES: [&str; 14] = [
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
@@ -17,6 +19,7 @@ pub const HOST_PACKAGES: [&str; 13] = [
     "adkos-net",
     "adkos-ring",
     "adkos-shell",
+    "adkos-sign",
     "xtask",
 ];
 pub const TARGET_PACKAGES: [(&str, &str); 3] = [
@@ -56,6 +59,9 @@ const KERNEL: Artifact = Artifact {
 pub const KERNEL_PATH: &str = "adkos/kernel";
 pub const COMMAND_LINE_PATH: &str = "adkos/cmdline";
 pub const INITRD_PATH: &str = "adkos/initrd";
+pub const SIGNATURE_PATH: &str = "adkos/signature";
+const SEED_VARIABLE: &str = "ADKOS_SIGNING_SEED";
+const BOOT_DOMAIN: &[u8] = b"adkos-boot-1\0";
 
 #[derive(Debug, Clone, Copy)]
 pub enum Profile {
@@ -88,8 +94,60 @@ pub fn target_directory() -> PathBuf {
 
 pub fn cargo() -> Command {
     let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
-    command.current_dir(workspace());
     command
+        .current_dir(workspace())
+        .env("ADKOS_PUBLIC_KEY", public_key_path());
+    command
+}
+
+fn public_key_path() -> PathBuf {
+    target_directory().join("keys").join("boot.public")
+}
+
+fn signing_seed() -> Result<[u8; adkos_sign::SEED]> {
+    let path = std::env::var_os(SEED_VARIABLE).map_or_else(
+        || target_directory().join("keys").join("boot.seed"),
+        PathBuf::from,
+    );
+    if !path.exists() && std::env::var_os(SEED_VARIABLE).is_none() {
+        let mut seed = [0; adkos_sign::SEED];
+        fs::File::open("/dev/urandom")?.read_exact(&mut seed)?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?
+            .write_all(&seed)?;
+    }
+    fs::read(&path)?
+        .try_into()
+        .map_err(|_| format!("{} must hold {} bytes", path.display(), adkos_sign::SEED).into())
+}
+
+pub fn prepare_keys() -> Result {
+    let public = adkos_sign::public_key(&signing_seed()?);
+    let path = public_key_path();
+    if fs::read(&path).ok().as_deref() != Some(&public[..]) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&path, public)?;
+    }
+    Ok(())
+}
+
+pub fn sign_images(esp: &Path) -> Result {
+    let mut message = Vec::from(BOOT_DOMAIN);
+    for path in [KERNEL_PATH, INITRD_PATH] {
+        let bytes = fs::read(esp.join(path)).unwrap_or_default();
+        message.extend_from_slice(&adkos_sign::sha512(&bytes));
+    }
+    let signature = adkos_sign::sign(&signing_seed()?, &message);
+    fs::write(esp.join(SIGNATURE_PATH), signature)?;
+    Ok(())
 }
 
 pub fn system(profile: Profile) -> Result<PathBuf> {
@@ -117,6 +175,7 @@ pub fn system(profile: Profile) -> Result<PathBuf> {
         install(&built, &esp.join(artifact.destination))?;
     }
     fs::write(esp.join(INITRD_PATH), initrd(profile)?)?;
+    sign_images(&esp)?;
     Ok(esp)
 }
 

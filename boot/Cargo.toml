@@ -13,6 +13,7 @@ bench = false
 [dependencies]
 adkos-bootinfo.workspace = true
 adkos-elf.workspace = true
+adkos-sign.workspace = true
 
 [lints]
 workspace = true

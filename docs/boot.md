@@ -5,7 +5,9 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
 ## Flow
 
 1. The firmware starts `\EFI\BOOT\BOOTX64.EFI` (crate `boot`).
-2. The loader reads `\adkos\kernel`, checks it with `libs/elf` (including W^X:
+2. The loader reads `\adkos\kernel`, `\adkos\initrd` and
+   `\adkos\signature` and refuses to go on unless the signature verifies (see
+   "Signed images" below). It then checks the kernel with `libs/elf` (including W^X:
    no segment may be writable and executable) and copies it to physical pages
    the firmware picks. Kernel pages get their own UEFI memory type so they are
    recognised in the final map.
@@ -26,6 +28,30 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    the PIT, rejects implausible results and starts it at 100 Hz. It then starts
    every other enabled CPU listed in the MADT (see below), then hands memory, boot options and hardware to the safe `kernel`
    crate, which sleeps one second on timer ticks to prove interrupts work.
+
+## Signed images
+
+`libs/sign` is our own implementation of SHA-512, SHAKE128/256, Ed25519
+(RFC 8032) and ML-DSA-65 (FIPS 204), checked against the RFC vectors and
+against keys and signatures made by OpenSSL. The loader embeds one hybrid
+public key (32 bytes of Ed25519 and 1952 of ML-DSA-65). The signed message is
+`adkos-boot-1`, a zero byte, the SHA-512 of the kernel and the SHA-512 of the
+initrd; `\adkos\signature` holds the Ed25519 signature followed by the
+ML-DSA-65 signature (context `adkos`, 3373 bytes in all). Both must verify, so
+the images stay protected if either algorithm is broken. Any change to the
+kernel, the initrd or the signature stops the boot with `kernel or initrd
+signature is invalid`.
+
+`cargo xtask` creates a random 64-byte development seed in
+`target/keys/boot.seed` on first use, builds the loader with its public key
+and signs every image it builds. `ADKOS_SIGNING_SEED` points it at another
+seed file, such as a release key kept off the build machine. Signing is
+deterministic and runs only on the build host; it is not hardened against
+timing attacks.
+
+Not covered yet: the loader itself is trusted as it is, so its own signature
+by UEFI Secure Boot (with our key enrolled) and a measured boot into the TPM
+are still to come; the boot options in `\adkos\cmdline` are not signed.
 
 ## Address space
 

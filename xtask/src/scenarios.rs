@@ -14,7 +14,7 @@ use crate::qemu::{Machine, Screen, Session};
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 15] = [
+const SCENARIOS: [(&str, Check); 16] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -80,6 +80,7 @@ const SCENARIOS: [(&str, Check); 15] = [
         rejects_kernel_that_is_not_elf,
     ),
     ("rejects_truncated_kernel", rejects_truncated_kernel),
+    ("rejects_tampered_initrd", rejects_tampered_initrd),
     ("null_dereference_faults", |esp| {
         faults(
             esp,
@@ -219,6 +220,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     };
     let mut session = machine.boot()?;
     session.expect("adkos-boot: loading \\adkos\\kernel")?;
+    session.expect("adkos-boot: kernel and initrd signatures verified (ed25519 + ml-dsa-65)")?;
     session.expect("adkos-boot: kernel at 0x")?;
     session.expect("adkos-boot: starting kernel")?;
     session.expect(protections)?;
@@ -504,6 +506,7 @@ fn rejects_kernel_that_is_not_elf(esp: &Path) -> Result {
         esp.join(KERNEL_PATH),
         b"MZ this is not an ELF executable".repeat(64),
     )?;
+    build::sign_images(esp)?;
     let mut session = boot(esp, 128)?;
     session.expect("adkos-boot: error: invalid kernel image (NotElf)")?;
     session.reject("adkos: hello")
@@ -513,8 +516,21 @@ fn rejects_truncated_kernel(esp: &Path) -> Result {
     let kernel = esp.join(KERNEL_PATH);
     let bytes = fs::read(&kernel)?;
     fs::write(&kernel, &bytes[..bytes.len().min(4096)])?;
+    build::sign_images(esp)?;
     let mut session = boot(esp, 128)?;
     session.expect("adkos-boot: error: invalid kernel image")?;
+    session.reject("adkos: hello")
+}
+
+fn rejects_tampered_initrd(esp: &Path) -> Result {
+    let initrd = esp.join(build::INITRD_PATH);
+    let mut bytes = fs::read(&initrd)?;
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    fs::write(&initrd, bytes)?;
+    let mut session = boot(esp, 128)?;
+    session.expect("adkos-boot: error: kernel or initrd signature is invalid")?;
+    session.reject("adkos-boot: kernel at")?;
     session.reject("adkos: hello")
 }
 
