@@ -412,7 +412,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
             return Served::Busy;
         }
     };
-    let mut message = [0; MAX_MESSAGE];
+    let mut message = [0; lane::MESSAGE];
     let (decoded, carried) = match (Header::decode(&request[..len]), moved) {
         (Some((header, _)), Some(memory))
             if header == lane::header(lane::OPEN) && clients[index].lane.is_none() =>

@@ -57,6 +57,7 @@ const TABLE_AT: usize = 2048;
 const REGION_AT: usize = TABLE_AT + 0x80;
 const DATA: usize = 4096;
 const PAGES: u64 = 2;
+const PAGE: usize = 4096;
 const SECTOR_BYTES: u32 = 512;
 const HOST_TO_DEVICE: u8 = 0x27;
 const COMMAND_FIS: u8 = 0x80;
@@ -148,7 +149,7 @@ impl Port {
             self.read(TASK_FILE) & (BUSY | REQUEST) == 0
         })?;
         self.write(COMMAND, command | RECEIVE | START);
-        self.issue(IDENTIFY, 0, false)?;
+        self.issue(IDENTIFY, 0, 1, false)?;
         let word = |index: usize| {
             self.memory
                 .read::<2>(DATA + 2 * index)
@@ -176,7 +177,7 @@ impl Port {
         self.memory.physical + offset as u64
     }
 
-    fn issue(&mut self, opcode: u8, sector: u64, writes: bool) -> Result<(), Error> {
+    fn issue(&mut self, opcode: u8, sector: u64, count: u16, writes: bool) -> Result<(), Error> {
         let flags = FIS_WORDS | if writes { WRITES } else { 0 } | ONE_REGION;
         let mut header = [0; 32];
         header[..4].copy_from_slice(&flags.to_le_bytes());
@@ -186,10 +187,10 @@ impl Port {
         fis[..4].copy_from_slice(&[HOST_TO_DEVICE, COMMAND_FIS, opcode, 0]);
         fis[4..8].copy_from_slice(&[lba[0], lba[1], lba[2], LBA_MODE]);
         fis[8..11].copy_from_slice(&lba[3..6]);
-        fis[12] = 1;
+        fis[12..14].copy_from_slice(&count.to_le_bytes());
         let mut region = [0; 16];
         region[..8].copy_from_slice(&self.address(DATA).to_le_bytes());
-        region[12..].copy_from_slice(&(SECTOR_BYTES - 1).to_le_bytes());
+        region[12..].copy_from_slice(&(SECTOR_BYTES * u32::from(count) - 1).to_le_bytes());
         let ready = self.memory.write(LIST_AT, &header)
             && self.memory.write(TABLE_AT, &fis)
             && self.memory.write(REGION_AT, &region);
@@ -227,16 +228,18 @@ impl block::Disk for Port {
         self.sectors
     }
 
-    fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8; SECTOR]) -> Result<(), Error> {
-        if write && !self.memory.write(DATA, data) {
+    fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error> {
+        let count = u16::try_from(data.len() / SECTOR).map_err(|_| Error::BadAddress)?;
+        if count == 0 || data.len() > PAGE || write && !self.memory.write(DATA, data) {
             return Err(Error::BadAddress);
         }
         let opcode = if write { WRITE_EXT } else { READ_EXT };
-        self.issue(opcode, sector, write)?;
-        if !write {
-            *data = self.memory.read(DATA).ok_or(Error::BadAddress)?;
+        self.issue(opcode, sector, count, write)?;
+        if write || self.memory.read_into(DATA, data) {
+            Ok(())
+        } else {
+            Err(Error::BadAddress)
         }
-        Ok(())
     }
 }
 
