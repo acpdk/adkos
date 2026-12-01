@@ -44,7 +44,8 @@ IPv4, ICMP, UDP, TCP, DHCP and DNS stack. See [docs/boot.md](docs/boot.md), and 
 ## Build and run
 
 Requirements: `rustup` (the toolchain is pinned in `rust-toolchain.toml` and
-installed automatically), QEMU (`qemu-system-x86_64`) and OVMF.
+installed automatically), QEMU (`qemu-system-x86_64`) and OVMF. CI runs on a
+self-hosted runner: see [docs/runner.md](docs/runner.md).
 
 ```sh
 sudo apt install qemu-system-x86 ovmf   # Debian, Ubuntu
@@ -55,7 +56,14 @@ cargo xtask run      # boot in QEMU, serial console on this terminal (Ctrl-A X q
 cargo xtask test     # host unit tests, then boot scenarios in QEMU
 cargo xtask lint     # rustfmt and clippy for every target
 cargo xtask verify   # Kani proofs of rings and parsers (needs cargo-kani)
-cargo xtask ci       # everything above, run before every merge
+cargo xtask deny     # dependency advisories, licenses and sources (needs cargo-deny)
+cargo xtask miri     # library unit tests under Miri (needs nightly with miri)
+cargo xtask coverage # fails if host tests reach under 95 % of lines (needs cargo-llvm-cov)
+cargo xtask fuzz     # a minute per parser fuzz target (needs cargo-fuzz and nightly)
+cargo xtask mutants  # parser and handle changes no test notices, ~10 min (needs cargo-mutants)
+cargo xtask ci-fast  # lint, deny and host tests, on every pull request
+cargo xtask ci-full  # ci-fast, boot scenarios, coverage, miri, short fuzz, verify; on merge
+cargo xtask nightly  # long fuzz and mutants, every night
 ```
 
 Add `--release` to `build`, `run` or `test` for an optimised build. If OVMF is

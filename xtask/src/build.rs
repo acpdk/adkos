@@ -108,7 +108,7 @@ pub fn cargo() -> Command {
     command
 }
 
-fn public_key_path() -> PathBuf {
+pub fn public_key_path() -> PathBuf {
     target_directory().join("keys").join("boot.public")
 }
 

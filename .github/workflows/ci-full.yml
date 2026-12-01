@@ -1,0 +1,33 @@
+# Runs on Ivan's machine (self-hosted runner), so it uses no GitHub minutes.
+# Setup: docs/runner.md.
+name: ci-full
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-full
+  cancel-in-progress: false
+
+jobs:
+  ci-full:
+    runs-on: [self-hosted, linux, x64, adkos]
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # Keep target/, the dev keys and the fuzz corpus between runs.
+          clean: false
+      - run: cargo xtask ci-full
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crashes
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
