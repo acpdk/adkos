@@ -354,7 +354,7 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 - Program images up to 1 MiB; 64 CPUs; 4 I/O APICs.
 - `adkfs`: names up to 27 bytes; volumes up to 2 TiB (32-bit block numbers); a replacing write fits one journal transaction (about 120 KiB, larger files are written in parts); directories and free inodes are searched linearly.
 - System calls are direct, not queue-based; bulk driver traffic does not use rings yet; rings are single-producer.
-- Network: 16 TCP connections and 16 listening plus 16 bound ports in all; each program holds what its lender granted on `OPEN` (the shell lends 4 and 4 out of its 16 and 32, echo has 4 and 4); a lender that ends first does not get its loans back; 8 datagram buffers.
+- Network: connections, ports and queued datagrams are bounded only by what each lender granted on `OPEN` (the shell lends 4 and 4 out of its 16 and 32, echo has 4 and 4); a lender that ends first does not get its loans back; the socket service serves 12 programs at once.
 - One VT-d remapping unit, no interrupt remapping, no AMD-Vi; no KASLR.
 - NVMe with one I/O queue; xHCI without hubs or mass storage; CRB firmware TPMs, protection classes and a recovery key pending.
 - `unsafe` beyond the three allowed places: `libs/heap` (allocator free lists, 10 blocks) and the user runtime's DMA, shared-memory and allocator code (18 blocks). Every block carries a `// SAFETY:` comment enforced by clippy; none is proved.
