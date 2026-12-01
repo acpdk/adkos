@@ -322,6 +322,16 @@ adkos/
 - Post-quantum cryptography is hybrid, as in TLS and OpenSSH: key exchange is X25519 + ML-KEM-768 (FIPS 203) and signatures are ML-DSA (FIPS 204) alongside Ed25519. Symmetric primitives use 256-bit keys (AES-256, ChaCha20, SHA-384/512), which already resist quantum attacks.
 - No formal proof of the kernel, unlike seL4: Rust rules out memory errors but not logic errors, so handles, rights and the IOMMU mappings are checked with Kani and fuzzing.
 
+### Users
+
+- Identity is separate from authority: a user is a random ID with a key pair and grants nothing by itself. Logging in starts a session service that hands the user's processes only their handles, so system services and guests are principals of the same kind.
+- Apps start with an empty sandbox. Access is granted through a powerbox, as in Genode, Capsicum and Fuchsia: the user picks a file in a system picker and the app receives a handle to that file only, never a broad category such as "storage". Sharing between users is passing handles, with no groups.
+- There is no sudo. Administration is a capability requested through a trusted path, a system screen no app can draw or imitate, with re-authentication; it is time-limited and audited.
+- Each user's data is an encrypted, portable volume with a key hierarchy: the user key is wrapped by Argon2id over the password combined with a TPM-sealed secret, so changing the password re-wraps one key. Files belong to protection classes, as in iOS: "only while unlocked" keys are wiped on lock, "after first unlock" keys stay for background work such as sync.
+- The TPM rate-limits password attempts, as the Secure Enclave does, and talks to the system over encrypted sessions. A printed recovery key and FIDO2 keys are alternative unlock factors; passkeys authenticate to remote services.
+- Keys never leave the key service. For the cluster, a user's root key (Ed25519 + ML-DSA) signs one key per device, revocable when a device is lost.
+- Linux user IDs exist only inside the Linux personality, mapped onto this model.
+
 ## Quality and verification
 
 - Unit tests on the host for pure logic; integration tests inside QEMU, both run locally with `cargo xtask test`.
