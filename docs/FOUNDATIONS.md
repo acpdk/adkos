@@ -443,7 +443,6 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 - `unsafe` beyond the three allowed places: `libs/heap` (allocator free lists, 10 blocks) and the user runtime's DMA, shared-memory and allocator code (18 blocks). Every block carries a `// SAFETY:` comment enforced by clippy; none is proved.
 - Verification: Kani covers rings and the key list, the `adkfs` journal (hostile descriptors and the crash order of a commit; directory leaves are too large for CBMC and are covered by tests), initrd, the FADT, DMAR and MADT parsers, the IPv4, UDP, TCP, DHCP and DNS parsers, the kernel's handle rights check and the handle table on its own (`duplicate`, `close` and lending, with a bounded table). Kani found the short TCP header crash fixed in #69. Reference counting and channel collection through the whole `System` are covered only by tests and a 200,000-call system call fuzzer.
 - Miri skips `fs`, `keys`, `sign`, `vault`, the kernel and the Argon2 test in `crypto`: their tests take minutes or do not finish under it (the kernel's `iommu` hang tests spin), and the user runtime's `unsafe` has no host tests.
-- Mutation testing (`cargo xtask mutants`, parsers and handles only) leaves 33 changes no test notices, 32 in `kernel/src/process.rs` and 1 in `libs/abi`; the equivalent mutants elsewhere are listed with their reason in `.cargo/mutants.toml`.
 - Not yet tested on a physical machine.
 
 ## Roadmap
