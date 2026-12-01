@@ -1,0 +1,30 @@
+# cargo deny policy, checked by `cargo xtask deny` and `cargo xtask ci`.
+# The workspace has no external crates today; this keeps any new one honest.
+
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+# Widen only when a new dependency needs it.
+allow = ["MIT"]
+confidence-threshold = 0.9
+unused-allowed-license = "allow"
+
+# libFuzzer is bundled in libfuzzer-sys under LLVM's NCSA licence; it only
+# builds the fuzz targets and never ships.
+exceptions = [{ crate = "libfuzzer-sys", allow = ["NCSA", "Apache-2.0"] }]
+
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
