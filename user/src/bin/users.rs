@@ -367,7 +367,7 @@ struct Service {
 
 impl Service {
     fn random<const N: usize>(&mut self) -> Result<[u8; N], Failure> {
-        let mut bytes = [0; N];
+        let mut bytes: [u8; N] = core::array::from_fn(|_| 0);
         entropy(&mut bytes).map_err(|_| "entropy")?;
         if let Some(tpm) = &mut self.tpm {
             tpm.random(&mut bytes)?;
