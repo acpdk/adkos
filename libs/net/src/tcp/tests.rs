@@ -350,3 +350,40 @@ fn short_or_overlong_headers_are_dropped_without_panicking() {
         assert!(parse(&packet).is_none());
     }
 }
+
+#[test]
+fn connections_follow_the_quota_and_are_released_once_closed() {
+    let mut stack = bound();
+    stack.grant(1, crate::Limit::new(20, 0));
+    let mut out = [0; FRAME];
+    let (first, _, _) = connect(&mut stack, &mut out);
+    let mut handles = std::vec![first];
+    for _ in 1..20 {
+        handles.push(stack.connect(1, (SERVER, PEER), &mut out).0.unwrap());
+    }
+    assert_eq!(stack.connect(1, (SERVER, PEER), &mut out).0, None);
+    for &handle in &handles {
+        stack.close(1, handle, &mut out);
+    }
+    stack.tick(0, &mut out);
+    assert!(stack.connections.is_empty());
+    let again = stack.connect(1, (SERVER, PEER), &mut out).0.unwrap();
+    assert!(!handles.contains(&again));
+    assert_eq!(stack.close(1, first, &mut out), (0, None));
+}
+
+#[test]
+fn closed_connections_still_count_until_they_end() {
+    let mut stack = bound();
+    stack.grant(1, crate::Limit::new(1, 0));
+    let mut out = [0; FRAME];
+    let (handle, local, start) = connect(&mut stack, &mut out);
+    send(&mut stack, &segment(local, 700, start + 1, SYN | ACK, &[]));
+    stack.close(1, handle, &mut out);
+    assert_eq!(stack.connect(1, (SERVER, PEER), &mut out).0, None);
+    stack.tick(RETRANSMIT * 100, &mut out);
+    for step in 1..=u64::from(RETRIES) + 1 {
+        stack.tick(RETRANSMIT * (100 + step), &mut out);
+    }
+    assert!(stack.connect(1, (SERVER, PEER), &mut out).0.is_some());
+}
