@@ -24,7 +24,8 @@ const TO_MEMORY: u64 = 2;
 const MAPPED: u64 = 0x10_0000;
 const STRAY: u64 = 0x20_0000;
 const PATTERN: u64 = 0x0123_4567_89ab_cdef;
-const PROBE_WAITS: u32 = 100;
+const PROBE_TICKS: u64 = 200;
+const PROBE_WAITS: u32 = 100_000;
 const MEMORY_SPACE: u32 = 1 << 1;
 const BUS_MASTER: u32 = 1 << 2;
 
@@ -406,11 +407,16 @@ pub fn probe(pci: &Pci, config: &mut impl FnMut(u8, Option<u32>) -> u32) -> Opti
             register(PROBE_COUNT).write_volatile(8);
             register(PROBE_COMMAND).write_volatile(command | RUN);
         }
-        (0..PROBE_WAITS).any(|_| {
+        // SAFETY: as above.
+        let finished = || unsafe { register(PROBE_COMMAND).read_volatile() & RUN == 0 };
+        let deadline = arch::ticks() + PROBE_TICKS;
+        for _ in 0..PROBE_WAITS {
+            if finished() || arch::ticks() >= deadline {
+                break;
+            }
             arch::wait_for_interrupt();
-            // SAFETY: as above.
-            unsafe { register(PROBE_COMMAND).read_volatile() & RUN == 0 }
-        })
+        }
+        finished()
     };
     let allowed = mapped
         && transfer(MAPPED, PROBE_BUFFER, 0)
