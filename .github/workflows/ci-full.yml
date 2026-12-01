@@ -1,9 +1,11 @@
-# Runs on Ivan's machine (self-hosted runner), so it uses no GitHub minutes.
-# Setup: docs/runner.md.
+# GitHub-hosted runner (free and unlimited in a public repository), with KVM.
+# Runner on your own machine: docs/runner.md.
 name: ci-full
 
 on:
   push:
+    branches: [main]
+  pull_request:
     branches: [main]
   workflow_dispatch:
 
@@ -11,19 +13,29 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-full
-  cancel-in-progress: false
+  group: ci-full-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   ci-full:
-    runs-on: [self-hosted, linux, x64, adkos]
+    runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          # Keep target/, the dev keys and the fuzz corpus between runs.
-          clean: false
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: ci-full
+          qemu: "true"
+          nightly: "true"
+          kani: "true"
+          tools: cargo-deny,cargo-llvm-cov,cargo-fuzz
+      - uses: actions/cache@v4
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
       - run: cargo xtask ci-full
       - if: failure()
         uses: actions/upload-artifact@v4
