@@ -133,7 +133,7 @@ instead of crashing it.
 - Our own UEFI loader, written in Rust.
 - The loader is designed for A/B system images with automatic rollback: it boots the image marked good, tries a new one a limited number of times, and falls back when it does not confirm a healthy boot. Images are verified by signature before they run.
 - Secure Boot and a chain of trust from firmware to every component, signed and transactional updates, and automatic recovery come when there is a disk to hold images; the loader keeps room for them from now on.
-- Phase 1: `x86_64`. Phase 2: `aarch64`. Phase 3: `riscv64`.
+- Phase 1: `x86_64`. Phase 2: `aarch64`, with the Raspberry Pi 4 and 5 as the first boards. Phase 3: `riscv64`. Phases 2 and 3 are deferred until the base below is complete on `x86_64`.
 - Architecture-specific code lives only under `core/arch/<arch>`.
 
 ### Real hardware first
@@ -342,4 +342,4 @@ adkos/
 6. Optional Linux personality module: run a static musl "hello world", then busybox.
 7. Device classes and first drivers: virtio-blk with our own file system (done: block service, `adkfs` and the `files` service), virtio-net with our own TCP/IP stack (started: driver, Ethernet, ARP, IPv4, ICMP, UDP, DHCP, TCP and a socket service used by an echo program), GOP framebuffer (done: text console on the GOP framebuffer).
 8. Real-hardware standards: NVMe, AHCI, xHCI with HID and mass storage.
-9. Dynamic linking, glibc programs, second architecture (aarch64) with Devicetree discovery.
+9. Dynamic linking, glibc programs, second architecture (aarch64) with Devicetree discovery. Deferred: aarch64 and the Raspberry Pi (UEFI firmware on the Pi 4 and 5, GIC, generic timer, PL011 serial, PSCI) start only after the base (items 2, 3, 5 and 7) is complete.
