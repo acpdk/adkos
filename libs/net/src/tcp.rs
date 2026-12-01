@@ -2,12 +2,11 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::{
-    ANY, Address, ETHERNET, Event, FRAME, IP, IPV4, Ipv4, Mac, Stack, be16, checksum, ethernet,
-    held, ipv4, open, pseudo, take,
+    ANY, Address, ETHERNET, Event, FRAME, IP, IPV4, Ipv4, Mac, Owner, Stack, be16, checksum,
+    ethernet, held, ipv4, open, pseudo, take,
 };
 
 pub const PROTOCOL: u8 = 6;
-pub const CONNECTIONS: usize = 16;
 pub const RETRANSMIT: u64 = 1000;
 pub const BUFFER: usize = 16 * 1024;
 const LINGER: u64 = 30 * RETRANSMIT;
@@ -39,9 +38,9 @@ pub struct Closed;
 #[derive(Debug)]
 pub struct Connection {
     state: State,
-    generation: u8,
+    id: u16,
     accepted: bool,
-    owner: u8,
+    owner: Option<Owner>,
     fin_sent: bool,
     mac: Mac,
     address: Address,
@@ -63,9 +62,9 @@ pub struct Connection {
 impl Connection {
     pub const FREE: Self = Self {
         state: State::Free,
-        generation: 0,
+        id: 0,
         accepted: false,
-        owner: 0,
+        owner: None,
         fin_sent: false,
         mac: [0; 6],
         address: [0; 4],
@@ -87,10 +86,6 @@ impl Connection {
     fn free(&mut self) -> Event {
         self.state = State::Free;
         Event::Closed(self.address, self.port, self.received)
-    }
-
-    fn handle(&self, index: usize) -> u16 {
-        u16::from(self.generation) << 8 | u16::try_from(index).unwrap_or(0)
     }
 }
 
@@ -209,51 +204,58 @@ impl Stack {
         }
     }
 
-    fn connection(&mut self, owner: u8, handle: u16) -> Option<&mut Connection> {
-        let [index, generation] = handle.to_le_bytes();
-        self.connections
-            .get_mut(usize::from(index))
-            .filter(|connection| {
-                connection.generation == generation
-                    && connection.accepted
-                    && connection.owner == owner
-            })
+    fn connection(&mut self, owner: Owner, handle: u16) -> Option<&mut Connection> {
+        self.connections.iter_mut().find(|connection| {
+            connection.id == handle && connection.accepted && connection.owner == Some(owner)
+        })
     }
 
-    pub fn listen(&mut self, owner: u8, port: u16) -> bool {
+    fn sweep(&mut self) {
+        self.connections
+            .retain(|connection| connection.state != State::Free || connection.accepted);
+    }
+
+    fn admit(&mut self, connection: Connection) -> Option<usize> {
+        self.sweep();
+        let id = (0..=u16::MAX).find_map(|_| {
+            self.issued = self.issued.wrapping_add(1).max(1);
+            let id = self.issued;
+            (!self.connections.iter().any(|c| c.id == id)).then_some(id)
+        })?;
+        self.connections.push(Connection { id, ..connection });
+        Some(self.connections.len() - 1)
+    }
+
+    pub fn listen(&mut self, owner: Owner, port: u16) -> bool {
         let room = self.room(owner);
         super::claim(&mut self.listening, owner, port, room)
     }
 
-    fn full(&self, owner: u8) -> bool {
+    fn full(&self, owner: Owner) -> bool {
         self.connections
             .iter()
-            .filter(|connection| connection.accepted && connection.owner == owner)
+            .filter(|c| c.owner == Some(owner) && (c.accepted || c.state != State::Free))
             .count()
             >= usize::from(self.limit(owner).connections)
     }
 
-    pub fn accept(&mut self, owner: u8, port: u16) -> Option<(u16, Address, u16)> {
+    pub fn accept(&mut self, owner: Owner, port: u16) -> Option<(u16, Address, u16)> {
         if !held(&self.listening, owner, port) || self.full(owner) {
             return None;
         }
-        let (index, connection) = self.connections.iter_mut().enumerate().find(|(_, c)| {
+        let connection = self.connections.iter_mut().find(|c| {
             c.local == port
                 && !c.accepted
                 && matches!(c.state, State::Established | State::CloseWait)
         })?;
         connection.accepted = true;
-        connection.owner = owner;
-        Some((
-            connection.handle(index),
-            connection.address,
-            connection.port,
-        ))
+        connection.owner = Some(owner);
+        Some((connection.id, connection.address, connection.port))
     }
 
     pub fn connect(
         &mut self,
-        owner: u8,
+        owner: Owner,
         (address, port): (Address, u16),
         out: &mut [u8; FRAME],
     ) -> (Option<u16>, usize) {
@@ -278,20 +280,14 @@ impl Stack {
                         .iter()
                         .any(|c| c.local == local && (c.state != State::Free || c.accepted))
             });
-        let free = self
-            .connections
-            .iter()
-            .position(|connection| connection.state == State::Free && !connection.accepted);
-        let (Some(local), Some(index)) = (local, free) else {
+        let Some(local) = local else {
             return (None, 0);
         };
         let (now, own) = (self.now, self.local());
-        let connection = &mut self.connections[index];
-        *connection = Connection {
+        let Some(index) = self.admit(Connection {
             state: State::SynSent,
-            generation: connection.generation.wrapping_add(1),
             accepted: true,
-            owner,
+            owner: Some(owner),
             mac,
             address,
             port,
@@ -302,14 +298,17 @@ impl Stack {
             pending: vec![0; BUFFER],
             incoming: vec![0; BUFFER],
             ..Connection::FREE
+        }) else {
+            return (None, 0);
         };
+        let connection = &mut self.connections[index];
         let sent = own.send(connection, start, SYN, (0, 0), out);
-        (Some(connection.handle(index)), sent)
+        (Some(connection.id), sent)
     }
 
     pub fn read(
         &mut self,
-        owner: u8,
+        owner: Owner,
         handle: u16,
         buffer: &mut [u8],
         out: &mut [u8; FRAME],
@@ -338,7 +337,7 @@ impl Stack {
         (Ok(taken), sent)
     }
 
-    pub fn writable(&mut self, owner: u8, handle: u16) -> Result<usize, Closed> {
+    pub fn writable(&mut self, owner: Owner, handle: u16) -> Result<usize, Closed> {
         let connection = self.connection(owner, handle).ok_or(Closed)?;
         match connection.state {
             State::SynSent => Ok(0),
@@ -349,7 +348,7 @@ impl Stack {
 
     pub fn write(
         &mut self,
-        owner: u8,
+        owner: Owner,
         handle: u16,
         data: &[u8],
         out: &mut [u8; FRAME],
@@ -380,28 +379,22 @@ impl Stack {
         (Ok(taken), sent)
     }
 
-    pub fn abandon(&mut self, owner: u8, out: &mut [u8; FRAME]) -> Option<usize> {
-        for slot in self.listening.iter_mut().chain(&mut self.bound) {
-            if slot.0 != 0 && slot.1 == owner {
-                *slot = (0, 0);
-            }
-        }
-        for slot in &mut self.datagrams {
-            if !open(&self.bound, slot.port) {
-                slot.len = 0;
-            }
-        }
-        let index = self
+    pub fn abandon(&mut self, owner: Owner, out: &mut [u8; FRAME]) -> Option<usize> {
+        self.listening.retain(|slot| slot.1 != owner);
+        self.bound.retain(|slot| slot.1 != owner);
+        let bound = &self.bound;
+        self.datagrams.retain(|slot| open(bound, slot.port));
+        let handle = self
             .connections
             .iter()
-            .position(|connection| connection.accepted && connection.owner == owner)?;
-        let handle = self.connections[index].handle(index);
+            .find(|connection| connection.accepted && connection.owner == Some(owner))?
+            .id;
         Some(self.close(owner, handle, out).0)
     }
 
     pub fn close(
         &mut self,
-        owner: u8,
+        owner: Owner,
         handle: u16,
         out: &mut [u8; FRAME],
     ) -> (usize, Option<Event>) {
@@ -441,6 +434,7 @@ impl Stack {
 
     pub fn tick(&mut self, now: u64, out: &mut [u8; FRAME]) -> (usize, Option<Event>) {
         self.now = now;
+        self.sweep();
         let local = self.local();
         for connection in &mut self.connections {
             let waiting = now.wrapping_sub(connection.sent_at);
@@ -493,10 +487,6 @@ impl Stack {
         if let Some(index) = found {
             return self.on_segment(index, &segment, out);
         }
-        let free = self
-            .connections
-            .iter()
-            .position(|connection| connection.state == State::Free && !connection.accepted);
         let waiting = self
             .connections
             .iter()
@@ -504,30 +494,29 @@ impl Stack {
             .filter(|connection| connection.state != State::Free)
             .count();
         let listening = open(&self.listening, segment.local) && waiting < super::BACKLOG;
-        match free {
-            Some(index) if listening && segment.flags & (SYN | ACK | RST) == SYN => {
-                let (start, local) = (self.seed, self.local());
-                let connection = &mut self.connections[index];
-                *connection = Connection {
-                    state: State::SynReceived,
-                    generation: connection.generation.wrapping_add(1),
-                    mac,
-                    address: packet.source,
-                    port: segment.port,
-                    local: segment.local,
-                    unacked: start,
-                    next: start.wrapping_add(1),
-                    expected: segment.seq.wrapping_add(1),
-                    sent_at: self.now,
-                    pending: vec![0; BUFFER],
-                    incoming: vec![0; BUFFER],
-                    ..Connection::FREE
-                };
-                let sent = local.send(connection, start, SYN | ACK, (0, 0), out);
-                (sent, Some(Event::Accepted(packet.source, segment.port)))
-            }
-            _ => (self.reset(mac, packet, &segment, out), None),
+        if !listening || segment.flags & (SYN | ACK | RST) != SYN {
+            return (self.reset(mac, packet, &segment, out), None);
         }
+        let (start, local, now) = (self.seed, self.local(), self.now);
+        let admitted = self.admit(Connection {
+            state: State::SynReceived,
+            mac,
+            address: packet.source,
+            port: segment.port,
+            local: segment.local,
+            unacked: start,
+            next: start.wrapping_add(1),
+            expected: segment.seq.wrapping_add(1),
+            sent_at: now,
+            pending: vec![0; BUFFER],
+            incoming: vec![0; BUFFER],
+            ..Connection::FREE
+        });
+        let Some(index) = admitted else {
+            return (self.reset(mac, packet, &segment, out), None);
+        };
+        let sent = local.send(&mut self.connections[index], start, SYN | ACK, (0, 0), out);
+        (sent, Some(Event::Accepted(packet.source, segment.port)))
     }
 
     fn reset(
