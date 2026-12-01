@@ -63,3 +63,58 @@ fn counters_wrap_around_without_overflowing() {
     assert_eq!(ring.pop(&mut out), Some(5));
     assert_eq!(&out[..5], b"wrap!");
 }
+
+#[test]
+fn several_producers_deliver_every_message_intact() {
+    const PRODUCERS: u32 = 4;
+    const EACH: u32 = if cfg!(miri) { 50 } else { 2000 };
+    let memory = words(DATA + 64);
+    let ring = Ring::new(&memory).unwrap();
+    let mut seen = [0_u32; PRODUCERS as usize];
+    std::thread::scope(|scope| {
+        for producer in 0..PRODUCERS {
+            scope.spawn(move || {
+                for count in 0..EACH {
+                    let mut message = [0; 12];
+                    message[..4].copy_from_slice(&producer.to_le_bytes());
+                    message[4..8].copy_from_slice(&count.to_le_bytes());
+                    message[8..].copy_from_slice(&(producer ^ count).to_le_bytes());
+                    let len = 8 + (count % 5) as usize;
+                    while !ring.push(&message[..len]) {
+                        std::thread::yield_now();
+                    }
+                }
+            });
+        }
+        let mut out = [0; 16];
+        let mut left = PRODUCERS * EACH;
+        while left > 0 {
+            let Some(len) = ring.pop(&mut out) else {
+                std::thread::yield_now();
+                continue;
+            };
+            let word = |at: usize| u32::from_le_bytes(out[at..at + 4].try_into().unwrap());
+            let (producer, count) = (word(0), word(4));
+            assert_eq!(len, 8 + (count % 5) as usize);
+            assert_eq!(seen[producer as usize], count);
+            if len == 12 {
+                assert_eq!(word(8), producer ^ count);
+            }
+            seen[producer as usize] += 1;
+            left -= 1;
+        }
+    });
+    assert_eq!(seen, [EACH; PRODUCERS as usize]);
+}
+
+#[test]
+fn a_reserved_but_unwritten_message_is_not_read() {
+    let memory = words(DATA + 8);
+    let ring = Ring::new(&memory).unwrap();
+    memory[HEAD].store(2, Ordering::Relaxed);
+    assert_eq!(ring.pop(&mut [0; 8]), None);
+    assert!(ring.push(b"next"));
+    memory[DATA].store(READY | 3, Ordering::Release);
+    assert_eq!(ring.pop(&mut [0; 8]), Some(3));
+    assert_eq!(ring.pop(&mut [0; 8]), Some(4));
+}
