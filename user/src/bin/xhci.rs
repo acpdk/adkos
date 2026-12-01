@@ -3,12 +3,18 @@
 #![forbid(unsafe_code)]
 #![expect(
     clippy::cast_possible_truncation,
-    reason = "xHCI fields are 32 bits wide and every value cast here is bounded by the ring and port limits"
+    reason = "xHCI fields are 32 bits wide and every value cast here is bounded by the ring, slot and port limits"
 )]
 
+extern crate alloc;
+
+use alloc::vec::Vec;
 use core::fmt::Write;
 
-use adkos_hid::{REPORT, find_keyboard, pressed};
+use adkos_hid::{
+    BLOCK, HUB, Keyboard, REPORT, STATUS as BULK_STATUS, Storage, capacity, command_block,
+    command_status, find_keyboard, find_storage, hub_ports, port_speed, pressed, read_command,
+};
 use adkos_user::{
     Dma, Error, Header, Registers, Text, barrier, clock, input, send_message, sleep, wait_any,
     write,
@@ -57,14 +63,20 @@ const COMMANDS_AT: usize = PAGE;
 const EVENTS_AT: usize = 2 * PAGE;
 const SEGMENTS_AT: usize = 2 * PAGE + 2048;
 const INPUT_AT: usize = 3 * PAGE;
-const OUTPUT_AT: usize = 4 * PAGE;
-const CONTROL_AT: usize = 5 * PAGE;
-const REPORTS_AT: usize = 6 * PAGE;
-const DATA_AT: usize = 7 * PAGE;
-const REPORT_AT: usize = 7 * PAGE + 2048;
-const SCRATCH_AT: usize = 8 * PAGE;
-const BASE_PAGES: usize = 9;
+const DATA_AT: usize = 4 * PAGE;
+const BLOCK_AT: usize = 4 * PAGE + 1024;
+const BULK_STATUS_AT: usize = 4 * PAGE + 1088;
+const BULK_AT: usize = 5 * PAGE;
+const SCRATCH_AT: usize = 6 * PAGE;
+const BASE_PAGES: u64 = 7;
 const MAX_SCRATCH: usize = 16;
+const MAX_DEVICES: u32 = 8;
+const MAX_DEPTH: u32 = 5;
+const DEVICE_PAGES: u64 = 2;
+const CONTROL_RING: usize = PAGE;
+const FIRST_RING: usize = PAGE + 1024;
+const SECOND_RING: usize = PAGE + 2048;
+const REPORT_AT: usize = PAGE + 3072;
 const TRBS: usize = 64;
 const TRB: usize = 16;
 const NORMAL: u32 = 1;
@@ -87,17 +99,36 @@ const IN_DATA: u32 = 3 << 16;
 const SUCCESS: u32 = 1;
 const SHORT: u32 = 13;
 const CONTROL_ENDPOINT: u32 = 4;
+const BULK_OUT: u32 = 2;
+const BULK_IN: u32 = 6;
 const INTERRUPT_IN: u32 = 7;
 const ERRORS: u32 = 3 << 1;
+const HUB_SLOT: u32 = 1 << 26;
 const GET_DESCRIPTOR: u64 = 0x0680;
+const DEVICE: u64 = 0x0100;
 const CONFIGURATION: u64 = 0x0200;
+const HUB_DESCRIPTOR: u64 = 0x06a0 | 0x2900 << 16;
 const SET_CONFIGURATION: u64 = 0x0900;
 const SET_PROTOCOL: u64 = 0x0b21;
 const SET_IDLE: u64 = 0x0a21;
+const PORT_STATUS: u64 = 0x00a3;
+const SET_PORT_FEATURE: u64 = 0x0323;
+const CLEAR_PORT_FEATURE: u64 = 0x0123;
+const PORT_POWER: u64 = 8;
+const RESET_PORT: u64 = 4;
+const CONNECTION_CHANGE: u64 = 16;
+const RESET_CHANGE: u64 = 20;
+const HUB_CONNECTED: u16 = 1;
+const HUB_ENABLED: u16 = 1 << 1;
+const HUB_RESETTING: u16 = 1 << 4;
 const DESCRIPTORS: u16 = 256;
+const READ_CAPACITY: [u8; 10] = [0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+const SECTOR: usize = 512;
 const LIMIT: u64 = 1000;
 const PAUSE: u64 = 10;
+const MAX_STASHED: usize = 16;
 
+#[derive(Clone, Copy)]
 struct Ring {
     at: usize,
     index: usize,
@@ -116,9 +147,37 @@ impl Ring {
 
 type Trb = (u64, u32, u32);
 
+#[derive(Clone, Copy)]
+struct Place {
+    root: u32,
+    route: u32,
+    depth: u32,
+    speed: u32,
+    translator: u32,
+}
+
+impl Place {
+    fn say(self, line: &mut Text<96>) {
+        let _ = write!(line, "{}", self.root);
+        for tier in 0..self.depth {
+            let _ = write!(line, ".{}", self.route >> (4 * tier) & 0xf);
+        }
+    }
+}
+
+struct Device {
+    slot: u32,
+    place: Place,
+    memory: Dma,
+    control: Ring,
+    first: Ring,
+    second: Ring,
+}
+
 struct Controller {
     registers: Registers,
     memory: Dma,
+    scratch: Option<Dma>,
     operational: usize,
     runtime: usize,
     doorbells: usize,
@@ -126,9 +185,49 @@ struct Controller {
     ports: usize,
     commands: Ring,
     events: Ring,
-    control: Ring,
-    reports: Ring,
     line: Option<u64>,
+    devices: Vec<Device>,
+    stashed: Vec<Trb>,
+    tag: u32,
+}
+
+fn put(memory: &mut Dma, at: usize, bytes: &[u8]) -> Result<(), Error> {
+    if memory.write(at, bytes) {
+        Ok(())
+    } else {
+        Err(Error::BadAddress)
+    }
+}
+
+fn link(memory: &mut Dma, at: usize) -> Result<(), Error> {
+    let mut trb = [0; TRB];
+    trb[..8].copy_from_slice(&(memory.physical + at as u64).to_le_bytes());
+    trb[12..].copy_from_slice(&(LINK << 10 | TOGGLE).to_le_bytes());
+    put(memory, at + (TRBS - 1) * TRB, &trb)
+}
+
+fn push(memory: &mut Dma, ring: &mut Ring, (parameter, status, control): Trb) -> Result<(), Error> {
+    let mut trb = [0; TRB];
+    trb[..8].copy_from_slice(&parameter.to_le_bytes());
+    trb[8..12].copy_from_slice(&status.to_le_bytes());
+    trb[12..].copy_from_slice(&(control | ring.cycle).to_le_bytes());
+    put(memory, ring.at + ring.index * TRB, &trb)?;
+    ring.index += 1;
+    if ring.index == TRBS - 1 {
+        let control = LINK << 10 | TOGGLE | ring.cycle;
+        put(
+            memory,
+            ring.at + (TRBS - 1) * TRB + 12,
+            &control.to_le_bytes(),
+        )?;
+        ring.index = 0;
+        ring.cycle ^= CYCLE;
+    }
+    Ok(())
+}
+
+const fn ring_pointer(memory: &Dma, at: usize) -> [u32; 2] {
+    halves((memory.physical + at as u64) | CYCLE as u64)
 }
 
 impl Controller {
@@ -146,8 +245,11 @@ impl Controller {
         if extended != 0 {
             take_ownership(&mut registers, extended)?;
         }
-        let pages = BASE_PAGES + scratch + usize::from(scratch > 0);
-        let memory = Dma::allocate(MEMORY, pages as u64)?;
+        let memory = Dma::allocate(MEMORY, BASE_PAGES)?;
+        let buffers = match scratch {
+            0 => None,
+            pages => Some(Dma::allocate(MEMORY, pages as u64)?),
+        };
         let mut controller = Self {
             operational,
             runtime: (registers.read(RUNTIME) & !0x1f) as usize,
@@ -160,13 +262,16 @@ impl Controller {
             ports: (structure >> 24) as usize,
             registers,
             memory,
+            scratch: None,
             commands: Ring::new(COMMANDS_AT),
             events: Ring::new(EVENTS_AT),
-            control: Ring::new(CONTROL_AT),
-            reports: Ring::new(REPORTS_AT),
             line: interrupts.then_some(INTERRUPT),
+            devices: Vec::new(),
+            stashed: Vec::new(),
+            tag: 0,
         };
-        controller.start((structure & 0xff).min(1), scratch)?;
+        controller.start((structure & 0xff).min(MAX_DEVICES), buffers.as_ref())?;
+        controller.scratch = buffers;
         Ok(controller)
     }
 
@@ -188,7 +293,7 @@ impl Controller {
         self.registers.write(offset + 4, high);
     }
 
-    fn start(&mut self, slots: u32, scratch: usize) -> Result<(), Error> {
+    fn start(&mut self, slots: u32, scratch: Option<&Dma>) -> Result<(), Error> {
         self.operational(COMMAND, 0);
         wait(None, LIMIT, || self.status() & HALTED != 0)?;
         self.operational(COMMAND, RESET);
@@ -196,20 +301,21 @@ impl Controller {
             self.registers.read(self.operational + COMMAND) & RESET == 0
                 && self.status() & NOT_READY == 0
         })?;
-        if scratch > 0 {
-            let array = SCRATCH_AT;
-            for index in 0..scratch {
-                let buffer = self.physical(SCRATCH_AT + (index + 1) * PAGE);
-                self.put(array + index * 8, &buffer.to_le_bytes())?;
+        if let Some(buffers) = scratch {
+            for index in 0..buffers.len / PAGE {
+                let buffer = buffers.physical + (index * PAGE) as u64;
+                put(
+                    &mut self.memory,
+                    SCRATCH_AT + index * 8,
+                    &buffer.to_le_bytes(),
+                )?;
             }
-            let array = self.physical(array);
-            self.put(SLOTS_AT, &array.to_le_bytes())?;
+            let array = self.physical(SCRATCH_AT);
+            put(&mut self.memory, SLOTS_AT, &array.to_le_bytes())?;
         }
         self.operational(CONFIGURE, slots);
         self.wide(self.operational + CONTEXTS, self.physical(SLOTS_AT));
-        self.link(COMMANDS_AT)?;
-        self.link(CONTROL_AT)?;
-        self.link(REPORTS_AT)?;
+        link(&mut self.memory, COMMANDS_AT)?;
         self.wide(
             self.operational + COMMAND_RING,
             self.physical(COMMANDS_AT) | u64::from(CYCLE),
@@ -217,7 +323,7 @@ impl Controller {
         let mut segment = [0; 16];
         segment[..8].copy_from_slice(&self.physical(EVENTS_AT).to_le_bytes());
         segment[8..12].copy_from_slice(&(TRBS as u32).to_le_bytes());
-        self.put(SEGMENTS_AT, &segment)?;
+        put(&mut self.memory, SEGMENTS_AT, &segment)?;
         let interrupter = self.runtime + INTERRUPTER;
         self.registers.write(interrupter + 8, 1);
         self.wide(interrupter + 0x18, self.physical(EVENTS_AT));
@@ -227,48 +333,7 @@ impl Controller {
         wait(None, LIMIT, || self.status() & HALTED == 0)
     }
 
-    fn put(&mut self, at: usize, bytes: &[u8]) -> Result<(), Error> {
-        if self.memory.write(at, bytes) {
-            Ok(())
-        } else {
-            Err(Error::BadAddress)
-        }
-    }
-
-    fn link(&mut self, at: usize) -> Result<(), Error> {
-        let mut trb = [0; TRB];
-        trb[..8].copy_from_slice(&self.physical(at).to_le_bytes());
-        trb[12..].copy_from_slice(&(LINK << 10 | TOGGLE).to_le_bytes());
-        self.put(at + (TRBS - 1) * TRB, &trb)
-    }
-
-    fn push(
-        &mut self,
-        ring: fn(&mut Self) -> &mut Ring,
-        (parameter, status, control): Trb,
-    ) -> Result<(), Error> {
-        let (at, index, cycle) = {
-            let ring = ring(self);
-            (ring.at, ring.index, ring.cycle)
-        };
-        let mut trb = [0; TRB];
-        trb[..8].copy_from_slice(&parameter.to_le_bytes());
-        trb[8..12].copy_from_slice(&status.to_le_bytes());
-        trb[12..].copy_from_slice(&(control | cycle).to_le_bytes());
-        self.put(at + index * TRB, &trb)?;
-        let ring = ring(self);
-        ring.index += 1;
-        if ring.index == TRBS - 1 {
-            let link = at + (TRBS - 1) * TRB + 12;
-            let control = LINK << 10 | TOGGLE | cycle;
-            ring.index = 0;
-            ring.cycle ^= CYCLE;
-            self.put(link, &control.to_le_bytes())?;
-        }
-        Ok(())
-    }
-
-    fn ring(&mut self, slot: u32, target: u32) {
+    fn doorbell(&mut self, slot: u32, target: u32) {
         barrier();
         self.registers
             .write(self.doorbells + 4 * slot as usize, target);
@@ -293,6 +358,14 @@ impl Controller {
         Ok(Some((u64::from_le_bytes(parameter), status, control)))
     }
 
+    fn next_event(&mut self) -> Result<Option<Trb>, Error> {
+        if self.stashed.is_empty() {
+            self.event()
+        } else {
+            Ok(Some(self.stashed.remove(0)))
+        }
+    }
+
     fn acknowledge(&mut self) {
         let interrupter = self.runtime + INTERRUPTER;
         self.registers.write(interrupter, PENDING | ENABLED);
@@ -301,27 +374,28 @@ impl Controller {
 
     fn idle(&mut self, until: u64) {
         self.acknowledge();
-        match self.line {
-            Some(line) => {
-                let _ = wait_any(&[line], until);
-            }
-            None => {
-                let _ = wait_any(&[], until);
-            }
-        }
+        let lines = self.line.as_slice();
+        let _ = wait_any(lines, until);
     }
 
-    fn expect(&mut self, kind: u32) -> Result<Trb, Error> {
+    fn expect(&mut self, kind: u32, slot: u32, endpoint: u32) -> Result<Trb, Error> {
         let limit = clock() + LIMIT;
         loop {
             if let Some(event) = self.event()? {
-                if event.2 >> 10 & 0x3f == kind {
+                let found = event.2 >> 10 & 0x3f;
+                let mine = found == kind
+                    && (kind == COMMAND_EVENT
+                        || (event.2 >> 24 == slot && event.2 >> 16 & 0x1f == endpoint));
+                if mine {
                     let code = event.1 >> 24;
                     return if code == SUCCESS || code == SHORT {
                         Ok(event)
                     } else {
                         Err(Error::BadAddress)
                     };
+                }
+                if found == TRANSFER_EVENT && self.stashed.len() < MAX_STASHED {
+                    self.stashed.push(event);
                 }
                 continue;
             }
@@ -333,9 +407,13 @@ impl Controller {
     }
 
     fn command(&mut self, parameter: u64, control: u32) -> Result<u32, Error> {
-        self.push(|this| &mut this.commands, (parameter, 0, control))?;
-        self.ring(0, 0);
-        self.expect(COMMAND_EVENT).map(|event| event.2 >> 24)
+        push(
+            &mut self.memory,
+            &mut self.commands,
+            (parameter, 0, control),
+        )?;
+        self.doorbell(0, 0);
+        self.expect(COMMAND_EVENT, 0, 0).map(|event| event.2 >> 24)
     }
 
     fn reset(&mut self, port: usize) -> Result<Option<u32>, Error> {
@@ -357,30 +435,46 @@ impl Controller {
 
     fn context(&mut self, index: usize, words: &[(usize, u32)]) -> Result<(), Error> {
         for &(word, value) in words {
-            self.put(
-                INPUT_AT + index * self.stride + 4 * word,
-                &value.to_le_bytes(),
-            )?;
+            let at = INPUT_AT + index * self.stride + 4 * word;
+            put(&mut self.memory, at, &value.to_le_bytes())?;
         }
         Ok(())
     }
 
-    fn address(&mut self, port: usize, speed: u32) -> Result<u32, Error> {
+    fn slot_words(place: Place, entries: u32, hub: u32) -> [(usize, u32); 3] {
+        [
+            (0, place.route | place.speed << 20 | hub | entries << 27),
+            (1, place.root << 16),
+            (2, place.translator),
+        ]
+    }
+
+    fn address(&mut self, place: Place) -> Result<usize, Error> {
+        if self.devices.len() >= MAX_DEVICES as usize {
+            return Err(Error::NoMemory);
+        }
+        let mut memory = Dma::allocate(MEMORY, DEVICE_PAGES)?;
+        for ring in [CONTROL_RING, FIRST_RING, SECOND_RING] {
+            link(&mut memory, ring)?;
+        }
         let slot = self.command(0, ENABLE_SLOT << 10)?;
-        let output = self.physical(OUTPUT_AT);
-        self.put(SLOTS_AT + 8 * slot as usize, &output.to_le_bytes())?;
-        let packet = match speed {
+        if slot == 0 || slot > MAX_DEVICES {
+            return Err(Error::NoMemory);
+        }
+        put(
+            &mut self.memory,
+            SLOTS_AT + 8 * slot as usize,
+            &memory.physical.to_le_bytes(),
+        )?;
+        let packet = match place.speed {
             3 => 64,
             4.. => 512,
             _ => 8,
         };
-        let [low, high] = halves(self.physical(CONTROL_AT) | u64::from(CYCLE));
-        self.put(INPUT_AT, &[0; PAGE])?;
+        let [low, high] = ring_pointer(&memory, CONTROL_RING);
+        put(&mut self.memory, INPUT_AT, &[0; PAGE])?;
         self.context(0, &[(1, 0b11)])?;
-        self.context(
-            1,
-            &[(0, speed << 20 | 1 << 27), (1, (port as u32 + 1) << 16)],
-        )?;
+        self.context(1, &Self::slot_words(place, 1, 0))?;
         self.context(
             2,
             &[
@@ -391,114 +485,389 @@ impl Controller {
             ],
         )?;
         self.command(self.physical(INPUT_AT), ADDRESS_DEVICE << 10 | slot << 24)?;
-        Ok(slot)
+        self.devices.push(Device {
+            slot,
+            place,
+            memory,
+            control: Ring::new(CONTROL_RING),
+            first: Ring::new(FIRST_RING),
+            second: Ring::new(SECOND_RING),
+        });
+        Ok(self.devices.len() - 1)
     }
 
-    fn request(&mut self, slot: u32, setup: u64, length: u16) -> Result<(), Error> {
+    fn request(&mut self, device: usize, setup: u64, length: u16) -> Result<(), Error> {
         let stage = if length > 0 { IN_DATA } else { 0 };
-        let setup = setup | u64::from(length) << 48;
-        self.push(
-            |this| &mut this.control,
-            (setup, 8, SETUP << 10 | IMMEDIATE | stage),
+        let buffer = self.physical(DATA_AT);
+        let entry = self.devices.get_mut(device).ok_or(Error::NotFound)?;
+        let (memory, ring) = (&mut entry.memory, &mut entry.control);
+        push(
+            memory,
+            ring,
+            (
+                setup | u64::from(length) << 48,
+                8,
+                SETUP << 10 | IMMEDIATE | stage,
+            ),
         )?;
         if length > 0 {
-            let buffer = self.physical(DATA_AT);
-            self.push(
-                |this| &mut this.control,
+            push(
+                memory,
+                ring,
                 (buffer, u32::from(length), DATA << 10 | INWARD),
             )?;
         }
         let direction = if length > 0 { 0 } else { INWARD };
-        self.push(
-            |this| &mut this.control,
+        push(
+            memory,
+            ring,
             (0, 0, STATUS_STAGE << 10 | COMPLETE | direction),
         )?;
-        self.ring(slot, 1);
-        self.expect(TRANSFER_EVENT).map(drop)
+        let slot = entry.slot;
+        self.doorbell(slot, 1);
+        self.expect(TRANSFER_EVENT, slot, 1).map(drop)
     }
 
-    fn keyboard(&mut self, port: usize, speed: u32) -> Result<(u32, u32), Error> {
-        let slot = self.address(port, speed)?;
-        self.request(slot, GET_DESCRIPTOR | CONFIGURATION << 16, DESCRIPTORS)?;
-        let mut descriptors = [0; DESCRIPTORS as usize];
-        if !self.memory.read_into(DATA_AT, &mut descriptors) {
+    fn descriptors(
+        &mut self,
+        device: usize,
+    ) -> Result<([u8; 18], [u8; DESCRIPTORS as usize]), Error> {
+        self.request(device, GET_DESCRIPTOR | DEVICE << 16, 18)?;
+        let identity = self.memory.read::<18>(DATA_AT).ok_or(Error::BadAddress)?;
+        self.request(device, GET_DESCRIPTOR | CONFIGURATION << 16, DESCRIPTORS)?;
+        let mut configuration = [0; DESCRIPTORS as usize];
+        if !self.memory.read_into(DATA_AT, &mut configuration) {
             return Err(Error::BadAddress);
         }
-        let total = usize::from(u16::from_le_bytes([descriptors[2], descriptors[3]]));
-        let found =
-            find_keyboard(&descriptors[..total.min(descriptors.len())]).ok_or(Error::NotFound)?;
+        let total = usize::from(u16::from_le_bytes([configuration[2], configuration[3]]));
+        let end = total.min(configuration.len());
+        configuration[end..].fill(0);
+        Ok((identity, configuration))
+    }
+
+    fn endpoints(
+        &mut self,
+        device: usize,
+        slot_extra: (u32, u32),
+        endpoints: &[(u32, [(usize, u32); 5])],
+    ) -> Result<(), Error> {
+        let entry = self.devices.get(device).ok_or(Error::NotFound)?;
+        let (slot, place) = (entry.slot, entry.place);
+        let last = endpoints
+            .iter()
+            .map(|&(target, _)| target)
+            .max()
+            .unwrap_or(1);
+        let added = endpoints
+            .iter()
+            .fold(1, |flags, &(target, _)| flags | 1 << target);
+        put(&mut self.memory, INPUT_AT, &[0; PAGE])?;
+        self.context(0, &[(1, added)])?;
+        let mut words = Self::slot_words(place, last, slot_extra.0);
+        words[1].1 |= slot_extra.1 << 24;
+        self.context(1, &words)?;
+        for (target, words) in endpoints {
+            self.context(*target as usize + 1, words)?;
+        }
+        self.command(
+            self.physical(INPUT_AT),
+            CONFIGURE_ENDPOINT << 10 | slot << 24,
+        )
+        .map(drop)
+    }
+
+    fn attach(&mut self, place: Place, found: &mut Found) -> Result<(), Error> {
+        let device = self.address(place)?;
+        let (identity, configuration) = self.descriptors(device)?;
+        let mut line = Text::<96>::new();
+        let _ = write!(line, "xhci ");
+        if identity[4] == HUB {
+            let ports = self.hub(device, configuration[5])?;
+            let _ = write!(line, "hub port=");
+            place.say(&mut line);
+            let _ = write!(line, " ports={ports}");
+            say_text(&line);
+            for port in 1..=ports {
+                if let Err(error) = self.hub_port(device, port, found) {
+                    say(format_args!("xhci hub port {port} skipped: {error:?}"));
+                }
+            }
+            return Ok(());
+        }
+        if found.keyboard.is_none()
+            && let Some(keyboard) = find_keyboard(&configuration)
+        {
+            let target = self.keyboard(device, keyboard)?;
+            let _ = write!(line, "keyboard port=");
+            place.say(&mut line);
+            let _ = write!(line, " slot={}", self.devices[device].slot);
+            say_text(&line);
+            found.keyboard = Some((device, target));
+            return Ok(());
+        }
+        if let Some(storage) = find_storage(&configuration) {
+            let (blocks, head) = self.storage(device, storage)?;
+            let _ = write!(line, "storage port=");
+            place.say(&mut line);
+            let _ = write!(line, " blocks={blocks} first=");
+            for byte in head {
+                let shown = if byte.is_ascii_alphanumeric() {
+                    char::from(byte)
+                } else {
+                    '.'
+                };
+                let _ = write!(line, "{shown}");
+            }
+            say_text(&line);
+            return Ok(());
+        }
+        Err(Error::NotFound)
+    }
+
+    fn hub(&mut self, device: usize, configuration: u8) -> Result<u8, Error> {
+        self.request(device, HUB_DESCRIPTOR, 9)?;
+        let descriptor = self.memory.read::<9>(DATA_AT).ok_or(Error::BadAddress)?;
+        let (ports, power, think) = hub_ports(&descriptor).ok_or(Error::NotFound)?;
         self.request(
-            slot,
+            device,
+            SET_CONFIGURATION | u64::from(configuration) << 16,
+            0,
+        )?;
+        let think = if self.devices[device].place.speed == 3 {
+            u32::from(think) << 16
+        } else {
+            0
+        };
+        self.devices[device].place.translator |= think;
+        self.endpoints(device, (HUB_SLOT, u32::from(ports)), &[])?;
+        for port in 1..=ports {
+            self.request(
+                device,
+                SET_PORT_FEATURE | PORT_POWER << 16 | u64::from(port) << 32,
+                0,
+            )?;
+        }
+        sleep(u64::from(power) * 2 + 20);
+        Ok(ports)
+    }
+
+    fn port_status(&mut self, device: usize, port: u8) -> Result<u16, Error> {
+        self.request(device, PORT_STATUS | u64::from(port) << 32, 4)?;
+        let status = self.memory.read::<2>(DATA_AT).ok_or(Error::BadAddress)?;
+        Ok(u16::from_le_bytes(status))
+    }
+
+    fn hub_port(&mut self, device: usize, port: u8, found: &mut Found) -> Result<(), Error> {
+        let parent = self.devices[device].place;
+        if self.port_status(device, port)? & HUB_CONNECTED == 0 {
+            return Ok(());
+        }
+        if parent.depth >= MAX_DEPTH {
+            return Err(Error::NoMemory);
+        }
+        let feature = |feature: u64| feature << 16 | u64::from(port) << 32;
+        self.request(device, SET_PORT_FEATURE | feature(RESET_PORT), 0)?;
+        let limit = clock() + LIMIT;
+        let status = loop {
+            let status = self.port_status(device, port)?;
+            if status & HUB_RESETTING == 0 && status & HUB_ENABLED != 0 {
+                break status;
+            }
+            if clock() >= limit {
+                return Err(Error::TimedOut);
+            }
+            sleep(PAUSE);
+        };
+        for change in [RESET_CHANGE, CONNECTION_CHANGE] {
+            self.request(device, CLEAR_PORT_FEATURE | feature(change), 0)?;
+        }
+        sleep(PAUSE);
+        let speed = port_speed(status);
+        let translator = if parent.speed == 3 && speed < 3 {
+            self.devices[device].slot | u32::from(port) << 8
+        } else {
+            parent.translator & 0xffff
+        };
+        let place = Place {
+            root: parent.root,
+            route: parent.route | u32::from(port) << (4 * parent.depth),
+            depth: parent.depth + 1,
+            speed,
+            translator,
+        };
+        self.attach(place, found)
+    }
+
+    fn keyboard(&mut self, device: usize, found: Keyboard) -> Result<u32, Error> {
+        self.request(
+            device,
             SET_CONFIGURATION | u64::from(found.configuration) << 16,
             0,
         )?;
         let interface = u64::from(found.interface) << 32;
-        self.request(slot, SET_PROTOCOL | interface, 0)?;
-        self.request(slot, SET_IDLE | interface, 0)?;
+        self.request(device, SET_PROTOCOL | interface, 0)?;
+        self.request(device, SET_IDLE | interface, 0)?;
+        let speed = self.devices[device].place.speed;
         let target = u32::from(found.endpoint) * 2 + 1;
         let interval = if speed >= 3 {
             u32::from(found.interval.clamp(1, 16)) - 1
         } else {
             (u32::from(found.interval.max(1)) * 8).ilog2()
         };
-        let [low, high] = halves(self.physical(REPORTS_AT) | u64::from(CYCLE));
+        let [low, high] = ring_pointer(&self.devices[device].memory, FIRST_RING);
         let packet = u32::from(found.max_packet);
-        self.put(INPUT_AT, &[0; PAGE])?;
-        self.context(0, &[(1, 1 | 1 << target)])?;
-        self.context(
-            1,
-            &[
-                (0, speed << 20 | target << 27),
-                (1, (port as u32 + 1) << 16),
-            ],
+        self.endpoints(
+            device,
+            (0, 0),
+            &[(
+                target,
+                [
+                    (0, interval << 16),
+                    (1, ERRORS | INTERRUPT_IN << 3 | packet << 16),
+                    (2, low),
+                    (3, high),
+                    (4, packet | packet << 16),
+                ],
+            )],
         )?;
-        self.context(
-            target as usize + 1,
-            &[
-                (0, interval << 16),
-                (1, ERRORS | INTERRUPT_IN << 3 | packet << 16),
-                (2, low),
-                (3, high),
-                (4, packet | packet << 16),
-            ],
-        )?;
-        self.command(
-            self.physical(INPUT_AT),
-            CONFIGURE_ENDPOINT << 10 | slot << 24,
-        )?;
-        Ok((slot, target))
+        Ok(target)
     }
 
-    fn listen(&mut self, slot: u32, target: u32) -> Result<(), Error> {
-        let buffer = self.physical(REPORT_AT);
-        self.push(
-            |this| &mut this.reports,
+    fn storage(&mut self, device: usize, found: Storage) -> Result<(u64, [u8; 8]), Error> {
+        self.request(
+            device,
+            SET_CONFIGURATION | u64::from(found.configuration) << 16,
+            0,
+        )?;
+        let memory = &self.devices[device].memory;
+        let (output, input) = (
+            ring_pointer(memory, FIRST_RING),
+            ring_pointer(memory, SECOND_RING),
+        );
+        let endpoint = |kind: u32, packet: u16, [low, high]: [u32; 2]| {
+            let packet = u32::from(packet);
+            [
+                (0, 0),
+                (1, ERRORS | kind << 3 | packet << 16),
+                (2, low),
+                (3, high),
+                (4, SECTOR as u32),
+            ]
+        };
+        let targets = (u32::from(found.output) * 2, u32::from(found.input) * 2 + 1);
+        self.endpoints(
+            device,
+            (0, 0),
+            &[
+                (targets.0, endpoint(BULK_OUT, found.packet_out, output)),
+                (targets.1, endpoint(BULK_IN, found.packet_in, input)),
+            ],
+        )?;
+        let mut answer = [0; 8];
+        self.scsi(device, targets, &READ_CAPACITY, &mut answer)?;
+        let (blocks, size) = capacity(&answer).ok_or(Error::NotFound)?;
+        if size as usize != SECTOR {
+            return Err(Error::NotFound);
+        }
+        let mut first = [0; SECTOR];
+        self.scsi(device, targets, &read_command(0, 1), &mut first)?;
+        let mut head = [0; 8];
+        head.copy_from_slice(&first[..8]);
+        Ok((blocks, head))
+    }
+
+    fn bulk(&mut self, device: usize, target: u32, at: usize, length: usize) -> Result<(), Error> {
+        let buffer = self.physical(at);
+        let entry = self.devices.get_mut(device).ok_or(Error::NotFound)?;
+        let ring = if target.is_multiple_of(2) {
+            &mut entry.first
+        } else {
+            &mut entry.second
+        };
+        let short = if target.is_multiple_of(2) {
+            0
+        } else {
+            SHORT_OK
+        };
+        push(
+            &mut entry.memory,
+            ring,
+            (buffer, length as u32, NORMAL << 10 | COMPLETE | short),
+        )?;
+        let slot = entry.slot;
+        self.doorbell(slot, target);
+        self.expect(TRANSFER_EVENT, slot, target).map(drop)
+    }
+
+    fn scsi(
+        &mut self,
+        device: usize,
+        (output, input): (u32, u32),
+        command: &[u8],
+        answer: &mut [u8],
+    ) -> Result<(), Error> {
+        if answer.len() > PAGE {
+            return Err(Error::NoMemory);
+        }
+        self.tag = self.tag.wrapping_add(1);
+        let tag = self.tag;
+        let block =
+            command_block(tag, answer.len() as u32, true, command).ok_or(Error::BadAddress)?;
+        put(&mut self.memory, BLOCK_AT, &block)?;
+        self.bulk(device, output, BLOCK_AT, BLOCK)?;
+        if !answer.is_empty() {
+            self.bulk(device, input, BULK_AT, answer.len())?;
+        }
+        self.bulk(device, input, BULK_STATUS_AT, BULK_STATUS)?;
+        let status = self
+            .memory
+            .read::<BULK_STATUS>(BULK_STATUS_AT)
+            .ok_or(Error::BadAddress)?;
+        if command_status(tag, &status) != Some(0) {
+            return Err(Error::BadAddress);
+        }
+        if self.memory.read_into(BULK_AT, answer) {
+            Ok(())
+        } else {
+            Err(Error::BadAddress)
+        }
+    }
+
+    fn listen(&mut self, device: usize, target: u32) -> Result<(), Error> {
+        let entry = self.devices.get_mut(device).ok_or(Error::NotFound)?;
+        let buffer = entry.memory.physical + REPORT_AT as u64;
+        push(
+            &mut entry.memory,
+            &mut entry.first,
             (buffer, REPORT as u32, NORMAL << 10 | COMPLETE | SHORT_OK),
         )?;
-        self.ring(slot, target);
+        let slot = entry.slot;
+        self.doorbell(slot, target);
         Ok(())
     }
 
-    fn serve(&mut self, slot: u32, target: u32) -> Result<(), Error> {
+    fn serve(&mut self, device: usize, target: u32) -> Result<(), Error> {
         let header = Header {
             protocol: input::PROTOCOL,
             method: input::KEY,
         };
+        let slot = self.devices[device].slot;
         let mut previous = [0; REPORT];
         let mut typed = false;
-        self.listen(slot, target)?;
+        self.listen(device, target)?;
         loop {
-            let Some((_, status, control)) = self.event()? else {
+            let Some((_, status, control)) = self.next_event()? else {
                 self.idle(adkos_user::FOREVER);
                 continue;
             };
             let endpoint = control >> 16 & 0x1f;
-            if control >> 10 & 0x3f != TRANSFER_EVENT || endpoint != target {
+            if control >> 10 & 0x3f != TRANSFER_EVENT || control >> 24 != slot || endpoint != target
+            {
                 continue;
             }
             let code = status >> 24;
             if code == SUCCESS || code == SHORT {
-                let report = self
+                let report = self.devices[device]
                     .memory
                     .read::<REPORT>(REPORT_AT)
                     .ok_or(Error::BadAddress)?;
@@ -521,9 +890,14 @@ impl Controller {
                 }
                 previous = report;
             }
-            self.listen(slot, target)?;
+            self.listen(device, target)?;
         }
     }
+}
+
+#[derive(Default)]
+struct Found {
+    keyboard: Option<(usize, u32)>,
 }
 
 fn take_ownership(registers: &mut Registers, mut at: usize) -> Result<(), Error> {
@@ -542,9 +916,8 @@ fn take_ownership(registers: &mut Registers, mut at: usize) -> Result<(), Error>
     Ok(())
 }
 
-fn halves(value: u64) -> [u32; 2] {
-    let low = value & u64::from(u32::MAX);
-    [low, value >> 32].map(|half| u32::try_from(half).unwrap_or_default())
+const fn halves(value: u64) -> [u32; 2] {
+    [value as u32, (value >> 32) as u32]
 }
 
 fn wait(line: Option<u64>, milliseconds: u64, mut done: impl FnMut() -> bool) -> Result<(), Error> {
@@ -553,19 +926,19 @@ fn wait(line: Option<u64>, milliseconds: u64, mut done: impl FnMut() -> bool) ->
         if clock() >= limit {
             return Err(Error::TimedOut);
         }
-        let until = clock() + 1;
-        let _ = match line {
-            Some(line) => wait_any(&[line], until),
-            None => wait_any(&[], until),
-        };
+        let _ = wait_any(line.as_slice(), clock() + 1);
     }
     Ok(())
+}
+
+fn say_text(text: &Text<96>) {
+    let _ = write(CONSOLE, text.as_bytes());
 }
 
 fn say(line: core::fmt::Arguments<'_>) {
     let mut text = Text::<96>::new();
     if text.write_fmt(line).is_ok() {
-        let _ = write(CONSOLE, text.as_bytes());
+        say_text(&text);
     }
 }
 
@@ -575,21 +948,28 @@ fn main(argument: u64) -> u64 {
         return 1;
     };
     say(format_args!("xhci ok ports={}", controller.ports));
+    let mut found = Found::default();
     for port in 0..controller.ports {
         let Ok(Some(speed)) = controller.reset(port) else {
             continue;
         };
-        match controller.keyboard(port, speed) {
-            Ok((slot, target)) => {
-                say(format_args!("xhci keyboard port={} slot={slot}", port + 1));
-                let failed = controller.serve(slot, target).is_err();
-                controller.operational(COMMAND, 0);
-                return u64::from(failed);
-            }
-            Err(error) => say(format_args!("xhci port={} skipped: {error:?}", port + 1)),
+        let place = Place {
+            root: port as u32 + 1,
+            route: 0,
+            depth: 0,
+            speed,
+            translator: 0,
+        };
+        if let Err(error) = controller.attach(place, &mut found) {
+            say(format_args!("xhci port={} skipped: {error:?}", port + 1));
         }
     }
-    say(format_args!("xhci found no keyboard"));
+    let code = if let Some((device, target)) = found.keyboard {
+        u64::from(controller.serve(device, target).is_err())
+    } else {
+        say(format_args!("xhci found no keyboard"));
+        0
+    };
     controller.operational(COMMAND, 0);
-    0
+    code
 }

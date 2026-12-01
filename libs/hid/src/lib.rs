@@ -108,5 +108,131 @@ pub fn pressed(previous: &[u8; REPORT], report: &[u8; REPORT], mut key: impl FnM
     }
 }
 
+const STORAGE: u8 = 8;
+const SCSI: u8 = 6;
+const BULK_ONLY: u8 = 0x50;
+const BULK: u8 = 2;
+pub const HUB: u8 = 9;
+pub const BLOCK: usize = 31;
+pub const STATUS: usize = 13;
+const BLOCK_SIGNATURE: u32 = 0x4342_5355;
+const STATUS_SIGNATURE: u32 = 0x5342_5355;
+const HUB_DESCRIPTOR: u8 = 0x29;
+pub const MAX_HUB_PORTS: u8 = 15;
+const PORT_LOW_SPEED: u16 = 1 << 9;
+const PORT_HIGH_SPEED: u16 = 1 << 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Storage {
+    pub configuration: u8,
+    pub interface: u8,
+    pub input: u8,
+    pub output: u8,
+    pub packet_in: u16,
+    pub packet_out: u16,
+}
+
+#[must_use]
+pub fn find_storage(descriptors: &[u8]) -> Option<Storage> {
+    let configuration = *descriptors.get(5)?;
+    let total = u16::from_le_bytes([*descriptors.get(2)?, *descriptors.get(3)?]);
+    let mut found: Option<Storage> = None;
+    let mut rest = descriptors.get(..usize::from(total))?;
+    while let [len, kind, ..] = *rest {
+        let len = usize::from(len);
+        let descriptor = rest.get(..len).filter(|_| len >= 2)?;
+        match (kind, descriptor) {
+            (INTERFACE, [_, _, number, _, _, class, subclass, protocol, ..]) => {
+                if found.is_some_and(|storage| storage.input != 0 && storage.output != 0) {
+                    break;
+                }
+                found = (*class == STORAGE && *subclass == SCSI && *protocol == BULK_ONLY)
+                    .then_some(Storage {
+                        configuration,
+                        interface: *number,
+                        input: 0,
+                        output: 0,
+                        packet_in: 0,
+                        packet_out: 0,
+                    });
+            }
+            (ENDPOINT, [_, _, address, attributes, low, high, ..]) if attributes & 3 == BULK => {
+                let packet = u16::from_le_bytes([*low, *high]) & 0x7ff;
+                if let Some(storage) = &mut found
+                    && packet > 0
+                {
+                    if address & IN != 0 {
+                        (storage.input, storage.packet_in) = (address & 0x0f, packet);
+                    } else {
+                        (storage.output, storage.packet_out) = (address & 0x0f, packet);
+                    }
+                }
+            }
+            _ => {}
+        }
+        rest = &rest[len..];
+    }
+    found.filter(|storage| storage.input != 0 && storage.output != 0)
+}
+
+#[must_use]
+pub fn command_block(tag: u32, length: u32, inward: bool, command: &[u8]) -> Option<[u8; BLOCK]> {
+    if command.is_empty() || command.len() > 16 {
+        return None;
+    }
+    let mut block = [0; BLOCK];
+    block[..4].copy_from_slice(&BLOCK_SIGNATURE.to_le_bytes());
+    block[4..8].copy_from_slice(&tag.to_le_bytes());
+    block[8..12].copy_from_slice(&length.to_le_bytes());
+    block[12] = if inward { IN } else { 0 };
+    block[14] = u8::try_from(command.len()).ok()?;
+    block[15..15 + command.len()].copy_from_slice(command);
+    Some(block)
+}
+
+#[must_use]
+pub fn command_status(tag: u32, status: &[u8; STATUS]) -> Option<u32> {
+    let word = |at: usize| {
+        u32::from_le_bytes([status[at], status[at + 1], status[at + 2], status[at + 3]])
+    };
+    (word(0) == STATUS_SIGNATURE && word(4) == tag && status[12] == 0).then(|| word(8))
+}
+
+#[must_use]
+pub fn capacity(answer: &[u8; 8]) -> Option<(u64, u32)> {
+    let last = u32::from_be_bytes([answer[0], answer[1], answer[2], answer[3]]);
+    let size = u32::from_be_bytes([answer[4], answer[5], answer[6], answer[7]]);
+    (last != u32::MAX && size.is_power_of_two() && (512..=4096).contains(&size))
+        .then(|| (u64::from(last) + 1, size))
+}
+
+#[must_use]
+pub fn read_command(block: u32, count: u16) -> [u8; 10] {
+    let [a, b, c, d] = block.to_be_bytes();
+    let [high, low] = count.to_be_bytes();
+    [0x28, 0, a, b, c, d, 0, high, low, 0]
+}
+
+#[must_use]
+pub fn hub_ports(descriptor: &[u8]) -> Option<(u8, u8, u8)> {
+    match *descriptor {
+        [len, HUB_DESCRIPTOR, ports, characteristics, _, power, ..] if len >= 7 => {
+            Some((ports.min(MAX_HUB_PORTS), power, characteristics >> 5 & 3))
+        }
+        _ => None,
+    }
+}
+
+#[must_use]
+pub const fn port_speed(status: u16) -> u32 {
+    if status & PORT_LOW_SPEED != 0 {
+        2
+    } else if status & PORT_HIGH_SPEED != 0 {
+        3
+    } else {
+        1
+    }
+}
+
 #[cfg(test)]
 mod tests;
