@@ -74,7 +74,7 @@ pub struct UserRun {
     pub released: u64,
 }
 
-const KERNEL_ADDRESS: u64 = 0xffff_ffff_8000_0000;
+const KERNEL_ADDRESS: u64 = 0xffff_8000_0000_0000;
 const PAGE_FAULT_USER_READ: u64 = 0x5;
 const PAGE_FAULT_USER_WRITE: u64 = 0x7;
 
@@ -1118,7 +1118,7 @@ mod tests {
              adkos: threads ok count=16 cpus=3\n\
              adkos: initrd files=8 hello=5 fault=5 ping=4 pong=4 input=5 shell=5 files=5 users=5\n\
              adkos: process 1 code=0x200000000 stack=0x20000000000 exited code=0\n\
-             adkos: process 2 code=0x300000000 stack=0x30000000000 killed page-fault code=0x5 address=0xffffffff80000000\n\
+             adkos: process 2 code=0x300000000 stack=0x30000000000 killed page-fault code=0x5 address=0xffff800000000000\n\
              adkos: process 3 code=0x400000000 stack=0x40000000000 killed general-protection code=0x0\n\
              adkos: process 4 code=0x500000000 stack=0x50000000000 killed page-fault code=0x7 address=0x50000014e\n\
              adkos: process 5 code=0x600000000 stack=0x60000000000 exited code=0\n\
