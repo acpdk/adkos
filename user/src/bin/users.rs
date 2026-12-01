@@ -45,16 +45,47 @@ const GO: u8 = 0x20;
 const AVAILABLE: u8 = 0x10;
 const EXPECT: u8 = 0x08;
 const HEADER: usize = 10;
+const CRB_LOCALITY: usize = 0x08;
+const CRB_LOCALITY_STATUS: usize = 0x0c;
+const CRB_REQUEST: usize = 0x40;
+const CRB_STATUS: usize = 0x44;
+const CRB_CANCEL: usize = 0x48;
+const CRB_START: usize = 0x4c;
+const CRB_COMMAND_SIZE: usize = 0x58;
+const CRB_COMMAND: usize = 0x5c;
+const CRB_COMMAND_HIGH: usize = 0x60;
+const CRB_RESPONSE_SIZE: usize = 0x64;
+const CRB_RESPONSE: usize = 0x68;
+const CRB_RESPONSE_HIGH: usize = 0x6c;
+const CRB_BUFFERS: usize = 0x80;
+const CRB_PAGE: usize = 0x1000;
+const CRB_BASE: u64 = 0xfed4_0000;
+const GRANTED: u32 = 1;
+const COMMAND_READY: u32 = 1;
+const GO_IDLE: u32 = 1 << 1;
+const CRB_ERROR: u32 = 1;
 
 type Failure = &'static str;
 
-struct Tpm(Registers);
+struct Tpm(Registers, Option<Buffers>);
+
+#[derive(Clone, Copy)]
+struct Buffers {
+    command: usize,
+    command_size: usize,
+    response: usize,
+    response_size: usize,
+}
 
 impl Tpm {
-    fn open() -> Result<Self, Failure> {
-        let mut registers = Registers::map(TPM).map_err(|_| "map")?;
+    fn open(crb: bool) -> Result<Self, Failure> {
+        let registers = Registers::map(TPM).map_err(|_| "map")?;
+        if crb {
+            return Self::open_crb(registers);
+        }
+        let mut registers = registers;
         registers.write_byte(ACCESS, REQUEST);
-        let tpm = Self(registers);
+        let tpm = Self(registers, None);
         let wanted = REGISTERS_VALID | ACTIVE;
         tpm.until(|tpm| tpm.0.read_byte(ACCESS) & wanted == wanted)
             .ok_or("locality")?;
@@ -85,7 +116,71 @@ impl Tpm {
         ]))
     }
 
+    fn open_crb(mut registers: Registers) -> Result<Self, Failure> {
+        registers.write(CRB_LOCALITY, GRANTED);
+        let mut tpm = Self(registers, None);
+        tpm.until(|tpm| tpm.0.read(CRB_LOCALITY_STATUS) & GRANTED != 0)
+            .ok_or("locality")?;
+        let inside = |low: usize, high: usize, size: usize| {
+            let address = u64::from(tpm.0.read(low)) | u64::from(tpm.0.read(high)) << 32;
+            let offset = usize::try_from(address % CRB_PAGE as u64).ok()?;
+            let size = usize::try_from(tpm.0.read(size)).ok()?;
+            (address - address % CRB_PAGE as u64 == CRB_BASE
+                && offset >= CRB_BUFFERS
+                && size >= HEADER
+                && offset + size <= CRB_PAGE)
+                .then_some((offset, size))
+        };
+        let (command, command_size) =
+            inside(CRB_COMMAND, CRB_COMMAND_HIGH, CRB_COMMAND_SIZE).ok_or("buffer")?;
+        let (response, response_size) =
+            inside(CRB_RESPONSE, CRB_RESPONSE_HIGH, CRB_RESPONSE_SIZE).ok_or("buffer")?;
+        tpm.1 = Some(Buffers {
+            command,
+            command_size,
+            response,
+            response_size,
+        });
+        Ok(tpm)
+    }
+
     fn call(&mut self, command: &[u8]) -> Result<Vec<u8>, Failure> {
+        match self.1 {
+            Some(buffers) => self.call_crb(buffers, command),
+            None => self.call_fifo(command),
+        }
+    }
+
+    fn call_crb(&mut self, buffers: Buffers, command: &[u8]) -> Result<Vec<u8>, Failure> {
+        if command.len() > buffers.command_size {
+            return Err("long command");
+        }
+        self.0.write(CRB_REQUEST, COMMAND_READY);
+        self.until(|tpm| tpm.0.read(CRB_REQUEST) & COMMAND_READY == 0)
+            .ok_or("not ready")?;
+        for (at, &byte) in command.iter().enumerate() {
+            self.0.write_byte(buffers.command + at, byte);
+        }
+        self.0.write(CRB_START, 1);
+        let answered = self.until(|tpm| tpm.0.read(CRB_START) & 1 == 0);
+        if answered.is_none() {
+            self.0.write(CRB_CANCEL, 1);
+            let _ = self.until(|tpm| tpm.0.read(CRB_START) & 1 == 0);
+            self.0.write(CRB_CANCEL, 0);
+        }
+        let failed = self.0.read(CRB_STATUS) & CRB_ERROR != 0;
+        let read = |at: usize| self.0.read_byte(buffers.response + at);
+        let header: Vec<u8> = (0..HEADER).map(read).collect();
+        let response = answered
+            .filter(|()| !failed)
+            .and_then(|()| adkos_tpm::expected_len(&header))
+            .filter(|&len| len <= buffers.response_size.min(MAX_MESSAGE))
+            .map(|len| (0..len).map(read).collect());
+        self.0.write(CRB_REQUEST, GO_IDLE);
+        response.ok_or("no answer")
+    }
+
+    fn call_fifo(&mut self, command: &[u8]) -> Result<Vec<u8>, Failure> {
         self.0.write_byte(STATUS, READY);
         self.until(|tpm| tpm.status() & READY != 0)
             .ok_or("not ready")?;
@@ -526,7 +621,7 @@ fn main(tpm: u64) -> u64 {
     let tpm = if tpm == 0 {
         Ok(None)
     } else {
-        Tpm::open().map(Some)
+        Tpm::open(tpm == 2).map(Some)
     };
     let mut service = Service {
         files: Files([0; MAX_MESSAGE]),

@@ -97,7 +97,7 @@ Not covered yet: per-user keys, and a TPM counter for the list version.
 | Virtual range | Maps | Rights |
 |---|---|---|
 | `0xffff_8000_0000_0000` + physical | All physical memory (at least 4 GiB), 2 MiB pages | read, write, no execute |
-| `0xffff_ffff_8000_0000` | Kernel segments as linked, 4 KiB pages | per segment: code read and execute, rodata read, data read and write |
+| `0xffff_ffff_8000_0000` plus a random 2 MiB step inside 1 GiB (KASLR, from `RDRAND`; none without it) | Kernel segments, relocated by the loader, 4 KiB pages | per segment: code read and execute, rodata read, data read and write |
 | One unmapped page below the kernel stack | Guard: overflow raises a double fault on its own stack | none |
 | Lower half | The loader trampoline (read, execute) until the kernel unmaps the whole half, so null pointers fault | none after boot |
 
@@ -215,7 +215,10 @@ kernel stack of the next thread on every switch.
   process tables and copies it through the physical window.
 - **Syscalls.** `int 0x80` (the only gate user code may raise) takes the call
   number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and
-  returns in `rax`; negative values are errors. Calls act on handles that
+  returns in `rax`; negative values are errors. Only `queue`, `submit` and
+  `exit` are taken this way: every other call is an entry in the process's
+  submission queue, a page it names with `queue`, and `submit` runs up to 32
+  entries in order and writes their results to the completion queue. Calls act on handles that
   carry rights: `exit`, `write`, `duplicate` (rights can only shrink),
   `close`, `version`, `send`, `receive`, `yield`, `map`, `describe`,
   `port_in`, `port_out` (1, 2 or 4 bytes) and `query` (a fourth argument goes in `r10`). The numbers, rights and errors live in `libs/abi`, versioned.
@@ -265,10 +268,8 @@ channel may be left over, and all must get different code and stack
 addresses.
 
 Not done yet: user processes do not save FPU or SSE state (nothing uses it
-yet), a process that never exits keeps its thread, waiting on a channel spins
-with `yield` instead of sleeping, read-only data after relocation stays
-writable, and the kernel image is not randomised (KASLR needs a relocatable
-kernel).
+yet), a process that never exits keeps its thread, and a program's read-only
+data after relocation stays writable.
 
 ## Drivers in user space
 
@@ -344,14 +345,20 @@ multi-function devices) and lists each function under `/dev` as
   with the process.
 - **Driver.** `block` sets up one virtqueue and sends requests of one sector
   each, polling the used ring. It reports the size and the start of sector 0,
-  then serves the block protocol (4) on a channel: `size`, `read <sector>` and
+  then serves the block protocol (4) on a lane (`user::lane`, two
+  shared-memory rings per client with a channel message as the doorbell): `size`, `read <sector>` and
   `write <sector> <512 bytes>`, answered with `done` or `failed`. The device
   is reset before the driver exits, so it can no longer reach the DMA memory
   that is freed with the process.
 
-Not done yet: devices that are not legacy virtio, PCIe ECAM for extended
-configuration space, MSI interrupts and an IOMMU. Without an IOMMU a driver with a DMA handle can make its device
-reach any memory, so DMA is only given to drivers.
+Each driver's DMA is confined to its own IOMMU domain (Intel VT-d, with
+interrupt remapping where every unit supports it, or AMD-Vi); the limits are
+in [Known debt](FOUNDATIONS.md#known-debt). Without an IOMMU a driver with a
+DMA handle can make its device reach any memory, so DMA is only given to
+drivers.
+
+Not done yet: devices that are not legacy virtio and PCIe ECAM for extended
+configuration space.
 
 ## USB keyboard (xHCI)
 
@@ -383,15 +390,17 @@ key repeat, and keyboards that only speak the report protocol.
 
 ## File system
 
-`libs/fs` is our own file system on 512-byte blocks, tested on the host.
-Block 0 holds the magic `adkfs`, the size, the inode count and the journal
-length, then come the journal, the free-block bitmap and the inode table. An
-inode takes 64 bytes: kind, size, 12 direct blocks, one indirect and one
-double-indirect block, so a file holds up to about 8 MiB. A directory is a
-file of 32-byte entries (inode and a name of 1 to 27 characters from
-`A-Z a-z 0-9 . _ -`); the root is inode 0. Writing replaces the whole content
-and frees the blocks it no longer needs; writing at an offset extends or
-changes part of a file; removing a directory needs it empty.
+`libs/fs` is our own file system (`adkfs` v2, format 4) on 512-byte blocks
+with 64-bit block numbers, tested on the host. Block 0 holds the magic, the
+size, the inode count and the journal length, then come the journal, the
+free-block bitmap and the inode table. An inode takes 128 bytes and maps its
+data with extents, five inline and the rest in chained extent blocks. A
+directory is a hash trie of 16-way nodes over leaves of names up to 255 bytes;
+the root is inode 0. Writing replaces the whole content, spread over several
+transactions and swapped in atomically; writing at an offset extends or
+changes part of a file; `rename` is atomic; removing a directory needs it
+empty, and large removals survive a crash through an orphan list. A block
+cache keeps recent blocks.
 
 Every create, write and remove is one transaction. Its blocks are kept in
 memory, then written to the journal, which is two descriptor blocks with the
@@ -399,16 +408,15 @@ target block numbers and a CRC-32 over the descriptor and the data, followed
 by the data. Only then are the blocks written in place and the descriptor
 cleared. Mounting replays a journal whose checksum matches and ignores any
 other, so a crash leaves either the old or the new state. A transaction
-holds at most 250 blocks or the journal length, whichever is smaller (one
-eighth of the disk); larger writes are split with offsets. A failed operation
+holds at most 253 blocks or the journal length, whichever is smaller. A failed operation
 changes nothing on disk. The disk's write cache is not flushed yet, so the
 guarantee holds only for devices that write in order.
 
-The `files` process holds one channel to each block driver and one to the
+The `files` process holds one lane to each block driver and a channel to the
 shell. It mounts the first disk with a file system, and formats a disk only
 when its first sector starts with `adkos-scratch`, so a real disk is never
 written by accident. It serves the file protocol (5): `list`, `get`, `new`,
-`new directory`, `set` and `remove`, each with a path relative to `/file`, a
+`new directory`, `set`, `remove` and `rename`, each with a path relative to `/file`, a
 zero byte and the data. `get` takes an optional 4-byte little-endian offset
 as its data and answers with up to one message of content from there, so
 larger files are read in pieces. The answer is `done` with the records or
@@ -493,8 +501,8 @@ program can answer for the person. `do /user/<name> remove` deletes the
 user's files, key and counter, destroying their keys, and
 `rm /user/<name>/<file>` erases one file of an unlocked user.
 
-Not done yet: the CRB interface used by firmware TPMs (Intel PTT, AMD fTPM),
-TPM dictionary-attack counters and encrypted TPM sessions, a recovery key,
+Not done yet: CRB firmware TPMs whose buffers lie outside the register page
+(AMD fTPM), TPM dictionary-attack counters and encrypted TPM sessions, a recovery key,
 protection classes, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A restarted `users`
 cannot unseal again until a reboot.
 
@@ -531,9 +539,13 @@ checksum before it trusts a byte, and drops IPv4 fragments.
   data, SYN and FIN are sent again after one second, up to eight times, and
   then the connection is dropped. Segments for unknown connections get a
   reset, and a reset only counts when its sequence number is the expected one.
+- **DNS.** Names of up to 253 bytes resolve to an IPv4 address (A records)
+  through the server the DHCP lease names, which `set /net/dns` can replace.
 
-**Sockets.** `net` serves the socket protocol (6) on one channel per client,
-`echo` and the shell, one request and one answer at a time: `listen`,
+**Sockets.** `net` serves the socket protocol (6) to any program the shell
+hands a network channel, one request and one answer at a time; a program opens
+a lane on that channel (`app::Network`) so payloads skip the kernel, while the
+shell's own calls and handle moves stay on the channel: `listen`,
 `accept`, `connect`, `read`, `write` and `close` for TCP, and `bind`,
 `receive from` and `send to` for UDP. Every port and connection belongs to the
 client that claimed or opened it: another client cannot listen or bind on the
@@ -559,8 +571,7 @@ seconds between DHCP discovers), and DHCP transaction ids and initial
 sequence numbers come from `entropy`.
 
 Not done yet: interrupts instead of polling, the peer's receive window,
-round-trip estimates, socket clients beyond the two fixed channels, name
-resolution, lease renewal, and other network cards.
+round-trip estimates, lease renewal, and other network cards.
 
 ## Shell
 
@@ -593,6 +604,6 @@ text and a newline, prints what comes back until the peer closes (at most
 five seconds in all), and closes. The `/user` branch is described under
 [Encrypted users and the TPM](#encrypted-users-and-the-tpm).
 
-Not done yet: `mv`, `watch`, the other `do` actions and the other branches wait for the services behind them,
+Not done yet: `watch`, the other `do` actions and the other branches wait for the services behind them,
 records print as `field=value` lines instead of tables, and `--json` and the
 other common options are not parsed.

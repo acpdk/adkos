@@ -10,6 +10,12 @@ adkos keeps the kernel small and runs drivers and services as isolated user
 programs. A process can only touch what it was explicitly handed, and a crash
 in a driver takes down that driver, not the system.
 
+adkos is a base to build on. It provides the kernel, stable versioned
+interfaces for every class of device and service, and the drivers for open
+standards needed to boot it on PCs and virtual machines. Apps, services, a
+desktop and drivers for other hardware are built on top as ordinary isolated
+programs, without changing the kernel.
+
 ## Principles
 
 - **Capabilities, not ambient authority.** Every resource is reached through a
@@ -30,10 +36,12 @@ The full design is in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md).
 ## Status
 
 adkos boots on `x86_64` through its own UEFI loader, with signed, measured boot.
-It runs a preemptive SMP scheduler, user processes in their own randomised
-address spaces, and user-space drivers for display, input, storage (virtio,
-AHCI, NVMe) and networking, with its own file system and TCP/IP stack and a
-small shell.
+It runs a preemptive SMP scheduler, a randomised kernel image, user processes
+in their own randomised address spaces, and user-space drivers for display,
+input (PS/2, serial, USB keyboard), storage (virtio, AHCI, NVMe) and
+networking, each confined by the IOMMU (Intel VT-d or AMD-Vi). On top come its
+own journaled file system, TCP/IP stack, users encrypted with keys sealed in
+the TPM, and a small shell.
 
 It is early work. It has only been run in QEMU, never on a physical machine,
 and it still carries the limits listed under

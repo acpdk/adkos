@@ -379,7 +379,12 @@ pub fn clear(pci: &Pci) {
     }
 }
 
-pub fn probe(pci: &Pci, config: &mut impl FnMut(u8, Option<u32>) -> u32) -> Option<(bool, bool)> {
+pub type ProbeFailure = (&'static str, u64);
+
+pub fn probe(
+    pci: &Pci,
+    config: &mut impl FnMut(u8, Option<u32>) -> u32,
+) -> Option<(Result<(), ProbeFailure>, Result<(), ProbeFailure>)> {
     let bar = u64::from(config(PROBE_BAR, None) & !0xf);
     if bar == 0 || bar + 0x1000 > adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW || !isolate(pci) {
         return None;
@@ -418,23 +423,53 @@ pub fn probe(pci: &Pci, config: &mut impl FnMut(u8, Option<u32>) -> u32) -> Opti
         }
         finished()
     };
-    let allowed = mapped
-        && transfer(MAPPED, PROBE_BUFFER, 0)
-        && transfer(PROBE_BUFFER, MAPPED + 0x1000, TO_MEMORY)
-        // SAFETY: the frame is mapped through the physical window and the device finished writing it.
-        && unsafe { window::<u64>(to).read_volatile() } == PATTERN;
+    // SAFETY: the frame is mapped through the physical window and the device finished writing it.
+    let landed = || unsafe { window::<u64>(to).read_volatile() };
+    let allowed = if !mapped {
+        Err(("map", 0))
+    } else if !transfer(MAPPED, PROBE_BUFFER, 0) {
+        Err(("read", 0))
+    } else if !transfer(PROBE_BUFFER, MAPPED + 0x1000, TO_MEMORY) {
+        Err(("write", 0))
+    } else if landed() != PATTERN {
+        Err(("compare", landed()))
+    } else {
+        Ok(())
+    };
     let stray = || {
         // SAFETY: the address lies inside the physical window; it is only read.
         unsafe { window::<u64>(STRAY).read_volatile() }
     };
+    let fault = || {
+        with_domain(pci, |engine, unit| {
+            let fault = engine.fault(unit);
+            let expected = match engine {
+                // QEMU's AMD IOMMU logs page faults with the address left at zero.
+                Engine::Amd(_) => fault.is_some_and(|(from, address)| {
+                    from == source(pci) && (address == STRAY || address == 0)
+                }),
+                Engine::Intel(_) => fault == Some((source(pci), STRAY)),
+            };
+            (
+                expected,
+                fault.map_or(0, |(source, address)| u64::from(source) << 48 | address),
+            )
+        })
+    };
     let untouched = stray() != PATTERN;
-    let blocked = transfer(PROBE_BUFFER, STRAY, TO_MEMORY)
-        && untouched
-        && stray() != PATTERN
-        && with_domain(pci, |engine, unit| match engine.fault(unit) {
-            None => matches!(engine, Engine::Amd(_)),
-            fault => fault == Some((source(pci), STRAY)),
-        }) == Some(true);
+    let blocked = if !untouched {
+        Err(("untouched", PATTERN))
+    } else if !transfer(PROBE_BUFFER, STRAY, TO_MEMORY) {
+        Err(("stray", 0))
+    } else if stray() == PATTERN {
+        Err(("landed", PATTERN))
+    } else {
+        match fault() {
+            Some((true, _)) => Ok(()),
+            Some((false, value)) => Err(("fault", value)),
+            None => Err(("fault", 0)),
+        }
+    };
     clear(pci);
     config(0x04, Some(command));
     crate::free_frame(from);
