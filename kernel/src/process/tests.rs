@@ -337,6 +337,29 @@ fn a_process_creates_a_channel_and_hands_one_end_away() {
 }
 
 #[test]
+fn a_channel_sent_into_itself_is_freed_once_unreachable() {
+    let (mut system, mut user) = connected();
+    let pair = call(&mut system, &mut user, A, call::CHANNEL, [0; 4]);
+    let (near, far) = (pair & 0xffff_ffff, pair >> 32);
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::SEND,
+            [near, 0x2000, 1, far]
+        ),
+        1
+    );
+    assert_eq!(system.live(), (2, 2));
+    assert_eq!(
+        call(&mut system, &mut user, A, call::CLOSE, [near, 0, 0, 0]),
+        0
+    );
+    assert_eq!(system.live(), (2, 1));
+}
+
+#[test]
 fn closing_a_side_wakes_the_peer_and_frees_the_channel() {
     let (mut system, mut user) = connected();
     let lent = call(&mut system, &mut user, A, call::DUPLICATE, [0, 9, 0, 0]);
@@ -352,7 +375,7 @@ fn closing_a_side_wakes_the_peer_and_frees_the_channel() {
     );
     assert_eq!(system.live(), (2, 2));
     system.remove(B);
-    assert_eq!(system.live(), (1, 2));
+    assert_eq!(system.live(), (1, 1));
     assert_eq!(
         call(
             &mut system,

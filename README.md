@@ -55,6 +55,7 @@ cargo xtask run      # boot in QEMU, serial console on this terminal (Ctrl-A X q
 cargo xtask test     # host unit tests, then boot scenarios in QEMU
 cargo xtask lint     # rustfmt and clippy for every target
 cargo xtask verify   # Kani proofs of rings and parsers (needs cargo-kani)
+cargo xtask ci       # everything above, run before every merge
 ```
 
 Add `--release` to `build`, `run` or `test` for an optimised build. If OVMF is
