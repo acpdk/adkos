@@ -124,6 +124,11 @@ pub fn random() -> u64 {
     value ^ (value >> 31)
 }
 
+pub fn clear_frame(physical: u64) {
+    // SAFETY: the frame was just allocated, so nothing else uses it, and it is mapped through the physical window.
+    unsafe { (*table(physical)).fill(0) };
+}
+
 fn table(physical: u64) -> *mut [u64; 512] {
     core::ptr::with_exposed_provenance_mut(
         (PHYSICAL_OFFSET.load(Ordering::Relaxed) + physical) as usize,

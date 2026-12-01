@@ -2,12 +2,33 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
-use adkos_user::{Error, Header, echo, send_message, wait_message, write};
+use adkos_user::{Header, Ring, Shared, echo, send_message, wait_message, write};
 
 adkos_user::entry!(main);
 
 const CHANNEL: u64 = 0;
 const ROUNDS: u64 = 3;
+
+fn drain(memory: u64, console: u64) -> u64 {
+    let Ok(shared) = Shared::map(memory) else {
+        return 5;
+    };
+    let Some(ring) = Ring::new(shared.words()) else {
+        return 6;
+    };
+    let mut message = [0; 8];
+    for index in 0..10 {
+        if ring.pop(&mut message) != Some(5)
+            || message[..5] != [b'r', b'i', b'n', b'g', b'0' + index]
+        {
+            return 7;
+        }
+    }
+    if ring.pop(&mut message).is_some() || write(console, b"pong read 10 ring messages").is_err() {
+        return 8;
+    }
+    0
+}
 
 fn main(_: u64) -> u64 {
     let mut buffer = [0; 64];
@@ -34,7 +55,9 @@ fn main(_: u64) -> u64 {
                 reply.copy_from_slice(payload);
                 rounds += 1;
             }
-            Err(Error::PeerClosed) if rounds == ROUNDS => return 0,
+            Ok((header, b"ring", Some(memory))) if header == lend && rounds == ROUNDS => {
+                return drain(memory, console);
+            }
             _ => return 3,
         }
         let pong = Header {

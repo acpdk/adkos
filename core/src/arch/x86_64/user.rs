@@ -248,10 +248,40 @@ impl AddressSpace {
         physical: u64,
         size: u64,
         owned: bool,
+        allocate: impl FnMut() -> Option<u64>,
+    ) -> bool {
+        let pages = size.div_ceil(PAGE);
+        let frames = (0..pages).map(|page| physical + page * PAGE);
+        self.map_frames(address, (frames, pages), owned, true, allocate)
+    }
+
+    pub fn map_shared(
+        &mut self,
+        address: u64,
+        frames: &[u64],
+        writable: bool,
+        allocate: impl FnMut() -> Option<u64>,
+    ) -> bool {
+        self.map_frames(
+            address,
+            (frames.iter().copied(), frames.len() as u64),
+            false,
+            writable,
+            allocate,
+        )
+    }
+
+    fn map_frames(
+        &mut self,
+        address: u64,
+        (frames, count): (impl Iterator<Item = u64>, u64),
+        owned: bool,
+        writable: bool,
         mut allocate: impl FnMut() -> Option<u64>,
     ) -> bool {
-        let Some(end) = address
-            .checked_add(size.next_multiple_of(PAGE))
+        let Some(end) = count
+            .checked_mul(PAGE)
+            .and_then(|size| address.checked_add(size))
             .filter(|&end| end <= USER_END && address.is_multiple_of(PAGE))
         else {
             return false;
@@ -273,15 +303,16 @@ impl AddressSpace {
             return false;
         }
         let kind = if owned { 0 } else { DEVICE };
-        for (page, frame) in pages.zip((physical..).step_by(PAGE as usize)) {
+        let access = if writable { WRITABLE } else { 0 };
+        for (page, frame) in pages.zip(frames) {
             if let Some(entry) = leaf(self.root, page, false, || None) {
-                // SAFETY: the entry belongs to this space and was checked to be free; owned frames were just handed to this space and are cleared through the physical window, device frames are never released.
+                // SAFETY: the entry belongs to this space and was checked to be free; owned frames were just handed to this space and are cleared through the physical window, borrowed frames are never released by this space.
                 unsafe {
                     if owned {
                         (*table(frame).cast::<[u8; PAGE as usize]>()).fill(0);
                         self.allocated += 1;
                     }
-                    *entry = frame | PRESENT | USER | WRITABLE | kind | no_execute();
+                    *entry = frame | PRESENT | USER | access | kind | no_execute();
                 }
             }
         }

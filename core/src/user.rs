@@ -105,6 +105,26 @@ impl UserAccess for Access<'_> {
         arch::take_interrupt(vector)
     }
 
+    fn share(&mut self, pages: u64) -> Option<Vec<u64>> {
+        let mut frames = Vec::with_capacity(usize::try_from(pages).ok()?);
+        for _ in 0..pages {
+            let Some(frame) = crate::allocate_frame() else {
+                frames.into_iter().for_each(crate::free_frame);
+                return None;
+            };
+            arch::clear_frame(frame);
+            frames.push(frame);
+        }
+        Some(frames)
+    }
+
+    fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64> {
+        (0..8).map(|_| random_page(CODE_START)).find(|&address| {
+            self.space
+                .map_shared(address, frames, writable, crate::allocate_frame)
+        })
+    }
+
     fn entropy(&mut self) -> u64 {
         arch::random()
     }
@@ -134,7 +154,11 @@ pub fn spawn(id: u32, image: &'static [u8], argument: u64) -> bool {
         loop {
             let run = run(id, image, argument);
             let killed = matches!(run.outcome, Some(UserOutcome::Killed { .. }));
-            let restart = SYSTEM.lock().restart(id, killed);
+            let (restart, events) = {
+                let mut system = SYSTEM.lock();
+                (system.restart(id, killed), Events::take(&mut system))
+            };
+            events.apply();
             if let Some((attempt, attempts)) = restart {
                 report(id, &run);
                 if let Some(pci) = SYSTEM.lock().device(id) {
@@ -149,9 +173,9 @@ pub fn spawn(id: u32, image: &'static [u8], argument: u64) -> bool {
             }
             let (finished, wakes) = {
                 let mut system = SYSTEM.lock();
-                (system.finish(id, run), system.wakes())
+                (system.finish(id, run), Events::take(&mut system))
             };
-            wake(&wakes);
+            wakes.apply();
             if !finished {
                 report(id, &run);
             }
@@ -314,9 +338,9 @@ pub extern "sysv64" fn dispatch(
                 number,
                 [first, second, third, fourth],
             );
-            (outcome, system.wakes())
+            (outcome, Events::take(&mut system))
         };
-        wake(&wakes);
+        wakes.apply();
         if !access.output.is_empty() {
             let _guard = OUTPUT.lock();
             let _ = Serial::attach().write_str(&core::mem::take(&mut access.output));
@@ -336,9 +360,26 @@ pub extern "sysv64" fn dispatch(
     }
 }
 
-fn wake(ids: &[u32]) {
-    for &id in ids {
-        scheduler::wake(id);
+struct Events {
+    wakes: Vec<u32>,
+    freed: Vec<u64>,
+}
+
+impl Events {
+    fn take(system: &mut System) -> Self {
+        Self {
+            wakes: system.wakes(),
+            freed: system.freed(),
+        }
+    }
+
+    fn apply(self) {
+        for id in self.wakes {
+            scheduler::wake(id);
+        }
+        for frame in self.freed {
+            crate::free_frame(frame);
+        }
     }
 }
 

@@ -70,6 +70,7 @@ adkos-console.workspace = true
 adkos-fs.workspace = true
 adkos-heap.workspace = true
 adkos-net.workspace = true
+adkos-ring.workspace = true
 adkos-shell.workspace = true
 
 [lints]

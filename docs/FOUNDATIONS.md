@@ -336,7 +336,7 @@ adkos/
 
 1. Workspace, toolchain, local checks (`cargo xtask lint` and `test`) and `cargo xtask run` booting our UEFI loader to a serial "hello" in QEMU (x86_64).
 2. Physical and virtual memory, frame allocator, exceptions, ACPI discovery, local APIC timer, SMP start-up, kernel heap, preemptive SMP scheduler for kernel threads (done); then I/O APIC routing, IOMMU.
-3. Object manager, handles, channels, shared-memory rings, threads, scheduler, user mode (done: handles with audited rights, channels that move handles, user mode; shared-memory rings pending).
+3. Object manager, handles, channels, shared-memory rings, threads, scheduler, user mode (done: handles with audited rights, channels that move handles, user mode, blocking waits, shared memory objects with reference-counted frames and single-producer rings; moving bulk driver traffic onto rings pending).
 4. Native ELF loader and the first native user-space program (done: position-independent programs loaded from the initrd with ASLR).
 5. Supervisor, device manager (ACPI, PCI) and the first user-space driver (serial), with crash-and-restart tests (started: PCI enumeration in the kernel; display, PS/2 keyboard, serial input and virtio block drivers run in user space through device and DMA handles; a kernel supervisor restarts killed drivers with their handles and stops their DMA while they are down; PCI devices deliver MSI-X interrupts to their drivers as handles they block on, and every service sleeps in a blocking wait instead of polling; IOAPIC routing for legacy lines such as the PS/2 keyboard pending).
 6. Optional Linux personality module: run a static musl "hello world", then busybox.

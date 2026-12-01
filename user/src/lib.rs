@@ -4,6 +4,7 @@ use core::arch::asm;
 
 pub use adkos_abi::message::Header;
 pub use adkos_abi::{Error, FOREVER, MAX_MESSAGE, NO_HANDLE, VERSION, call, display, rights};
+pub use adkos_ring::Ring;
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -190,6 +191,36 @@ impl Dma {
             unsafe { self.base.add(offset + index).write_volatile(byte) };
         }
         true
+    }
+}
+
+#[derive(Debug)]
+pub struct Shared {
+    base: *const core::sync::atomic::AtomicU32,
+    words: usize,
+}
+
+impl Shared {
+    pub fn create(pages: u64) -> Result<(u64, Self), Error> {
+        let handle = checked(call::SHARE, [pages, 0, 0, 0])?;
+        Ok((handle, Self::map(handle)?))
+    }
+
+    pub fn map(handle: u64) -> Result<Self, Error> {
+        let mut pages = 0_u64;
+        let address = checked(call::MAP, [handle, 0, (&raw mut pages).addr() as u64, 0])?;
+        Ok(Self {
+            base: core::ptr::with_exposed_provenance(
+                usize::try_from(address).map_err(|_| Error::BadAddress)?,
+            ),
+            words: usize::try_from(pages * 1024).map_err(|_| Error::BadAddress)?,
+        })
+    }
+
+    #[must_use]
+    pub fn words(&self) -> &[core::sync::atomic::AtomicU32] {
+        // SAFETY: the kernel mapped `words` aligned words at `base` for the life of the process and only touches them through atomics shared with other processes.
+        unsafe { core::slice::from_raw_parts(self.base, self.words) }
     }
 }
 
