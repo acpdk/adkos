@@ -40,6 +40,10 @@ impl UserAccess for User {
         (size > 0).then_some(physical + 0x1_0000_0000)
     }
 
+    fn map_registers(&mut self, physical: u64, size: u64) -> Option<u64> {
+        (size > 0).then_some(physical + 0x2_0000_0000)
+    }
+
     fn port_in(&mut self, port: u16, width: u8) -> u32 {
         u32::from(port) << 8 | u32::from(width)
     }
@@ -369,9 +373,24 @@ fn devices_are_reached_only_through_their_rights() {
             Rights::READ,
         )
         .unwrap();
+    let registers = Object::Registers {
+        base: 0xfebf_0000,
+        size: 0x4000,
+    };
+    let mapped = system.grant(A, registers, Rights::MAP).unwrap();
+    let unmappable = system.grant(A, registers, Rights::READ).unwrap();
     assert_eq!(
         call(&mut system, &mut user, A, call::MAP, [screen, 0, 0, 0]),
         0x1_8000_0000
+    );
+    assert_eq!(
+        call(&mut system, &mut user, A, call::MAP, [mapped, 0, 0x3000, 0]),
+        0x2_febf_0000
+    );
+    assert_eq!(user.memory[&0x3000][..], 0x4000_u64.to_le_bytes());
+    assert_eq!(
+        call(&mut system, &mut user, A, call::MAP, [unmappable, 0, 0, 0]),
+        Error::AccessDenied.code()
     );
     assert_eq!(
         call(

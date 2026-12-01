@@ -35,14 +35,18 @@ impl UserAccess for Access<'_> {
     }
 
     fn map_device(&mut self, physical: u64, size: u64) -> Option<u64> {
-        self.map_physical(physical, size, false)
+        self.map_physical(physical, size, (false, false))
+    }
+
+    fn map_registers(&mut self, physical: u64, size: u64) -> Option<u64> {
+        self.map_physical(physical, size, (false, true))
     }
 
     fn map_memory(&mut self, pages: u64, device: Option<Pci>) -> Option<(u64, u64)> {
         let physical = crate::allocate_contiguous(u32::try_from(pages).ok()?)?;
         let reachable = device.is_none_or(|pci| crate::iommu::map(&pci, physical, pages));
         let address = reachable
-            .then(|| self.map_physical(physical, pages * PAGE, true))
+            .then(|| self.map_physical(physical, pages * PAGE, (true, false)))
             .flatten();
         if address.is_none() {
             for page in 0..pages {
@@ -138,10 +142,10 @@ impl UserAccess for Access<'_> {
 }
 
 impl Access<'_> {
-    fn map_physical(&mut self, physical: u64, size: u64, owned: bool) -> Option<u64> {
+    fn map_physical(&mut self, physical: u64, size: u64, kind: (bool, bool)) -> Option<u64> {
         (0..8).map(|_| random_page(CODE_START)).find(|&address| {
             self.space
-                .map_physical(address, physical, size, owned, crate::allocate_frame)
+                .map_physical(address, physical, size, kind, crate::allocate_frame)
         })
     }
 }

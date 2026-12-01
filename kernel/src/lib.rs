@@ -373,6 +373,7 @@ const MAX_BLOCKS: usize = 4;
 const VIRTIO: u16 = 0x1af4;
 const VIRTIO_BLOCK: u16 = 0x1001;
 const VIRTIO_NET: u16 = 0x1000;
+const NVME_CLASS: u16 = 0x0108;
 const KEYBOARD_PORTS: (u16, u16) = (0x60, 5);
 const SERIAL_PORTS: (u16, u16) = (0x3f8, 6);
 
@@ -407,26 +408,19 @@ fn start_drivers(
 ) -> Result<String, UserCheckError> {
     use process::{Object, Rights};
     let functions = pci::enumerate(platform);
-    let mut hardware: Vec<(u32, (u16, u16), process::Pci)> =
-        claim(platform, &functions, VIRTIO_BLOCK, MAX_BLOCKS)
-            .into_iter()
-            .zip(BLOCK..)
-            .map(|((ports, pci), id)| (id, ports, pci))
-            .collect();
-    let blocks = hardware.len();
-    let net = claim(platform, &functions, VIRTIO_NET, 1)
-        .pop()
-        .map(|(ports, pci)| hardware.push((NET, ports, pci)))
-        .is_some();
+    let (hardware, blocks, net) = hardware(platform, &functions);
     let mut drivers = Vec::from([(INPUT, "input"), (SHELL, "shell"), (FILES, "files")]);
     if display.is_some() {
         drivers.push((DISPLAY, "display"));
     }
-    drivers.extend(
-        hardware
-            .iter()
-            .map(|&(id, ..)| (id, if id == NET { "net" } else { "block" })),
-    );
+    drivers.extend(hardware.iter().map(|&(id, object, _)| {
+        let program = match object {
+            Object::Registers { .. } => "nvme",
+            _ if id == NET => "net",
+            _ => "block",
+        };
+        (id, program)
+    }));
     if net {
         drivers.push((ECHO, "echo"));
     }
@@ -475,8 +469,13 @@ fn start_drivers(
         if net {
             system.grant(ECHO, Object::Console, Rights::WRITE);
         }
-        for &(id, range, _) in &hardware {
-            system.grant(id, ports(range), both);
+        for &(id, object, _) in &hardware {
+            let rights = if let Object::Registers { .. } = object {
+                Rights::MAP
+            } else {
+                both
+            };
+            system.grant(id, object, rights);
             system.grant(id, Object::Dma, Rights::MAP);
             system.grant(id, Object::Console, Rights::WRITE);
             let [own, peer] = system.channel();
@@ -503,6 +502,40 @@ fn start_drivers(
     ))
 }
 
+fn hardware(
+    platform: &mut impl Platform,
+    functions: &[process::Pci],
+) -> (Vec<Driven>, usize, bool) {
+    use process::Object;
+    let ports = |(base, count)| Object::Ports { base, count };
+    let mut disks: Vec<(Object, process::Pci)> =
+        claim(platform, functions, VIRTIO_BLOCK, MAX_BLOCKS)
+            .into_iter()
+            .map(|(range, pci)| (ports(range), pci))
+            .collect();
+    let nvme = functions
+        .iter()
+        .filter(|pci| pci.class == NVME_CLASS)
+        .filter_map(|pci| {
+            let (base, size) = pci::claim_memory(platform, pci)?;
+            Some((Object::Registers { base, size }, *pci))
+        })
+        .take(MAX_BLOCKS - disks.len())
+        .collect::<Vec<_>>();
+    disks.extend(nvme);
+    let mut hardware: Vec<Driven> = disks
+        .into_iter()
+        .zip(BLOCK..)
+        .map(|((object, pci), id)| (id, object, pci))
+        .collect();
+    let blocks = hardware.len();
+    let net = claim(platform, functions, VIRTIO_NET, 1)
+        .pop()
+        .map(|(range, pci)| hardware.push((NET, ports(range), pci)))
+        .is_some();
+    (hardware, blocks, net)
+}
+
 fn summary(display: bool, blocks: usize, net: bool, counts: [usize; 3]) -> String {
     let answer = |present: bool| if present { "yes" } else { "no" };
     let [pci, isolated, interrupts] = counts;
@@ -513,7 +546,7 @@ fn summary(display: bool, blocks: usize, net: bool, counts: [usize; 3]) -> Strin
     )
 }
 
-type Driven = (u32, (u16, u16), process::Pci);
+type Driven = (u32, process::Object, process::Pci);
 
 fn protect(
     platform: &mut impl Platform,
@@ -763,6 +796,7 @@ mod tests {
         system: process::System,
         config: HashMap<u32, u32>,
         tables: Vec<(u64, u32)>,
+        masks: HashMap<u32, u32>,
     }
 
     #[derive(Clone, Copy, PartialEq)]
@@ -903,7 +937,8 @@ mod tests {
 
         fn pci_write(&mut self, address: u32, value: u32) {
             if self.config.contains_key(&address) {
-                self.config.insert(address, value);
+                let mask = self.masks.get(&address).filter(|_| value == u32::MAX);
+                self.config.insert(address, mask.copied().unwrap_or(value));
             }
         }
 
@@ -1131,5 +1166,37 @@ mod tests {
         platform.config.insert(at(0x04), 0x0000_0005);
         assert_eq!(interrupt(&mut platform, &pci, NET), None);
         assert_eq!(platform.tables.len(), 2);
+    }
+
+    #[test]
+    fn memory_registers_are_sized_and_enabled() {
+        let pci = process::Pci {
+            bus: 0,
+            device: 4,
+            function: 0,
+            vendor: 0x1b36,
+            id: 0x0010,
+            class: NVME_CLASS,
+        };
+        let at = |offset: u32| 0x8000_2000 | offset;
+        let mut platform = FakePlatform::new();
+        for (offset, value, mask) in [
+            (0x04, 0x0010_0000, 0),
+            (0x10, 0xfebd_0004, 0xffff_c004),
+            (0x14, 0x0000_0001, u32::MAX),
+        ] {
+            platform.config.insert(at(offset), value);
+            platform.masks.insert(at(offset), mask);
+        }
+        assert_eq!(
+            pci::claim_memory(&mut platform, &pci),
+            Some((0x1_febd_0000, 0x4000))
+        );
+        assert_eq!(platform.config[&at(0x04)], 0x0000_0006);
+        assert_eq!(platform.config[&at(0x10)], 0xfebd_0004);
+        platform.config.insert(at(0x10), 0xc001);
+        assert_eq!(pci::claim_memory(&mut platform, &pci), None);
+        platform.config.insert(at(0x10), 0);
+        assert_eq!(pci::claim_memory(&mut platform, &pci), None);
     }
 }

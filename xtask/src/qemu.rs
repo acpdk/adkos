@@ -76,6 +76,7 @@ pub struct Machine {
     memory_mib: u32,
     cpus: u32,
     options: Vec<&'static str>,
+    scratch: &'static str,
 }
 
 impl Machine {
@@ -85,6 +86,7 @@ impl Machine {
             memory_mib: 256,
             cpus: 1,
             options: Vec::new(),
+            scratch: "virtio-blk-pci,drive=scratch,disable-legacy=off",
         }
     }
 
@@ -101,7 +103,14 @@ impl Machine {
     }
 
     pub fn uses(&self, value: &str) -> bool {
-        self.options.contains(&value)
+        self.options.contains(&value) || self.scratch.starts_with(value)
+    }
+
+    pub fn nvme(self) -> Self {
+        Self {
+            scratch: "nvme,drive=scratch,serial=adkos",
+            ..self
+        }
     }
 
     pub fn option(mut self, flag: &'static str, value: &'static str) -> Self {
@@ -198,7 +207,7 @@ impl Machine {
                     escape(&scratch_disk(&self.esp)?)
                 ),
                 "-device",
-                "virtio-blk-pci,drive=scratch,disable-legacy=off",
+                self.scratch,
             ])
             .args([
                 "-netdev",

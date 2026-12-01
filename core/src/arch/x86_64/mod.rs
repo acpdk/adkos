@@ -26,6 +26,7 @@ const PRESENT: u64 = 1;
 const HUGE: u64 = 1 << 7;
 const WRITABLE: u64 = 1 << 1;
 const USER: u64 = 1 << 2;
+const UNCACHED: u64 = 0b11 << 3;
 const NO_EXECUTE: u64 = 1 << 63;
 const EFER: u32 = 0xc000_0080;
 const NO_EXECUTE_ENABLE: u64 = 1 << 11;
@@ -223,6 +224,24 @@ pub fn map_page(virtual_address: u64, mut allocate: impl FnMut() -> Option<u64>)
         };
         // SAFETY: the entry is valid and the frame belongs to the caller from now on.
         unsafe { *entry = frame | PRESENT | WRITABLE | no_execute() };
+    }
+    true
+}
+
+pub fn map_registers(
+    virtual_address: u64,
+    physical: u64,
+    allocate: impl FnMut() -> Option<u64>,
+) -> bool {
+    let Some(entry) = leaf(root_table(), virtual_address, false, allocate) else {
+        return false;
+    };
+    // SAFETY: `leaf` returns a valid entry of a mapped page table, and a present entry is never replaced.
+    unsafe {
+        if *entry & PRESENT != 0 {
+            return false;
+        }
+        *entry = physical & ADDRESS | PRESENT | WRITABLE | UNCACHED | no_execute();
     }
     true
 }

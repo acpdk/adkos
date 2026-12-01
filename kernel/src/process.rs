@@ -27,6 +27,7 @@ pub enum Object {
     Interrupt { vector: u8 },
     Memory { id: usize },
     Launcher,
+    Registers { base: u64, size: u64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +86,7 @@ pub trait UserAccess {
     fn write(&mut self, address: u64, bytes: &[u8]) -> bool;
     fn console(&mut self, process: u32, bytes: &[u8]);
     fn map_device(&mut self, physical: u64, size: u64) -> Option<u64>;
+    fn map_registers(&mut self, physical: u64, size: u64) -> Option<u64>;
     fn port_in(&mut self, port: u16, width: u8) -> u32;
     fn port_out(&mut self, port: u16, value: u32, width: u8);
     fn map_memory(&mut self, pages: u64, device: Option<Pci>) -> Option<(u64, u64)>;
@@ -607,6 +609,14 @@ impl System {
                 .user
                 .map_device(display.base, display.size)
                 .ok_or(Error::NoMemory),
+            Object::Registers { base, size } => {
+                let address = call.user.map_registers(base, size).ok_or(Error::NoMemory)?;
+                if call.user.write(physical, &size.to_le_bytes()) {
+                    Ok(address)
+                } else {
+                    Err(Error::BadAddress)
+                }
+            }
             Object::Dma if (1..=MAX_DMA_PAGES).contains(&pages) => {
                 let (address, frames) = call
                     .user
@@ -858,6 +868,12 @@ impl System {
                         ),
                         Object::Ports { base, count } => {
                             writeln!(out, "name={name} kind=ports base={base:#x} count={count}")
+                        }
+                        Object::Registers { base, size } => {
+                            writeln!(
+                                out,
+                                "name={name} kind=registers base={base:#x} count={size}"
+                            )
                         }
                         Object::Pci(pci) => writeln!(
                             out,
