@@ -1,6 +1,8 @@
 use std::fmt::Write as _;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Write as _};
 use std::net::{TcpListener, UdpSocket};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -168,7 +170,7 @@ impl Machine {
         }
         Ok(Session {
             input: child.stdin.take(),
-            monitor: sibling(&self.esp, "monitor"),
+            monitor: socket(&self.esp, "monitor")?,
             child,
             lines,
             transcript: Vec::new(),
@@ -212,7 +214,7 @@ impl Machine {
                 "-monitor",
                 &format!(
                     "unix:{},server=on,wait=off",
-                    escape(&sibling(&self.esp, "monitor"))
+                    escape(&socket(&self.esp, "monitor")?)
                 ),
             ])
             .args([
@@ -245,7 +247,7 @@ impl Machine {
             .args(if self.tpm {
                 vec![
                     "-chardev".to_owned(),
-                    format!("socket,id=tpm,path={}", escape(&sibling(&self.esp, "tpm.sock"))),
+                    format!("socket,id=tpm,path={}", escape(&socket(&self.esp, "tpm.sock")?)),
                     "-tpmdev".to_owned(),
                     "emulator,id=tpm0,chardev=tpm".to_owned(),
                     "-device".to_owned(),
@@ -269,7 +271,7 @@ impl Machine {
 
 fn start_tpm(esp: &Path) -> Result<Child> {
     let state = sibling(esp, "tpm");
-    let socket = sibling(esp, "tpm.sock");
+    let socket = socket(esp, "tpm.sock")?;
     fs::create_dir_all(&state)?;
     let _ = fs::remove_file(&socket);
     let child = Command::new("swtpm")
@@ -313,6 +315,34 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
     name.push(".");
     name.push(suffix);
     name.into()
+}
+
+/// A UNIX socket path for the machine booting `esp`. Socket paths must fit
+/// in `sun_path` (108 bytes), which a deep or spaced checkout overruns, so
+/// they live in a private directory under the temporary one, named after
+/// the user that owns `esp`, under a name derived from `esp`.
+fn socket(esp: &Path, suffix: &str) -> Result<PathBuf> {
+    let owner = fs::metadata(esp)?.uid();
+    let directory = env::temp_dir().join(format!("adkos-{owner}"));
+    match fs::DirBuilder::new().mode(0o700).create(&directory) {
+        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+            return Err(error.into());
+        }
+        _ => {}
+    }
+    let found = fs::symlink_metadata(&directory)?;
+    if !found.is_dir() || found.uid() != owner || found.mode() & 0o077 != 0 {
+        return Err(format!("{} is not a private directory", directory.display()).into());
+    }
+    let mut hasher = DefaultHasher::new();
+    esp.hash(&mut hasher);
+    Ok(directory.join(format!("{:016x}.{suffix}", hasher.finish())))
+}
+
+/// Quotes a path as one HMP monitor argument, spaces included.
+fn monitor_argument(path: &Path) -> String {
+    let text = path.display().to_string();
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 fn escape(path: &Path) -> String {
@@ -470,7 +500,7 @@ impl Session {
         let path = self.monitor.with_extension("ppm");
         let _ = fs::remove_file(&path);
         let mut monitor = UnixStream::connect(&self.monitor)?;
-        writeln!(monitor, "screendump {}", path.display())?;
+        writeln!(monitor, "screendump {}", monitor_argument(&path))?;
         let deadline = Instant::now() + SCREEN_TIMEOUT;
         while Instant::now() < deadline {
             if let Some(screen) = fs::read(&path).ok().and_then(|bytes| Screen::parse(&bytes)) {
@@ -511,6 +541,13 @@ impl Drop for Session {
         if let Some(tpm) = &mut self.tpm {
             let _ = tpm.kill();
             let _ = tpm.wait();
+        }
+        for path in [
+            self.monitor.with_extension("ppm"),
+            self.monitor.with_extension("tpm.sock"),
+            self.monitor.clone(),
+        ] {
+            let _ = fs::remove_file(path);
         }
     }
 }
@@ -599,5 +636,23 @@ mod tests {
     #[test]
     fn escape_doubles_commas_in_paths() {
         assert_eq!(escape(Path::new("/a,b/vars.fd")), "/a,,b/vars.fd");
+    }
+
+    #[test]
+    fn sockets_stay_short_for_deep_paths_with_spaces() {
+        let root = env::temp_dir().join("adkos-socket-test a very long directory name");
+        let deep = root.join("with spaces and more nesting to overrun sun_path/esp");
+        fs::create_dir_all(&deep).unwrap();
+        let path = socket(&deep, "monitor").unwrap();
+        let other = socket(&root, "monitor").unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert!(path.as_os_str().len() < 108, "{}", path.display());
+        assert_ne!(path, other);
+    }
+
+    #[test]
+    fn monitor_arguments_quote_spaces_and_quotes() {
+        assert_eq!(monitor_argument(Path::new("/a b/c.ppm")), r#""/a b/c.ppm""#);
+        assert_eq!(monitor_argument(Path::new(r#"/a"b\c"#)), r#""/a\"b\\c""#);
     }
 }
