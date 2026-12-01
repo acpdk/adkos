@@ -490,7 +490,7 @@ After the known debt and the base items below, in this order:
 5. `adkfs` on top of the page cache.
 6. Complete DMA and address isolation: AMD-Vi interrupt remapping, and KASLR for the physical window, heap and stacks.
 7. Deeper verification: Kani on channel collection. Later, once the kernel design stops changing, Verus for the frame allocator, page tables and IOMMU mappings, as Atmosphere and Asterinas do, and Aeneas with Lean for cryptography and parsers that need full proofs. Creusot and Prusti are not used, being less mature for kernel code. The whole kernel is out of reach (seL4 took about 20 person-years for 9,000 lines designed for the proof); drivers, hardware and configuration stay outside the proofs.
-8. Real hardware: mounting USB mass storage, SuperSpeed hubs, and every phase tested on a physical machine.
+8. Real hardware: xHCI hubs and mass storage, and every phase tested on a physical machine.
 
 ### System services
 
