@@ -1,0 +1,49 @@
+/// Files and directories, served by `files` and lent to programs by the
+/// shell. A program the shell launched sends an empty path: it means the one
+/// file it was lent.
+protocol file = 5 @since(0) {
+    const MAX_PATH = 512;
+    const MAX_NAME = 255;
+    const MAX_DATA = 3072;
+    const MAX_ENTRIES = 12;
+
+    enum Kind : u8 { file = 0, directory = 1 }
+
+    struct Entry {
+        name: string<MAX_NAME>;
+        kind: Kind;
+        size: u64;
+    }
+
+    /// Why a request failed, as the file system reports it.
+    enum Failure : u32 {
+        device = 1,
+        corrupt = 2,
+        not_found = 3,
+        exists = 4,
+        not_empty = 5,
+        full = 6,
+        bad_name = 7,
+        not_directory = 8,
+        is_directory = 9,
+        too_large = 10,
+        denied = 11,
+    }
+
+    /// The entries of a directory from `start` on, and whether more follow;
+    /// a file lists as itself.
+    @0 list(path: string<MAX_PATH>, start: u32) -> (entries: vec<Entry, MAX_ENTRIES>, more: bool) ! Failure;
+    /// Bytes from `offset`, as many as fit; none at the end of the file.
+    @1 get(path: string<MAX_PATH>, offset: u64) -> (data: bytes<MAX_DATA>) ! Failure;
+    @2 new(path: string<MAX_PATH>) -> () ! Failure;
+    @3 new_directory(path: string<MAX_PATH>) -> () ! Failure;
+    /// Replaces the contents of a file, creating it if needed.
+    @4 set(path: string<MAX_PATH>, data: bytes<MAX_DATA>) -> () ! Failure;
+    @5 remove(path: string<MAX_PATH>) -> () ! Failure;
+    @8 rename(path: string<MAX_PATH>, to: string<MAX_PATH>) -> () ! Failure;
+    /// Writes at `offset`, which may be at most the size of the file.
+    @9 write(path: string<MAX_PATH>, offset: u64, data: bytes<MAX_DATA>) -> () ! Failure;
+    /// A read-only shared-memory copy of the file, and its size. Writes made
+    /// after the call do not change the copy.
+    @10 map(path: string<MAX_PATH>) -> (size: u64, copy: handle) ! Failure;
+}

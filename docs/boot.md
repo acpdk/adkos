@@ -446,21 +446,23 @@ guarantee holds only for devices that write in order.
 The `files` process holds one lane to each block driver and a channel to the
 shell. It mounts the first disk with a file system, and formats a disk only
 when its first sector starts with `adkos-scratch`, so a real disk is never
-written by accident. It serves the file protocol (5): `list`, `get`, `new`,
-`new directory`, `set`, `remove`, `rename`, `write` and `map`, each with a path relative to `/file`, a
-zero byte and the data. `get` takes an optional 4- or 8-byte little-endian offset
-as its data and answers with up to one message of content from there, so
-larger files are read in pieces. `write` takes an 8-byte offset, at most the
-file's size, and the bytes to write there, in as many transactions as they
-need, so larger files are written in pieces. `map` answers with the file's
-size (8 bytes) and moves a shared-memory handle without the write right that
-holds a copy of the file, up to 1 MiB (256 shared pages); mapping it gives a
-read-only view, and a store into it faults. `files` keeps up to eight such
-copies and hands the same one to every reader until any request other than
-`list` or `get` drops them all, so a copy is a snapshot: later writes do not
-change it, and the next `map` makes a new one. The shell forwards `map` for
-files lent from `/file` only. The answer is `done` with the records or
-content, or `failed` with the error name.
+written by accident. It serves the `file` protocol of `idl/file.adl` over the
+[wire format](wire.md): `list`, `get`, `new`, `new_directory`, `set`, `remove`,
+`rename`, `write` and `map`, each with a path relative to `/file`. `list`
+answers a page of at most twelve entries from a given index, and whether more
+follow, so a directory of any size is listed in pages; a file lists as
+itself. `get` answers up to 3 KiB of content from an offset, so larger files
+are read in pieces. `write` takes an offset, at most the file's size, and up
+to 3 KiB to write there, so larger files are written in pieces. `map` answers
+with the file's size and lends a shared-memory handle without the write right
+that holds a copy of the file, up to 1 MiB (256 shared pages); mapping it
+gives a read-only view, and a store into it faults. `files` keeps up to eight
+such copies and hands the same one to every reader until any request other
+than `list` or `get` drops them all, so a copy is a snapshot: later writes do
+not change it, and the next `map` makes a new one. The shell forwards `map`
+for files lent from `/file` only. A failure answers with the `Failure` code
+of the file system error, which the shell prints by name; a request that does
+not decode answers with a common status code, and `files` goes on serving.
 
 The boot scenarios attach a 1 MiB scratch disk next to the boot disk: both
 block drivers must report and `files` must format the scratch disk.
@@ -528,8 +530,8 @@ The shell is the session: it holds the only channels to `files` and `users`,
 and every program it starts gets just the console and a channel back to the
 shell (handle 1). `run <program> [number] with <path>` is the powerbox: the
 person picks one file under `/file` or `/user/<name>`, and the shell answers
-`get` and `set` from that child (file protocol with an empty path) for that
-file only, and `write` too for a file under `/file`; any request that names a path, or comes from a child given no file,
+`get` and `set` from that child (`file` requests with an empty path) for that
+file only, and `write` and `map` too for a file under `/file`; any request that names a path, or comes from a child given no file,
 answers `Denied`. `shout`, an allowed program, tries another path, then
 reads its file, writes it back in capitals and appends `!` with `write_at`; the boot scenarios run it on
 `/file/shout.txt`, and the TPM scenario on an encrypted note.

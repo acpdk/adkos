@@ -9,8 +9,8 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use adkos_user::{
-    Header, MAX_MESSAGE, Registers, Text, account, call_message, clock, entropy, file,
-    send_message, sleep, volume, wait_message, write,
+    Header, MAX_MESSAGE, Registers, Text, account, clock, entropy, file, send_message, sleep,
+    volume, wait_message, write,
 };
 use adkos_vault::{
     AFTER_FIRST_UNLOCK, COST, FILE_RANDOM, KEY, Key, RECOVERY, UNLOCKED, WRAP_RANDOM,
@@ -294,66 +294,62 @@ impl Tpm {
     }
 }
 
-struct Files([u8; MAX_MESSAGE]);
+/// The files service, on its channel.
+struct Files(u64);
 
 impl Files {
-    fn call(&mut self, method: u32, path: &str, data: &[u8]) -> Result<&[u8], Failure> {
-        let request = [path.as_bytes(), &[0], data].concat();
-        let header = Header {
-            protocol: file::PROTOCOL,
-            method,
-        };
-        match call_message(FILES, header, &request, &mut self.0) {
-            Ok((file::DONE, answer)) => Ok(answer),
-            Ok((_, b"NotFound")) => Err("not found"),
-            Ok((_, b"Exists")) => Err("exists"),
-            Ok((_, b"Device")) => Err("storage device"),
-            Ok((_, b"Corrupt")) => Err("storage corrupt"),
-            Ok((_, b"Full" | b"TooLarge")) => Err("storage full"),
-            Ok(_) => Err("storage"),
-            Err(_) => Err("no storage"),
-        }
+    fn check<T>(result: Result<T, file::Fault>) -> Result<T, Failure> {
+        result.map_err(|fault| match fault {
+            file::Fault::Failed(file::Failure::NotFound) => "not found",
+            file::Fault::Failed(file::Failure::Exists) => "exists",
+            file::Fault::Failed(file::Failure::Device) => "storage device",
+            file::Fault::Failed(file::Failure::Corrupt) => "storage corrupt",
+            file::Fault::Failed(file::Failure::Full | file::Failure::TooLarge) => "storage full",
+            file::Fault::Failed(_) | file::Fault::Status(_) => "storage",
+            file::Fault::Channel(_) => "no storage",
+        })
     }
 
-    fn read(&mut self, path: &str) -> Result<Vec<u8>, Failure> {
+    fn read(&self, path: &str) -> Result<Vec<u8>, Failure> {
         let mut bytes = Vec::new();
         loop {
-            let offset = u32::try_from(bytes.len()).map_err(|_| "too large")?;
-            let chunk = self.call(file::GET, path, &offset.to_le_bytes())?;
-            if chunk.is_empty() {
+            let offset = bytes.len() as u64;
+            if Self::check(file::get(self.0, path, offset, &mut bytes))? == 0 {
                 return Ok(bytes);
             }
-            if bytes.len() + chunk.len() > LARGEST {
+            if bytes.len() > LARGEST {
                 return Err("too large");
             }
-            bytes.extend_from_slice(chunk);
         }
     }
 
-    fn write(&mut self, path: &str, data: &[u8]) -> Result<(), Failure> {
-        self.call(file::SET, path, data).map(drop)
+    fn write(&self, path: &str, data: &[u8]) -> Result<(), Failure> {
+        Self::check(file::set(self.0, path, data))
     }
 
-    fn remove(&mut self, path: &str) -> Result<(), Failure> {
-        match self.call(file::REMOVE, path, &[]) {
-            Ok(_) | Err("not found") => Ok(()),
+    fn remove(&self, path: &str) -> Result<(), Failure> {
+        match Self::check(file::remove(self.0, path)) {
+            Ok(()) | Err("not found") => Ok(()),
             Err(failure) => Err(failure),
         }
     }
 
-    fn names(&mut self, path: &str) -> Result<Vec<String>, Failure> {
-        let listing = self.call(file::LIST, path, &[])?;
-        Ok(core::str::from_utf8(listing)
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| line.strip_prefix("name=")?.split(' ').next())
-            .map(String::from)
-            .collect())
+    fn names(&self, path: &str) -> Result<Vec<String>, Failure> {
+        let mut names = Vec::new();
+        loop {
+            let start = u32::try_from(names.len()).map_err(|_| "too large")?;
+            let more = Self::check(file::list(self.0, path, start, |entry| {
+                names.push(String::from(entry.name.0));
+            }))?;
+            if !more {
+                return Ok(names);
+            }
+        }
     }
 
-    fn directory(&mut self, path: &str) -> Result<(), Failure> {
-        match self.call(file::NEW_DIRECTORY, path, &[]) {
-            Ok(_) | Err("exists") => Ok(()),
+    fn directory(&self, path: &str) -> Result<(), Failure> {
+        match Self::check(file::new(self.0, path, true)) {
+            Ok(()) | Err("exists") => Ok(()),
             Err(failure) => Err(failure),
         }
     }
@@ -601,11 +597,8 @@ impl Service {
             }
             (account::ERASE, &[item]) if valid(item) => {
                 self.key(name)?;
-                self.files.call(
-                    file::REMOVE,
-                    &alloc::format!("{ROOT}/{name}/files/{item}"),
-                    &[],
-                )?;
+                let path = alloc::format!("{ROOT}/{name}/files/{item}");
+                Files::check(file::remove(self.files.0, &path))?;
                 write!(out, "erased {item}").map_err(|_| "output")
             }
             (account::LOCK, &[]) => {
@@ -679,7 +672,7 @@ fn main(tpm: u64) -> u64 {
         Tpm::open(tpm == 2).map(Some)
     };
     let mut service = Service {
-        files: Files([0; MAX_MESSAGE]),
+        files: Files(FILES),
         tpm: None,
         machine: Err("starting"),
         unlocked: Vec::new(),

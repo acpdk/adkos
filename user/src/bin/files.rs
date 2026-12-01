@@ -4,15 +4,19 @@
 
 extern crate alloc;
 
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
 use adkos_crypto::Xts;
 use adkos_fs::{BLOCK, Device, Error, Fs, Kind, MAX_BLOCKS};
+use adkos_proto::file::{self, Failure, Request};
 use adkos_user::{
     FOREVER, Header, MAX_MESSAGE, MAX_SHARED_PAGES, Shared, Text, block, call_message, close,
-    duplicate, file, rights, send_message, volume, wait_any, wait_message, write,
+    duplicate, protocol, rights, volume, wait_any, write,
 };
+use adkos_wire::control::HELLO;
+use adkos_wire::{self as wire, Bytes, status};
 
 adkos_user::entry!(main);
 
@@ -44,8 +48,6 @@ impl Device for Disk {
             .all(|(chunk, first)| self.0.transfer(false, first, chunk.as_flattened_mut()))
     }
 }
-
-type Reply = Text<BODY>;
 
 struct Volume {
     disk: Disk,
@@ -247,9 +249,31 @@ impl Copies {
     }
 }
 
+fn failure(error: Error) -> Failure {
+    match error {
+        Error::Device => Failure::Device,
+        Error::Corrupt => Failure::Corrupt,
+        Error::NotFound => Failure::NotFound,
+        Error::Exists => Failure::Exists,
+        Error::NotEmpty => Failure::NotEmpty,
+        Error::Full => Failure::Full,
+        Error::BadName => Failure::BadName,
+        Error::NotDirectory => Failure::NotDirectory,
+        Error::IsDirectory => Failure::IsDirectory,
+        Error::TooLarge => Failure::TooLarge,
+        Error::Denied => Failure::Denied,
+    }
+}
+
+/// Whether `path` is inside the users service's private tree.
+fn private(path: &str) -> bool {
+    path.split('/').find(|part| !part.is_empty()) == Some(PRIVATE)
+}
+
 fn serve(mut fs: Fs<Volume>, clients: [u64; 2]) -> u64 {
     let mut request = [0; MAX_MESSAGE];
-    let mut reply = Reply::new();
+    let mut data = [0; file::MAX_DATA];
+    let mut listed = Vec::new();
     let mut copies = Copies::default();
     loop {
         let Some(&client) = wait_any(&clients, FOREVER)
@@ -258,142 +282,204 @@ fn serve(mut fs: Fs<Volume>, clients: [u64; 2]) -> u64 {
         else {
             return 0;
         };
-        let (method, payload) = match wait_message(client, &mut request) {
-            Ok((header, payload, None)) if header.protocol == file::PROTOCOL => {
-                (header.method, payload)
-            }
-            _ => return 0,
+        let Ok((header, body, handle)) = protocol::wait_message(client, &mut request) else {
+            return 0;
         };
-        let (path, data) = payload
-            .iter()
-            .position(|&byte| byte == 0)
-            .map_or((payload, &[][..]), |at| {
-                (&payload[..at], &payload[at + 1..])
-            });
-        reply.len = 0;
-        let mut transfer = None;
-        let result = core::str::from_utf8(path)
-            .map_err(|_| Error::BadName)
-            .and_then(|path| {
-                let private = |path: &[u8]| {
-                    path.split(|&byte| byte == b'/')
-                        .find(|part| !part.is_empty())
-                        == Some(PRIVATE.as_bytes())
-                };
-                let owned = private(path.as_bytes()) == (client == clients[1]);
-                if owned && method == file::MAP {
-                    let (handle, size) = copies.hand_out(&mut fs, path)?;
-                    transfer = Some(handle);
-                    reply.bytes[..8].copy_from_slice(&size.to_le_bytes());
-                    reply.len = 8;
-                    Ok(())
-                } else if owned
-                    && (method != file::RENAME || private(data) == private(path.as_bytes()))
-                {
-                    if ![file::LIST, file::GET].contains(&method) {
-                        copies.forget();
+        if let Some(handle) = handle {
+            let _ = close(handle);
+        }
+        if header.kind != wire::Kind::Request {
+            continue;
+        }
+        let sent = match Request::decode(&header, body, &[], file::SINCE) {
+            Err(_) if header.method == HELLO => {
+                protocol::welcome(client, &header, body, file::SINCE, file::SINCE).map(|_| 0)
+            }
+            Ok(request) => {
+                let owner = client == clients[1];
+                let reply = answer(
+                    &mut fs,
+                    &mut copies,
+                    owner,
+                    &request,
+                    &mut data,
+                    &mut listed,
+                );
+                if header.transaction == 0 {
+                    // One-way: nothing goes back, not even the handle it would lend.
+                    if let Reply::Map(_, copy) = reply {
+                        let _ = close(copy);
                     }
-                    handle(&mut fs, method, path, data, &mut reply)
-                } else {
-                    Err(Error::Denied)
+                    continue;
                 }
-            });
-        let answer = match result {
-            Ok(()) => file::DONE,
-            Err(error) => {
-                reply.len = 0;
-                let _ = write!(reply, "{error:?}");
-                file::FAILED
+                send(client, &header, reply)
+            }
+            Err(_) if header.transaction == 0 => continue,
+            Err(wire::Error::Method) => {
+                protocol::answer::<u32>(client, &header, Err(status::UNKNOWN_METHOD), file::SINCE)
+            }
+            Err(_) => {
+                protocol::answer::<u32>(client, &header, Err(status::BAD_MESSAGE), file::SINCE)
             }
         };
-        let header = Header {
-            protocol: file::PROTOCOL,
-            method: answer,
-        };
-        if send_message(client, header, reply.as_bytes(), transfer).is_err() {
+        if sent.is_err() {
             return 0;
         }
     }
 }
 
-fn handle(
+/// A listed entry, its name copied out of the file system.
+type Listed = (String, file::Kind, u64);
+
+/// A reply to a file request, with the handle it lends, if any.
+#[derive(Clone, Copy)]
+enum Reply<'a> {
+    Done,
+    List(&'a [Listed], bool),
+    Get(&'a [u8]),
+    Map(u64, u64),
+    Failed(Failure),
+}
+
+fn send(client: u64, header: &wire::Header, reply: Reply<'_>) -> Result<u64, adkos_user::Error> {
+    let level = file::SINCE;
+    match reply {
+        Reply::Done => protocol::answer(client, header, Ok(&file::NewResponse), level),
+        Reply::List(listed, more) => {
+            let mut entries = wire::List::default();
+            for (name, kind, size) in listed {
+                let entry = file::Entry {
+                    name: wire::Text(name),
+                    kind: *kind,
+                    size: *size,
+                };
+                if entries.push(entry).is_err() {
+                    break;
+                }
+            }
+            let response = file::ListResponse { entries, more };
+            protocol::answer(client, header, Ok(&response), level)
+        }
+        Reply::Get(data) => {
+            let response = file::GetResponse { data: Bytes(data) };
+            protocol::answer(client, header, Ok(&response), level)
+        }
+        Reply::Map(size, copy) => {
+            let response = file::MapResponse {
+                size,
+                copy: wire::Handle(copy),
+            };
+            let sent = protocol::answer(client, header, Ok(&response), level);
+            if sent.is_err() {
+                let _ = close(copy);
+            }
+            sent
+        }
+        Reply::Failed(failure) => {
+            protocol::answer::<u32>(client, header, Err(failure.value()), level)
+        }
+    }
+}
+
+fn answer<'a>(
     fs: &mut Fs<Volume>,
-    method: u32,
+    copies: &mut Copies,
+    owner: bool,
+    request: &Request<'_>,
+    data: &'a mut [u8; file::MAX_DATA],
+    listed: &'a mut Vec<Listed>,
+) -> Reply<'a> {
+    let path = adkos_user::file::path(request);
+    let renames_out =
+        matches!(request, Request::Rename(rename) if private(rename.to.0) != private(path));
+    if private(path) != owner || renames_out {
+        return Reply::Failed(Failure::Denied);
+    }
+    if !matches!(
+        request,
+        Request::List(_) | Request::Get(_) | Request::Map(_)
+    ) {
+        copies.forget();
+    }
+    let result = match request {
+        Request::Map(_) => copies
+            .hand_out(fs, path)
+            .map(|(handle, size)| Reply::Map(size, handle)),
+        Request::List(list) => {
+            self::list(fs, path, list.start, listed).map(|more| Reply::List(listed, more))
+        }
+        Request::Get(get) => read(fs, path, get.offset, data).map(|len| Reply::Get(&data[..len])),
+        Request::New(_) => fs.create(path, Kind::File).map(|_| Reply::Done),
+        Request::NewDirectory(_) => fs.create(path, Kind::Directory).map(|_| Reply::Done),
+        Request::Set(set) => set_file(fs, path, set.data.0).map(|()| Reply::Done),
+        Request::Write(write) => {
+            write_at(fs, path, write.offset, write.data.0).map(|()| Reply::Done)
+        }
+        Request::Remove(_) => fs.remove(path).map(|()| Reply::Done),
+        Request::Rename(rename) => fs.rename(path, rename.to.0).map(|()| Reply::Done),
+    };
+    result.unwrap_or_else(|error| Reply::Failed(failure(error)))
+}
+
+/// Up to `MAX_ENTRIES` entries from `start` on into `listed`; whether more follow.
+fn list(
+    fs: &mut Fs<Volume>,
     path: &str,
-    data: &[u8],
-    out: &mut Reply,
-) -> Result<(), Error> {
-    let kind_name = |kind| {
+    start: u32,
+    listed: &mut Vec<Listed>,
+) -> Result<bool, Error> {
+    let kind = |kind| {
         if kind == Kind::Directory {
-            "dir"
+            file::Kind::Directory
         } else {
-            "file"
+            file::Kind::File
         }
     };
-    match method {
-        file::LIST => {
-            let (inode, kind, size) = fs.lookup(path)?;
-            if kind == Kind::File {
-                let name = path.rsplit('/').next().unwrap_or(path);
-                return writeln!(out, "name={name} kind=file size={size}")
-                    .map_err(|_| Error::TooLarge);
-            }
-            let mut fits = true;
-            fs.list(inode, |entry| {
-                fits &= writeln!(
-                    out,
-                    "name={} kind={} size={}",
-                    entry.name,
-                    kind_name(entry.kind),
-                    entry.size
-                )
-                .is_ok();
-            })?;
-            if fits { Ok(()) } else { Err(Error::TooLarge) }
-        }
-        file::GET => {
-            let (inode, kind, size) = fs.lookup(path)?;
-            if kind == Kind::Directory {
-                return Err(Error::IsDirectory);
-            }
-            let offset = match data {
-                [] => 0,
-                [a, b, c, d] => u64::from(u32::from_le_bytes([*a, *b, *c, *d])),
-                long => u64::from_le_bytes(long.try_into().map_err(|_| Error::BadName)?),
-            };
-            if offset > size {
-                return Err(Error::TooLarge);
-            }
-            out.len = fs.read(inode, offset, &mut out.bytes)?;
-            Ok(())
-        }
-        file::NEW => fs.create(path, Kind::File).map(drop),
-        file::NEW_DIRECTORY => fs.create(path, Kind::Directory).map(drop),
-        file::SET => {
-            let inode = match fs.lookup(path) {
-                Ok((inode, _, _)) => inode,
-                Err(Error::NotFound) => fs.create(path, Kind::File)?,
-                Err(error) => return Err(error),
-            };
-            fs.write(inode, data)
-        }
-        file::WRITE => {
-            let (offset, data) = data.split_first_chunk::<8>().ok_or(Error::BadName)?;
-            let (inode, kind, size) = fs.lookup(path)?;
-            if kind == Kind::Directory {
-                return Err(Error::IsDirectory);
-            }
-            let offset = u64::from_le_bytes(*offset);
-            if offset > size {
-                return Err(Error::TooLarge);
-            }
-            fs.write_at(inode, offset, data)
-        }
-        file::REMOVE => fs.remove(path),
-        file::RENAME => fs.rename(
-            path,
-            core::str::from_utf8(data).map_err(|_| Error::BadName)?,
-        ),
-        _ => Err(Error::BadName),
+    listed.clear();
+    let (inode, found, size) = fs.lookup(path)?;
+    if found == Kind::File {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        listed.push((String::from(name), file::Kind::File, size));
+        return Ok(false);
     }
+    let start = usize::try_from(start).unwrap_or(usize::MAX);
+    let mut seen = 0_usize;
+    fs.list(inode, |entry| {
+        if seen >= start && listed.len() < file::MAX_ENTRIES {
+            listed.push((String::from(entry.name), kind(entry.kind), entry.size));
+        }
+        seen += 1;
+    })?;
+    Ok(seen > start.saturating_add(listed.len()))
+}
+
+fn read(fs: &mut Fs<Volume>, path: &str, offset: u64, data: &mut [u8]) -> Result<usize, Error> {
+    let (inode, kind, size) = fs.lookup(path)?;
+    if kind == Kind::Directory {
+        return Err(Error::IsDirectory);
+    }
+    if offset > size {
+        return Err(Error::TooLarge);
+    }
+    fs.read(inode, offset, data)
+}
+
+fn set_file(fs: &mut Fs<Volume>, path: &str, data: &[u8]) -> Result<(), Error> {
+    let inode = match fs.lookup(path) {
+        Ok((inode, _, _)) => inode,
+        Err(Error::NotFound) => fs.create(path, Kind::File)?,
+        Err(error) => return Err(error),
+    };
+    fs.write(inode, data)
+}
+
+fn write_at(fs: &mut Fs<Volume>, path: &str, offset: u64, data: &[u8]) -> Result<(), Error> {
+    let (inode, kind, size) = fs.lookup(path)?;
+    if kind == Kind::Directory {
+        return Err(Error::IsDirectory);
+    }
+    if offset > size {
+        return Err(Error::TooLarge);
+    }
+    fs.write_at(inode, offset, data)
 }

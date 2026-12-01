@@ -1077,20 +1077,181 @@ impl Registers {
     }
 }
 
+/// Calls to a file service over the `file` protocol, at its first level.
 pub mod file {
-    pub const PROTOCOL: u32 = 5;
-    pub const LIST: u32 = 0;
-    pub const GET: u32 = 1;
-    pub const NEW: u32 = 2;
-    pub const NEW_DIRECTORY: u32 = 3;
-    pub const SET: u32 = 4;
-    pub const REMOVE: u32 = 5;
-    pub const DONE: u32 = 6;
-    pub const FAILED: u32 = 7;
-    pub const RENAME: u32 = 8;
-    pub const WRITE: u32 = 9;
-    /// Answers with the file's size and a read-only shared-memory handle holding a copy of it.
-    pub const MAP: u32 = 10;
+    pub use adkos_proto::file::*;
+    use adkos_wire::{Bytes, MAX_MESSAGE, Text, Wire, reply};
+
+    use super::{Error, close, protocol};
+
+    /// Why a call did not succeed.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Fault {
+        /// The service answered with this failure.
+        Failed(Failure),
+        /// The service answered with a common status code.
+        Status(u32),
+        /// The call did not reach the service or its answer did not decode.
+        Channel(Error),
+    }
+
+    fn call<'b, T: Wire<'b>>(
+        channel: u64,
+        request: &Request<'_>,
+        buffer: &'b mut [u8; MAX_MESSAGE],
+        slot: &'b mut u64,
+    ) -> Result<T, Fault> {
+        let (header, body, handle) = protocol::call(
+            channel,
+            |bytes, handles| request.encode(protocol::CALL, SINCE, bytes, handles),
+            buffer,
+        )
+        .map_err(Fault::Channel)?;
+        *slot = handle.unwrap_or_default();
+        let slot: &'b u64 = slot;
+        let handles = if handle.is_some() {
+            core::slice::from_ref(slot)
+        } else {
+            &[]
+        };
+        match reply::<T>(&header, body, handles, SINCE) {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(code)) => {
+                if let Some(handle) = handle {
+                    let _ = close(handle);
+                }
+                Err(Failure::from_value(code).map_or(Fault::Status(code), Fault::Failed))
+            }
+            Err(_) => {
+                if let Some(handle) = handle {
+                    let _ = close(handle);
+                }
+                Err(Fault::Channel(Error::BadAddress))
+            }
+        }
+    }
+
+    fn done(channel: u64, request: &Request<'_>) -> Result<(), Fault> {
+        let mut buffer = [0; MAX_MESSAGE];
+        call::<NewResponse>(channel, request, &mut buffer, &mut 0).map(drop)
+    }
+
+    fn text(path: &str) -> Text<'_, MAX_PATH> {
+        Text(path)
+    }
+
+    /// The path every request names first.
+    #[must_use]
+    pub fn path<'r>(request: &Request<'r>) -> &'r str {
+        match *request {
+            Request::List(ListRequest { path, .. })
+            | Request::Get(GetRequest { path, .. })
+            | Request::New(NewRequest { path })
+            | Request::NewDirectory(NewDirectoryRequest { path })
+            | Request::Set(SetRequest { path, .. })
+            | Request::Remove(RemoveRequest { path })
+            | Request::Rename(RenameRequest { path, .. })
+            | Request::Write(WriteRequest { path, .. })
+            | Request::Map(MapRequest { path }) => path.0,
+        }
+    }
+
+    /// Calls `each` with the entries of `path` from the `start`th on, one
+    /// page at most, and says whether more follow. A file lists as itself.
+    pub fn list(
+        channel: u64,
+        at: &str,
+        start: u32,
+        mut each: impl FnMut(&Entry<'_>),
+    ) -> Result<bool, Fault> {
+        let mut buffer = [0; MAX_MESSAGE];
+        let request = Request::List(ListRequest {
+            path: text(at),
+            start,
+        });
+        let mut slot = 0;
+        let page = call::<ListResponse<'_>>(channel, &request, &mut buffer, &mut slot)?;
+        page.entries.as_slice().iter().for_each(&mut each);
+        Ok(page.more)
+    }
+
+    /// Appends to `out` the bytes of `at` from `offset` on, at most
+    /// [`MAX_DATA`] of them, and returns how many; 0 means the end.
+    pub fn get(
+        channel: u64,
+        at: &str,
+        offset: u64,
+        out: &mut alloc::vec::Vec<u8>,
+    ) -> Result<usize, Fault> {
+        let mut buffer = [0; MAX_MESSAGE];
+        let request = Request::Get(GetRequest {
+            path: text(at),
+            offset,
+        });
+        let mut slot = 0;
+        let data = call::<GetResponse<'_>>(channel, &request, &mut buffer, &mut slot)?
+            .data
+            .0;
+        out.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    /// Creates an empty file, or a directory.
+    pub fn new(channel: u64, at: &str, directory: bool) -> Result<(), Fault> {
+        let request = if directory {
+            Request::NewDirectory(NewDirectoryRequest { path: text(at) })
+        } else {
+            Request::New(NewRequest { path: text(at) })
+        };
+        done(channel, &request)
+    }
+
+    /// Replaces the contents of a file, creating it if needed.
+    pub fn set(channel: u64, at: &str, data: &[u8]) -> Result<(), Fault> {
+        let data = Bytes(data);
+        done(
+            channel,
+            &Request::Set(SetRequest {
+                path: text(at),
+                data,
+            }),
+        )
+    }
+
+    /// Writes `data` at `offset`, which may be at most the file's size.
+    pub fn write(channel: u64, at: &str, offset: u64, data: &[u8]) -> Result<(), Fault> {
+        let data = Bytes(data);
+        done(
+            channel,
+            &Request::Write(WriteRequest {
+                path: text(at),
+                offset,
+                data,
+            }),
+        )
+    }
+
+    /// Removes a file or an empty directory.
+    pub fn remove(channel: u64, at: &str) -> Result<(), Fault> {
+        done(channel, &Request::Remove(RemoveRequest { path: text(at) }))
+    }
+
+    /// Moves `at` to `to`.
+    pub fn rename(channel: u64, at: &str, to: &str) -> Result<(), Fault> {
+        let request = Request::Rename(RenameRequest {
+            path: text(at),
+            to: text(to),
+        });
+        done(channel, &request)
+    }
+
+    /// The file's size and a read-only shared-memory handle holding a copy of it.
+    pub fn map(channel: u64, at: &str) -> Result<(u64, u64), Fault> {
+        let mut buffer = [0; MAX_MESSAGE];
+        let request = Request::Map(MapRequest { path: text(at) });
+        let mapped = call::<MapResponse>(channel, &request, &mut buffer, &mut 0)?;
+        Ok((mapped.size, mapped.copy.0))
+    }
 }
 
 pub fn call_message<'a>(
@@ -1178,9 +1339,13 @@ pub mod socket {
 /// Messages in the IDL wire format (`docs/wire.md`), whose types `adkos_proto`
 /// generates. The kernel moves at most one handle per message for now.
 pub mod protocol {
-    use adkos_wire::{Header, MAX_MESSAGE};
+    use adkos_wire::control::{Hello, Welcome};
+    use adkos_wire::{Header, Kind, MAX_MESSAGE, Wire, decode, message, status};
 
-    use super::{ARGUMENTS, Error, send, wait};
+    use super::{ARGUMENTS, Error, close, send, wait};
+
+    /// The transaction of the calls a program makes one at a time.
+    pub const CALL: u32 = 1;
 
     /// Sends what `encode` writes into a message buffer and a handle list.
     pub fn send_with(
@@ -1209,6 +1374,53 @@ pub mod protocol {
         };
         let (header, body) = Header::decode(&buffer[..len]).map_err(|_| Error::BadAddress)?;
         Ok((header, body, received))
+    }
+
+    /// Sends a request with transaction [`CALL`] and waits for its reply.
+    pub fn call(
+        channel: u64,
+        encode: impl FnOnce(&mut [u8], &mut [u64]) -> Result<(usize, usize), adkos_wire::Error>,
+        buffer: &mut [u8; MAX_MESSAGE],
+    ) -> Result<(Header, &[u8], Option<u64>), Error> {
+        send_with(channel, encode)?;
+        let (header, body, handle) = wait_message(channel, buffer)?;
+        if header.transaction != CALL || !matches!(header.kind, Kind::Response | Kind::Error) {
+            if let Some(handle) = handle {
+                let _ = close(handle);
+            }
+            return Err(Error::WrongObject);
+        }
+        Ok((header, body, handle))
+    }
+
+    /// Answers `request` with `value` at `level`, or with an error code.
+    pub fn answer<'a, T: Wire<'a>>(
+        channel: u64,
+        request: &Header,
+        result: Result<&T, u32>,
+        level: u32,
+    ) -> Result<u64, Error> {
+        let reply = |kind| Header { kind, ..*request };
+        send_with(channel, |bytes, handles| match result {
+            Ok(value) => message(reply(Kind::Response), value, level, bytes, handles),
+            Err(code) => message(reply(Kind::Error), &code, level, bytes, handles),
+        })
+    }
+
+    /// Answers the `hello` in `body` with the highest level both ends
+    /// support, from `min` to `max`, and returns it.
+    pub fn welcome(
+        channel: u64,
+        request: &Header,
+        body: &[u8],
+        min: u32,
+        max: u32,
+    ) -> Result<Option<u32>, Error> {
+        let agreed = decode::<Hello>(body, &[], 0)
+            .map_err(|_| status::BAD_MESSAGE)
+            .and_then(|hello| hello.agree(min, max).ok_or(status::UNSUPPORTED));
+        answer::<Welcome>(channel, request, agreed.as_ref().map_err(|&code| code), 0)?;
+        Ok(agreed.ok().map(|welcome| welcome.level))
     }
 }
 

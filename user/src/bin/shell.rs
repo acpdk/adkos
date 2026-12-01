@@ -4,16 +4,21 @@
 
 extern crate alloc;
 
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
+
+use adkos_proto::file::Request as FileRequest;
+use adkos_wire::control::HELLO;
+use adkos_wire::{self as wire, Bytes, Text, status};
 
 use adkos_shell::{
     Account, Command, Host, Launch, Names, Peer, Request, Verb, account, connection, launch, names,
 };
 use adkos_user::{
-    Ended, Error, FOREVER, Header, MAX_MESSAGE, Options, Quota, Text, account as accounts,
-    call_message, call_message_handle, channel, clock, close, duplicate, file, input, load, query,
-    receive, rights, screen, send_message, sleep, socket, spawn, wait_any, wait_message, write,
+    Ended, Error, FOREVER, Header, MAX_MESSAGE, Options, Quota, Text as Line, account as accounts,
+    call_message, channel, clock, close, duplicate, file, input, load, protocol, query, receive,
+    rights, screen, send, send_message, sleep, socket, spawn, wait_any, wait_message, write,
 };
 
 adkos_user::entry!(main);
@@ -72,61 +77,59 @@ fn show(line: &[u8]) -> bool {
     }
 }
 
-fn files<'a>(
-    command: &Command<'_>,
-    path: &str,
-    reply: &'a mut [u8; MAX_MESSAGE],
-) -> Result<(u32, &'a [u8]), Error> {
-    let method = match command.verb {
-        Verb::Help | Verb::Ls => file::LIST,
-        Verb::Get => file::GET,
-        Verb::New if command.directory() => file::NEW_DIRECTORY,
-        Verb::New => file::NEW,
-        Verb::Set => file::SET,
-        Verb::Remove => file::REMOVE,
-        Verb::Move => file::RENAME,
-    };
-    let text = command.text().as_bytes();
-    let mut payload = [0; LINE + 1];
-    let end = path.len() + 1 + text.len();
-    let request = payload.get_mut(..end).ok_or(Error::BadAddress)?;
-    request[..path.len()].copy_from_slice(path.as_bytes());
-    request[path.len() + 1..].copy_from_slice(text);
-    let header = Header {
-        protocol: file::PROTOCOL,
-        method,
-    };
-    call_message(FILES, header, request, reply)
+/// What a file command answers: the records of a listing or the bytes of a file.
+fn files(command: &Command<'_>, path: &str) -> Result<String, file::Fault> {
+    let mut records = String::new();
+    match command.verb {
+        Verb::Help | Verb::Ls => {
+            let mut start = 0;
+            loop {
+                let more = file::list(FILES, path, start, |entry| {
+                    let kind = if entry.kind == file::Kind::Directory {
+                        "dir"
+                    } else {
+                        "file"
+                    };
+                    let _ = writeln!(
+                        records,
+                        "name={} kind={kind} size={}",
+                        entry.name.0, entry.size
+                    );
+                    start += 1;
+                })?;
+                if !more {
+                    break;
+                }
+            }
+        }
+        Verb::Get => {
+            let bytes = read(path, b"")?;
+            records = String::from_utf8(bytes).unwrap_or_default();
+        }
+        Verb::New => file::new(FILES, path, command.directory())?,
+        Verb::Set => file::set(FILES, path, command.text().as_bytes())?,
+        Verb::Remove => file::remove(FILES, path)?,
+        Verb::Move => file::rename(FILES, path, command.text())?,
+    }
+    Ok(records)
 }
 
-fn read(path: &str, suffix: &[u8], reply: &mut [u8; MAX_MESSAGE]) -> Result<Vec<u8>, Error> {
+/// The whole of a file, `suffix` added to its path, up to [`LARGEST`] bytes.
+fn read(path: &str, suffix: &[u8]) -> Result<Vec<u8>, file::Fault> {
+    let mut name = Vec::from(path.as_bytes());
+    name.extend_from_slice(suffix);
+    let name = core::str::from_utf8(&name).map_err(|_| file::Fault::Channel(Error::BadAddress))?;
     let mut bytes = Vec::new();
-    let header = Header {
-        protocol: file::PROTOCOL,
-        method: file::GET,
-    };
-    loop {
+    while file::get(FILES, name, bytes.len() as u64, &mut bytes)? > 0 {
         if bytes.len() > LARGEST {
-            return Err(Error::NoMemory);
+            return Err(file::Fault::Channel(Error::NoMemory));
         }
-        let offset = u32::try_from(bytes.len()).map_err(|_| Error::NoMemory)?;
-        let mut request = Vec::from(path.as_bytes());
-        request.extend_from_slice(suffix);
-        request.push(0);
-        request.extend_from_slice(&offset.to_le_bytes());
-        let (method, chunk) = call_message(FILES, header, &request, reply)?;
-        if method != file::DONE {
-            return Err(Error::NotFound);
-        }
-        if chunk.is_empty() {
-            return Ok(bytes);
-        }
-        bytes.extend_from_slice(chunk);
     }
+    Ok(bytes)
 }
 
 fn run(launched: &Launch<'_>, reply: &mut [u8; MAX_MESSAGE], console: &mut Console) -> fmt::Result {
-    let mut text = Text::<20>::new();
+    let mut text = Line::<20>::new();
     let _ = write!(text, "{}", launched.argument);
     let Ok(output) = duplicate(CONSOLE, rights::ALL) else {
         return writeln!(console, "error: {:?}", Error::NoMemory);
@@ -141,10 +144,16 @@ fn run(launched: &Launch<'_>, reply: &mut [u8; MAX_MESSAGE], console: &mut Conso
     };
     let name = launched.name;
     let started = if name.starts_with('/') {
-        read(name, b"", reply).and_then(|mut image| {
-            image.extend(read(name, b".sig", reply)?);
-            load(LAUNCHER, &image, &options)
-        })
+        read(name, b"")
+            .and_then(|mut image| {
+                image.extend(read(name, b".sig")?);
+                Ok(image)
+            })
+            .map_err(|fault| match fault {
+                file::Fault::Channel(error) => error,
+                _ => Error::NotFound,
+            })
+            .and_then(|image| load(LAUNCHER, &image, &options))
     } else {
         spawn(LAUNCHER, name, &options)
     };
@@ -173,23 +182,17 @@ fn run(launched: &Launch<'_>, reply: &mut [u8; MAX_MESSAGE], console: &mut Conso
         if let Some(handle) = handle {
             let _ = close(handle);
         }
-        let Some((header, payload)) = Header::decode(&reply[..len]) else {
-            continue;
-        };
-        let payload = Vec::from(payload);
-        if (header.protocol, header.method) == (socket::PROTOCOL, socket::OPEN) {
-            lend(child.channel, launched.grant, reply);
-        } else if header.protocol == file::PROTOCOL {
-            let (method, answer, handle) = granted(launched.grant, header.method, &payload);
-            let header = Header {
-                protocol: file::PROTOCOL,
-                method,
-            };
-            if send_message(child.channel, header, &answer, handle).is_err()
-                && let Some(handle) = handle
-            {
-                let _ = close(handle);
+        if let Ok((header, body)) = wire::Header::decode(&reply[..len]) {
+            if header.protocol == file::PROTOCOL && header.kind == wire::Kind::Request {
+                let body = Vec::from(body);
+                granted(child.channel, launched.grant, &header, &body);
             }
+            continue;
+        }
+        if Header::decode(&reply[..len]).is_some_and(|(header, _)| {
+            (header.protocol, header.method) == (socket::PROTOCOL, socket::OPEN)
+        }) {
+            lend(child.channel, launched.grant, reply);
         }
     };
     child.close();
@@ -204,56 +207,123 @@ fn run(launched: &Launch<'_>, reply: &mut [u8; MAX_MESSAGE], console: &mut Conso
     }
 }
 
-fn granted(grant: Option<&str>, method: u32, payload: &[u8]) -> (u32, Vec<u8>, Option<u64>) {
-    let denied = (file::FAILED, Vec::from(&b"Denied"[..]), None);
-    let (Some(path), Some((0, data))) = (grant, payload.split_first()) else {
-        return denied;
+/// Answers a child's file request on the file its launch lent it, if any:
+/// `/user/<name>/<item>` through the users service, `/file<path>` through files.
+fn granted(child: u64, grant: Option<&str>, header: &wire::Header, body: &[u8]) {
+    if header.method == HELLO {
+        let _ = protocol::welcome(child, header, body, file::SINCE, file::SINCE);
+        return;
+    }
+    let mut reply = [0; MAX_MESSAGE];
+    let request = FileRequest::decode(header, body, &[], file::SINCE);
+    let forwarded = match (grant, request) {
+        (Some(grant), Ok(request)) if file::path(&request).is_empty() => {
+            if let Some(rest) = grant.strip_prefix("/user/") {
+                account_item(child, header, rest, &request)
+            } else if let Some(path) = grant.strip_prefix("/file") {
+                forward(child, header, path, request, &mut reply)
+            } else {
+                Err(file::Failure::Denied.value())
+            }
+        }
+        (_, Err(wire::Error::Method)) => Err(status::UNKNOWN_METHOD),
+        (_, Err(_)) => Err(status::BAD_MESSAGE),
+        _ => Err(file::Failure::Denied.value()),
+    };
+    if let Err(code) = forwarded
+        && header.transaction != 0
+    {
+        let _ = protocol::answer::<u32>(child, header, Err(code), file::SINCE);
+    }
+}
+
+/// Reads or sets an account item for a child, which sees it as a file.
+fn account_item(
+    child: u64,
+    header: &wire::Header,
+    rest: &str,
+    request: &FileRequest<'_>,
+) -> Result<(), u32> {
+    let denied = file::Failure::Denied.value();
+    let (name, item) = rest.split_once('/').ok_or(denied)?;
+    let (method, text) = match request {
+        FileRequest::Get(_) => (accounts::GET, None),
+        FileRequest::Set(set) => (
+            accounts::SET,
+            Some(core::str::from_utf8(set.data.0).map_err(|_| denied)?),
+        ),
+        _ => return Err(denied),
+    };
+    let mut payload = Vec::from(name.as_bytes());
+    for field in [Some(item), text].into_iter().flatten() {
+        payload.push(0);
+        payload.extend_from_slice(field.as_bytes());
+    }
+    let account = Header {
+        protocol: accounts::PROTOCOL,
+        method,
     };
     let mut reply = [0; MAX_MESSAGE];
-    let answer = if let Some(rest) = path.strip_prefix("/user/") {
-        let Some((name, item)) = rest.split_once('/') else {
-            return denied;
-        };
-        let (method, text) = match (method, core::str::from_utf8(data)) {
-            (file::GET, _) => (accounts::GET, None),
-            (file::SET, Ok(text)) => (accounts::SET, Some(text)),
-            _ => return denied,
-        };
-        let mut request = Vec::from(name.as_bytes());
-        for field in [Some(item), text].into_iter().flatten() {
-            request.push(0);
-            request.extend_from_slice(field.as_bytes());
-        }
-        let header = Header {
-            protocol: accounts::PROTOCOL,
-            method,
-        };
-        call_message(USERS, header, &request, &mut reply).map(|(method, bytes)| {
-            let method = if method == accounts::DONE {
-                file::DONE
-            } else {
-                file::FAILED
-            };
-            (method, bytes, None)
-        })
-    } else {
-        let Some(path) = path.strip_prefix("/file") else {
-            return denied;
-        };
-        if ![file::GET, file::SET, file::WRITE, file::MAP].contains(&method) {
-            return denied;
-        }
-        let request = [path.as_bytes(), &[0], data].concat();
-        let header = Header {
-            protocol: file::PROTOCOL,
-            method,
-        };
-        call_message_handle(FILES, header, &request, &mut reply)
+    let Ok((accounts::DONE, bytes)) = call_message(USERS, account, &payload, &mut reply) else {
+        return Err(denied);
     };
-    match answer {
-        Ok((method, bytes, handle)) => (method, Vec::from(bytes), handle),
-        Err(_) => denied,
+    if header.transaction == 0 {
+        return Ok(());
     }
+    let sent = match request {
+        FileRequest::Get(get) => {
+            let start = usize::try_from(get.offset)
+                .unwrap_or(usize::MAX)
+                .min(bytes.len());
+            let data = &bytes[start..bytes.len().min(start + file::MAX_DATA)];
+            let response = file::GetResponse { data: Bytes(data) };
+            protocol::answer(child, header, Ok(&response), file::SINCE)
+        }
+        _ => protocol::answer(child, header, Ok(&file::SetResponse), file::SINCE),
+    };
+    sent.map(drop).map_err(|_| denied)
+}
+
+/// Passes a child's request on to files with the lent path in place of its
+/// empty one, and its answer back with the child's transaction.
+fn forward(
+    child: u64,
+    header: &wire::Header,
+    path: &str,
+    request: FileRequest<'_>,
+    reply: &mut [u8; MAX_MESSAGE],
+) -> Result<(), u32> {
+    let path = Text(path);
+    let request = match request {
+        FileRequest::Get(get) => FileRequest::Get(file::GetRequest { path, ..get }),
+        FileRequest::Set(set) => FileRequest::Set(file::SetRequest { path, ..set }),
+        FileRequest::Write(write) => FileRequest::Write(file::WriteRequest { path, ..write }),
+        FileRequest::Map(_) => FileRequest::Map(file::MapRequest { path }),
+        _ => return Err(file::Failure::Denied.value()),
+    };
+    let (answer, body, handle) = protocol::call(
+        FILES,
+        |bytes, handles| request.encode(protocol::CALL, file::SINCE, bytes, handles),
+        reply,
+    )
+    .map_err(|_| file::Failure::Device.value())?;
+    let relayed = wire::Header {
+        transaction: header.transaction,
+        ..answer
+    };
+    let sent = (header.transaction != 0).then(|| {
+        let mut message = [0; MAX_MESSAGE];
+        message[..wire::HEADER_SIZE].copy_from_slice(&relayed.encode());
+        let end = wire::HEADER_SIZE + body.len();
+        message[wire::HEADER_SIZE..end].copy_from_slice(body);
+        send(child, &message[..end], handle)
+    });
+    if !matches!(sent, Some(Ok(_)))
+        && let Some(handle) = handle
+    {
+        let _ = close(handle);
+    }
+    Ok(())
 }
 
 fn lend(child: u64, grant: Option<&str>, reply: &mut [u8; MAX_MESSAGE]) {
@@ -499,20 +569,19 @@ fn execute(line: &str, reply: &mut [u8; MAX_MESSAGE], console: &mut Console) -> 
         Err(error) => return writeln!(console, "error: {error:?}"),
     };
     let records = match command.file().filter(|_| command.verb != Verb::Help) {
-        Some(path) => match files(&command, path, reply) {
-            Ok((file::DONE, bytes)) => core::str::from_utf8(bytes).unwrap_or_default(),
-            Ok((_, bytes)) => {
-                let reason = core::str::from_utf8(bytes).unwrap_or_default();
-                return writeln!(console, "error: {reason}");
-            }
-            Err(error) => return writeln!(console, "error: {error:?}"),
+        Some(path) => match files(&command, path) {
+            Ok(records) => records,
+            Err(file::Fault::Failed(failure)) => return writeln!(console, "error: {failure:?}"),
+            Err(file::Fault::Status(code)) => return writeln!(console, "error: status {code:#x}"),
+            Err(file::Fault::Channel(error)) => return writeln!(console, "error: {error:?}"),
         },
         None => match command.query().map(|path| query(NAMESPACE, path, reply)) {
-            None => "",
-            Some(Ok(records)) => core::str::from_utf8(records).unwrap_or_default(),
+            None => String::new(),
+            Some(Ok(records)) => String::from(core::str::from_utf8(records).unwrap_or_default()),
             Some(Err(error)) => return writeln!(console, "error: {error:?}"),
         },
     };
+    let records = records.as_str();
     if command.verb == Verb::Get && command.file().is_some() {
         return records
             .lines()
