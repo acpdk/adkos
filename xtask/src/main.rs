@@ -18,7 +18,8 @@ commands:
   build    build the loader and the kernel into an EFI system partition
   run      build and boot adkos in QEMU, serial console on stdio
   test     run host unit tests and boot scenarios in QEMU
-  lint     check formatting and run clippy for every target";
+  lint     check formatting and run clippy for every target
+  verify   prove the Kani harnesses (needs cargo-kani)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -42,6 +43,7 @@ fn execute(args: &[String]) -> Result {
         Some("run") => qemu::Machine::new(build::system(profile)?).interactive(),
         Some("test") => test(profile),
         Some("lint") => lint(),
+        Some("verify") => verify(),
         _ => Err(USAGE.into()),
     }
 }
@@ -55,6 +57,25 @@ fn test(profile: Profile) -> Result {
     );
     run(&mut host)?;
     scenarios::run_all(profile)
+}
+
+const VERIFIED: [&str; 4] = ["libs/ring", "libs/keys", "libs/initrd", "libs/acpi"];
+
+fn verify() -> Result {
+    for crate_path in VERIFIED {
+        let mut kani = build::cargo();
+        kani.current_dir(build::workspace().join(crate_path)).args([
+            "kani",
+            "-Z",
+            "unstable-options",
+            "--harness-timeout",
+            "600s",
+        ]);
+        run(&mut kani).map_err(|error| {
+            format!("{error}\nverify needs Kani: cargo install --locked kani-verifier && cargo kani setup")
+        })?;
+    }
+    Ok(())
 }
 
 fn lint() -> Result {

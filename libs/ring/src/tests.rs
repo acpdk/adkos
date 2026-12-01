@@ -51,3 +51,15 @@ fn a_corrupt_peer_cannot_make_the_other_side_overrun() {
     memory[DATA].store(u32::MAX, Ordering::Relaxed);
     assert_eq!(ring.pop(&mut [0; 4096]), None);
 }
+
+#[test]
+fn counters_wrap_around_without_overflowing() {
+    let words: Vec<AtomicU32> = (0..36).map(|_| AtomicU32::new(0)).collect();
+    words[0].store(u32::MAX, Ordering::Relaxed);
+    words[16].store(u32::MAX, Ordering::Relaxed);
+    let ring = Ring::new(&words).unwrap();
+    assert!(ring.push(b"wrap!"));
+    let mut out = [0; 8];
+    assert_eq!(ring.pop(&mut out), Some(5));
+    assert_eq!(&out[..5], b"wrap!");
+}

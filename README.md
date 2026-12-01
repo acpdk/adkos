@@ -22,7 +22,7 @@ when developing real, complex software.
 
 ## Status
 
-Phase 12 of the [roadmap](docs/FOUNDATIONS.md#roadmap): our own UEFI loader boots
+Everything under *Done* in the [roadmap](docs/FOUNDATIONS.md#roadmap) works: our own UEFI loader boots
 the kernel on `x86_64` into its own address space (higher half kernel, physical
 memory window, W^X). The kernel owns a physical frame allocator, reports CPU
 exceptions on the serial port, reads ACPI to find CPUs and interrupt
@@ -54,6 +54,7 @@ cargo xtask build    # loader and kernel into target/esp/debug
 cargo xtask run      # boot in QEMU, serial console on this terminal (Ctrl-A X quits)
 cargo xtask test     # host unit tests, then boot scenarios in QEMU
 cargo xtask lint     # rustfmt and clippy for every target
+cargo xtask verify   # Kani proofs of rings and parsers (needs cargo-kani)
 ```
 
 Add `--release` to `build`, `run` or `test` for an optimised build. If OVMF is

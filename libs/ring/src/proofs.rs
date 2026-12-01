@@ -1,0 +1,53 @@
+use core::sync::atomic::AtomicU32;
+
+use super::{DATA, HEAD, Ring, TAIL};
+
+const WORDS: usize = DATA + 4;
+const LONGEST: usize = 8;
+
+fn message() -> ([u8; LONGEST], usize) {
+    (kani::any(), kani::any_where(|len: &usize| *len <= LONGEST))
+}
+
+#[kani::proof]
+#[kani::unwind(40)]
+fn hostile_shared_words_never_break_the_ring() {
+    let words: [AtomicU32; WORDS] = core::array::from_fn(|_| AtomicU32::new(kani::any()));
+    let ring = Ring::new(&words);
+    assert!(ring.is_some());
+    let Some(ring) = ring else { return };
+    let (bytes, len) = message();
+    let _ = ring.push(&bytes[..len]);
+    let mut out = [0; LONGEST];
+    if let Some(got) = ring.pop(&mut out) {
+        assert!(got <= LONGEST);
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(40)]
+fn a_pushed_message_pops_unchanged() {
+    let start: u32 = kani::any();
+    let words: [AtomicU32; WORDS] = core::array::from_fn(|index| {
+        AtomicU32::new(if index == HEAD || index == TAIL {
+            start
+        } else {
+            kani::any()
+        })
+    });
+    let Some(ring) = Ring::new(&words) else {
+        return;
+    };
+    let (bytes, len) = message();
+    assert!(ring.push(&bytes[..len]));
+    let mut out = [0; LONGEST];
+    assert_eq!(ring.pop(&mut out), Some(len));
+    assert_eq!(out[..len], bytes[..len]);
+    assert_eq!(ring.pop(&mut out), None);
+}
+
+#[kani::proof]
+fn rings_smaller_than_two_data_words_are_refused() {
+    let words: [AtomicU32; DATA + 1] = core::array::from_fn(|_| AtomicU32::new(0));
+    assert!(Ring::new(&words).is_none());
+}
