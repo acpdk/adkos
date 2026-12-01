@@ -47,7 +47,7 @@ fn disk(blocks: usize) -> Disk {
     }
 }
 
-fn names(fs: &mut Fs<&mut Disk>, path: &str) -> Vec<(String, Kind, u32)> {
+fn names(fs: &mut Fs<&mut Disk>, path: &str) -> Vec<(String, Kind, u64)> {
     let (inode, _, _) = fs.lookup(path).unwrap();
     let mut found = Vec::new();
     fs.list(inode, |Entry { name, kind, size }| {
@@ -68,7 +68,7 @@ fn files_and_directories_survive_a_remount() {
     let data: Vec<u8> = (0..251).cycle().take(3 << 20).collect();
     assert_eq!(fs.write(big, &data), Err(Error::TooLarge));
     for (index, chunk) in data.chunks(CHUNK).enumerate() {
-        let offset = u32::try_from(index * CHUNK).unwrap();
+        let offset = u64::try_from(index * CHUNK).unwrap();
         fs.write_at(big, offset, chunk).unwrap();
     }
     let mut fs = Fs::mount(&mut disk).unwrap();
@@ -88,10 +88,7 @@ fn files_and_directories_survive_a_remount() {
     let mut back = std::vec![0; (3 << 20) + 10];
     assert_eq!(fs.read(big, 0, &mut back).unwrap(), 3 << 20);
     assert_eq!(back[..3 << 20], data[..]);
-    assert_eq!(
-        fs.write_at(big, u32::try_from(MAX_FILE).unwrap(), b"x"),
-        Err(Error::TooLarge)
-    );
+    assert_eq!(fs.write_at(big, MAX_FILE, b"x"), Err(Error::TooLarge));
 }
 
 const CHUNK: usize = 64 * 1024;
@@ -125,13 +122,13 @@ fn removing_frees_blocks_and_slots() {
     fs.write(file, &std::vec![2; 100 * BLOCK]).unwrap();
 }
 
-fn state(disk: &mut Disk) -> (Vec<(String, Kind, u32)>, Vec<u8>, bool) {
+fn state(disk: &mut Disk) -> (Vec<(String, Kind, u64)>, Vec<u8>, bool) {
     disk.writes_left = None;
     let mut fs = Fs::mount(disk).unwrap();
     let listed = names(&mut fs, "/");
     let mut data = Vec::new();
     if let Ok((inode, _, size)) = fs.lookup("/log") {
-        data.resize(size as usize, 0);
+        data.resize(usize::try_from(size).unwrap(), 0);
         fs.read(inode, 0, &mut data).unwrap();
     }
     (listed, data, fs.recovered())
@@ -241,4 +238,97 @@ fn bad_requests_are_refused() {
     assert_eq!(Fs::mount(&mut blank).map(drop), Err(Error::Corrupt));
     blank.broken = true;
     assert_eq!(Fs::mount(&mut blank).map(drop), Err(Error::Device));
+}
+
+impl<D: Device> Fs<D> {
+    fn free(&mut self) -> u64 {
+        (0..self.blocks)
+            .filter(|&block| !self.used(block).unwrap())
+            .count() as u64
+    }
+}
+
+fn fill(fs: &mut Fs<&mut Disk>, file: u32, data: &[u8]) {
+    for (index, chunk) in data.chunks(CHUNK).enumerate() {
+        fs.write_at(file, u64::try_from(index * CHUNK).unwrap(), chunk)
+            .unwrap();
+    }
+}
+
+fn content(fs: &mut Fs<&mut Disk>, path: &str) -> Vec<u8> {
+    let (inode, _, size) = fs.lookup(path).unwrap();
+    let mut data = std::vec![0; usize::try_from(size).unwrap()];
+    assert_eq!(fs.read(inode, 0, &mut data).unwrap(), data.len());
+    data
+}
+
+#[test]
+fn large_files_use_few_extents_and_free_everything() {
+    let mut disk = disk(24576);
+    let mut fs = Fs::format(&mut disk, 24576).unwrap();
+    let big = fs.create("/big", Kind::File).unwrap();
+    let empty = fs.free();
+    let data: Vec<u8> = (0..253).cycle().take(10 << 20).collect();
+    fill(&mut fs, big, &data);
+    let node = fs.load(big).unwrap();
+    assert_eq!((node.chain, node.extents[1].len), (0, 0));
+    let mut fs = Fs::mount(&mut disk).unwrap();
+    assert_eq!(content(&mut fs, "/big"), data);
+    fs.write(big, b"short").unwrap();
+    assert_eq!(content(&mut fs, "/big"), b"short");
+    fs.remove("/big").unwrap();
+    assert_eq!(fs.free(), empty);
+}
+
+#[test]
+fn fragmented_files_chain_their_extents() {
+    let mut disk = disk(4096);
+    let mut fs = Fs::format(&mut disk, 4096).unwrap();
+    let a = fs.create("/a", Kind::File).unwrap();
+    let b = fs.create("/b", Kind::File).unwrap();
+    let empty = fs.free();
+    for index in 0..300u64 {
+        let byte = u8::try_from(index % 251).unwrap();
+        fs.write_at(a, index * 512, &[byte; BLOCK]).unwrap();
+        fs.write_at(b, index * 512, &[!byte; BLOCK]).unwrap();
+    }
+    assert_ne!(fs.load(a).unwrap().chain, 0);
+    let mut fs = Fs::mount(&mut disk).unwrap();
+    let expected: Vec<u8> = (0..300u64)
+        .flat_map(|index| [u8::try_from(index % 251).unwrap(); BLOCK])
+        .collect();
+    assert_eq!(content(&mut fs, "/a"), expected);
+    fs.remove("/a").unwrap();
+    let inverted: Vec<u8> = expected.iter().map(|byte| !byte).collect();
+    assert_eq!(content(&mut fs, "/b"), inverted);
+    fs.remove("/b").unwrap();
+    assert_eq!(fs.free(), empty);
+}
+
+#[test]
+fn a_crash_while_removing_a_large_file_leaks_nothing() {
+    let mut base = disk(16384);
+    let mut fs = Fs::format(&mut base, 16384).unwrap();
+    let file = fs.create("/log", Kind::File).unwrap();
+    let empty = fs.free();
+    let data: Vec<u8> = (0..241).cycle().take(5 << 20).collect();
+    fill(&mut fs, file, &data);
+    for budget in 0.. {
+        let mut disk = Disk {
+            blocks: base.blocks.clone(),
+            broken: false,
+            writes_left: Some(budget),
+        };
+        let done = Fs::mount(&mut disk).unwrap().remove("/log").is_ok();
+        disk.writes_left = None;
+        let mut fs = Fs::mount(&mut disk).unwrap();
+        if fs.lookup("/log").is_ok() {
+            assert_eq!(content(&mut fs, "/log"), data);
+        } else {
+            assert_eq!(fs.free(), empty, "budget {budget}");
+        }
+        if done {
+            break;
+        }
+    }
 }
