@@ -294,6 +294,9 @@ impl Iommu {
                 status,
                 tail: 0,
             });
+        } else {
+            hardware.free(frame);
+            hardware.free(status);
         }
         let mode = if x2apic { X2APIC_MODE } else { 0 };
         hardware.write(REMAP_TABLE, table | mode | REMAP_ENTRIES, true);

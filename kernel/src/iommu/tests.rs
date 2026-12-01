@@ -310,3 +310,16 @@ fn x2apic_remapping_keeps_the_whole_destination() {
         Err(Error::Unsupported)
     );
 }
+
+#[test]
+fn a_retried_start_reuses_the_queue() {
+    let mut fake = Fake::new(CAPABILITIES, REMAPPING);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    fake.stuck = true;
+    assert_eq!(iommu.start_remapping(&mut fake, false), Err(Error::Timeout));
+    assert!(!iommu.remapping());
+    let frames = fake.tables.len();
+    fake.stuck = false;
+    iommu.start_remapping(&mut fake, false).unwrap();
+    assert_eq!(fake.tables.len(), frames + 1);
+}
