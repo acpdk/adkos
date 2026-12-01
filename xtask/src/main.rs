@@ -156,13 +156,15 @@ fn deny() -> Result {
     )
 }
 
-/// Libraries whose unit tests Miri interprets, each in seconds. crypto, fs,
-/// keys, sign, vault and the kernel are too slow under Miri (see Known debt).
-const MIRI_PACKAGES: [&str; 12] = [
+/// Libraries whose unit tests Miri interprets, each in seconds (crypto in
+/// about two minutes, its Argon2 test ignored). fs, keys, sign, vault and the
+/// kernel are too slow under Miri (see Known debt).
+const MIRI_PACKAGES: [&str; 13] = [
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
     "adkos-console",
+    "adkos-crypto",
     "adkos-elf",
     "adkos-heap",
     "adkos-hid",
@@ -202,7 +204,7 @@ fn miri() -> Result {
 }
 
 /// Line coverage of the host unit tests may only go up; raise it as tests grow.
-const COVERAGE_FLOOR: &str = "95";
+const COVERAGE_FLOOR: &str = "96";
 
 /// xtask is left out: the boot scenarios exercise it, not unit tests.
 fn coverage() -> Result {

@@ -1,4 +1,5 @@
 use super::message::{HEADER_SIZE, Header, VERSION};
+use super::{Error, MAX_IMAGE};
 
 const HEADER: Header = Header {
     protocol: 0x7069_6e67,
@@ -26,4 +27,21 @@ fn short_buffers_and_unknown_versions_are_rejected() {
     buffer[..2].copy_from_slice(&VERSION.to_le_bytes());
     buffer[2] = 1;
     assert_eq!(Header::decode(&buffer[..len]), None);
+}
+
+#[test]
+fn errors_are_small_negative_codes_that_decode_back() {
+    assert_eq!(Error::BadCall.code(), u64::MAX);
+    assert_eq!(Error::TimedOut.code(), 10u64.wrapping_neg());
+    for error in Error::ALL {
+        assert_eq!(Error::decode(error.code()), Err(error));
+    }
+    for value in [0, 1, 4096, u64::MAX - 10] {
+        assert_eq!(Error::decode(value), Ok(value));
+    }
+}
+
+#[test]
+fn an_image_may_span_whole_pages() {
+    assert!(MAX_IMAGE >= 4096 && MAX_IMAGE.is_multiple_of(4096));
 }

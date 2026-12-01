@@ -358,9 +358,8 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 - NVMe with one I/O queue; xHCI without hubs or mass storage; CRB firmware TPMs, protection classes and a recovery key pending.
 - `unsafe` beyond the three allowed places: `libs/heap` (allocator free lists, 10 blocks) and the user runtime's DMA, shared-memory and allocator code (18 blocks). Every block carries a `// SAFETY:` comment enforced by clippy; none is proved.
 - Verification: Kani covers rings and the key list, initrd, the FADT, DMAR and MADT parsers, the IPv4, UDP, TCP, DHCP and DNS parsers, and the kernel's handle rights check. Kani found the short TCP header crash fixed in #69. `duplicate` and `close` through the whole kernel `System` still exhaust memory (over 13 GiB: handle table growth and channel collection), so they are covered only by tests and a 200,000-call system call fuzzer.
-- Miri skips `crypto`, `fs`, `keys`, `sign`, `vault` and the kernel: their tests take minutes or do not finish under it (the kernel's `iommu` hang tests spin), and the user runtime's `unsafe` has no host tests.
-- Mutation testing (`cargo xtask mutants`, parsers and handles only) leaves 114 changes no test notices: 60 in `libs/net/src/tcp.rs`, 16 in `dns.rs`, 15 in `kernel/src/process.rs`, about 6 each in the abi, ACPI, ELF and initrd parsers (list in `mutants.out/missed.txt` after a run).
-- Coverage gaps in critical code: `kernel/src/pci.rs` 71 % of lines, `libs/crypto/src/aes.rs` 79 %, `libs/abi` 81 %.
+- Miri skips `fs`, `keys`, `sign`, `vault`, the kernel and the Argon2 test in `crypto`: their tests take minutes or do not finish under it (the kernel's `iommu` hang tests spin), and the user runtime's `unsafe` has no host tests.
+- Mutation testing (`cargo xtask mutants`, parsers and handles only) leaves 15 changes no test notices, all in `kernel/src/process.rs`; the equivalent mutants elsewhere are listed with their reason in `.cargo/mutants.toml`.
 - Not yet tested on a physical machine.
 
 ## Roadmap
