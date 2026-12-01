@@ -2,6 +2,8 @@ use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream, UdpSocket};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 use std::{fmt, fs};
@@ -124,29 +126,37 @@ const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_
 
 pub fn run_all(profile: Profile) -> Result {
     let esp = build::system(profile)?;
-    let results: Vec<(&str, Result)> = thread::scope(|scope| {
-        let running: Vec<_> = SCENARIOS
-            .iter()
-            .map(|(name, check)| {
-                let esp = &esp;
-                (
-                    *name,
-                    scope.spawn(move || prepare(esp, name).and_then(|copy| check(&copy))),
-                )
-            })
-            .collect();
-        running
-            .into_iter()
-            .map(|(name, handle)| {
-                (
-                    name,
-                    handle
-                        .join()
-                        .unwrap_or_else(|_| Err("scenario thread panicked".into())),
-                )
-            })
-            .collect()
+    let next = AtomicUsize::new(0);
+    let finished: Mutex<Vec<Option<Result>>> = Mutex::new(SCENARIOS.iter().map(|_| None).collect());
+    let workers = thread::available_parallelism().map_or(1, usize::from);
+    thread::scope(|scope| {
+        for _ in 0..workers.min(SCENARIOS.len()) {
+            scope.spawn(|| {
+                while let Some((name, check)) = SCENARIOS.get(next.fetch_add(1, Ordering::Relaxed))
+                {
+                    let index = SCENARIOS.iter().position(|entry| entry.0 == *name);
+                    let result = prepare(&esp, name).and_then(|copy| check(&copy));
+                    if let (Some(index), Ok(mut finished)) = (index, finished.lock()) {
+                        finished[index] = Some(result);
+                    }
+                }
+            });
+        }
     });
+    let results: Vec<(&str, Result)> = SCENARIOS
+        .iter()
+        .zip(
+            finished
+                .into_inner()
+                .map_err(|_| "a scenario thread panicked")?,
+        )
+        .map(|((name, _), result)| {
+            (
+                *name,
+                result.unwrap_or_else(|| Err("scenario thread panicked".into())),
+            )
+        })
+        .collect();
     let mut failed = 0;
     for (name, result) in &results {
         match result {

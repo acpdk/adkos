@@ -4,11 +4,14 @@ use std::net::{TcpListener, UdpSocket};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
 use crate::{Result, run};
+
+const PORT_ATTEMPTS: usize = 200;
 
 const SHIFT_HOLD_MS: u64 = 20;
 const SCRATCH_SECTORS: usize = 2048;
@@ -157,8 +160,8 @@ impl Machine {
     }
 
     fn command(&self, serial: &str) -> Result<(Command, [u16; 2])> {
-        let echo_port = UdpSocket::bind("127.0.0.1:0")?.local_addr()?.port();
-        let stream_port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+        let echo_port = free_port(|port| UdpSocket::bind(("127.0.0.1", port)).is_ok())?;
+        let stream_port = free_port(|port| TcpListener::bind(("127.0.0.1", port)).is_ok())?;
         let firmware = Firmware::locate()?;
         let variables = sibling(&self.esp, "ovmf-vars.fd");
         fs::write(&variables, fs::read(&firmware.variables)?)?;
@@ -228,6 +231,16 @@ impl Machine {
             ]);
         Ok((command, [echo_port, stream_port]))
     }
+}
+
+fn free_port(free: impl Fn(u16) -> bool) -> Result<u16> {
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let start = 20_000 + u16::try_from(std::process::id() % 400).unwrap_or(0) * 100;
+    let _ = NEXT.compare_exchange(0, start, Ordering::Relaxed, Ordering::Relaxed);
+    (0..PORT_ATTEMPTS)
+        .map(|_| NEXT.fetch_add(1, Ordering::Relaxed))
+        .find(|&port| free(port))
+        .ok_or_else(|| "no free host port".into())
 }
 
 fn accelerator() -> &'static str {
