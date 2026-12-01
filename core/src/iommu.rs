@@ -1,7 +1,10 @@
 use core::fmt::Write;
 use core::ptr::with_exposed_provenance_mut;
 
-use adkos_acpi::RemappingUnit;
+use alloc::vec::Vec;
+use core::ops::RangeInclusive;
+
+use adkos_acpi::{RemappingUnit, ScopeKind};
 use adkos_kernel::iommu::{Hardware, Iommu};
 use adkos_kernel::process::Pci;
 
@@ -23,12 +26,54 @@ const PROBE_WAITS: u32 = 100;
 const MEMORY_SPACE: u32 = 1 << 1;
 const BUS_MASTER: u32 = 1 << 2;
 
+const MAX_UNITS: usize = 8;
+const PCI_ADDRESS: u16 = 0xcf8;
+const PCI_DATA: u16 = 0xcfc;
+const HEADER_TYPE: u8 = 0x0c;
+const BRIDGE_BUSES: u8 = 0x18;
+
 pub struct Unit {
     base: u64,
-    scope: RemappingUnit,
 }
 
-pub static IOMMU: SpinLock<Option<(Iommu, Unit)>> = SpinLock::new(None);
+struct Remapper {
+    iommu: Iommu,
+    unit: Unit,
+    all: bool,
+    devices: Vec<u16>,
+    buses: Vec<RangeInclusive<u8>>,
+}
+
+impl Remapper {
+    fn covers(&self, source: u16) -> bool {
+        let bus = source.to_le_bytes()[1];
+        self.devices.contains(&source) || self.buses.iter().any(|range| range.contains(&bus))
+    }
+}
+
+static IOMMU: SpinLock<Vec<Remapper>> = SpinLock::new(Vec::new());
+
+fn config(source: u16, offset: u8) -> u32 {
+    arch::port_out(
+        PCI_ADDRESS,
+        0x8000_0000 | u32::from(source) << 8 | u32::from(offset),
+        4,
+    );
+    arch::port_in(PCI_DATA, 4)
+}
+
+fn bridge_buses(bridge: u16) -> Option<RangeInclusive<u8>> {
+    let is_bridge =
+        config(bridge, 0) & 0xffff != 0xffff && config(bridge, HEADER_TYPE) >> 16 & 0x7f == 1;
+    let [_, secondary, subordinate, _] = config(bridge, BRIDGE_BUSES).to_le_bytes();
+    (is_bridge && secondary != 0 && secondary <= subordinate).then_some(secondary..=subordinate)
+}
+
+fn owner(units: &mut [Remapper], source: u16) -> Option<&mut Remapper> {
+    let explicit = units.iter().position(|remapper| remapper.covers(source));
+    let index = explicit.or_else(|| units.iter().position(|remapper| remapper.all))?;
+    units.get_mut(index)
+}
 
 fn window<T>(physical: u64) -> *mut T {
     with_exposed_provenance_mut(arch::physical_window(physical))
@@ -81,22 +126,41 @@ impl Hardware for Unit {
 
 pub fn start(scope: &RemappingUnit) -> bool {
     let base = scope.base;
-    if base.saturating_add(0x1000) > adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW
-        || IOMMU.lock().is_some()
+    let mut units = IOMMU.lock();
+    if scope.segment != 0
+        || base.saturating_add(0x1000) > adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW
+        || units.len() >= MAX_UNITS
+        || units.iter().any(|remapper| remapper.unit.base == base)
     {
         return false;
     }
-    let mut unit = Unit {
-        base,
-        scope: *scope,
+    let mut unit = Unit { base };
+    let Ok(iommu) = Iommu::new(&mut unit) else {
+        return false;
     };
-    match Iommu::new(&mut unit) {
-        Ok(iommu) => {
-            *IOMMU.lock() = Some((iommu, unit));
-            true
+    let (mut devices, mut buses) = (Vec::new(), Vec::new());
+    for device in scope.scopes.iter().flatten() {
+        let Some(source) = device.source(|bridge| bridge_buses(bridge).map(|range| *range.start()))
+        else {
+            continue;
+        };
+        match device.kind {
+            ScopeKind::Endpoint => devices.push(source),
+            ScopeKind::Bridge => {
+                devices.push(source);
+                buses.extend(bridge_buses(source));
+            }
+            ScopeKind::IoApic(_) | ScopeKind::Hpet(_) => {}
         }
-        Err(_) => false,
     }
+    units.push(Remapper {
+        iommu,
+        unit,
+        all: scope.all,
+        devices,
+        buses,
+    });
+    true
 }
 
 pub const fn source(pci: &Pci) -> u16 {
@@ -104,29 +168,29 @@ pub const fn source(pci: &Pci) -> u16 {
 }
 
 pub fn isolate(pci: &Pci) -> bool {
-    let mut guard = IOMMU.lock();
-    let Some((iommu, unit)) = guard
-        .as_mut()
-        .filter(|(_, unit)| unit.scope.covers(0, source(pci)))
-    else {
+    let mut units = IOMMU.lock();
+    let Some(Remapper { iommu, unit, .. }) = owner(&mut units, source(pci)) else {
         return false;
     };
     iommu.attach(unit, source(pci)).is_ok() && iommu.enable(unit).is_ok()
 }
 
+fn with_domain<T>(pci: &Pci, action: impl FnOnce(&mut Iommu, &mut Unit) -> T) -> Option<T> {
+    owner(&mut IOMMU.lock(), source(pci)).map(|Remapper { iommu, unit, .. }| action(iommu, unit))
+}
+
 pub fn map(pci: &Pci, physical: u64, pages: u64) -> bool {
-    let mut guard = IOMMU.lock();
-    match guard.as_mut() {
-        Some((iommu, unit)) => iommu
+    with_domain(pci, |iommu, unit| {
+        iommu
             .map(unit, source(pci), physical, physical, pages)
-            .is_ok(),
-        None => true,
-    }
+            .is_ok()
+    })
+    .unwrap_or(true)
 }
 
 pub fn clear(pci: &Pci) {
-    if let Some((iommu, unit)) = IOMMU.lock().as_mut()
-        && iommu.clear(unit, source(pci)).is_err()
+    if with_domain(pci, |iommu, unit| iommu.clear(unit, source(pci)))
+        .is_some_and(|done| done.is_err())
     {
         let _ = writeln!(Serial::attach(), "adkos: iommu could not clear a domain");
     }
@@ -147,10 +211,10 @@ pub fn probe(pci: &Pci, config: &mut impl FnMut(u8, Option<u32>) -> u32) -> Opti
     arch::clear_frame(to);
     // SAFETY: the frame was just allocated and is mapped through the physical window.
     unsafe { window::<u64>(from).write_volatile(PATTERN) };
-    let mapped = IOMMU.lock().as_mut().is_some_and(|(iommu, unit)| {
+    let mapped = with_domain(pci, |iommu, unit| {
         iommu.map(unit, source(pci), MAPPED, from, 1).is_ok()
             && iommu.map(unit, source(pci), MAPPED + 0x1000, to, 1).is_ok()
-    });
+    }) == Some(true);
     let register = |offset: u64| window::<u64>(bar + offset);
     let transfer = |source: u64, target: u64, command: u64| {
         // SAFETY: the probe device's registers lie inside the physical window and nothing else drives it.
@@ -172,11 +236,7 @@ pub fn probe(pci: &Pci, config: &mut impl FnMut(u8, Option<u32>) -> u32) -> Opti
         // SAFETY: the frame is mapped through the physical window and the device finished writing it.
         && unsafe { window::<u64>(to).read_volatile() } == PATTERN;
     let blocked = transfer(PROBE_BUFFER, STRAY, TO_MEMORY)
-        && IOMMU
-            .lock()
-            .as_mut()
-            .and_then(|(iommu, unit)| iommu.fault(unit))
-            == Some((source(pci), STRAY));
+        && with_domain(pci, Iommu::fault).flatten() == Some((source(pci), STRAY));
     clear(pci);
     config(0x04, Some(command));
     crate::free_frame(from);

@@ -44,6 +44,7 @@ pub trait Hardware {
 pub enum Error {
     Unsupported,
     NoMemory,
+    NoDomains,
     Timeout,
 }
 
@@ -101,6 +102,10 @@ impl Iommu {
         if self.domains.iter().any(|domain| domain.source == source) {
             return Ok(());
         }
+        let id = self.domains.len() as u64 + 1;
+        if id >> (4 + 2 * (self.capability & 7).min(6)) != 0 {
+            return Err(Error::NoDomains);
+        }
         let [function, bus] = source.to_le_bytes();
         let bus = usize::from(bus);
         let mut context = hardware.table(self.root)[2 * bus] & ADDRESS;
@@ -109,7 +114,6 @@ impl Iommu {
             self.write_table(hardware, self.root, 2 * bus, context | PRESENT);
         }
         let table = hardware.allocate().ok_or(Error::NoMemory)?;
-        let id = self.domains.len() as u64 + 1;
         let slot = 2 * usize::from(function);
         let width = u64::from(self.levels - 2);
         self.write_table(hardware, context, slot + 1, width | id << 8);
@@ -137,7 +141,7 @@ impl Iommu {
             .table;
         let limit = 1 << (12 + 9 * self.levels);
         if address
-            .checked_add(pages * PAGE)
+            .checked_add(pages.checked_mul(PAGE).ok_or(Error::Unsupported)?)
             .is_none_or(|end| end > limit)
         {
             return Err(Error::Unsupported);

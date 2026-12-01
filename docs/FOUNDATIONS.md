@@ -354,7 +354,7 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 - `adkfs`: names up to 27 bytes; volumes up to 2 TiB (32-bit block numbers); a replacing write fits one journal transaction (about 120 KiB, larger files are written in parts); directories and free inodes are searched linearly.
 - System calls are direct, not queue-based; bulk driver traffic does not use rings yet; rings are single-producer.
 - Network: 16 TCP connections and 16 listening plus 16 bound ports in all; each program holds what its lender granted on `OPEN` (the shell lends 4 and 4 out of its 16 and 32, echo has 4 and 4); a lender that ends first does not get its loans back; 8 datagram buffers.
-- One VT-d remapping unit, no interrupt remapping, no AMD-Vi; no KASLR.
+- Up to 8 VT-d units on PCI segment 0; requests from conventional PCI behind a bridge are not aliased to the bridge; no interrupt remapping, no AMD-Vi; no KASLR.
 - NVMe with one I/O queue; xHCI without hubs or mass storage; CRB firmware TPMs, protection classes and a recovery key pending.
 - `unsafe` beyond the three allowed places: `libs/heap` (allocator free lists, 10 blocks) and the user runtime's DMA, shared-memory and allocator code (18 blocks). Every block carries a `// SAFETY:` comment enforced by clippy; none is proved.
 - Verification: Kani covers rings and the key list, initrd, the FADT, DMAR and MADT parsers, the IPv4, UDP, TCP, DHCP and DNS parsers, and the kernel's handle rights check. Kani found the short TCP header crash fixed in #69. `duplicate` and `close` through the whole kernel `System` still exhaust memory (over 13 GiB: handle table growth and channel collection), so they are covered only by tests and a 200,000-call system call fuzzer.
@@ -370,7 +370,7 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 - **Boot and tooling**: workspace, `cargo xtask lint`, `test` and `run`, our UEFI loader, boot scenarios across CPU models.
 - **Kernel core**: physical and virtual memory, frame allocator, exceptions, ACPI discovery, local APIC timer, SMP start-up, kernel heap, preemptive SMP scheduler, I/O APIC routing, MSI and MSI-X.
 - **Objects and user mode**: handles with audited rights, channels that move handles, blocking waits, shared memory with reference-counted frames and single-producer rings, user mode, position-independent ELF programs from the initrd with ASLR.
-- **Drivers in user space**: supervisor that restarts crashed drivers and stops their DMA while they are down; Intel VT-d with one DMA domain per driver (one remapping unit); PCI enumeration; display, PS/2 and serial input, virtio block and net, NVMe, AHCI with MSI, xHCI with a USB keyboard.
+- **Drivers in user space**: supervisor that restarts crashed drivers and stops their DMA while they are down; Intel VT-d with one DMA domain per driver across several remapping units, with endpoint and bridge scopes; PCI enumeration; display, PS/2 and serial input, virtio block and net, NVMe, AHCI with MSI, xHCI with a USB keyboard.
 - **Storage and network**: `adkfs` with a write-ahead journal, extents up to 2 TiB per file, a block cache and crash-safe removal of large files and the `files` service; Ethernet, ARP, IPv4, ICMP, UDP, DHCP, TCP, DNS and a socket service open to any program, with outgoing connections.
 - **Verification**: Kani proofs for rings and parsers, fuzzing of system calls (with unreachable channels freed), a user library for writing programs.
 - **Security**: hybrid Ed25519 + ML-DSA-65 image signatures verified at boot, key rotation and revocation, measured boot, encrypted users bound to the TPM, disk encryption, password attempt limits, sessions, powerbox and trusted confirmation.
@@ -382,7 +382,7 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 3. Memory: a quota granted as a capability instead of a fixed per-process limit, large pages (2 MiB and 1 GiB), read-only file mappings shared from the page cache, and memory pressure notifications before a process is stopped.
 4. Attenuated, time-limited handles: a process can pass another a narrower right that expires.
 5. `adkfs` on top of the page cache.
-6. Complete DMA and address isolation: several VT-d units, bridge scopes, interrupt remapping, AMD-Vi, and KASLR.
+6. Complete DMA and address isolation: interrupt remapping, AMD-Vi, and KASLR.
 7. Deeper verification: Kani on `duplicate` and `close` once the handle table can be checked apart from `System`. Later, once the kernel design stops changing, Verus for the frame allocator, page tables and IOMMU mappings, as Atmosphere and Asterinas do, and Aeneas with Lean for cryptography and parsers that need full proofs. Creusot and Prusti are not used, being less mature for kernel code. The whole kernel is out of reach (seL4 took about 20 person-years for 9,000 lines designed for the proof); drivers, hardware and configuration stay outside the proofs.
 8. Real hardware: xHCI hubs and mass storage, and every phase tested on a physical machine.
 

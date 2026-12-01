@@ -302,16 +302,15 @@ fn discover(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) -> Option
     *ROUTING.lock() = Some(topology);
     let pm_timer = adkos_acpi::pm_timer(&firmware, rsdp).ok().flatten();
     let tpm = adkos_acpi::tpm(&firmware, rsdp).ok().flatten();
-    let mut units = 0;
-    let mut started = false;
+    let (mut units, mut started) = (0, 0);
     let _ = adkos_acpi::remapping(&firmware, rsdp, |unit| {
         units += 1;
-        started = started || iommu::start(&unit);
+        started += usize::from(iommu::start(&unit));
     });
     let _ = writeln!(
         machine,
         "adkos: iommu units={units} active={}",
-        if started { "yes" } else { "no" }
+        if started > 0 { "yes" } else { "no" }
     );
     let timer = arch::start_timer(machine.physical_offset, TIMER_HZ, pm_timer)
         .inspect_err(|reason| {
