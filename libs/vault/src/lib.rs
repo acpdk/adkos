@@ -79,7 +79,7 @@ pub fn unlock(
 
 #[must_use]
 pub fn class_key(user: &Key, class: u8) -> Key {
-    derive(user, &[class], CLASS_LABEL)
+    derive(user, user, &[CLASS_LABEL, &[class]].concat())
 }
 
 #[must_use]
