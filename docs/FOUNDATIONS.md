@@ -353,7 +353,7 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 - Quotas: handles, queued messages and launched programs are quotas a parent lends out of its own when it launches a program (`Quota` in `libs/abi`), returned when the child ends; boot services start with 1024 handles, 256 messages and 64 programs. A wait covers up to the caller's handle quota. Messages over 4 KiB are copied by the kernel and charged to the sender's memory budget until received; zero-copy transfer of large messages waits for unmapping shared memory. `kill` takes effect at the target's next system call or timer tick in user mode.
 - Program images up to 1 MiB; 64 CPUs; 4 I/O APICs.
 - `adkfs`: names up to 27 bytes; volumes up to 2 TiB (32-bit block numbers); a replacing write fits one journal transaction (about 120 KiB, larger files are written in parts); directories and free inodes are searched linearly.
-- System calls are direct, not queue-based; bulk driver traffic does not use rings yet; rings are single-producer.
+- System calls are direct, not queue-based; bulk driver traffic does not use rings yet. A ring producer that stops after reserving space stalls the consumer at that message.
 - Network: 16 TCP connections and 16 listening plus 16 bound ports in all; each program holds what its lender granted on `OPEN` (the shell lends 4 and 4 out of its 16 and 32, echo has 4 and 4); a lender that ends first does not get its loans back; 8 datagram buffers.
 - One VT-d remapping unit, no interrupt remapping, no AMD-Vi; no KASLR.
 - NVMe with one I/O queue; xHCI without hubs or mass storage; CRB firmware TPMs, protection classes and a recovery key pending.
@@ -370,7 +370,7 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 
 - **Boot and tooling**: workspace, `cargo xtask lint`, `test` and `run`, our UEFI loader, boot scenarios across CPU models.
 - **Kernel core**: physical and virtual memory, frame allocator, exceptions, ACPI discovery, local APIC timer, SMP start-up, kernel heap, preemptive SMP scheduler, I/O APIC routing, MSI and MSI-X.
-- **Objects and user mode**: handles with audited rights, channels that move handles, blocking waits, shared memory with reference-counted frames and single-producer rings, user mode, position-independent ELF programs from the initrd with ASLR.
+- **Objects and user mode**: handles with audited rights, channels that move handles, blocking waits, shared memory with reference-counted frames and multi-producer rings, user mode, position-independent ELF programs from the initrd with ASLR.
 - **Drivers in user space**: supervisor that restarts crashed drivers and stops their DMA while they are down; Intel VT-d with one DMA domain per driver (one remapping unit); PCI enumeration; display, PS/2 and serial input, virtio block and net, NVMe, AHCI with MSI, xHCI with a USB keyboard.
 - **Storage and network**: `adkfs` with a write-ahead journal, extents up to 2 TiB per file, a block cache and crash-safe removal of large files and the `files` service; Ethernet, ARP, IPv4, ICMP, UDP, DHCP, TCP, DNS and a socket service open to any program, with outgoing connections.
 - **Verification**: Kani proofs for rings and parsers, fuzzing of system calls (with unreachable channels freed), a user library for writing programs.
