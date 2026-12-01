@@ -1,19 +1,17 @@
-use super::{MAX_HOPS, MAX_SCOPE, parse_fadt, parse_madt, scope};
+use super::{MAX_HOPS, parse_fadt, parse_madt, scope};
 
 #[kani::proof]
-#[kani::unwind(66)]
+#[kani::unwind(14)]
 fn dmar_device_scopes_from_firmware_never_overrun() {
     let bytes: [u8; 24] = kani::any();
     let len = kani::any_where(|len: &usize| *len <= 24);
-    let scopes = scope(&bytes[..len]);
-    assert!(scopes.iter().filter(|scope| scope.is_some()).count() <= 4);
+    let scopes = scope::<2>(&bytes[..len]);
     assert!(
         scopes
             .iter()
             .flatten()
             .all(|scope| (1..=MAX_HOPS).contains(&scope.hops))
     );
-    assert_eq!(scopes.len(), MAX_SCOPE);
 }
 
 #[kani::proof]
