@@ -1,0 +1,11 @@
+# cargo mutants, run by `cargo xtask mutants`: only the parsers and the
+# kernel's handle code, so a run takes minutes. Widen as tests catch up.
+examine_globs = [
+    "libs/abi/src/lib.rs",
+    "libs/acpi/src/lib.rs",
+    "libs/elf/src/lib.rs",
+    "libs/initrd/src/lib.rs",
+    "libs/net/src/dns.rs",
+    "libs/net/src/tcp.rs",
+    "kernel/src/process.rs",
+]

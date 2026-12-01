@@ -1,0 +1,29 @@
+# Runs on Ivan's machine (self-hosted runner), so it uses no GitHub minutes.
+# Setup: docs/runner.md.
+name: ci-fast
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-fast-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci-fast:
+    # Never run code from a fork on the self-hosted machine.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, linux, x64, adkos]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # Keep target/, the dev keys and the fuzz corpus between runs.
+          clean: false
+      - run: cargo xtask ci-fast

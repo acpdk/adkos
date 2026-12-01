@@ -1,0 +1,50 @@
+[package]
+name = "adkos-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# A workspace of its own: libfuzzer-sys needs nightly and stays out of the
+# main build. Run with `cargo xtask fuzz`.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+adkos-abi = { path = "../libs/abi" }
+adkos-fs = { path = "../libs/fs" }
+adkos-net = { path = "../libs/net" }
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "net_frames"
+path = "fuzz_targets/net_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dns_answer"
+path = "fuzz_targets/dns_answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "message_header"
+path = "fuzz_targets/message_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fs_image"
+path = "fuzz_targets/fs_image.rs"
+test = false
+doc = false
+bench = false
