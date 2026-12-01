@@ -361,13 +361,43 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 
 ## Roadmap
 
-1. Workspace, toolchain, local checks (`cargo xtask lint` and `test`) and `cargo xtask run` booting our UEFI loader to a serial "hello" in QEMU (x86_64).
-2. Physical and virtual memory, frame allocator, exceptions, ACPI discovery, local APIC timer, SMP start-up, kernel heap, preemptive SMP scheduler for kernel threads (done); Intel VT-d IOMMU with one DMA domain per driver (done for one remapping unit; several units, bridge scopes, interrupt remapping and AMD-Vi pending); I/O APIC routing for ISA lines (done).
-3. Object manager, handles, channels, shared-memory rings, threads, scheduler, user mode (done: handles with audited rights, channels that move handles, user mode, blocking waits, shared memory objects with reference-counted frames and single-producer rings; moving bulk driver traffic onto rings pending).
-4. Native ELF loader and the first native user-space program (done: position-independent programs loaded from the initrd with ASLR).
-5. Supervisor, device manager (ACPI, PCI) and the first user-space driver (serial), with crash-and-restart tests (started: PCI enumeration in the kernel; display, PS/2 keyboard, serial input and virtio block drivers run in user space through device and DMA handles; a kernel supervisor restarts killed drivers with their handles and stops their DMA while they are down; PCI devices deliver MSI-X interrupts to their drivers as handles they block on, and every service sleeps in a blocking wait instead of polling; the I/O APIC routes the PS/2 keyboard and COM1 to `input`, and plain MSI serves devices without MSI-X).
-6. Optional Linux personality module: run a static musl "hello world", then busybox.
-7. Device classes and first drivers: virtio-blk with our own file system (done: block service, `adkfs` with a write-ahead journal that makes every create, write and remove atomic across crashes, files up to 8 MiB through double-indirect blocks, reads at any offset, and the `files` service), virtio-net with our own TCP/IP stack (started: driver, Ethernet, ARP, IPv4, ICMP, UDP, DHCP, TCP and a socket service used by an echo program), GOP framebuffer (done: text console on the GOP framebuffer).
-8. Real-hardware standards: NVMe, AHCI, xHCI with HID and mass storage (started: NVMe driver in user space through an uncached register handle, one I/O queue, 512-byte sectors on namespace 1, MSI-X tables mapped uncached even above 4 GiB; AHCI driver for the first SATA disk with firmware handoff, interrupt-driven through plain MSI; 4 KiB sectors, port reset for links the firmware left down, xHCI with a boot-protocol USB keyboard; hubs, mass storage and a test on a physical machine pending).
-9. Dynamic linking, glibc programs, second architecture (aarch64) with Devicetree discovery. Deferred: aarch64 and the Raspberry Pi (UEFI firmware on the Pi 4 and 5, GIC, generic timer, PL011 serial, PSCI) start only after the base (items 2, 3, 5 and 7) is complete.
-10. Partial formal verification of the pieces whose failure breaks isolation (later; the whole kernel is out of reach, as seL4 took about 20 person-years for 9,000 lines designed for the proof). First Kani, bounded model checking that runs in CI: handle rights never grow on duplicate or transfer, shared-memory rings stay in bounds, and the network and ACPI parsers never read out of range. Then Verus, SMT-based proofs written next to the Rust code, for the frame allocator, page tables and IOMMU mappings once the kernel design stops changing, following Atmosphere and Asterinas, which verify Rust kernel memory managers this way. Aeneas with Lean is reserved for cryptography and parsers that need full functional proofs, as Microsoft does with SymCrypt; Creusot and Prusti are not used because they are less mature for kernel code. The proofs cover the safe `kernel` crate, which already runs on the host; drivers, hardware and configuration stay outside them.
+### Done
+
+- **Boot and tooling**: workspace, `cargo xtask lint`, `test` and `run`, our UEFI loader, boot scenarios across CPU models.
+- **Kernel core**: physical and virtual memory, frame allocator, exceptions, ACPI discovery, local APIC timer, SMP start-up, kernel heap, preemptive SMP scheduler, I/O APIC routing, MSI and MSI-X.
+- **Objects and user mode**: handles with audited rights, channels that move handles, blocking waits, shared memory with reference-counted frames and single-producer rings, user mode, position-independent ELF programs from the initrd with ASLR.
+- **Drivers in user space**: supervisor that restarts crashed drivers and stops their DMA while they are down; Intel VT-d with one DMA domain per driver (one remapping unit); PCI enumeration; display, PS/2 and serial input, virtio block and net, NVMe, AHCI with MSI, xHCI with a USB keyboard.
+- **Storage and network**: `adkfs` with a write-ahead journal and the `files` service; Ethernet, ARP, IPv4, ICMP, UDP, DHCP, TCP, DNS and a socket service open to any program, with outgoing connections.
+- **Security**: hybrid Ed25519 + ML-DSA-65 image signatures verified at boot, key rotation and revocation, measured boot, encrypted users bound to the TPM, disk encryption, password attempt limits, sessions, powerbox and trusted confirmation.
+
+### Base, pending
+
+1. Bulk driver traffic on shared-memory rings, multiple queues per device and a page cache.
+2. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later.
+3. Memory: a quota granted as a capability instead of a fixed per-process limit, large pages (2 MiB and 1 GiB), read-only file mappings shared from the page cache, and memory pressure notifications before a process is stopped.
+4. Attenuated, time-limited handles: a process can pass another a narrower right that expires.
+5. `adkfs` for large files through extents, on top of the page cache.
+6. Complete DMA and address isolation: several VT-d units, bridge scopes, interrupt remapping, AMD-Vi, and KASLR.
+7. Verification: Kani in CI on handle rights, rings and the network and ACPI parsers, and fuzzing of the system call layer. Later, once the kernel design stops changing, Verus for the frame allocator, page tables and IOMMU mappings, as Atmosphere and Asterinas do, and Aeneas with Lean for cryptography and parsers that need full proofs. Creusot and Prusti are not used, being less mature for kernel code. The whole kernel is out of reach (seL4 took about 20 person-years for 9,000 lines designed for the proof); drivers, hardware and configuration stay outside the proofs.
+8. Real hardware: xHCI hubs and mass storage, and every phase tested on a physical machine.
+
+### System services
+
+Protocols such as HTTP are apps on top, never part of the base. The same services serve servers, clusters, desktop and mobile.
+
+9. TLS in the base, as security rather than an application: links between nodes, updates and device sync.
+10. Signed, declarative configuration, the same on a headless server and a laptop; logs and metrics always on, and a remote console as an optional app.
+11. Atomic system updates with A/B images and rollback.
+12. Scale and power in one scheduler: per-CPU queues for throughput, CPUs put to sleep and woken on demand, thermal limits.
+13. A node service whose encrypted channels serve both a server cluster and syncing a phone with a desktop.
+14. Fast boot on virtio, for the cloud and for tests.
+
+### Native apps
+
+15. The `adk` tool on cargo (`new`, `build`, `run`, `sign`), the app manifest and lifecycle, system-scheduled background tasks, signed packages with atomic install and per-app storage.
+16. The official Rust UI toolkit and a compositor that isolates windows and input.
+
+### Optional, after the base
+
+17. Linux personality: a static musl "hello world", busybox, then dynamic linking and glibc programs.
+18. Second and third architectures: `aarch64` with Devicetree, starting with the Raspberry Pi 4 and 5 (UEFI firmware, GIC, generic timer, PL011 serial, PSCI), then `riscv64`.
