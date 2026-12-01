@@ -18,6 +18,9 @@ const KERNEL: u64 = 0xffff_ffff_8000_0000;
 fn main(_: u64) -> u64 {
     let (mut first, mut second) = ([0; 32], [0; 32]);
     let start = clock();
+    let copy = duplicate(CONSOLE, rights::WRITE);
+    let limited = duplicate(CONSOLE, rights::DUPLICATE);
+    let (one, two) = (copy.unwrap_or(u64::MAX), limited.unwrap_or(u64::MAX));
     let checks = [
         entropy(&mut first) == Ok(32) && entropy(&mut second) == Ok(32) && first != second,
         entropy(&mut [0; 257]) == Err(Error::BadAddress),
@@ -29,14 +32,13 @@ fn main(_: u64) -> u64 {
         checked(call::WAIT, [KERNEL, 1, FOREVER, 0]) == Err(Error::BadAddress),
         heap(),
         version() == VERSION,
-        duplicate(CONSOLE, rights::WRITE) == Ok(1),
-        write(1, MESSAGE) == Ok(MESSAGE.len() as u64),
-        duplicate(1, rights::ALL) == Err(Error::AccessDenied),
-        duplicate(CONSOLE, rights::DUPLICATE) == Ok(2),
-        duplicate(2, rights::ALL) == Err(Error::AccessDenied),
+        copy.is_ok() && limited == Ok(one + 1),
+        write(one, MESSAGE) == Ok(MESSAGE.len() as u64),
+        duplicate(one, rights::ALL) == Err(Error::AccessDenied),
+        duplicate(two, rights::ALL) == Err(Error::AccessDenied),
         checked(call::WRITE, [CONSOLE, KERNEL, 8, 0]) == Err(Error::BadAddress),
-        close(1) == Ok(0),
-        write(1, MESSAGE) == Err(Error::BadHandle),
+        close(one) == Ok(0),
+        write(one, MESSAGE) == Err(Error::BadHandle),
         checked(99, [0; 4]) == Err(Error::BadCall),
     ];
     checks

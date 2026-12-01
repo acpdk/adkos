@@ -30,21 +30,42 @@ pub enum Error {
     Output,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Launch<'a> {
+    pub name: &'a str,
+    pub argument: u64,
+    pub grant: Option<&'a str>,
+}
+
 #[must_use]
-pub fn launch(line: &str) -> Option<Result<(&str, u64), Error>> {
+pub fn launch(line: &str) -> Option<Result<Launch<'_>, Error>> {
     let mut words = line.split_whitespace();
     if words.next() != Some("run") {
         return None;
     }
-    let parsed = match (words.next(), words.next(), words.next()) {
-        (Some(name), None, None) => Ok((name, 0)),
-        (Some(name), Some(argument), None) => argument
-            .parse()
-            .map(|argument| (name, argument))
-            .map_err(|_| Error::BadArguments),
+    let words: [Option<&str>; 4] = core::array::from_fn(|_| words.next());
+    let parsed = match words {
+        [Some(name), argument, None, None] => Ok((name, argument, None)),
+        [Some(name), Some("with"), Some(path), None] => Ok((name, None, Some(path))),
+        [Some(name), argument, Some("with"), Some(path)] => Ok((name, argument, Some(path))),
         _ => Err(Error::BadArguments),
     };
-    Some(parsed)
+    let more = line.split_whitespace().nth(5).is_some();
+    Some(parsed.and_then(|(name, argument, grant)| {
+        let argument = argument
+            .map_or(Ok(0), str::parse)
+            .map_err(|_| Error::BadArguments)?;
+        let granted =
+            grant.is_none_or(|path| path.starts_with("/file/") || path.starts_with(USERS));
+        if more || !granted {
+            return Err(Error::BadArguments);
+        }
+        Ok(Launch {
+            name,
+            argument,
+            grant,
+        })
+    }))
 }
 
 pub type Peer = ([u8; 4], u16);
@@ -75,6 +96,8 @@ pub enum Account {
     Unlock,
     Lock,
     Password,
+    Remove,
+    Erase,
     Get,
     Set,
 }
@@ -97,6 +120,11 @@ impl Request<'_> {
             _ => None,
         }
     }
+
+    #[must_use]
+    pub const fn confirm(&self) -> bool {
+        matches!(self.action, Account::Create | Account::Remove)
+    }
 }
 
 #[must_use]
@@ -108,6 +136,7 @@ pub fn account(line: &str) -> Option<Result<Request<'_>, Error>> {
     let (action, text) = match (verb, item.is_empty()) {
         ("get", false) if text.trim().is_empty() => (Account::Get, ""),
         ("set", false) => (Account::Set, text),
+        ("rm", false) if text.trim().is_empty() => (Account::Erase, ""),
         ("do", true) => {
             let text = text.trim();
             let (word, password) = text.split_once(' ').unwrap_or((text, ""));
@@ -116,6 +145,7 @@ pub fn account(line: &str) -> Option<Result<Request<'_>, Error>> {
                 ("create", false) => (Account::Create, password),
                 ("unlock", false) => (Account::Unlock, password),
                 ("lock", true) => (Account::Lock, ""),
+                ("remove", true) => (Account::Remove, ""),
                 ("password", false)
                     if password
                         .split_once(' ')

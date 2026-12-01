@@ -449,10 +449,28 @@ password and unlocks with the new one, and checks that neither the note, the
 file system magic, the names nor the passwords reach the disk or the console
 in clear text.
 
+### Sessions, the powerbox and confirmations
+
+The shell is the session: it holds the only channels to `files` and `users`,
+and every program it starts gets just the console and a channel back to the
+shell (handle 1). `run <program> [number] with <path>` is the powerbox: the
+person picks one file under `/file` or `/user/<name>`, and the shell answers
+`get` and `set` from that child (file protocol with an empty path) for that
+file only; any request that names a path, or comes from a child given no file,
+answers `Denied`. `shout`, an allowed program, tries another path, then
+reads its file and writes it back in capitals; the boot scenarios run it on
+`/file/shout.txt`, and the TPM scenario on an encrypted note.
+
+Creating and removing a user are administrative: the shell prints
+`confirm: create user <name>? type yes` and reads the answer straight from the
+key channel, which only the keyboard and serial drivers can write, so no
+program can answer for the person. `do /user/<name> remove` deletes the
+user's files, key and counter, destroying their keys, and
+`rm /user/<name>/<file>` erases one file of an unlocked user.
+
 Not done yet: the CRB interface used by firmware TPMs (Intel PTT, AMD fTPM),
 TPM dictionary-attack counters and encrypted TPM sessions, a recovery key,
-protection classes, session services that hand a user's handles to their
-programs, and Adiantum for CPUs without AES instructions. A restarted `users`
+protection classes, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A restarted `users`
 cannot unseal again until a reboot.
 
 ## Network
