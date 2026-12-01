@@ -10,14 +10,17 @@ inputs:
     description: Install the nightly toolchain with miri and rust-src
     default: "false"
   tools:
-    description: Extra cargo tools, comma separated (taiki-e/install-action)
+    description: Extra cargo tools, comma separated (taiki-e/install-action), or empty
     default: cargo-deny
   kani:
     description: Install Kani (cached in ~/.kani)
     default: "false"
   cache-key:
-    description: Cargo cache key, one per workflow
+    description: Cargo cache key, one per job (and matrix entry)
     required: true
+  save-cache:
+    description: Save the cargo cache at the end of the job
+    default: "true"
 runs:
   using: composite
   steps:
@@ -29,13 +32,15 @@ runs:
     - if: inputs.nightly == 'true'
       shell: bash
       run: rustup toolchain install nightly --profile minimal -c miri,rust-src
-    - uses: Swatinem/rust-cache@v2
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         key: ${{ inputs.cache-key }}
+        save-if: ${{ inputs.save-cache }}
         workspaces: |
           . -> target
           fuzz -> target
-    - uses: taiki-e/install-action@v2
+    - if: inputs.tools != ''
+      uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
       with:
         tool: ${{ inputs.tools }}
     - if: inputs.qemu == 'true'
@@ -59,15 +64,18 @@ runs:
         sudo udevadm control --reload-rules
         sudo udevadm trigger --name-match=kvm
         ls -l /dev/kvm
+    # `cargo kani setup` installs a pinned nightly with rustup and symlinks it
+    # from ~/.kani, so the cache must hold that toolchain too.
     - if: inputs.kani == 'true'
       id: kani-cache
-      uses: actions/cache@v4
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ~/.kani
           ~/.cargo/bin/kani
           ~/.cargo/bin/cargo-kani
-        key: kani-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-v1
+          ~/.rustup/toolchains/nightly-2*
+        key: kani-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-v2
     - if: inputs.kani == 'true' && steps.kani-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |

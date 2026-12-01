@@ -217,8 +217,13 @@ fn serve(mut fs: Fs<Volume>, clients: [u64; 2]) -> u64 {
         let result = core::str::from_utf8(path)
             .map_err(|_| Error::BadName)
             .and_then(|path| {
-                let private = path.split('/').find(|part| !part.is_empty()) == Some(PRIVATE);
-                if private == (client == clients[1]) {
+                let private = |path: &[u8]| {
+                    path.split(|&byte| byte == b'/')
+                        .find(|part| !part.is_empty())
+                        == Some(PRIVATE.as_bytes())
+                };
+                let owned = private(path.as_bytes()) == (client == clients[1]);
+                if owned && (method != file::RENAME || private(data) == private(path.as_bytes())) {
                     handle(&mut fs, method, path, data, &mut reply)
                 } else {
                     Err(Error::Denied)
@@ -285,7 +290,7 @@ fn handle(
             let offset = match data {
                 [] => 0,
                 [a, b, c, d] => u64::from(u32::from_le_bytes([*a, *b, *c, *d])),
-                _ => return Err(Error::BadName),
+                long => u64::from_le_bytes(long.try_into().map_err(|_| Error::BadName)?),
             };
             if offset > size {
                 return Err(Error::TooLarge);
@@ -304,6 +309,10 @@ fn handle(
             fs.write(inode, data)
         }
         file::REMOVE => fs.remove(path),
+        file::RENAME => fs.rename(
+            path,
+            core::str::from_utf8(data).map_err(|_| Error::BadName)?,
+        ),
         _ => Err(Error::BadName),
     }
 }
