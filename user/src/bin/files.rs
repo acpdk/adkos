@@ -6,7 +6,8 @@ use core::fmt::Write;
 
 use adkos_fs::{BLOCK, Device, Error, Fs, Kind};
 use adkos_user::{
-    Header, MAX_MESSAGE, Text, block, call_message, file, send_message, wait_message, write,
+    FOREVER, Header, MAX_MESSAGE, Text, block, call_message, file, send_message, wait_any,
+    wait_message, write,
 };
 
 adkos_user::entry!(main);
@@ -17,6 +18,7 @@ const FIRST_DISK: u64 = 2;
 const MAX_DISKS: u64 = 4;
 const SCRATCH: &[u8] = b"adkos-scratch";
 const BODY: usize = MAX_MESSAGE - 12;
+const PRIVATE: &str = "users";
 
 struct Disk(u64);
 
@@ -59,6 +61,7 @@ impl Device for Disk {
 type Reply = Text<BODY>;
 
 fn main(disks: u64) -> u64 {
+    let clients = [SHELL, FIRST_DISK + disks];
     for index in 0..disks.min(MAX_DISKS) {
         let mut disk = Disk(FIRST_DISK + index);
         let mut first = [0; BLOCK];
@@ -85,7 +88,7 @@ fn main(disks: u64) -> u64 {
             {
                 return 1;
             }
-            return serve(fs);
+            return serve(fs, clients);
         }
     }
     if write(CONSOLE, b"files found no file system").is_err() {
@@ -94,11 +97,17 @@ fn main(disks: u64) -> u64 {
     0
 }
 
-fn serve(mut fs: Fs<Disk>) -> u64 {
+fn serve(mut fs: Fs<Disk>, clients: [u64; 2]) -> u64 {
     let mut request = [0; MAX_MESSAGE];
     let mut reply = Reply::new();
     loop {
-        let (method, payload) = match wait_message(SHELL, &mut request) {
+        let Some(&client) = wait_any(&clients, FOREVER)
+            .ok()
+            .and_then(|ready| clients.get(ready))
+        else {
+            return 0;
+        };
+        let (method, payload) = match wait_message(client, &mut request) {
             Ok((header, payload, None)) if header.protocol == file::PROTOCOL => {
                 (header.method, payload)
             }
@@ -113,7 +122,14 @@ fn serve(mut fs: Fs<Disk>) -> u64 {
         reply.len = 0;
         let result = core::str::from_utf8(path)
             .map_err(|_| Error::BadName)
-            .and_then(|path| handle(&mut fs, method, path, data, &mut reply));
+            .and_then(|path| {
+                let private = path.split('/').find(|part| !part.is_empty()) == Some(PRIVATE);
+                if private == (client == clients[1]) {
+                    handle(&mut fs, method, path, data, &mut reply)
+                } else {
+                    Err(Error::Denied)
+                }
+            });
         let answer = match result {
             Ok(()) => file::DONE,
             Err(error) => {
@@ -126,7 +142,7 @@ fn serve(mut fs: Fs<Disk>) -> u64 {
             protocol: file::PROTOCOL,
             method: answer,
         };
-        if send_message(SHELL, header, reply.as_bytes(), None).is_err() {
+        if send_message(client, header, reply.as_bytes(), None).is_err() {
             return 0;
         }
     }

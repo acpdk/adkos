@@ -1,0 +1,114 @@
+#![no_std]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+use alloc::vec::Vec;
+
+use adkos_crypto::{Cost, TAG, argon2id, derive, open, seal};
+
+pub const SALT: usize = 16;
+pub const NONCE: usize = 16;
+pub const KEY: usize = 64;
+pub const RECORD: usize = SALT + NONCE + KEY + TAG;
+pub const ENROLL_RANDOM: usize = SALT + NONCE + KEY;
+pub const FILE_RANDOM: usize = NONCE + KEY + NONCE;
+pub const OVERHEAD: usize = NONCE + KEY + TAG + NONCE + TAG;
+pub const COST: Cost = Cost {
+    memory_kib: 4096,
+    passes: 4,
+};
+const FILE_SALT: &[u8] = b"adkos file key";
+
+pub type Key = [u8; KEY];
+
+fn wrapping(name: &str, password: &[u8], machine: &[u8], salt: &[u8], cost: Cost) -> Option<Key> {
+    let mut stretched = [0; 32];
+    argon2id(password, salt, cost, &mut stretched)
+        .then(|| derive(&[&stretched[..], machine].concat(), salt, name.as_bytes()))
+}
+
+fn split<const N: usize>(bytes: &[u8]) -> Option<([u8; N], &[u8])> {
+    let (head, rest) = bytes.split_at_checked(N)?;
+    Some((head.try_into().ok()?, rest))
+}
+
+#[must_use]
+pub fn enroll(
+    name: &str,
+    password: &[u8],
+    machine: &[u8],
+    random: &[u8; ENROLL_RANDOM],
+    cost: Cost,
+) -> Option<([u8; RECORD], Key)> {
+    let (salt, rest) = split::<SALT>(random)?;
+    let (nonce, rest) = split::<NONCE>(rest)?;
+    let key: Key = rest.try_into().ok()?;
+    let wrap = wrapping(name, password, machine, &salt, cost)?;
+    let mut wrapped = key;
+    let tag = seal(&wrap, &nonce, &mut wrapped);
+    let mut record = [0; RECORD];
+    record[..SALT].copy_from_slice(&salt);
+    record[SALT..SALT + NONCE].copy_from_slice(&nonce);
+    record[SALT + NONCE..SALT + NONCE + KEY].copy_from_slice(&wrapped);
+    record[SALT + NONCE + KEY..].copy_from_slice(&tag);
+    Some((record, key))
+}
+
+#[must_use]
+pub fn unlock(
+    name: &str,
+    password: &[u8],
+    machine: &[u8],
+    record: &[u8],
+    cost: Cost,
+) -> Option<Key> {
+    if record.len() != RECORD {
+        return None;
+    }
+    let (salt, rest) = split::<SALT>(record)?;
+    let (nonce, rest) = split::<NONCE>(rest)?;
+    let (mut key, rest) = split::<KEY>(rest)?;
+    let tag: [u8; TAG] = rest.try_into().ok()?;
+    let wrap = wrapping(name, password, machine, &salt, cost)?;
+    open(&wrap, &nonce, &mut key, &tag).then_some(key)
+}
+
+#[must_use]
+pub fn seal_file(user: &Key, file: &str, random: &[u8; FILE_RANDOM], data: &[u8]) -> Vec<u8> {
+    let wrap = derive(user, FILE_SALT, file.as_bytes());
+    let key_nonce: [u8; NONCE] = core::array::from_fn(|at| random[at]);
+    let file_key: Key = core::array::from_fn(|at| random[NONCE + at]);
+    let data_nonce: [u8; NONCE] = core::array::from_fn(|at| random[NONCE + KEY + at]);
+    let mut wrapped = file_key;
+    let key_tag = seal(&wrap, &key_nonce, &mut wrapped);
+    let mut body = Vec::from(data);
+    let data_tag = seal(&file_key, &data_nonce, &mut body);
+    [
+        &key_nonce[..],
+        &wrapped,
+        &key_tag,
+        &data_nonce,
+        &data_tag,
+        &body,
+    ]
+    .concat()
+}
+
+#[must_use]
+pub fn open_file(user: &Key, file: &str, sealed: &[u8]) -> Option<Vec<u8>> {
+    let (key_nonce, rest) = split::<NONCE>(sealed)?;
+    let (mut file_key, rest) = split::<KEY>(rest)?;
+    let (key_tag, rest) = split::<TAG>(rest)?;
+    let (data_nonce, rest) = split::<NONCE>(rest)?;
+    let (data_tag, rest) = split::<TAG>(rest)?;
+    let wrap = derive(user, FILE_SALT, file.as_bytes());
+    if !open(&wrap, &key_nonce, &mut file_key, &key_tag) {
+        return None;
+    }
+    let mut body = Vec::from(rest);
+    open(&file_key, &data_nonce, &mut body, &data_tag).then_some(body)
+}
+
+#[cfg(test)]
+mod tests;

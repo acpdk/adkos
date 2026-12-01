@@ -5,8 +5,9 @@ use core::cmp::Ordering;
 use core::fmt::{self, Write};
 
 pub const MAX_RECORDS: usize = 64;
-pub const HELP: &str = "verbs: help ls get new set rm run do\nbranches: /file /proc /sys /dev /net\nfilters: where sort pick count first\n";
+pub const HELP: &str = "verbs: help ls get new set rm run do\nbranches: /file /user /proc /sys /dev /net\nfilters: where sort pick count first\n";
 const FILES: &str = "/file";
+const USERS: &str = "/user/";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verb {
@@ -66,6 +67,67 @@ pub fn connection(line: &str) -> Option<Result<(Peer, &str), Error>> {
             (octets.next().is_none() && !text.is_empty()).then_some(((address, port), text))
         });
     Some(parsed.ok_or(Error::BadArguments))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Account {
+    Create,
+    Unlock,
+    Lock,
+    Get,
+    Set,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Request<'a> {
+    pub action: Account,
+    pub name: &'a str,
+    pub item: &'a str,
+    pub text: &'a str,
+}
+
+impl Request<'_> {
+    #[must_use]
+    pub const fn secret(&self) -> Option<&'static str> {
+        match self.action {
+            Account::Create => Some("create"),
+            Account::Unlock => Some("unlock"),
+            _ => None,
+        }
+    }
+}
+
+#[must_use]
+pub fn account(line: &str) -> Option<Result<Request<'_>, Error>> {
+    let (verb, rest) = line.trim_start().split_once(' ')?;
+    let rest = rest.trim_start().strip_prefix(USERS)?;
+    let (path, text) = rest.split_once(' ').unwrap_or((rest, ""));
+    let (name, item) = path.split_once('/').unwrap_or((path, ""));
+    let (action, text) = match (verb, item.is_empty()) {
+        ("get", false) if text.trim().is_empty() => (Account::Get, ""),
+        ("set", false) => (Account::Set, text),
+        ("do", true) => {
+            let text = text.trim();
+            let (word, password) = text.split_once(' ').unwrap_or((text, ""));
+            let password = password.trim();
+            match (word, password.is_empty()) {
+                ("create", false) => (Account::Create, password),
+                ("unlock", false) => (Account::Unlock, password),
+                ("lock", true) => (Account::Lock, ""),
+                _ => return Some(Err(Error::BadArguments)),
+            }
+        }
+        _ => return Some(Err(Error::BadArguments)),
+    };
+    if name.is_empty() {
+        return Some(Err(Error::BadArguments));
+    }
+    Some(Ok(Request {
+        action,
+        name,
+        item,
+        text,
+    }))
 }
 
 impl From<fmt::Error> for Error {
