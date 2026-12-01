@@ -148,7 +148,7 @@ impl Platform for Machine {
             | u32::from(pci.bus) << 16
             | u32::from(pci.device) << 11
             | u32::from(pci.function) << 8;
-        iommu::probe(pci, &mut |offset, value| {
+        let (allowed, blocked) = iommu::probe(pci, &mut |offset, value| {
             let address = base | u32::from(offset);
             match value {
                 Some(value) => {
@@ -157,7 +157,11 @@ impl Platform for Machine {
                 }
                 None => self.pci_read(address),
             }
-        })
+        })?;
+        for (step, value) in [allowed, blocked].into_iter().filter_map(Result::err) {
+            let _ = writeln!(self, "adkos: iommu probe failed at {step} value={value:#x}");
+        }
+        Some((allowed.is_ok(), blocked.is_ok()))
     }
 
     fn interrupt(
@@ -313,7 +317,10 @@ fn discover(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) -> Option
     });
     *ROUTING.lock() = Some(topology);
     let pm_timer = adkos_acpi::pm_timer(&firmware, rsdp).ok().flatten();
-    let tpm = adkos_acpi::tpm(&firmware, rsdp).ok().flatten();
+    let tpm = adkos_acpi::tpm(&firmware, rsdp)
+        .ok()
+        .flatten()
+        .map(|tpm| (tpm.base, tpm.crb));
     let (mut units, mut started) = (0, 0);
     let _ = adkos_acpi::remapping(&firmware, rsdp, |unit| {
         units += 1;

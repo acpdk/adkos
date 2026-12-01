@@ -86,7 +86,7 @@ pub struct Machine {
     cpus: u32,
     options: Vec<&'static str>,
     scratch: &'static str,
-    tpm: bool,
+    tpm: Option<&'static str>,
 }
 
 impl Machine {
@@ -97,7 +97,7 @@ impl Machine {
             cpus: 1,
             options: Vec::new(),
             scratch: "virtio-blk-pci,drive=scratch,disable-legacy=off",
-            tpm: false,
+            tpm: None,
         }
     }
 
@@ -137,7 +137,17 @@ impl Machine {
     }
 
     pub fn tpm(self) -> Self {
-        Self { tpm: true, ..self }
+        Self {
+            tpm: Some("tpm-tis"),
+            ..self
+        }
+    }
+
+    pub fn crb_tpm(self) -> Self {
+        Self {
+            tpm: Some("tpm-crb"),
+            ..self
+        }
     }
 
     pub fn option(mut self, flag: &'static str, value: &'static str) -> Self {
@@ -150,7 +160,7 @@ impl Machine {
     }
 
     pub fn boot(self) -> Result<Session> {
-        let tpm = if self.tpm {
+        let tpm = if self.tpm.is_some() {
             Some(start_tpm(&self.esp)?)
         } else {
             None
@@ -244,14 +254,14 @@ impl Machine {
                 "virtio-net-pci,netdev=net,disable-legacy=off,romfile=",
             ])
             .args(&self.options)
-            .args(if self.tpm {
+            .args(if let Some(device) = self.tpm {
                 vec![
                     "-chardev".to_owned(),
                     format!("socket,id=tpm,path={}", escape(&socket(&self.esp, "tpm.sock")?)),
                     "-tpmdev".to_owned(),
                     "emulator,id=tpm0,chardev=tpm".to_owned(),
                     "-device".to_owned(),
-                    "tpm-tis,tpmdev=tpm0".to_owned(),
+                    format!("{device},tpmdev=tpm0"),
                 ]
             } else {
                 Vec::new()
@@ -260,7 +270,7 @@ impl Machine {
                 "-drive",
                 &format!(
                     "if=none,id=scratch,format=raw,file={}",
-                    escape(&scratch_disk(&self.esp, self.tpm)?)
+                    escape(&scratch_disk(&self.esp, self.tpm.is_some())?)
                 ),
                 "-device",
                 self.scratch,
