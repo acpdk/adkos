@@ -1,6 +1,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 pub const FRAME: usize = 1514;
 pub use tcp::{BUFFER, Closed, RETRANSMIT};
 pub const DATAGRAM: usize = FRAME - UDP_DATA;
@@ -219,7 +221,7 @@ impl Stack {
             mac,
             id,
             phase: Phase::Discovering,
-            connections: [tcp::Connection::FREE; tcp::CONNECTIONS],
+            connections: [const { tcp::Connection::FREE }; tcp::CONNECTIONS],
             listening: [0; SLOTS],
             bound: [0; SLOTS],
             datagrams: [Datagram::EMPTY; SLOTS],

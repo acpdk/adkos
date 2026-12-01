@@ -9,7 +9,7 @@ use crate::tests::{GIVEN, OWN, ROUTER, SERVER, bound};
 use crate::{ETHERNET, Event, FRAME, Stack, parse_ipv4};
 
 const PEER: u16 = 5000;
-const WINDOW: u32 = 1536;
+const WINDOW: u32 = 16 * 1024;
 
 type Answer = (u32, u32, u8, Vec<u8>);
 
@@ -118,10 +118,12 @@ fn closes_first_and_fills_the_window() {
     let (handle, next) = open(&mut stack);
     let data = [7; 1400];
     let mut seq = 101;
-    for _ in 0..2 {
+    while seq + 1400 < 101 + WINDOW {
         send(&mut stack, &segment(7, seq, next, ACK, &data));
         seq += 1400;
     }
+    send(&mut stack, &segment(7, seq, next, ACK, &data));
+    seq = 101 + WINDOW;
     let (reply, _) = send(&mut stack, &segment(7, seq, next, ACK, &data));
     assert_eq!(reply.map(|reply| reply.1), Some(101 + WINDOW));
     let mut buffer = [0; BUFFER];

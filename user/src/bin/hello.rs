@@ -2,6 +2,8 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 use adkos_user::{
     Error, VERSION, call, checked, clock, close, duplicate, entropy, rights, version, write,
 };
@@ -20,6 +22,7 @@ fn main(_: u64) -> u64 {
         entropy(&mut [0; 257]) == Err(Error::BadAddress),
         checked(call::ENTROPY, [KERNEL, 8, 0, 0]) == Err(Error::BadAddress),
         clock() >= start,
+        heap(),
         version() == VERSION,
         duplicate(CONSOLE, rights::WRITE) == Ok(1),
         write(1, MESSAGE) == Ok(MESSAGE.len() as u64),
@@ -35,4 +38,11 @@ fn main(_: u64) -> u64 {
         .iter()
         .position(|passed| !passed)
         .map_or(0, |failed| failed as u64 + 1)
+}
+
+fn heap() -> bool {
+    let small: alloc::vec::Vec<u64> = (0..1000).collect();
+    let large = alloc::vec![7_u8; 3 << 20];
+    let again = alloc::boxed::Box::new([1_u8; 64]);
+    small.iter().sum::<u64>() == 499_500 && large.iter().all(|&byte| byte == 7) && again[63] == 1
 }

@@ -43,6 +43,10 @@ impl UserAccess for User {
         self.ports.push((port, value, width));
     }
 
+    fn map_heap(&mut self, pages: u64) -> Option<u64> {
+        (pages != 7).then_some(0x9000_0000)
+    }
+
     fn map_memory(&mut self, pages: u64) -> Option<(u64, u64)> {
         Some((0x7000_0000, pages << 12))
     }
@@ -539,4 +543,31 @@ fn clock_and_entropy_need_no_handle() {
     }
     let error = call(&mut system, &mut user, A, call::ENTROPY, [0, 8, 0, 0]);
     assert_eq!(error, Error::BadAddress.code());
+}
+
+#[test]
+fn heap_allocations_are_bounded_per_process() {
+    let (mut system, mut user) = system();
+    let allocate = |system: &mut System, user: &mut User, pages| {
+        call(system, user, A, call::ALLOCATE, [pages, 0, 0, 0])
+    };
+    for pages in [0, MAX_ALLOCATION_PAGES + 1] {
+        assert_eq!(
+            allocate(&mut system, &mut user, pages),
+            Error::BadAddress.code()
+        );
+    }
+    assert_eq!(allocate(&mut system, &mut user, 7), Error::NoMemory.code());
+    for _ in 0..MAX_HEAP_PAGES / MAX_ALLOCATION_PAGES {
+        assert_eq!(
+            allocate(&mut system, &mut user, MAX_ALLOCATION_PAGES),
+            0x9000_0000
+        );
+    }
+    assert_eq!(allocate(&mut system, &mut user, 1), Error::NoMemory.code());
+    assert!(
+        user.audit
+            .iter()
+            .any(|line| line.contains("exceeded its heap"))
+    );
 }

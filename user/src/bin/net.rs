@@ -4,7 +4,7 @@
 
 use core::fmt::{self, Display, Write};
 
-use adkos_net::{Address, BUFFER, DATAGRAM, Event, FRAME, Mac, Stack};
+use adkos_net::{Address, DATAGRAM, Event, FRAME, Mac, Stack};
 use adkos_user::{
     Dma, Error, Header, MAX_MESSAGE, Text, clock, entropy, port_in, receive, send_message, socket,
     virtio::{self, CONFIG, DEVICE_WRITES, Queue},
@@ -17,6 +17,7 @@ const DEVICE: u64 = 0;
 const MEMORY: u64 = 1;
 const CONSOLE: u64 = 2;
 const CLIENT: u64 = 3;
+const CHUNK: usize = MAX_MESSAGE - 16;
 const MAC_FEATURE: u32 = 1 << 5;
 const HEADER: usize = 10;
 const SLOT: usize = 2048;
@@ -230,7 +231,7 @@ fn serve(stack: &mut Stack, card: &mut Card, out: &mut [u8; FRAME]) -> bool {
     else {
         return true;
     };
-    let mut reply = [0; BUFFER + 8];
+    let mut reply = [0; CHUNK];
     let mut frame = 0;
     let answer = handle(stack, header.method, payload, &mut reply, out, &mut frame);
     if frame > 0 && card.send(&out[..frame]).is_err() {
@@ -249,7 +250,7 @@ fn handle(
     stack: &mut Stack,
     method: u32,
     payload: &[u8],
-    reply: &mut [u8; BUFFER + 8],
+    reply: &mut [u8; CHUNK],
     out: &mut [u8; FRAME],
     frame: &mut usize,
 ) -> Option<usize> {
@@ -264,7 +265,7 @@ fn handle(
             8
         })),
         socket::READ => {
-            let (read, sent) = stack.read(first, &mut reply[..BUFFER], out);
+            let (read, sent) = stack.read(first, &mut reply[..], out);
             *frame = sent;
             read.ok()
         }
