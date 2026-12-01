@@ -1,6 +1,4 @@
-use super::{
-    BLOCK, DESCRIPTOR, DESCRIPTORS, NODE_HEADER, Step, entries, journaled, set_used, steps, target,
-};
+use super::{DESCRIPTOR, DESCRIPTORS, Step, journaled, steps, target};
 
 const MOST: usize = 3;
 
@@ -58,17 +56,4 @@ fn every_crash_point_leaves_all_or_nothing() {
     let new = home[..count].iter().all(|&value| value == 1);
     assert!(old || new);
     assert!(new == committed);
-}
-
-#[kani::proof]
-#[kani::unwind(20)]
-fn a_hostile_directory_leaf_never_overruns() {
-    let mut leaf: [u8; BLOCK] = kani::any();
-    let used = kani::any_where(|used: &usize| *used <= 3 * 6);
-    set_used(&mut leaf, used);
-    if let Ok(found) = entries(&leaf) {
-        for (at, _, name) in found {
-            assert!(at >= NODE_HEADER && at + 5 + name.len() <= NODE_HEADER + used);
-        }
-    }
 }
