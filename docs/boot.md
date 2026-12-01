@@ -222,7 +222,7 @@ kernel stack of the next thread on every switch.
   carry rights: `exit`, `write`, `duplicate` (rights can only shrink, and an optional clock deadline revokes the copy),
   `close`, `version`, `send`, `receive`, `yield`, `map`, `describe`,
   `port_in`, `port_out` (1, 2 or 4 bytes) and `query` (a fourth argument goes in `r10`). The numbers, rights and errors live in `libs/abi`, versioned.
-  Denied calls and bad handles are written to the audit log.
+  Denied calls, bad handles and expired handles are written to the audit log.
 - **Heap.** `allocate` maps 1 to 1024 fresh pages (4 MiB), cleared, writable
   and never executable, at a random address, and counts them, together with
   shared memory and DMA pages, against the process's memory budget. Services

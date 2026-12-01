@@ -130,7 +130,7 @@ resolves becomes a handle that the owning service grants with some rights.
   invokes a named method. Unknown methods or newer versions fail with a clear
   error instead of undefined behaviour.
 - **Rights travel with handles.** A handle carries rights, and duplicating it
-  can only narrow them. `run --cap /dev/usb backup` gives the new process a
+  can only narrow them or give the copy an expiry. `run --cap /dev/usb backup` gives the new process a
   handle to `/dev/usb` and nothing else, so a compromised program cannot touch
   the rest of the system.
 - **Everything is audited.** Denied operations and every use of `--force` are
