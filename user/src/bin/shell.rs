@@ -2,11 +2,14 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
+use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use adkos_shell::{Command, Verb, launch};
 use adkos_user::{
-    Error, Header, MAX_MESSAGE, call_message, close, file, input, process, query, screen,
+    Error, Header, MAX_MESSAGE, call_message, close, file, input, load, process, query, screen,
     send_message, sleep, spawn, wait_message, write,
 };
 
@@ -20,6 +23,7 @@ const FILES: u64 = 4;
 const SCREEN: u64 = 5;
 const LINE: usize = 80;
 const BACKSPACE: u8 = 0x08;
+const LARGEST: usize = 1 << 20;
 
 struct Console {
     line: [u8; 2 * LINE],
@@ -86,13 +90,47 @@ fn files<'a>(
     call_message(FILES, header, request, reply)
 }
 
+fn read(path: &str, suffix: &[u8], reply: &mut [u8; MAX_MESSAGE]) -> Result<Vec<u8>, Error> {
+    let mut bytes = Vec::new();
+    let header = Header {
+        protocol: file::PROTOCOL,
+        method: file::GET,
+    };
+    loop {
+        if bytes.len() > LARGEST {
+            return Err(Error::NoMemory);
+        }
+        let offset = u32::try_from(bytes.len()).map_err(|_| Error::NoMemory)?;
+        let mut request = Vec::from(path.as_bytes());
+        request.extend_from_slice(suffix);
+        request.push(0);
+        request.extend_from_slice(&offset.to_le_bytes());
+        let (method, chunk) = call_message(FILES, header, &request, reply)?;
+        if method != file::DONE {
+            return Err(Error::NotFound);
+        }
+        if chunk.is_empty() {
+            return Ok(bytes);
+        }
+        bytes.extend_from_slice(chunk);
+    }
+}
+
 fn run(
     name: &str,
     argument: u64,
     reply: &mut [u8; MAX_MESSAGE],
     console: &mut Console,
 ) -> fmt::Result {
-    let child = match spawn(LAUNCHER, name, argument) {
+    let started = if name.starts_with('/') {
+        read(name, b"", reply).and_then(|mut image| {
+            image.extend(read(name, b".sig", reply)?);
+            load(LAUNCHER, &image, argument)
+        })
+    } else {
+        spawn(LAUNCHER, name, argument)
+    };
+    let child = match started {
         Ok(child) => child,
         Err(error) => return writeln!(console, "error: {error:?}"),
     };

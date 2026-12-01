@@ -1,11 +1,12 @@
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 pub use adkos_abi::{
-    Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_HEAP_PAGES, MAX_MAPPINGS, MAX_MESSAGE,
-    MAX_SHARED_PAGES, MAX_WAIT, NO_HANDLE, VERSION, call,
+    Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_HEAP_PAGES, MAX_IMAGE, MAX_MAPPINGS,
+    MAX_MESSAGE, MAX_SHARED_PAGES, MAX_WAIT, NO_HANDLE, PROGRAM_DOMAIN, VERSION, call,
 };
 
 const MAX_HANDLES: usize = 256;
@@ -28,6 +29,22 @@ pub enum Object {
     Memory { id: usize },
     Launcher,
     Registers { base: u64, size: u64 },
+}
+
+#[derive(Debug, Clone)]
+pub enum Image {
+    Static(&'static [u8]),
+    Loaded(Arc<[u8]>),
+}
+
+impl Image {
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Static(bytes) => bytes,
+            Self::Loaded(bytes) => bytes,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,7 +115,7 @@ pub trait UserAccess {
     fn interrupted(&mut self, vector: u8) -> bool;
     fn share(&mut self, pages: u64) -> Option<Vec<u64>>;
     fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64>;
-    fn start(&mut self, id: u32, image: &'static [u8], argument: u64) -> bool;
+    fn start(&mut self, id: u32, image: Image, argument: u64) -> bool;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +181,7 @@ pub struct System {
     memories: Vec<Option<Memory>>,
     freed: Vec<u64>,
     programs: &'static [u8],
+    program_key: Option<&'static [u8; adkos_sign::PUBLIC_KEY]>,
     launched: BTreeMap<u32, [Object; 2]>,
 }
 
@@ -194,6 +212,7 @@ impl System {
             memories: Vec::new(),
             freed: Vec::new(),
             programs: &[],
+            program_key: None,
             launched: BTreeMap::new(),
         }
     }
@@ -293,8 +312,13 @@ impl System {
         self.finished.insert(id, None);
     }
 
-    pub fn programs(&mut self, initrd: &'static [u8]) {
+    pub fn programs(
+        &mut self,
+        initrd: &'static [u8],
+        key: Option<&'static [u8; adkos_sign::PUBLIC_KEY]>,
+    ) {
         self.programs = initrd;
+        self.program_key = key;
     }
 
     pub fn finish(&mut self, id: u32, run: crate::UserRun) -> bool {
@@ -356,6 +380,7 @@ impl System {
             call::ALLOCATE => self.allocate(&mut call, first),
             call::SHARE => self.share(&mut call, first),
             call::SPAWN => self.spawn(&mut call, first, second, third, fourth),
+            call::LOAD => self.load(&mut call, first, second, third, fourth),
             call::WAIT => match self.wait(&mut call, first, second, third) {
                 Ok(Some(index)) => Ok(index),
                 Ok(None) => return Outcome::Block(third),
@@ -965,6 +990,54 @@ impl System {
             .find_map(|file| file.ok().filter(|file| file.name == name))
             .ok_or(Error::NotFound)?
             .data;
+        self.launch(call, Image::Static(image), argument)
+    }
+
+    fn load(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        handle: u64,
+        address: u64,
+        len: u64,
+        argument: u64,
+    ) -> Result<u64, Error> {
+        let (Object::Launcher, _) = self.check(call, handle, Rights::WRITE, "load")? else {
+            return Err(Error::WrongObject);
+        };
+        let signature = adkos_sign::SIGNATURE as u64;
+        if len <= signature || len > MAX_IMAGE + signature {
+            return Err(Error::BadAddress);
+        }
+        let bytes = usize::try_from(len)
+            .ok()
+            .and_then(|len| call.user.read(address, len))
+            .ok_or(Error::BadAddress)?;
+        let (image, signature) = bytes.split_at(bytes.len() - adkos_sign::SIGNATURE);
+        let mut message = Vec::from(PROGRAM_DOMAIN);
+        message.extend_from_slice(&adkos_sign::sha512(image));
+        let signed = match (
+            self.program_key,
+            <&[u8; adkos_sign::SIGNATURE]>::try_from(signature),
+        ) {
+            (Some(key), Ok(signature)) => adkos_sign::verify(key, &message, signature),
+            _ => false,
+        };
+        if !signed {
+            call.user.audit(format_args!(
+                "process {} loaded an unsigned program",
+                call.id
+            ));
+            return Err(Error::AccessDenied);
+        }
+        self.launch(call, Image::Loaded(Arc::from(image)), argument)
+    }
+
+    fn launch(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        image: Image,
+        argument: u64,
+    ) -> Result<u64, Error> {
         let caller = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
         if self.launched.len() >= MAX_LAUNCHED || caller.free_slot().is_none() {
             return Err(Error::NoMemory);

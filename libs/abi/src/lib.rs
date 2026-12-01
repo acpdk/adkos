@@ -1,7 +1,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 10;
+pub const VERSION: u64 = 11;
 pub const MAX_SHARED_PAGES: u64 = 256;
 pub const MAX_MAPPINGS: usize = 64;
 pub const MAX_WAIT: usize = 16;
@@ -11,6 +11,8 @@ pub const MAX_ALLOCATION_PAGES: u64 = 1024;
 pub const MAX_HEAP_PAGES: u64 = 4096;
 pub const MAX_MESSAGE: usize = 4096;
 pub const NO_HANDLE: u64 = u64::MAX;
+pub const MAX_IMAGE: u64 = 1 << 20;
+pub const PROGRAM_DOMAIN: &[u8] = b"adkos-program-1\0";
 
 pub mod call {
     pub const EXIT: u64 = 0;
@@ -32,6 +34,7 @@ pub mod call {
     pub const WAIT: u64 = 16;
     pub const SHARE: u64 = 17;
     pub const SPAWN: u64 = 18;
+    pub const LOAD: u64 = 19;
 }
 
 pub mod rights {

@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use adkos_elf::{Executable, Machine};
-use adkos_kernel::process::{Outcome, Pci, Stats, System, UserAccess};
+use adkos_kernel::process::{Image, Outcome, Pci, Stats, System, UserAccess};
 use adkos_kernel::{UserOutcome, UserRun};
 
 use crate::arch::{self, AddressSpace, PAGE, Serial};
@@ -125,7 +125,7 @@ impl UserAccess for Access<'_> {
         Some(frames)
     }
 
-    fn start(&mut self, id: u32, image: &'static [u8], argument: u64) -> bool {
+    fn start(&mut self, id: u32, image: Image, argument: u64) -> bool {
         spawn(id, image, argument)
     }
 
@@ -160,10 +160,10 @@ fn random_page(start: u64) -> u64 {
     start + arch::random() % REGION_PAGES * PAGE
 }
 
-pub fn spawn(id: u32, image: &'static [u8], argument: u64) -> bool {
+pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
     scheduler::spawn(Box::new(move |_| {
         loop {
-            let run = run(id, image, argument);
+            let run = run(id, image.bytes(), argument);
             let killed = matches!(run.outcome, Some(UserOutcome::Killed { .. }));
             let (restart, events) = {
                 let mut system = SYSTEM.lock();

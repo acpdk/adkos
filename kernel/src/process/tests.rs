@@ -1,7 +1,9 @@
 extern crate std;
 
+use std::boxed::Box;
 use std::collections::HashMap;
 use std::string::String;
+use std::vec;
 use std::vec::Vec;
 
 use super::*;
@@ -89,8 +91,8 @@ impl UserAccess for User {
         Some(0x5000_0000)
     }
 
-    fn start(&mut self, id: u32, image: &'static [u8], argument: u64) -> bool {
-        self.started.push((id, image.len(), argument));
+    fn start(&mut self, id: u32, image: Image, argument: u64) -> bool {
+        self.started.push((id, image.bytes().len(), argument));
         !self.refuse
     }
 
@@ -896,7 +898,11 @@ fn a_restart_drops_the_mappings_of_the_killed_run() {
 fn launcher() -> (System, User, u64) {
     let (mut system, mut user) = system();
     let launcher = system.grant(A, Object::Launcher, Rights::WRITE).unwrap();
-    system.programs(adkos_initrd::archive(&[("hello", b"xyz"), ("net", b"n")]).leak());
+    let key = Box::leak(Box::new(adkos_sign::public_key(&SEED)));
+    system.programs(
+        adkos_initrd::archive(&[("hello", b"xyz"), ("net", b"n")]).leak(),
+        Some(key),
+    );
     user.memory.insert(0x2000, b"hello".to_vec());
     user.memory.insert(0x2100, b"net".to_vec());
     (system, user, launcher)
@@ -993,4 +999,57 @@ fn only_allowed_programs_start_and_failures_leave_nothing_behind() {
         Error::NoMemory.code()
     );
     assert_eq!(system.live(), (17, 16));
+}
+
+const SEED: [u8; adkos_sign::SEED] = [7; adkos_sign::SEED];
+
+fn signed(program: &[u8]) -> Vec<u8> {
+    let mut message = adkos_abi::PROGRAM_DOMAIN.to_vec();
+    message.extend_from_slice(&adkos_sign::sha512(program));
+    let mut bytes = program.to_vec();
+    bytes.extend_from_slice(&adkos_sign::sign(&SEED, &message));
+    bytes
+}
+
+fn load(system: &mut System, user: &mut User, launcher: u64, bytes: Vec<u8>) -> u64 {
+    let len = bytes.len() as u64;
+    user.memory.insert(0x8000, bytes);
+    call(system, user, A, call::LOAD, [launcher, 0x8000, len, 9])
+}
+
+#[test]
+fn signed_programs_load_and_others_are_refused_and_audited() {
+    let (mut system, mut user, launcher) = launcher();
+    let parent = load(&mut system, &mut user, launcher, signed(b"program"));
+    assert_eq!(parent, 2);
+    assert_eq!(user.started, [(100, 7, 9)]);
+    let mut tampered = signed(b"program");
+    tampered[0] ^= 1;
+    assert_eq!(
+        load(&mut system, &mut user, launcher, tampered),
+        Error::AccessDenied.code()
+    );
+    assert_eq!(
+        user.audit.last().map(String::as_str),
+        Some("process 7 loaded an unsigned program")
+    );
+    assert_eq!(
+        load(
+            &mut system,
+            &mut user,
+            launcher,
+            vec![0; adkos_sign::SIGNATURE]
+        ),
+        Error::BadAddress.code()
+    );
+    assert_eq!(
+        load(&mut system, &mut user, 0, signed(b"program")),
+        Error::WrongObject.code()
+    );
+    system.programs(&[], None);
+    assert_eq!(
+        load(&mut system, &mut user, launcher, signed(b"program")),
+        Error::AccessDenied.code()
+    );
+    assert_eq!(user.started.len(), 1);
 }
