@@ -21,7 +21,7 @@ const HEADER: usize = 10;
 const SLOT: usize = 2048;
 const SLOT_LEN: u32 = 2048;
 const RECEIVE_PAGES: u64 = 8;
-const RETRY: u32 = 1 << 14;
+const RETRY: u64 = 1 << 14;
 const POLLS: usize = 1 << 20;
 
 struct Hardware(Mac);
@@ -124,47 +124,66 @@ fn say(line: fmt::Arguments<'_>) -> Result<(), Error> {
     write(CONSOLE, text.as_bytes()).map(drop)
 }
 
+fn report(
+    event: Option<Event>,
+    mac: Mac,
+    stack: &Stack,
+    card: &mut Card,
+    out: &mut [u8; FRAME],
+) -> Result<(), Error> {
+    match event {
+        Some(Event::Bound(lease)) => {
+            say(format_args!(
+                "net ok mac={} ip={} mask={} router={}",
+                Hardware(mac),
+                Ip(lease.address),
+                Ip(lease.mask),
+                Ip(lease.router)
+            ))?;
+            let len = stack.resolve(lease.router, out);
+            card.send(&out[..len])
+        }
+        Some(Event::Resolved(address, found)) => say(format_args!(
+            "net neighbor {} mac={}",
+            Ip(address),
+            Hardware(found)
+        )),
+        Some(Event::Accepted(address, port)) => {
+            say(format_args!("net tcp {}:{port} accepted", Ip(address)))
+        }
+        Some(Event::Closed(address, port, echoed)) => say(format_args!(
+            "net tcp {}:{port} closed echoed={echoed}",
+            Ip(address)
+        )),
+        None => Ok(()),
+    }
+}
+
 fn run() -> Result<(), Error> {
     let (mut card, mac) = Card::open()?;
     let mut stack = Stack::new(mac, u32::from_be_bytes([mac[2], mac[3], mac[4], mac[5]]));
     let (mut incoming, mut outgoing) = ([0; FRAME], [0; FRAME]);
-    let mut idle: u32 = 0;
+    let mut now: u64 = 0;
     loop {
-        if stack.lease().is_none() && idle.is_multiple_of(RETRY) {
+        if stack.lease().is_none() && now.is_multiple_of(RETRY) {
             let len = stack.start(&mut outgoing);
             card.send(&outgoing[..len])?;
         }
+        now = now.wrapping_add(1);
+        let (len, event) = stack.tick(now, &mut outgoing);
+        if len > 0 {
+            card.send(&outgoing[..len])?;
+        }
+        report(event, mac, &stack, &mut card, &mut outgoing)?;
         let Some(len) = card.receive(&mut incoming)? else {
-            idle = idle.wrapping_add(1);
             yield_now();
             continue;
         };
-        idle = 1;
         let (reply, event) = stack.receive(&incoming[..len], &mut outgoing);
         if reply > 0 {
             card.send(&outgoing[..reply])?;
         }
-        match event {
-            Some(Event::Bound(lease)) => {
-                say(format_args!(
-                    "net ok mac={} ip={} mask={} router={}",
-                    Hardware(mac),
-                    Ip(lease.address),
-                    Ip(lease.mask),
-                    Ip(lease.router)
-                ))?;
-                let len = stack.resolve(lease.router, &mut outgoing);
-                card.send(&outgoing[..len])?;
-            }
-            Some(Event::Resolved(address, found)) => {
-                say(format_args!(
-                    "net neighbor {} mac={}",
-                    Ip(address),
-                    Hardware(found)
-                ))?;
-            }
-            None => {}
-        }
+        report(event, mac, &stack, &mut card, &mut outgoing)?;
     }
 }
 

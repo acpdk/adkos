@@ -7,10 +7,10 @@ use super::{
     Mac, OFFER, Stack, UDP_DATA, checksum, ethernet, ipv4, option, parse_ipv4, parse_udp, udp,
 };
 
-const OWN: Mac = [0x52, 0x54, 0, 0x12, 0x34, 0x56];
-const ROUTER: Mac = [0x52, 0x55, 10, 0, 2, 2];
-const GIVEN: Address = [10, 0, 2, 15];
-const SERVER: Address = [10, 0, 2, 2];
+pub(crate) const OWN: Mac = [0x52, 0x54, 0, 0x12, 0x34, 0x56];
+pub(crate) const ROUTER: Mac = [0x52, 0x55, 10, 0, 2, 2];
+pub(crate) const GIVEN: Address = [10, 0, 2, 15];
+pub(crate) const SERVER: Address = [10, 0, 2, 2];
 const ID: u32 = 0x1234_5678;
 
 fn frame(out: &[u8; FRAME], len: usize) -> Vec<u8> {
@@ -51,7 +51,7 @@ fn dhcp_type(sent: &[u8]) -> Option<u8> {
     option(&body[BOOTP + 4..], 53).map(|value| value[0])
 }
 
-fn bound() -> Stack {
+pub(crate) fn bound() -> Stack {
     let mut stack = Stack::new(OWN, ID);
     let mut out = [0; FRAME];
     stack.start(&mut out);

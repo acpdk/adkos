@@ -1,4 +1,5 @@
-use std::net::UdpSocket;
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpStream, UdpSocket};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -107,6 +108,7 @@ impl std::error::Error for Skipped {}
 const FIRMWARE_MEMORY_MIB: u64 = 24;
 const SCREEN_ATTEMPTS: usize = 20;
 const ECHO_ATTEMPTS: usize = 20;
+const STREAM_BYTES: usize = 10_000;
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 
 pub fn run_all(profile: Profile) -> Result {
@@ -342,14 +344,29 @@ fn uses_the_network(session: &mut Session) -> Result {
     for _ in 0..ECHO_ATTEMPTS {
         socket.send_to(b"hello adkos", ("127.0.0.1", session.echo_port))?;
         if let Ok(len) = socket.recv(&mut answer) {
-            return if &answer[..len] == b"hello adkos" {
-                Ok(())
-            } else {
-                Err(format!("udp echo answered {:?}", &answer[..len]).into())
-            };
+            if &answer[..len] != b"hello adkos" {
+                return Err(format!("udp echo answered {:?}", &answer[..len]).into());
+            }
+            return streams(session);
         }
     }
     Err("no udp echo from the guest".into())
+}
+
+fn streams(session: &mut Session) -> Result {
+    let sent: Vec<u8> = (0..=u8::MAX).cycle().take(STREAM_BYTES).collect();
+    let mut stream = TcpStream::connect(("127.0.0.1", session.stream_port))?;
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.write_all(&sent)?;
+    stream.shutdown(Shutdown::Write)?;
+    let mut echoed = Vec::new();
+    stream.read_to_end(&mut echoed)?;
+    if echoed != sent {
+        return Err(format!("tcp echo returned {} of {STREAM_BYTES} bytes", echoed.len()).into());
+    }
+    session.sees("adkos: process 15 says net tcp 10.0.2.2:")?;
+    session.sees(&format!(" closed echoed={STREAM_BYTES}"))?;
+    Ok(())
 }
 
 fn shows(session: &Session, scale: usize, lines: &[&str]) -> Result {
