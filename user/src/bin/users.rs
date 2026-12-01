@@ -10,9 +10,9 @@ use core::fmt::Write;
 
 use adkos_user::{
     Header, MAX_MESSAGE, Registers, Text, account, call_message, clock, entropy, file,
-    send_message, sleep, wait_message, write,
+    send_message, sleep, volume, wait_message, write,
 };
-use adkos_vault::{COST, ENROLL_RANDOM, FILE_RANDOM, Key};
+use adkos_vault::{COST, FILE_RANDOM, KEY, Key, WRAP_RANDOM};
 
 adkos_user::entry!(main);
 
@@ -24,6 +24,10 @@ const ROOT: &str = "/users";
 const MACHINE: &str = "/users/machine";
 const RELEASED: &[u8] = b"adkos users released the machine secret";
 const SECRET: usize = 32;
+const VOLUME: &[u8] = b"adkos volume key";
+const FREE_ATTEMPTS: u32 = 3;
+const FIRST_DELAY: u64 = 1000;
+const MAX_DELAY: u64 = 3_600_000;
 const PATIENCE: u64 = 10_000;
 const MAX_UNLOCKED: usize = 8;
 const MAX_NAME: usize = 32;
@@ -123,18 +127,35 @@ impl Tpm {
         adkos_tpm::handle(&self.call(command)?).map_err(|_| "refused")
     }
 
-    fn release(&mut self, sealed: &[u8], primary: u32) -> Result<[u8; SECRET], Failure> {
-        let load = adkos_tpm::load(primary, sealed).ok_or("corrupt seal")?;
-        let object = self.handle(&load)?;
+    fn release(&mut self, sealed: &[u8]) -> Result<[u8; SECRET], Failure> {
+        let primary = self.handle(&adkos_tpm::primary())?;
+        let object = adkos_tpm::load(primary, sealed)
+            .ok_or("corrupt seal")
+            .and_then(|load| self.handle(&load));
+        let _ = self.call(&adkos_tpm::flush(primary));
+        let object = object?;
         let secret = self.unseal(object);
         let _ = self.call(&adkos_tpm::flush(object));
         secret
     }
 
-    fn cap(&mut self, sealed: &[u8], primary: u32) -> Result<(), Failure> {
+    fn seal(&mut self, secret: &[u8; SECRET]) -> Result<Vec<u8>, Failure> {
+        let values =
+            adkos_tpm::pcr_values(&self.call(&adkos_tpm::read_pcrs())?).map_err(|_| "pcr read")?;
+        if values[1] != [0; SECRET] {
+            return Err("pcr 15 in use");
+        }
+        let primary = self.handle(&adkos_tpm::primary())?;
+        let policy = adkos_tpm::policy(&values[0]);
+        let created = self.call(&adkos_tpm::create(primary, secret, &policy));
+        let _ = self.call(&adkos_tpm::flush(primary));
+        Ok(Vec::from(adkos_tpm::sealed(&created?).map_err(|_| "seal")?))
+    }
+
+    fn cap(&mut self, sealed: &[u8]) -> Result<(), Failure> {
         let answer = self.call(&adkos_tpm::extend(&adkos_crypto::sha256(RELEASED)))?;
         adkos_tpm::done(&answer).map_err(|_| "extend")?;
-        match self.release(sealed, primary) {
+        match self.release(sealed) {
             Err("locked") => Ok(()),
             Ok(_) => Err("not capped"),
             Err(failure) => Err(failure),
@@ -226,6 +247,7 @@ struct Service {
     tpm: Option<Tpm>,
     machine: Result<[u8; SECRET], Failure>,
     unlocked: Vec<(String, Key)>,
+    failed: Vec<(String, u64)>,
 }
 
 impl Service {
@@ -239,40 +261,117 @@ impl Service {
     }
 
     fn start(&mut self) -> Result<[u8; SECRET], Failure> {
-        self.files.directory(ROOT)?;
-        let Some(tpm) = &mut self.tpm else {
-            return Ok([0; SECRET]);
-        };
-        let started = tpm.call(&adkos_tpm::startup())?;
-        match adkos_tpm::done(&started) {
-            Ok(()) | Err(adkos_tpm::INITIALIZE) => {}
-            Err(_) => return Err("startup"),
+        if let Some(tpm) = &mut self.tpm {
+            match adkos_tpm::done(&tpm.call(&adkos_tpm::startup())?) {
+                Ok(()) | Err(adkos_tpm::INITIALIZE) => {}
+                Err(_) => return Err("startup"),
+            }
         }
-        let sealed = match self.files.read(MACHINE) {
-            Ok(sealed) => sealed,
-            Err("not found") => self.seal()?,
-            Err(failure) => return Err(failure),
+        let mut request = [0; MAX_MESSAGE];
+        let (method, blob) = match wait_message(FILES, &mut request) {
+            Ok((header, blob, None)) if header.protocol == volume::PROTOCOL => {
+                (header.method, Vec::from(blob))
+            }
+            _ => return Err("no storage"),
         };
-        let Some(tpm) = &mut self.tpm else {
-            return Err("gone");
+        let opened = match method {
+            volume::NEW => self.fresh(),
+            volume::OPEN => self.release(&blob).map(|secret| (secret, blob)),
+            _ => Ok(([0; SECRET], Vec::new())),
         };
-        let primary = tpm.handle(&adkos_tpm::primary())?;
-        let secret = tpm.release(&sealed, primary);
-        let capped = tpm.cap(&sealed, primary);
-        let _ = tpm.call(&adkos_tpm::flush(primary));
-        capped.and(secret)
+        let answer = match &opened {
+            Ok((secret, sealed)) if method != volume::NONE => {
+                let key = adkos_crypto::derive(secret, VOLUME, b"");
+                (volume::KEY, [&key[..], sealed].concat())
+            }
+            Ok(_) => (volume::KEY, Vec::new()),
+            Err(_) => (volume::FAILED, Vec::new()),
+        };
+        let header = Header {
+            protocol: volume::PROTOCOL,
+            method: answer.0,
+        };
+        send_message(FILES, header, &answer.1, None).map_err(|_| "no storage")?;
+        let (mut secret, mut sealed) = opened?;
+        self.files.directory(ROOT)?;
+        if method == volume::NONE {
+            sealed = match self.files.read(MACHINE) {
+                Ok(sealed) => sealed,
+                Err("not found") => {
+                    let (_, fresh) = self.fresh()?;
+                    self.files.write(MACHINE, &fresh)?;
+                    fresh
+                }
+                Err(failure) => return Err(failure),
+            };
+            secret = self.release(&sealed)?;
+        }
+        if let (Some(tpm), false) = (&mut self.tpm, sealed.is_empty()) {
+            tpm.cap(&sealed)?;
+        }
+        Ok(secret)
     }
 
-    fn seal(&mut self) -> Result<Vec<u8>, Failure> {
-        let fresh = self.random::<SECRET>()?;
-        let tpm = self.tpm.as_mut().ok_or("gone")?;
-        let primary = tpm.handle(&adkos_tpm::primary())?;
-        let created = tpm.call(&adkos_tpm::create(primary, &fresh));
-        let _ = tpm.call(&adkos_tpm::flush(primary));
-        let created = created?;
-        let sealed = adkos_tpm::sealed(&created).map_err(|_| "seal")?;
-        self.files.write(MACHINE, sealed)?;
-        Ok(Vec::from(sealed))
+    fn fresh(&mut self) -> Result<([u8; SECRET], Vec<u8>), Failure> {
+        if self.tpm.is_none() {
+            return Ok(([0; SECRET], Vec::new()));
+        }
+        let secret = self.random::<SECRET>()?;
+        let sealed = self.tpm.as_mut().ok_or("gone")?.seal(&secret)?;
+        Ok((secret, sealed))
+    }
+
+    fn release(&mut self, sealed: &[u8]) -> Result<[u8; SECRET], Failure> {
+        if sealed.is_empty() {
+            return Ok([0; SECRET]);
+        }
+        self.tpm.as_mut().ok_or("tpm missing")?.release(sealed)
+    }
+
+    fn check(&mut self, name: &str, password: &str, machine: &[u8]) -> Result<Key, Failure> {
+        let counter = alloc::format!("{ROOT}/{name}/failures");
+        let failures = match self.files.read(&counter) {
+            Ok(bytes) => bytes.try_into().map_or(0, u32::from_le_bytes),
+            Err("not found") => 0,
+            Err(failure) => return Err(failure),
+        };
+        let last = self
+            .failed
+            .iter()
+            .find(|entry| entry.0 == name)
+            .map_or(0, |entry| entry.1);
+        if clock() < last.saturating_add(delay(failures)) {
+            return Err("too many attempts, wait");
+        }
+        let record = self.files.read(&alloc::format!("{ROOT}/{name}/key"))?;
+        self.failed.retain(|entry| entry.0 != name);
+        if let Some(key) = adkos_vault::unlock(name, password.as_bytes(), machine, &record, COST) {
+            if failures != 0 {
+                self.files.write(&counter, &0u32.to_le_bytes())?;
+            }
+            return Ok(key);
+        }
+        self.files
+            .write(&counter, &failures.saturating_add(1).to_le_bytes())?;
+        if self.failed.len() >= MAX_UNLOCKED {
+            self.failed.remove(0);
+        }
+        self.failed.push((String::from(name), clock()));
+        Err("wrong password")
+    }
+
+    fn rewrap(
+        &mut self,
+        name: &str,
+        password: &str,
+        machine: &[u8],
+        key: &Key,
+    ) -> Result<(), Failure> {
+        let random = self.random::<WRAP_RANDOM>()?;
+        let record = adkos_vault::wrap(name, password.as_bytes(), machine, &random, key, COST)
+            .ok_or("no memory")?;
+        self.files
+            .write(&alloc::format!("{ROOT}/{name}/key"), &record)
     }
 
     fn key(&self, name: &str) -> Result<&Key, Failure> {
@@ -308,31 +407,30 @@ impl Service {
         if !valid(name) {
             return Err("bad name");
         }
-        let record = alloc::format!("{ROOT}/{name}/key");
         match (method, rest) {
             (account::CREATE, &[password]) if !password.is_empty() => {
-                match self.files.read(&record) {
+                match self.files.read(&alloc::format!("{ROOT}/{name}/key")) {
                     Err("not found") => {}
                     Ok(_) => return Err("exists"),
                     Err(failure) => return Err(failure),
                 }
-                let random = self.random::<ENROLL_RANDOM>()?;
-                let (sealed, key) =
-                    adkos_vault::enroll(name, password.as_bytes(), &machine, &random, COST)
-                        .ok_or("no memory")?;
+                let key = self.random::<KEY>()?;
                 self.files.directory(&alloc::format!("{ROOT}/{name}"))?;
                 self.files
                     .directory(&alloc::format!("{ROOT}/{name}/files"))?;
-                self.files.write(&record, &sealed)?;
+                self.rewrap(name, password, &machine, &key)?;
                 self.remember(name, key)?;
                 write!(out, "created {name}").map_err(|_| "output")
             }
             (account::UNLOCK, &[password]) => {
-                let sealed = self.files.read(&record)?;
-                let key = adkos_vault::unlock(name, password.as_bytes(), &machine, &sealed, COST)
-                    .ok_or("wrong password")?;
+                let key = self.check(name, password, &machine)?;
                 self.remember(name, key)?;
                 write!(out, "unlocked {name}").map_err(|_| "output")
+            }
+            (account::PASSWORD, &[old, new]) if !new.is_empty() => {
+                let key = self.check(name, old, &machine)?;
+                self.rewrap(name, new, &machine, &key)?;
+                write!(out, "password changed for {name}").map_err(|_| "output")
             }
             (account::LOCK, &[]) => {
                 self.key(name)?;
@@ -365,6 +463,12 @@ impl Service {
     }
 }
 
+fn delay(failures: u32) -> u64 {
+    failures
+        .checked_sub(FREE_ATTEMPTS)
+        .map_or(0, |extra| (FIRST_DELAY << extra.min(12)).min(MAX_DELAY))
+}
+
 fn valid(name: &str) -> bool {
     (1..=MAX_NAME).contains(&name.len())
         && name
@@ -387,6 +491,7 @@ fn main(tpm: u64) -> u64 {
         tpm: None,
         machine: Err("starting"),
         unlocked: Vec::new(),
+        failed: Vec::new(),
     };
     let present = tpm.as_ref().is_ok_and(Option::is_some);
     service.machine = match tpm {

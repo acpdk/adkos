@@ -12,8 +12,14 @@ fn random<const N: usize>(seed: u8) -> [u8; N] {
 
 #[test]
 fn the_user_key_needs_the_password_the_machine_secret_and_the_name() {
-    let (record, key) = enroll("ana", b"secret", &MACHINE, &random(1), CHEAP).unwrap();
-    assert_eq!(&key[..], &random::<ENROLL_RANDOM>(1)[SALT + NONCE..]);
+    let key = random::<KEY>(40);
+    let record = wrap("ana", b"secret", &MACHINE, &random(1), &key, CHEAP).unwrap();
+    let changed = wrap("ana", b"new one", &MACHINE, &random(2), &key, CHEAP).unwrap();
+    assert_eq!(
+        unlock("ana", b"new one", &MACHINE, &changed, CHEAP),
+        Some(key)
+    );
+    assert_eq!(unlock("ana", b"secret", &MACHINE, &changed, CHEAP), None);
     assert_eq!(
         unlock("ana", b"secret", &MACHINE, &record, CHEAP),
         Some(key)

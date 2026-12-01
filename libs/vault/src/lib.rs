@@ -11,7 +11,7 @@ pub const SALT: usize = 16;
 pub const NONCE: usize = 16;
 pub const KEY: usize = 64;
 pub const RECORD: usize = SALT + NONCE + KEY + TAG;
-pub const ENROLL_RANDOM: usize = SALT + NONCE + KEY;
+pub const WRAP_RANDOM: usize = SALT + NONCE;
 pub const FILE_RANDOM: usize = NONCE + KEY + NONCE;
 pub const OVERHEAD: usize = NONCE + KEY + TAG + NONCE + TAG;
 pub const COST: Cost = Cost {
@@ -34,25 +34,24 @@ fn split<const N: usize>(bytes: &[u8]) -> Option<([u8; N], &[u8])> {
 }
 
 #[must_use]
-pub fn enroll(
+pub fn wrap(
     name: &str,
     password: &[u8],
     machine: &[u8],
-    random: &[u8; ENROLL_RANDOM],
+    random: &[u8; WRAP_RANDOM],
+    key: &Key,
     cost: Cost,
-) -> Option<([u8; RECORD], Key)> {
-    let (salt, rest) = split::<SALT>(random)?;
-    let (nonce, rest) = split::<NONCE>(rest)?;
-    let key: Key = rest.try_into().ok()?;
-    let wrap = wrapping(name, password, machine, &salt, cost)?;
-    let mut wrapped = key;
-    let tag = seal(&wrap, &nonce, &mut wrapped);
+) -> Option<[u8; RECORD]> {
+    let (salt, nonce) = random.split_at(SALT);
+    let nonce: [u8; NONCE] = nonce.try_into().ok()?;
+    let wrapping = wrapping(name, password, machine, salt, cost)?;
+    let mut wrapped = *key;
+    let tag = seal(&wrapping, &nonce, &mut wrapped);
     let mut record = [0; RECORD];
-    record[..SALT].copy_from_slice(&salt);
-    record[SALT..SALT + NONCE].copy_from_slice(&nonce);
-    record[SALT + NONCE..SALT + NONCE + KEY].copy_from_slice(&wrapped);
-    record[SALT + NONCE + KEY..].copy_from_slice(&tag);
-    Some((record, key))
+    record[..WRAP_RANDOM].copy_from_slice(random);
+    record[WRAP_RANDOM..WRAP_RANDOM + KEY].copy_from_slice(&wrapped);
+    record[WRAP_RANDOM + KEY..].copy_from_slice(&tag);
+    Some(record)
 }
 
 #[must_use]

@@ -331,7 +331,7 @@ fn starts_drivers(session: &mut Session, iommu: bool, disk: &str, legacy: usize)
     session.sees(&format!("{disk} ok sectors=2048 first=adkfs"))?;
     session.sees("adkos: process 18 says users ok tpm=no")?;
     let mounted = session.sees("adkos: process 14 says files ok disk=")?;
-    if !mounted.ends_with(" recovered=no blocks=2048 formatted=no") {
+    if !mounted.ends_with(" recovered=no blocks=2048 formatted=no encrypted=no") {
         return Err(format!("unexpected mount {mounted:?}").into());
     }
     Ok(())
@@ -566,12 +566,15 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     let machine = Machine::new(esp.to_path_buf()).tpm();
     let disk = machine.disk();
     let mut session = machine.boot()?;
+    session.sees("adkos-boot: signing key measured into pcr 12")?;
+    session.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2047 formatted=yes encrypted=yes")?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     session.sees("adkos: process 9 says shell ready")?;
     session.type_serial("do /user/ana create hunter2\rset /user/ana/notes top secret\r")?;
     session.type_serial("get /user/ana/notes\rdo /user/ana lock\rget /user/ana/notes\r")?;
     session.type_serial("do /user/ana unlock wrong\rdo /user/ana unlock hunter2\r")?;
     session.type_serial("get /user/ana/notes\rget /file/users/machine\rls /file | pick name\r")?;
+    let says = |line: &str| format!("adkos: process 9 says {line}");
     for line in [
         "> do /user/ana create ***",
         "created ana",
@@ -594,16 +597,44 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
         "> ls /file | pick name",
         "name=users",
     ] {
-        session.expect(&format!("adkos: process 9 says {line}"))?;
+        session.expect(&says(line))?;
     }
-    session.reject("hunter2")?;
-    session.reject("panic")?;
+    session.type_serial("do /user/ana unlock a\rdo /user/ana unlock b\rdo /user/ana unlock c\rdo /user/ana unlock d\r")?;
+    for line in [
+        "error: wrong password",
+        "error: wrong password",
+        "error: wrong password",
+        "error: too many attempts, wait",
+    ] {
+        session.expect(&says(line))?;
+    }
+    thread::sleep(Duration::from_millis(1500));
+    session.type_serial(
+        "do /user/ana password hunter2 swordfish\rdo /user/ana lock\rdo /user/ana unlock hunter2\r",
+    )?;
+    session.type_serial("do /user/ana unlock swordfish\rget /user/ana/notes\r")?;
+    for line in [
+        "> do /user/ana password ***",
+        "password changed for ana",
+        "locked ana",
+        "error: wrong password",
+        "unlocked ana",
+        "top secret",
+    ] {
+        session.expect(&says(line))?;
+    }
+    for secret in ["hunter2", "swordfish", "panic"] {
+        session.reject(secret)?;
+    }
     let image = fs::read(disk)?;
-    if image
-        .windows(b"top secret".len())
-        .any(|window| window == b"top secret")
-    {
-        return Err("the note reached the disk in clear text".into());
+    for clear in [&b"top secret"[..], b"adkfs", b"users", b"notes"] {
+        if image.windows(clear.len()).any(|window| window == clear) {
+            return Err(format!(
+                "{:?} reached the disk in clear text",
+                String::from_utf8_lossy(clear)
+            )
+            .into());
+        }
     }
     Ok(())
 }

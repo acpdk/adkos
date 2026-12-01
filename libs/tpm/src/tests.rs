@@ -29,7 +29,7 @@ fn commands_match_the_specification_encoding() {
     assert_eq!(flush(0x8000_0001), hex("80010000000e0000016580000001"));
     assert_eq!(
         policy_pcr(0x0300_0000),
-        hex("80010000001a0000017f03000000000000000001000b03008000")
+        hex("80010000001a0000017f03000000000000000001000b03009000")
     );
     assert_eq!(
         unseal(0x8000_0001, 0x0300_0000),
@@ -44,13 +44,15 @@ fn commands_match_the_specification_encoding() {
 }
 
 #[test]
-fn the_seal_policy_binds_pcr_15_at_its_reset_value() {
+fn the_seal_policy_binds_the_measured_key_and_pcr_15_at_its_reset_value() {
+    let policy = policy(&[5; DIGEST]);
     assert_eq!(
-        policy().to_vec(),
-        hex("7e247a603cd1052cabc095741b8ee2f7458aabeee960b8ec97d7f090171a039a")
+        policy.to_vec(),
+        hex("1e82f74ef57ad11b7123e5b2c46cf7e0d71d5671c7a62fd527aec34db457ee11")
     );
-    let command = create(0x8000_0000, &[7; 32]);
-    assert!(command.windows(DIGEST).any(|window| window == policy()));
+    let command = create(0x8000_0000, &[7; 32], &policy);
+    assert!(command.windows(DIGEST).any(|window| window == policy));
+    assert_eq!(read_pcrs(), hex("8001000000140000017e00000001000b03009000"));
     assert_eq!(expected_len(&command), Some(command.len()));
     assert_eq!(expected_len(&primary()), Some(primary().len()));
 }
@@ -74,4 +76,18 @@ fn responses_are_checked_and_parsed() {
     let opened = response(0, &[0, 0, 0, 4, 0, 2, 0xab, 0xcd, 0, 0, 1, 0, 0]);
     assert_eq!(unsealed(&opened), Ok(&[0xab, 0xcd][..]));
     assert_eq!(expected_len(&[0x80, 1, 0, 0, 0, 4]), None);
+    let values = [
+        &[0, 0, 0, 7][..],
+        &selection(),
+        &[0, 0, 0, 2, 0, 32],
+        &[1; 32],
+        &[0, 32],
+        &[2; 32],
+    ]
+    .concat();
+    assert_eq!(pcr_values(&response(0, &values)), Ok([[1; 32], [2; 32]]));
+    assert_eq!(
+        pcr_values(&response(0, &values[..values.len() - 1])),
+        Err(MALFORMED)
+    );
 }

@@ -16,6 +16,7 @@ const PORT_ATTEMPTS: usize = 200;
 const SHIFT_HOLD_MS: u64 = 20;
 const SCRATCH_SECTORS: usize = 2048;
 const SCRATCH_PROGRAM: &str = "hello";
+const SCRATCH_MARK: &[u8] = b"adkos-scratch";
 const FILE_CHUNK: usize = 32 * 1024;
 const SCREEN_TIMEOUT: Duration = Duration::from_secs(5);
 const SCREEN_POLL: Duration = Duration::from_millis(100);
@@ -254,7 +255,7 @@ impl Machine {
                 "-drive",
                 &format!(
                     "if=none,id=scratch,format=raw,file={}",
-                    escape(&scratch_disk(&self.esp)?)
+                    escape(&scratch_disk(&self.esp, self.tpm)?)
                 ),
                 "-device",
                 self.scratch,
@@ -510,8 +511,14 @@ impl Drop for Session {
     }
 }
 
-fn scratch_disk(esp: &Path) -> Result<PathBuf> {
+fn scratch_disk(esp: &Path, blank: bool) -> Result<PathBuf> {
     let path = sibling(esp, "scratch.img");
+    if blank {
+        let mut image = vec![0; SCRATCH_SECTORS * adkos_fs::BLOCK];
+        image[..SCRATCH_MARK.len()].copy_from_slice(SCRATCH_MARK);
+        fs::write(&path, image)?;
+        return Ok(path);
+    }
     let initrd = fs::read(esp.join(crate::build::INITRD_PATH))?;
     let program = adkos_initrd::files(&initrd)
         .find_map(|file| file.ok().filter(|file| file.name == SCRATCH_PROGRAM))

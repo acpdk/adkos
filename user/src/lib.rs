@@ -715,6 +715,16 @@ pub mod account {
     pub const SET: u32 = 4;
     pub const DONE: u32 = 5;
     pub const FAILED: u32 = 6;
+    pub const PASSWORD: u32 = 7;
+}
+
+pub mod volume {
+    pub const PROTOCOL: u32 = 9;
+    pub const NONE: u32 = 0;
+    pub const NEW: u32 = 1;
+    pub const OPEN: u32 = 2;
+    pub const KEY: u32 = 3;
+    pub const FAILED: u32 = 4;
 }
 
 pub mod screen {
