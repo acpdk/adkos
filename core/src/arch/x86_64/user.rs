@@ -12,6 +12,7 @@ pub const PAGE: u64 = 4096;
 const USER_END: u64 = 1 << 47;
 const USER_FLAGS: u64 = 0x202;
 const DEVICE: u64 = 1 << 9;
+const UNCACHED: u64 = 0b11 << 3;
 
 global_asm!(
     ".section .text",
@@ -247,12 +248,17 @@ impl AddressSpace {
         address: u64,
         physical: u64,
         size: u64,
-        owned: bool,
+        (owned, uncached): (bool, bool),
         allocate: impl FnMut() -> Option<u64>,
     ) -> bool {
         let pages = size.div_ceil(PAGE);
         let frames = (0..pages).map(|page| physical + page * PAGE);
-        self.map_frames(address, (frames, pages), owned, true, allocate)
+        let access = if uncached {
+            WRITABLE | UNCACHED
+        } else {
+            WRITABLE
+        };
+        self.map_frames(address, (frames, pages), owned, access, allocate)
     }
 
     pub fn map_shared(
@@ -266,7 +272,7 @@ impl AddressSpace {
             address,
             (frames.iter().copied(), frames.len() as u64),
             false,
-            writable,
+            if writable { WRITABLE } else { 0 },
             allocate,
         )
     }
@@ -276,7 +282,7 @@ impl AddressSpace {
         address: u64,
         (frames, count): (impl Iterator<Item = u64>, u64),
         owned: bool,
-        writable: bool,
+        access: u64,
         mut allocate: impl FnMut() -> Option<u64>,
     ) -> bool {
         let Some(end) = count
@@ -303,7 +309,6 @@ impl AddressSpace {
             return false;
         }
         let kind = if owned { 0 } else { DEVICE };
-        let access = if writable { WRITABLE } else { 0 };
         for (page, frame) in pages.zip(frames) {
             if let Some(entry) = leaf(self.root, page, false, || None) {
                 // SAFETY: the entry belongs to this space and was checked to be free; owned frames were just handed to this space and are cleared through the physical window, borrowed frames are never released by this space.

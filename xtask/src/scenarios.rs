@@ -61,7 +61,8 @@ const SCENARIOS: [(&str, Check); 15] = [
             Machine::new(esp.to_path_buf())
                 .cpus(2)
                 .option("-device", "intel-iommu")
-                .option("-device", "edu"),
+                .option("-device", "edu")
+                .nvme(),
             "cpus=2 online=2 io-apics=1 apic=xapic clock=acpi-pm",
         )
     }),
@@ -199,6 +200,11 @@ fn boots(machine: Machine, hardware: &str) -> Result {
 fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     let memory_mib = machine.memory_mib();
     let iommu = machine.uses("intel-iommu");
+    let disk = if machine.uses("nvme") {
+        "nvme"
+    } else {
+        "block"
+    };
     let mut session = machine.boot()?;
     session.expect("adkos-boot: loading \\adkos\\kernel")?;
     session.expect("adkos-boot: kernel at 0x")?;
@@ -222,7 +228,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         .and_then(|rest| rest.split_whitespace().next())
         .unwrap_or_default();
     session.expect(&format!("adkos: threads ok count=16 cpus={online}"))?;
-    session.expect("adkos: initrd files=11 hello=")?;
+    session.expect("adkos: initrd files=12 hello=")?;
     for (id, outcome) in [
         (1, "exited code=0"),
         (2, "killed page-fault code=0x5 address=0xffffffff80000000"),
@@ -259,25 +265,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     if !SLEEP_RANGE.contains(&slept) {
         return Err(format!("a 1 s sleep took {slept:?}").into());
     }
-    let started = session.expect("adkos: drivers started display=yes blocks=2 net=yes pci=")?;
-    if !started.ends_with(" interrupts=3") {
-        return Err(format!("drivers lack interrupts: {started:?}").into());
-    }
-    let isolated = if iommu {
-        session.sees("adkos: iommu units=1 active=yes")?;
-        session.sees("adkos: iommu mapped dma=yes stray dma blocked=yes")?;
-        " isolated=3 "
-    } else {
-        " isolated=0 "
-    };
-    if !started.contains(isolated) {
-        return Err(format!("drivers not isolated as expected: {started:?}").into());
-    }
-    session.sees("block ok sectors=2048 first=adkos-scratch")?;
-    let mounted = session.sees("adkos: process 14 says files ok disk=")?;
-    if !mounted.ends_with("blocks=2048 formatted=yes") {
-        return Err(format!("unexpected mount {mounted:?}").into());
-    }
+    starts_drivers(&mut session, iommu, disk)?;
     uses_the_console(&mut session)?;
     uses_the_network(&mut session)?;
     stays_idle(&mut session)?;
@@ -295,6 +283,29 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
                 .into(),
         )
     }
+}
+
+fn starts_drivers(session: &mut Session, iommu: bool, disk: &str) -> Result {
+    let started = session.expect("adkos: drivers started display=yes blocks=2 net=yes pci=")?;
+    if !started.ends_with(" interrupts=3") {
+        return Err(format!("drivers lack interrupts: {started:?}").into());
+    }
+    let isolated = if iommu {
+        session.sees("adkos: iommu units=1 active=yes")?;
+        session.sees("adkos: iommu mapped dma=yes stray dma blocked=yes")?;
+        " isolated=3 "
+    } else {
+        " isolated=0 "
+    };
+    if !started.contains(isolated) {
+        return Err(format!("drivers not isolated as expected: {started:?}").into());
+    }
+    session.sees(&format!("{disk} ok sectors=2048 first=adkos-scratch"))?;
+    let mounted = session.sees("adkos: process 14 says files ok disk=")?;
+    if !mounted.ends_with("blocks=2048 formatted=yes") {
+        return Err(format!("unexpected mount {mounted:?}").into());
+    }
+    Ok(())
 }
 
 fn uses_the_console(session: &mut Session) -> Result {

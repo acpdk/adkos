@@ -2,12 +2,11 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
-use core::fmt::Write;
-
 use adkos_user::{
-    Dma, Error, Header, MAX_MESSAGE, Text, block, clock, pause, port_read, send_message,
+    Dma, Error,
+    block::{self, SECTOR},
+    clock, pause, port_read,
     virtio::{self, DEVICE_WRITES, NEXT, Queue},
-    wait_message, write,
 };
 
 adkos_user::entry!(main);
@@ -16,7 +15,6 @@ const DEVICE: u64 = 0;
 const MEMORY: u64 = 1;
 const CONSOLE: u64 = 2;
 const CLIENT: u64 = 3;
-const SECTOR: usize = 512;
 const SECTOR_LEN: u32 = 512;
 const READ: u32 = 0;
 const WRITE: u32 = 1;
@@ -88,7 +86,7 @@ fn main(argument: u64) -> u64 {
 }
 
 fn serve(interrupts: bool) -> u64 {
-    let Ok(mut queue) = Disk::open(interrupts) else {
+    let Ok(disk) = Disk::open(interrupts) else {
         return 1;
     };
     let capacity = virtio::config(interrupts);
@@ -97,62 +95,19 @@ fn serve(interrupts: bool) -> u64 {
     let [Ok(low), Ok(high)] = capacity else {
         return 2;
     };
-    let sectors = high << 32 | low;
-    let mut first = [0; SECTOR];
-    if sectors == 0 || queue.request(READ, 0, &mut first).is_err() {
-        return 3;
+    let mut disk = Sized(disk, high << 32 | low);
+    block::serve(&mut disk, "block", CONSOLE, CLIENT)
+}
+
+struct Sized(Disk, u64);
+
+impl block::Disk for Sized {
+    fn sectors(&self) -> u64 {
+        self.1
     }
-    let name = first
-        .iter()
-        .take_while(|byte| byte.is_ascii_graphic())
-        .take(32)
-        .count();
-    let mut line = Text::<96>::new();
-    let shown = core::str::from_utf8(&first[..name]).unwrap_or_default();
-    if write!(line, "block ok sectors={sectors} first={shown}").is_err()
-        || write(CONSOLE, line.as_bytes()).is_err()
-    {
-        return 4;
-    }
-    let mut buffer = [0; MAX_MESSAGE];
-    loop {
-        let (method, payload) = match wait_message(CLIENT, &mut buffer) {
-            Ok((header, payload, None)) if header.protocol == block::PROTOCOL => {
-                (header.method, payload)
-            }
-            Err(Error::PeerClosed | Error::BadHandle) => return 0,
-            _ => return 5,
-        };
-        let sector = payload
-            .get(..8)
-            .and_then(|bytes| bytes.try_into().ok())
-            .map(u64::from_le_bytes)
-            .filter(|&sector| sector < sectors);
-        let mut data = [0; SECTOR];
-        let len = match (method, sector, payload.get(8..)) {
-            (block::SIZE, _, _) => {
-                data[..8].copy_from_slice(&sectors.to_le_bytes());
-                Some(8)
-            }
-            (block::READ, Some(sector), _) => {
-                queue.request(READ, sector, &mut data).ok().map(|()| SECTOR)
-            }
-            (block::WRITE, Some(sector), Some(bytes)) if bytes.len() == SECTOR => {
-                data.copy_from_slice(bytes);
-                queue.request(WRITE, sector, &mut data).ok().map(|()| 0)
-            }
-            _ => None,
-        };
-        let header = Header {
-            protocol: block::PROTOCOL,
-            method: if len.is_some() {
-                block::DONE
-            } else {
-                block::FAILED
-            },
-        };
-        if send_message(CLIENT, header, &data[..len.unwrap_or(0)], None).is_err() {
-            return 0;
-        }
+
+    fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8; SECTOR]) -> Result<(), Error> {
+        self.0
+            .request(if write { WRITE } else { READ }, sector, data)
     }
 }

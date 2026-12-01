@@ -16,6 +16,7 @@ mod user;
 
 use core::fmt::{self, Write};
 use core::ptr::with_exposed_provenance_mut;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use adkos_acpi::{PhysicalMemory, Topology};
 use adkos_bootinfo::{BootInfo, MemoryRegion, Span};
@@ -160,11 +161,15 @@ impl Platform for Machine {
     }
 
     fn interrupt(&mut self, table: u64, owner: u32) -> Option<u8> {
-        if !table.is_multiple_of(16) || table + 16 > adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW {
+        if !table.is_multiple_of(16) {
+            return None;
+        }
+        let page = REGISTER_PAGES.fetch_add(PAGE, Ordering::Relaxed);
+        if page >= REGISTERS_END || !arch::map_registers(page, table, allocate_frame) {
             return None;
         }
         let vector = arch::claim_vector(owner)?;
-        let entry = self.direct_map::<u32>(table);
+        let entry = with_exposed_provenance_mut::<u32>((page + table % PAGE) as usize);
         let address = arch::message_address();
         let words = [address as u32, (address >> 32) as u32, u32::from(vector), 0];
         for (index, word) in words.into_iter().enumerate() {
@@ -180,6 +185,9 @@ fn clock() -> u64 {
 }
 
 const TIMER_HZ: u32 = 100;
+const PAGE: u64 = 4096;
+const REGISTERS_END: u64 = 0xffff_f000_0010_0000;
+static REGISTER_PAGES: AtomicU64 = AtomicU64::new(0xffff_f000_0000_0000);
 
 struct Firmware<'a> {
     physical_offset: u64,

@@ -103,6 +103,34 @@ pub fn claim_io(platform: &mut impl Platform, pci: &Pci) -> Option<(u16, u16)> {
     Some((base, count))
 }
 
+pub fn claim_memory(platform: &mut impl Platform, pci: &Pci) -> Option<(u64, u64)> {
+    let low = read(platform, pci, BAR0);
+    if low & IO_BAR != 0 {
+        return None;
+    }
+    let wide = low & 0b110 == MEMORY_64;
+    let command = read(platform, pci, COMMAND) & 0xffff;
+    platform.pci_write(address(pci, COMMAND), command & !(MEMORY_SPACE | IO_SPACE));
+    let mut size = |offset: u8| {
+        let value = read(platform, pci, offset);
+        platform.pci_write(address(pci, offset), u32::MAX);
+        let mask = read(platform, pci, offset);
+        platform.pci_write(address(pci, offset), value);
+        (value, mask)
+    };
+    let (_, low_mask) = size(BAR0);
+    let (high, high_mask) = if wide { size(BAR0 + 4) } else { (0, u32::MAX) };
+    let base = u64::from(high) << 32 | u64::from(low & !0xf);
+    let mask = u64::from(high_mask) << 32 | u64::from(low_mask & !0xf);
+    let size = mask.wrapping_neg();
+    if base == 0 || size == 0 || !size.is_power_of_two() {
+        platform.pci_write(address(pci, COMMAND), command);
+        return None;
+    }
+    platform.pci_write(address(pci, COMMAND), command | MEMORY_SPACE | BUS_MASTER);
+    Some((base, size))
+}
+
 pub fn message_interrupts(platform: &mut impl Platform, pci: &Pci) -> Option<(u8, u64)> {
     let status = read(platform, pci, COMMAND);
     if status & CAPABILITIES == 0 {

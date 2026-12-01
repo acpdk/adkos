@@ -514,12 +514,122 @@ impl Framebuffer {
 }
 
 pub mod block {
+    use core::fmt::Write;
+
+    use super::{Error, Header, MAX_MESSAGE, Text, send_message, wait_message};
+
     pub const PROTOCOL: u32 = 4;
     pub const READ: u32 = 0;
     pub const WRITE: u32 = 1;
     pub const SIZE: u32 = 2;
     pub const DONE: u32 = 3;
     pub const FAILED: u32 = 4;
+    pub const SECTOR: usize = 512;
+
+    pub trait Disk {
+        fn sectors(&self) -> u64;
+        fn transfer(
+            &mut self,
+            write: bool,
+            sector: u64,
+            data: &mut [u8; SECTOR],
+        ) -> Result<(), Error>;
+    }
+
+    pub fn serve(disk: &mut impl Disk, name: &str, console: u64, client: u64) -> u64 {
+        let sectors = disk.sectors();
+        let mut first = [0; SECTOR];
+        if sectors == 0 || disk.transfer(false, 0, &mut first).is_err() {
+            return 3;
+        }
+        let label = first
+            .iter()
+            .take_while(|byte| byte.is_ascii_graphic())
+            .take(32)
+            .count();
+        let mut line = Text::<96>::new();
+        let shown = core::str::from_utf8(&first[..label]).unwrap_or_default();
+        if write!(line, "{name} ok sectors={sectors} first={shown}").is_err()
+            || super::write(console, line.as_bytes()).is_err()
+        {
+            return 4;
+        }
+        let mut buffer = [0; MAX_MESSAGE];
+        loop {
+            let (method, payload) = match wait_message(client, &mut buffer) {
+                Ok((header, payload, None)) if header.protocol == PROTOCOL => {
+                    (header.method, payload)
+                }
+                Err(Error::PeerClosed | Error::BadHandle) => return 0,
+                _ => return 5,
+            };
+            let sector = payload
+                .get(..8)
+                .and_then(|bytes| bytes.try_into().ok())
+                .map(u64::from_le_bytes)
+                .filter(|&sector| sector < sectors);
+            let mut data = [0; SECTOR];
+            let len = match (method, sector, payload.get(8..)) {
+                (SIZE, _, _) => {
+                    data[..8].copy_from_slice(&sectors.to_le_bytes());
+                    Some(8)
+                }
+                (READ, Some(sector), _) => disk
+                    .transfer(false, sector, &mut data)
+                    .ok()
+                    .map(|()| SECTOR),
+                (WRITE, Some(sector), Some(bytes)) if bytes.len() == SECTOR => {
+                    data.copy_from_slice(bytes);
+                    disk.transfer(true, sector, &mut data).ok().map(|()| 0)
+                }
+                _ => None,
+            };
+            let header = Header {
+                protocol: PROTOCOL,
+                method: if len.is_some() { DONE } else { FAILED },
+            };
+            if send_message(client, header, &data[..len.unwrap_or(0)], None).is_err() {
+                return 0;
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Registers {
+    base: *mut u32,
+    len: usize,
+}
+
+impl Registers {
+    pub fn map(handle: u64) -> Result<Self, Error> {
+        let mut size = 0_u64;
+        let address = checked(call::MAP, [handle, 0, (&raw mut size).addr() as u64, 0])?;
+        let convert = |value: u64| usize::try_from(value).map_err(|_| Error::BadAddress);
+        Ok(Self {
+            base: core::ptr::with_exposed_provenance_mut(convert(address)?),
+            len: convert(size)?,
+        })
+    }
+
+    fn register(&self, offset: usize) -> Option<*mut u32> {
+        (offset.is_multiple_of(4) && offset + 4 <= self.len)
+            .then(|| self.base.wrapping_add(offset / 4))
+    }
+
+    #[must_use]
+    pub fn read(&self, offset: usize) -> u32 {
+        // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the offset is aligned and in bounds.
+        self.register(offset)
+            .map_or(u32::MAX, |register| unsafe { register.read_volatile() })
+    }
+
+    pub fn write(&mut self, offset: usize, value: u32) {
+        if let Some(register) = self.register(offset) {
+            // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the offset is aligned and in bounds.
+            unsafe { register.write_volatile(value) };
+        }
+    }
 }
 
 pub mod file {
