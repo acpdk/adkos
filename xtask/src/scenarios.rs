@@ -17,7 +17,7 @@ const AMD_IOMMU: &str = "amd-iommu";
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 21] = [
+const SCENARIOS: [(&str, Check); 22] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -89,6 +89,10 @@ const SCENARIOS: [(&str, Check); 21] = [
         )
     }),
     ("types_on_a_usb_keyboard", types_on_a_usb_keyboard),
+    (
+        "reads_usb_storage_behind_a_hub",
+        reads_usb_storage_behind_a_hub,
+    ),
     (
         "keeps_users_encrypted_with_a_tpm",
         keeps_users_encrypted_with_a_tpm,
@@ -696,6 +700,20 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
     session.sees("adkos: process 18 says users ok")?;
     session.press_keys("get /sys/mem free\n")?;
     session.sees("adkos: process 17 says xhci first key")?;
+    session.sees("adkos: process 9 says > get /sys/mem free")?;
+    session.reject("panic")
+}
+
+fn reads_usb_storage_behind_a_hub(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf()).usb_storage().boot()?;
+    session.sees("adkos: process 17 says xhci hub port=5 ports=8")?;
+    session.sees("adkos: process 17 says xhci keyboard port=5.1")?;
+    session.sees(&format!(
+        "adkos: process 17 says xhci storage port=5.2 blocks={} first=adkfs...",
+        qemu::SCRATCH_SECTORS
+    ))?;
+    session.sees("adkos: process 9 says shell ready")?;
+    session.press_keys("get /sys/mem free\n")?;
     session.sees("adkos: process 9 says > get /sys/mem free")?;
     session.reject("panic")
 }

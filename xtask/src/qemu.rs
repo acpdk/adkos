@@ -15,7 +15,7 @@ const PORT_ATTEMPTS: usize = 200;
 
 const SHIFT_HOLD_MS: u64 = 20;
 const KEY_GAP_MS: u64 = 20;
-const SCRATCH_SECTORS: usize = 2048;
+pub const SCRATCH_SECTORS: usize = 2048;
 const SCRATCH_PROGRAM: &str = "hello";
 const SCRATCH_MARK: &[u8] = b"adkos-scratch";
 const FILE_CHUNK: usize = 32 * 1024;
@@ -128,6 +128,16 @@ impl Machine {
             scratch: "nvme,drive=scratch,serial=adkos",
             ..self
         }
+    }
+
+    pub fn usb_storage(self) -> Self {
+        Self {
+            scratch: "usb-storage,drive=scratch,bus=usb.0,port=1.2",
+            ..self
+        }
+        .option("-device", "qemu-xhci,id=usb")
+        .option("-device", "usb-hub,bus=usb.0,port=1")
+        .option("-device", "usb-kbd,bus=usb.0,port=1.1")
     }
 
     pub fn disk(&self) -> PathBuf {
