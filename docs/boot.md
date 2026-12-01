@@ -504,8 +504,8 @@ The shell talks to `users` over the account protocol (8):
 `get /user/<name>/<file>`. It echoes those lines with the password replaced by
 `***`. Every boot scenario expects `users ok tpm=no`; the
 `keeps_users_encrypted_with_a_tpm` scenario (skipped without swtpm, except in
-CI, which installs it and sets `ADKOS_NO_SKIP` so that a skipped scenario
-fails) attaches a
+CI, which installs it and sets `ADKOS_REQUIRE_TOOLS` so that a missing tool
+fails the run) attaches a
 `tpm-tis` backed by swtpm and a blank scratch disk, expects the measurement,
 an encrypted format and `users ok tpm=yes`, creates a user, stores a note,
 locks, fails with a wrong password, unlocks, reads the note back, checks that

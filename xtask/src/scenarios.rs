@@ -161,16 +161,26 @@ const SCENARIOS: [(&str, Check); 23] = [
     }),
 ];
 
+/// A scenario that cannot run here: the host CPU lacks a feature, or a tool
+/// (`tool` is true) is not installed.
 #[derive(Debug)]
-struct Skipped(String);
+struct Skipped {
+    reason: String,
+    tool: bool,
+}
 
 impl fmt::Display for Skipped {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
+        formatter.write_str(&self.reason)
     }
 }
 
 impl std::error::Error for Skipped {}
+
+fn skip(reason: &str, tool: bool) -> Result {
+    let reason = reason.to_owned();
+    Err(Box::new(Skipped { reason, tool }))
+}
 
 const FIRMWARE_MEMORY_MIB: u64 = 24;
 const SCREEN_ATTEMPTS: usize = 20;
@@ -212,13 +222,17 @@ pub fn run_all(profile: Profile) -> Result {
             )
         })
         .collect();
-    // CI sets ADKOS_NO_SKIP so that a scenario cannot pass there by being skipped.
-    let strict = env::var_os("ADKOS_NO_SKIP").is_some();
+    // CI sets ADKOS_REQUIRE_TOOLS so that a missing tool fails instead of skipping.
+    let strict = env::var_os("ADKOS_REQUIRE_TOOLS").is_some();
     let mut failed = 0;
     for (name, result) in &results {
         match result {
             Ok(()) => println!("scenario {name} ... ok"),
-            Err(error) if error.is::<Skipped>() && !strict => {
+            Err(error)
+                if error
+                    .downcast_ref::<Skipped>()
+                    .is_some_and(|skipped| !(strict && skipped.tool)) =>
+            {
                 println!("scenario {name} ... skipped: {error}");
             }
             Err(error) => {
@@ -312,7 +326,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     session.expect(protections)?;
     session.expect("adkos: hello from the kernel")?;
     if let Some(warning) = session.saw("doesn't support requested feature") {
-        return Err(Box::new(Skipped(warning.clone())));
+        return skip(warning, false);
     }
     let report = session.expect("adkos: memory usable=")?;
     session.expect("adkos: frames free=")?;
@@ -785,7 +799,7 @@ fn reads_usb_storage_behind_a_hub(esp: &Path) -> Result {
 
 fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
-        return Err(Box::new(Skipped("swtpm is not installed".to_owned())));
+        return skip("swtpm is not installed", true);
     }
     let mut session = Machine::new(esp.to_path_buf()).crb_tpm().boot()?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
@@ -821,7 +835,7 @@ fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
 
 fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
-        return Err(Box::new(Skipped("swtpm is not installed".to_owned())));
+        return skip("swtpm is not installed", true);
     }
     let machine = Machine::new(esp.to_path_buf()).tpm();
     let disk = machine.disk();
