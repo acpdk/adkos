@@ -5,7 +5,7 @@ use super::{
 const MOST: usize = 3;
 
 #[kani::proof]
-#[kani::unwind(6)]
+#[kani::unwind(10)]
 fn a_hostile_descriptor_never_targets_the_journal() {
     let descriptor: [u8; DESCRIPTOR] = kani::any();
     let capacity = kani::any_where(|capacity: &usize| *capacity <= MOST);
@@ -61,7 +61,7 @@ fn every_crash_point_leaves_all_or_nothing() {
 }
 
 #[kani::proof]
-#[kani::unwind(8)]
+#[kani::unwind(20)]
 fn a_hostile_directory_leaf_never_overruns() {
     let mut leaf: [u8; BLOCK] = kani::any();
     let used = kani::any_where(|used: &usize| *used <= 3 * 6);
