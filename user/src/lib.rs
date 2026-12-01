@@ -734,6 +734,8 @@ pub mod account {
     pub const PASSWORD: u32 = 7;
     pub const REMOVE: u32 = 8;
     pub const ERASE: u32 = 9;
+    pub const KEEP: u32 = 10;
+    pub const RECOVER: u32 = 11;
 }
 
 pub mod volume {

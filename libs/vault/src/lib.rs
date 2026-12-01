@@ -19,6 +19,10 @@ pub const COST: Cost = Cost {
     passes: 4,
 };
 const FILE_SALT: &[u8] = b"adkos file key";
+const CLASS_SALT: &[u8] = b"adkos protection class";
+pub const UNLOCKED: u8 = 0;
+pub const AFTER_FIRST_UNLOCK: u8 = 1;
+pub const RECOVERY: usize = 20;
 
 pub type Key = [u8; KEY];
 
@@ -71,6 +75,23 @@ pub fn unlock(
     let tag: [u8; TAG] = rest.try_into().ok()?;
     let wrap = wrapping(name, password, machine, &salt, cost)?;
     open(&wrap, &nonce, &mut key, &tag).then_some(key)
+}
+
+#[must_use]
+pub fn class_key(user: &Key, class: u8) -> Key {
+    derive(user, CLASS_SALT, &[class])
+}
+
+#[must_use]
+pub fn recovery_code(random: &[u8; RECOVERY]) -> [u8; RECOVERY * 2 + RECOVERY / 2 - 1] {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut code = [b'-'; RECOVERY * 2 + RECOVERY / 2 - 1];
+    for (at, byte) in random.iter().enumerate() {
+        let place = at * 2 + at / 2;
+        code[place] = DIGITS[usize::from(byte >> 4)];
+        code[place + 1] = DIGITS[usize::from(byte & 0xf)];
+    }
+    code
 }
 
 #[must_use]

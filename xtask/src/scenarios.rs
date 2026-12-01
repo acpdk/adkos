@@ -707,9 +707,30 @@ fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).crb_tpm().boot()?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     session.sees("adkos: process 9 says shell ready")?;
-    session.type_serial("do /user/ana create hunter2\ryes\rset /user/ana/notes top secret\r")?;
-    session.type_serial("do /user/ana lock\rdo /user/ana unlock hunter2\rget /user/ana/notes\r")?;
-    for line in ["created ana", "locked ana", "unlocked ana", "top secret"] {
+    session.type_serial("do /user/ana create hunter2\ryes\r")?;
+    session.expect("adkos: process 9 says created ana")?;
+    let recovery = session.expect("adkos: process 9 says recovery key ")?;
+    let code = recovery
+        .rsplit(' ')
+        .next()
+        .filter(|code| code.len() == 49)
+        .ok_or("no recovery key")?
+        .to_owned();
+    session.type_serial("set /user/ana/notes top secret\rkeep /user/ana/token sync\r")?;
+    session.type_serial("do /user/ana lock\rget /user/ana/token\rget /user/ana/notes\r")?;
+    session.type_serial(&format!("do /user/ana recover {code} swordfish\r"))?;
+    session
+        .type_serial("get /user/ana/notes\rdo /user/ana lock\rdo /user/ana unlock swordfish\r")?;
+    for line in [
+        "locked ana",
+        "sync",
+        "error: locked",
+        "> do /user/ana recover ***",
+        "recovered ana",
+        "top secret",
+        "locked ana",
+        "unlocked ana",
+    ] {
         session.expect(&format!("adkos: process 9 says {line}"))?;
     }
     Ok(())

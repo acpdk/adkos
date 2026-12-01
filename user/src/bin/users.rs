@@ -12,7 +12,9 @@ use adkos_user::{
     Header, MAX_MESSAGE, Registers, Text, account, call_message, clock, entropy, file,
     send_message, sleep, volume, wait_message, write,
 };
-use adkos_vault::{COST, FILE_RANDOM, KEY, Key, WRAP_RANDOM};
+use adkos_vault::{
+    AFTER_FIRST_UNLOCK, COST, FILE_RANDOM, KEY, Key, RECOVERY, UNLOCKED, WRAP_RANDOM,
+};
 
 adkos_user::entry!(main);
 
@@ -353,6 +355,7 @@ struct Service {
     tpm: Option<Tpm>,
     machine: Result<[u8; SECRET], Failure>,
     unlocked: Vec<(String, Key)>,
+    kept: Vec<(String, Key)>,
     failed: Vec<(String, u64)>,
 }
 
@@ -434,7 +437,13 @@ impl Service {
         self.tpm.as_mut().ok_or("tpm missing")?.release(sealed)
     }
 
-    fn check(&mut self, name: &str, password: &str, machine: &[u8]) -> Result<Key, Failure> {
+    fn check(
+        &mut self,
+        name: &str,
+        password: &str,
+        machine: &[u8],
+        record: &str,
+    ) -> Result<Key, Failure> {
         let counter = alloc::format!("{ROOT}/{name}/failures");
         let failures = match self.files.read(&counter) {
             Ok(bytes) => bytes.try_into().map_or(0, u32::from_le_bytes),
@@ -449,7 +458,7 @@ impl Service {
         if clock() < last.saturating_add(delay(failures)) {
             return Err("too many attempts, wait");
         }
-        let record = self.files.read(&alloc::format!("{ROOT}/{name}/key"))?;
+        let record = self.files.read(&alloc::format!("{ROOT}/{name}/{record}"))?;
         self.failed.retain(|entry| entry.0 != name);
         if let Some(key) = adkos_vault::unlock(name, password.as_bytes(), machine, &record, COST) {
             if failures != 0 {
@@ -472,37 +481,58 @@ impl Service {
         password: &str,
         machine: &[u8],
         key: &Key,
+        record: &str,
     ) -> Result<(), Failure> {
         let random = self.random::<WRAP_RANDOM>()?;
-        let record = adkos_vault::wrap(name, password.as_bytes(), machine, &random, key, COST)
+        let wrapped = adkos_vault::wrap(name, password.as_bytes(), machine, &random, key, COST)
             .ok_or("no memory")?;
         self.files
-            .write(&alloc::format!("{ROOT}/{name}/key"), &record)
+            .write(&alloc::format!("{ROOT}/{name}/{record}"), &wrapped)
+    }
+
+    fn class_key(&self, name: &str, class: u8) -> Result<Key, Failure> {
+        match class {
+            UNLOCKED => Ok(adkos_vault::class_key(self.key(name)?, UNLOCKED)),
+            AFTER_FIRST_UNLOCK => find_key(&self.kept, name).copied().ok_or("locked"),
+            _ => Err("tampered"),
+        }
+    }
+
+    fn store(&mut self, name: &str, item: &str, text: &str, class: u8) -> Result<usize, Failure> {
+        let key = self.class_key(name, class)?;
+        let random = self.random::<FILE_RANDOM>()?;
+        let sealed = [
+            &[class][..],
+            &adkos_vault::seal_file(&key, item, &random, text.as_bytes()),
+        ]
+        .concat();
+        self.files
+            .write(&alloc::format!("{ROOT}/{name}/files/{item}"), &sealed)?;
+        Ok(sealed.len())
     }
 
     fn key(&self, name: &str) -> Result<&Key, Failure> {
-        self.unlocked
-            .iter()
-            .find(|entry| entry.0 == name)
-            .map(|entry| &entry.1)
-            .ok_or("locked")
+        find_key(&self.unlocked, name).ok_or("locked")
     }
 
     fn lock(&mut self, name: &str) {
-        for entry in &mut self.unlocked {
-            if entry.0 == name {
-                entry.1.fill(0);
-                core::hint::black_box(&entry.1);
-            }
-        }
-        self.unlocked.retain(|entry| entry.0 != name);
+        wipe(&mut self.unlocked, name);
+    }
+
+    fn forget(&mut self, name: &str) {
+        wipe(&mut self.unlocked, name);
+        wipe(&mut self.kept, name);
     }
 
     fn remember(&mut self, name: &str, key: Key) -> Result<(), Failure> {
         self.lock(name);
-        if self.unlocked.len() >= MAX_UNLOCKED {
+        let known = find_key(&self.kept, name).is_some();
+        if self.unlocked.len() >= MAX_UNLOCKED || (!known && self.kept.len() >= MAX_UNLOCKED) {
             return Err("too many unlocked");
         }
+        wipe(&mut self.kept, name);
+        let kept = adkos_vault::class_key(&key, AFTER_FIRST_UNLOCK);
+        self.kept.push((String::from(name), kept));
         self.unlocked.push((String::from(name), key));
         Ok(())
     }
@@ -521,31 +551,40 @@ impl Service {
                     Err(failure) => return Err(failure),
                 }
                 let key = self.random::<KEY>()?;
+                let code = adkos_vault::recovery_code(&self.random::<RECOVERY>()?);
+                let code = core::str::from_utf8(&code).map_err(|_| "output")?;
                 self.files.directory(&alloc::format!("{ROOT}/{name}"))?;
                 self.files
                     .directory(&alloc::format!("{ROOT}/{name}/files"))?;
-                self.rewrap(name, password, &machine, &key)?;
+                self.rewrap(name, password, &machine, &key, "key")?;
+                self.rewrap(name, code, &machine, &key, "recovery")?;
                 self.remember(name, key)?;
-                write!(out, "created {name}").map_err(|_| "output")
+                write!(out, "created {name}\nrecovery key {code}").map_err(|_| "output")
             }
             (account::UNLOCK, &[password]) => {
-                let key = self.check(name, password, &machine)?;
+                let key = self.check(name, password, &machine, "key")?;
                 self.remember(name, key)?;
                 write!(out, "unlocked {name}").map_err(|_| "output")
             }
             (account::PASSWORD, &[old, new]) if !new.is_empty() => {
-                let key = self.check(name, old, &machine)?;
-                self.rewrap(name, new, &machine, &key)?;
+                let key = self.check(name, old, &machine, "key")?;
+                self.rewrap(name, new, &machine, &key, "key")?;
                 write!(out, "password changed for {name}").map_err(|_| "output")
+            }
+            (account::RECOVER, &[code, new]) if !new.is_empty() => {
+                let key = self.check(name, code, &machine, "recovery")?;
+                self.rewrap(name, new, &machine, &key, "key")?;
+                self.remember(name, key)?;
+                write!(out, "recovered {name}").map_err(|_| "output")
             }
             (account::REMOVE, &[]) => {
                 let home = alloc::format!("{ROOT}/{name}");
                 self.files.read(&alloc::format!("{home}/key"))?;
-                self.lock(name);
+                self.forget(name);
                 for item in self.files.names(&alloc::format!("{home}/files"))? {
                     self.files.remove(&alloc::format!("{home}/files/{item}"))?;
                 }
-                for part in ["files", "key", "failures"] {
+                for part in ["files", "key", "recovery", "failures"] {
                     self.files.remove(&alloc::format!("{home}/{part}"))?;
                 }
                 self.files.remove(&home)?;
@@ -565,20 +604,22 @@ impl Service {
                 self.lock(name);
                 write!(out, "locked {name}").map_err(|_| "output")
             }
-            (account::SET, &[item, text]) if valid(item) => {
-                let random = self.random::<FILE_RANDOM>()?;
-                let sealed =
-                    adkos_vault::seal_file(self.key(name)?, item, &random, text.as_bytes());
-                self.files
-                    .write(&alloc::format!("{ROOT}/{name}/files/{item}"), &sealed)?;
-                write!(out, "stored {item} sealed={}", sealed.len()).map_err(|_| "output")
+            (method @ (account::SET | account::KEEP), &[item, text]) if valid(item) => {
+                let class = if method == account::SET {
+                    UNLOCKED
+                } else {
+                    AFTER_FIRST_UNLOCK
+                };
+                let sealed = self.store(name, item, text, class)?;
+                write!(out, "stored {item} sealed={sealed}").map_err(|_| "output")
             }
             (account::GET, &[item]) if valid(item) => {
-                let key = *self.key(name)?;
                 let sealed = self
                     .files
                     .read(&alloc::format!("{ROOT}/{name}/files/{item}"))?;
-                let plain = adkos_vault::open_file(&key, item, &sealed).ok_or("tampered")?;
+                let (&class, sealed) = sealed.split_first().ok_or("tampered")?;
+                let key = self.class_key(name, class)?;
+                let plain = adkos_vault::open_file(&key, item, sealed).ok_or("tampered")?;
                 out.bytes
                     .get_mut(..plain.len())
                     .ok_or("too large")?
@@ -589,6 +630,20 @@ impl Service {
             _ => Err("bad request"),
         }
     }
+}
+
+fn find_key<'a>(keys: &'a [(String, Key)], name: &str) -> Option<&'a Key> {
+    keys.iter()
+        .find(|entry| entry.0 == name)
+        .map(|entry| &entry.1)
+}
+
+fn wipe(keys: &mut Vec<(String, Key)>, name: &str) {
+    for entry in keys.iter_mut().filter(|entry| entry.0 == name) {
+        entry.1.fill(0);
+        core::hint::black_box(&entry.1);
+    }
+    keys.retain(|entry| entry.0 != name);
 }
 
 fn delay(failures: u32) -> u64 {
@@ -619,6 +674,7 @@ fn main(tpm: u64) -> u64 {
         tpm: None,
         machine: Err("starting"),
         unlocked: Vec::new(),
+        kept: Vec::new(),
         failed: Vec::new(),
     };
     let present = tpm.as_ref().is_ok_and(Option::is_some);
