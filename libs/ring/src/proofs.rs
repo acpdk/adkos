@@ -53,7 +53,7 @@ fn rings_smaller_than_two_data_words_are_refused() {
 }
 
 #[kani::proof]
-#[kani::unwind(40)]
+#[kani::unwind(41)]
 fn two_producers_interleaved_both_pop_unchanged() {
     let start: u32 = kani::any();
     let words: [AtomicU32; DATA + 8] = core::array::from_fn(|index| {
