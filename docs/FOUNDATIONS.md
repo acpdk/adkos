@@ -337,12 +337,13 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 - Unit tests on the host for pure logic; integration tests inside QEMU, both run locally with `cargo xtask test`.
 - Fuzzing of the system call layer and Kani proofs on rings and parsers in CI; Miri on `core`. The plan for deeper proofs is roadmap item 7.
 - Benchmarks for syscall latency, context switch and I/O, tracked over time.
-- Every phase ends with an audit in the same pull request, run with exactly
-  this prompt, and the pull request summarizes what it found:
-
-  The `// SAFETY:` comments are not removed by this audit.
-
-  > Antes de continuar, realiza una auditoria completa en busca de errores, fallos de diseño o malas practicas y corrige los todos. Busca posibles optimizaciones de código para reducir su tamaño y legibilidad. Encuentra posibles mejoras de rendimiento y seguridad y aplicalas. Encuentra y elimina todo tipo de comentario. Es importante no entrar en bucle y solo aplicar aquello que realmente es viable y aporta al proyecto. Optimiza al máximo tu uso de tokens.
+- Every phase ends with an audit in the same pull request, and the pull
+  request summarizes what it found. The audit looks for bugs, design flaws and
+  bad practices and fixes them; looks for ways to make the code smaller and
+  easier to read, and for performance and security improvements, and applies
+  them; and removes comments. It applies only what is viable and adds value to
+  the project, and does not repeat passes in a loop. The `// SAFETY:` comments
+  are not removed by this audit.
 
 ## Known debt
 
