@@ -379,10 +379,12 @@ pub fn clear(pci: &Pci) {
     }
 }
 
+pub type ProbeFailure = (&'static str, u64);
+
 pub fn probe(
     pci: &Pci,
     config: &mut impl FnMut(u8, Option<u32>) -> u32,
-) -> Option<(Result<(), &'static str>, bool)> {
+) -> Option<(Result<(), ProbeFailure>, bool)> {
     let bar = u64::from(config(PROBE_BAR, None) & !0xf);
     if bar == 0 || bar + 0x1000 > adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW || !isolate(pci) {
         return None;
@@ -421,15 +423,16 @@ pub fn probe(
         }
         finished()
     };
-    let allowed = if !mapped {
-        Err("map")
-    } else if !transfer(MAPPED, PROBE_BUFFER, 0) {
-        Err("read")
-    } else if !transfer(PROBE_BUFFER, MAPPED + 0x1000, TO_MEMORY) {
-        Err("write")
     // SAFETY: the frame is mapped through the physical window and the device finished writing it.
-    } else if unsafe { window::<u64>(to).read_volatile() } != PATTERN {
-        Err("compare")
+    let landed = || unsafe { window::<u64>(to).read_volatile() };
+    let allowed = if !mapped {
+        Err(("map", 0))
+    } else if !transfer(MAPPED, PROBE_BUFFER, 0) {
+        Err(("read", 0))
+    } else if !transfer(PROBE_BUFFER, MAPPED + 0x1000, TO_MEMORY) {
+        Err(("write", 0))
+    } else if landed() != PATTERN {
+        Err(("compare", landed()))
     } else {
         Ok(())
     };
