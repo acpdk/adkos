@@ -943,7 +943,57 @@ impl System {
     }
 
     fn release(&mut self, object: Object) {
-        let mut pending = Vec::from([object]);
+        if self.drop_references(Vec::from([object])) {
+            self.collect();
+        }
+    }
+
+    fn collect(&mut self) {
+        let mut reachable: Vec<[bool; 2]> = self.channels.iter().map(|_| [false; 2]).collect();
+        let mut pending: Vec<(usize, usize)> = self
+            .processes
+            .values()
+            .flat_map(|process| process.handles.iter().flatten().map(|handle| handle.0))
+            .chain(self.launched.values().flatten().copied())
+            .filter_map(|object| match object {
+                Object::Channel { id, end } => Some((id, end)),
+                _ => None,
+            })
+            .collect();
+        while let Some((id, end)) = pending.pop() {
+            if core::mem::replace(&mut reachable[id][end], true) {
+                continue;
+            }
+            if let Some(Some(channel)) = self.channels.get(id) {
+                pending.extend(channel.inbox[end].iter().filter_map(|message| {
+                    match message.handle?.0 {
+                        Object::Channel { id, end } => Some((id, end)),
+                        _ => None,
+                    }
+                }));
+            }
+        }
+        let mut orphans = Vec::new();
+        for (id, ends) in reachable.iter().enumerate() {
+            let Some(channel) = self.channels[id].as_mut() else {
+                continue;
+            };
+            for (end, _) in ends.iter().enumerate().filter(|(_, reached)| !**reached) {
+                orphans.extend(
+                    channel.inbox[end]
+                        .drain(..)
+                        .filter_map(|message| Some(message.handle?.0)),
+                );
+            }
+            if *ends == [false, false] {
+                self.channels[id] = None;
+            }
+        }
+        self.drop_references(orphans);
+    }
+
+    fn drop_references(&mut self, mut pending: Vec<Object>) -> bool {
+        let mut orphaned = false;
         while let Some(object) = pending.pop() {
             if let Object::Memory { id } = object {
                 self.drop_memory(id);
@@ -957,6 +1007,7 @@ impl System {
             };
             channel.references[end] = channel.references[end].saturating_sub(1);
             if channel.references[end] == 0 {
+                orphaned = true;
                 self.notify(Object::Channel { id, end: 1 - end });
             }
             let Some(Some(channel)) = self.channels.get_mut(id) else {
@@ -974,6 +1025,7 @@ impl System {
                 );
             }
         }
+        orphaned
     }
 }
 
@@ -1139,3 +1191,6 @@ fn key(record: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod fuzz;

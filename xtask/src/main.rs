@@ -19,7 +19,8 @@ commands:
   run      build and boot adkos in QEMU, serial console on stdio
   test     run host unit tests and boot scenarios in QEMU
   lint     check formatting and run clippy for every target
-  verify   prove the Kani harnesses (needs cargo-kani)";
+  verify   prove the Kani harnesses (needs cargo-kani)
+  ci       lint, test in debug and release, then verify";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -44,6 +45,12 @@ fn execute(args: &[String]) -> Result {
         Some("test") => test(profile),
         Some("lint") => lint(),
         Some("verify") => verify(),
+        Some("ci") => {
+            lint()?;
+            test(Profile::from_flag(false))?;
+            test(Profile::from_flag(true))?;
+            verify()
+        }
         _ => Err(USAGE.into()),
     }
 }
