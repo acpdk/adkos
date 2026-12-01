@@ -844,7 +844,12 @@ pub fn read_kernel() -> u64 {
     let value;
     // SAFETY: the read targets kernel memory on purpose; the kernel kills this process instead.
     unsafe {
-        asm!("mov {}, qword ptr [0xffffffff80000000]", out(reg) value, options(nostack, readonly));
+        asm!(
+            "mov {value}, 0xffff800000000000",
+            "mov {value}, qword ptr [{value}]",
+            value = out(reg) value,
+            options(nostack, readonly),
+        );
     }
     value
 }
