@@ -216,6 +216,8 @@ fn connects_out_and_keeps_connections_to_their_owner() {
     let mut out = [0; FRAME];
     let (handle, local, start) = connect(&mut stack, &mut out);
     assert_eq!(stack.write(1, handle, b"x", &mut out), (Ok(0), 0));
+    assert_eq!(stack.writable(1, handle), Ok(0));
+    assert_eq!(stack.writable(0, handle), Err(Closed));
     let (reply, event) = send(&mut stack, &segment(local, 700, start + 1, SYN | ACK, &[]));
     assert_eq!(event, Some(Event::Connected(SERVER, PEER)));
     assert_eq!(reply.map(|reply| (reply.1, reply.2)), Some((701, ACK)));
@@ -313,4 +315,23 @@ fn a_listener_queues_and_an_owner_accepts_at_most_a_quota() {
     let start = parse(&packet).unwrap().seq;
     stack.receive(&from(6100, 101, start + 1, ACK), &mut out);
     assert_eq!(stack.accept(0, 7), None);
+}
+
+#[test]
+fn reports_send_room_until_full_and_again_once_acknowledged() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    let (handle, next) = open(&mut stack);
+    assert_eq!(stack.writable(0, handle), Ok(BUFFER));
+    let data = [7; BUFFER];
+    let mut written = 0;
+    while let (Ok(taken @ 1..), _) = stack.write(0, handle, &data[written..], &mut out) {
+        written += taken;
+    }
+    assert_eq!((written, stack.writable(0, handle)), (BUFFER, Ok(0)));
+    let acked = next + u32::try_from(BUFFER).unwrap();
+    send(&mut stack, &segment(7, 101, acked, ACK, &[]));
+    assert_eq!(stack.writable(0, handle), Ok(BUFFER));
+    stack.close(0, handle, &mut out);
+    assert_eq!(stack.writable(0, handle), Err(Closed));
 }

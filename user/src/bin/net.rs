@@ -292,8 +292,10 @@ impl Deferred {
         let method = u32::from_le_bytes(payload.get(..4)?.try_into().ok()?);
         let patience = u32::from_le_bytes(payload.get(4..8)?.try_into().ok()?);
         let inner = &payload[8..];
-        if !matches!(method, socket::READ | socket::RESOLVE | socket::CONNECT)
-            || inner.len() > WAITING
+        if !matches!(
+            method,
+            socket::READ | socket::RESOLVE | socket::CONNECT | socket::WRITABLE
+        ) || inner.len() > WAITING
         {
             return None;
         }
@@ -679,6 +681,14 @@ fn handle(
             reply[..2].copy_from_slice(&written.to_le_bytes());
             Some(2)
         }
+        socket::WRITABLE => match stack.writable(owner, first).ok()? {
+            0 => Some(0),
+            room => {
+                let room = u16::try_from(room).unwrap_or(u16::MAX);
+                reply[..2].copy_from_slice(&room.to_le_bytes());
+                Some(2)
+            }
+        },
         socket::CLOSE => {
             *frame = stack.close(owner, first, out).0;
             Some(0)

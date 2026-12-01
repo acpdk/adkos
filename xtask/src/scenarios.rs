@@ -666,6 +666,7 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
     session.sees("adkos: process 17 says xhci ok ports=8")?;
     session.sees("adkos: process 17 says xhci keyboard port=")?;
     session.sees("adkos: process 9 says shell ready")?;
+    session.sees("adkos: process 18 says users ok")?;
     session.press_keys("get /sys/mem free\n")?;
     session.sees("adkos: process 17 says xhci first key")?;
     session.sees("adkos: process 9 says > get /sys/mem free")?;

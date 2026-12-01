@@ -767,6 +767,7 @@ pub mod socket {
     pub const RESOLVE: u32 = 12;
     pub const SERVER: u32 = 13;
     pub const WAIT: u32 = 14;
+    pub const WRITABLE: u32 = 15;
 }
 
 pub mod echo {
