@@ -803,6 +803,7 @@ pub mod file {
     pub const REMOVE: u32 = 5;
     pub const DONE: u32 = 6;
     pub const FAILED: u32 = 7;
+    pub const RENAME: u32 = 8;
 }
 
 pub fn call_message<'a>(
