@@ -128,8 +128,58 @@ fn system() -> (System, User) {
     (system, User::default())
 }
 
+const QUEUE_AT: u64 = 0x7e00_0000;
+
+fn words<const N: usize>(user: &User, address: u64) -> [u64; N] {
+    let mut words = [0; N];
+    if let Some(bytes) = user.memory.get(&address) {
+        for (word, chunk) in words.iter_mut().zip(bytes.chunks_exact(8)) {
+            *word = u64::from_le_bytes(chunk.try_into().unwrap());
+        }
+    }
+    words
+}
+
+fn store(user: &mut User, address: u64, words: &[u64]) {
+    let bytes = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    user.memory.insert(address, bytes);
+}
+
+fn submit(
+    system: &mut System,
+    user: &mut User,
+    id: u32,
+    number: u64,
+    arguments: [u64; 4],
+) -> Outcome {
+    let _ = system.syscall(id, user, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
+    let mut header: [u64; 4] = words(user, QUEUE_AT);
+    let slot = header[0] % queue::SLOTS * queue::ENTRY_WORDS as u64;
+    let [first, second, third, fourth] = arguments;
+    let entry = [header[0], number, first, second, third, fourth];
+    store(user, QUEUE_AT + 8 * (queue::SUBMISSIONS + slot), &entry);
+    header[0] += 1;
+    store(user, QUEUE_AT, &header);
+    let outcome = system.syscall(id, user, call::SUBMIT, [0; 4]);
+    let mut header: [u64; 4] = words(user, QUEUE_AT);
+    if header[1] != header[0] {
+        header[0] -= 1;
+        store(user, QUEUE_AT, &header);
+        return outcome;
+    }
+    let completion = QUEUE_AT + 8 * (queue::COMPLETIONS + header[3] % queue::SLOTS * 2);
+    let [tag, value] = words(user, completion);
+    assert_eq!(tag, entry[0]);
+    header[3] += 1;
+    store(user, QUEUE_AT, &header);
+    match outcome {
+        Outcome::Return(1) => Outcome::Return(value),
+        outcome => outcome,
+    }
+}
+
 fn call(system: &mut System, user: &mut User, id: u32, number: u64, arguments: [u64; 4]) -> u64 {
-    match system.syscall(id, user, number, arguments) {
+    match submit(system, user, id, number, arguments) {
         Outcome::Return(value) => value,
         outcome => panic!("unexpected {outcome:?}"),
     }
@@ -152,7 +202,7 @@ fn writes_through_a_handle_with_the_write_right() {
         Outcome::Exit(5)
     );
     assert_eq!(
-        system.syscall(A, &mut user, call::YIELD, [0; 4]),
+        submit(&mut system, &mut user, A, call::YIELD, [0; 4]),
         Outcome::Yield
     );
 }
@@ -212,11 +262,71 @@ fn bad_handles_addresses_calls_and_objects_are_errors() {
     );
     assert_eq!(
         call(&mut system, &mut user, B, call::VERSION, [0; 4]),
-        VERSION
+        Error::BadCall.code()
+    );
+}
+
+#[test]
+fn only_the_queue_calls_and_exit_enter_directly() {
+    let (mut system, mut user) = system();
+    for number in [call::VERSION, call::YIELD, call::WRITE, 99] {
+        assert_eq!(
+            system.syscall(A, &mut user, number, [0; 4]),
+            Outcome::Return(Error::BadCall.code())
+        );
+    }
+    assert_eq!(
+        system.syscall(A, &mut user, call::SUBMIT, [0; 4]),
+        Outcome::Return(Error::BadCall.code())
+    );
+    for address in [0, 0x1001, 1 << 47] {
+        assert_eq!(
+            system.syscall(A, &mut user, call::QUEUE, [address, 0, 0, 0]),
+            Outcome::Return(Error::BadAddress.code())
+        );
+    }
+    for number in [call::QUEUE, call::SUBMIT] {
+        assert_eq!(
+            call(&mut system, &mut user, A, number, [QUEUE_AT, 0, 0, 0]),
+            Error::BadCall.code()
+        );
+    }
+}
+
+#[test]
+fn a_batch_runs_in_order_and_stops_at_a_full_completion_queue() {
+    let (mut system, mut user) = system();
+    let _ = system.syscall(A, &mut user, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
+    let total = queue::SLOTS + 3;
+    for index in 0..queue::SLOTS {
+        let entry = [index, call::VERSION, 0, 0, 0, 0];
+        store(
+            &mut user,
+            QUEUE_AT + 8 * (queue::SUBMISSIONS + index * queue::ENTRY_WORDS as u64),
+            &entry,
+        );
+    }
+    store(&mut user, QUEUE_AT, &[total, 0, 0, 0]);
+    assert_eq!(
+        system.syscall(A, &mut user, call::SUBMIT, [0; 4]),
+        Outcome::Return(queue::SLOTS)
     );
     assert_eq!(
-        call(&mut system, &mut user, B, call::CLOSE, [0; 4]),
-        Error::BadHandle.code()
+        words::<4>(&user, QUEUE_AT),
+        [total, queue::SLOTS, queue::SLOTS, 0]
+    );
+    for index in 0..queue::SLOTS {
+        let completion = QUEUE_AT + 8 * (queue::COMPLETIONS + index * 2);
+        assert_eq!(words::<2>(&user, completion), [index, VERSION]);
+    }
+    assert_eq!(
+        system.syscall(A, &mut user, call::SUBMIT, [0; 4]),
+        Outcome::Return(0)
+    );
+    store(&mut user, QUEUE_AT, &[total, queue::SLOTS, queue::SLOTS, 2]);
+    assert_eq!(
+        system.syscall(A, &mut user, call::SUBMIT, [0; 4]),
+        Outcome::Return(2)
     );
 }
 
@@ -826,9 +936,10 @@ fn wait(system: &mut System, user: &mut User, id: u32, handles: &[u64], deadline
         .flat_map(|handle| handle.to_le_bytes())
         .collect();
     user.memory.insert(0x4000, bytes);
-    system.syscall(
-        id,
+    submit(
+        system,
         user,
+        id,
         call::WAIT,
         [0x4000, handles.len() as u64, deadline, 0],
     )
@@ -1262,7 +1373,7 @@ fn a_parent_kills_its_child_through_the_process_handle() {
     assert!(system.doomed(child));
     assert_eq!(system.wakes(), [child]);
     assert_eq!(
-        system.syscall(child, &mut user, call::YIELD, [0; 4]),
+        submit(&mut system, &mut user, child, call::YIELD, [0; 4]),
         Outcome::Killed
     );
     system.finish(child, crate::UserRun::default());

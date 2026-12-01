@@ -326,3 +326,35 @@ fn finds_the_range_made_read_only_after_relocation() {
         Some((0x2000, 0x2030))
     );
 }
+
+#[test]
+fn adjacent_segments_do_not_overlap_in_either_order() {
+    let code = || load(CODE, 0x100, 0x1000, 0x10, 0x1000);
+    let data = || load(DATA, 0x100, 0x2000, 0x10, 0x10);
+    for headers in [[code(), data()], [data(), code()]] {
+        assert!(Executable::parse(&image(0x1000, &headers, 0x20), Machine::X86_64).is_ok());
+    }
+}
+
+#[test]
+fn an_entry_point_just_past_the_code_is_rejected() {
+    let bytes = image(0x1010, &[load(CODE, 0x100, 0x1000, 0x10, 0x10)], 0x20);
+    assert_eq!(
+        Executable::parse(&bytes, Machine::X86_64).unwrap_err(),
+        Error::EntryOutsideCode
+    );
+}
+
+#[test]
+fn the_dynamic_table_ends_at_its_end_tag_and_checks_the_entry_size() {
+    let mut ended = position_independent(RELOCATION_RELATIVE, 0x1080);
+    ended[0x140..0x148].copy_from_slice(&TAG_END.to_le_bytes());
+    let executable = Executable::parse(&ended, Machine::X86_64).unwrap();
+    assert_eq!(executable.relocations().count(), 0);
+    let mut narrow = position_independent(RELOCATION_RELATIVE, 0x1080);
+    narrow[0x168..0x170].copy_from_slice(&16u64.to_le_bytes());
+    assert_eq!(
+        Executable::parse(&narrow, Machine::X86_64).unwrap_err(),
+        Error::UnsupportedRelocation
+    );
+}

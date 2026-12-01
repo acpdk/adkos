@@ -314,6 +314,30 @@ fn an_owner_without_a_grant_holds_nothing() {
 }
 
 #[test]
+fn dns_answers_read_full_names_and_refuse_long_labels() {
+    let record: &[u8] = b"\x00\x01\x00\x01\x00\x00\x00\x09\x00\x04\x0a\x00\x02\x03";
+    let found = Some(dns::Answer::Found([10, 0, 2, 3], 9));
+    let with_name = |name: &[u8]| {
+        let mut answer = name.to_vec();
+        answer.extend_from_slice(record);
+        dns::answer(7, b"adkos.test", &dns_reply(7, &[&answer], 0))
+    };
+    assert_eq!(with_name(b"\x05adkos\x04test\x00"), found);
+    assert_eq!(with_name(b"\x40\x00"), None);
+    let mut long = std::vec![0x40];
+    long.extend([b'a'; 64]);
+    long.push(0);
+    assert_eq!(with_name(&long), None);
+    let mut question = dns_reply(7, &[], 0);
+    question[2] = 0x01;
+    assert_eq!(dns::answer(7, b"adkos.test", &question), None);
+    let mut two = dns_reply(7, &[], 0);
+    two[5] = 2;
+    assert_eq!(dns::answer(7, b"adkos.test", &two), None);
+    assert_eq!(dns::query(1, b"adkos.test", &mut [0; 28]), Some(28));
+}
+
+#[test]
 fn datagrams_queue_per_port_in_order_and_go_with_their_port() {
     let mut stack = bound();
     let mut out = [0; FRAME];

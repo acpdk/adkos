@@ -1,7 +1,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 13;
+pub const VERSION: u64 = 14;
 pub const MAX_SHARED_PAGES: u64 = 256;
 pub const MAX_MAPPINGS: usize = 64;
 pub const FOREVER: u64 = u64::MAX;
@@ -35,6 +35,17 @@ pub mod call {
     pub const LOAD: u64 = 19;
     pub const CHANNEL: u64 = 20;
     pub const KILL: u64 = 21;
+    pub const QUEUE: u64 = 22;
+    pub const SUBMIT: u64 = 23;
+}
+
+pub mod queue {
+    pub const SLOTS: u64 = 32;
+    pub const HEADER_WORDS: usize = 4;
+    pub const ENTRY_WORDS: usize = 6;
+    pub const SUBMISSIONS: u64 = 8;
+    pub const COMPLETIONS: u64 = SUBMISSIONS + SLOTS * ENTRY_WORDS as u64;
+    pub const WORDS: usize = 512;
 }
 
 pub mod rights {

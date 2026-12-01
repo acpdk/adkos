@@ -51,3 +51,29 @@ fn rings_smaller_than_two_data_words_are_refused() {
     let words: [AtomicU32; DATA + 1] = core::array::from_fn(|_| AtomicU32::new(0));
     assert!(Ring::new(&words).is_none());
 }
+
+#[kani::proof]
+#[kani::unwind(41)]
+fn two_producers_interleaved_both_pop_unchanged() {
+    let start: u32 = kani::any();
+    let words: [AtomicU32; DATA + 8] = core::array::from_fn(|index| {
+        AtomicU32::new(if index == HEAD || index == TAIL {
+            start
+        } else {
+            0
+        })
+    });
+    let Some(ring) = Ring::new(&words) else {
+        return;
+    };
+    let (first, first_len) = message();
+    let (second, second_len) = message();
+    assert!(ring.push(&first[..first_len]));
+    assert!(ring.push(&second[..second_len]));
+    let mut out = [0; LONGEST];
+    assert_eq!(ring.pop(&mut out), Some(first_len));
+    assert_eq!(out[..first_len], first[..first_len]);
+    assert_eq!(ring.pop(&mut out), Some(second_len));
+    assert_eq!(out[..second_len], second[..second_len]);
+    assert_eq!(ring.pop(&mut out), None);
+}
