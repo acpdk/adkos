@@ -3,15 +3,13 @@ use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use crate::{
-    Error, Header, MAX_MESSAGE, call_message, clock, close, file as files, send_message, sleep,
-    socket, wait_message, write,
+    Error, Header, MAX_MESSAGE, call_message, close, file as files, send_message, socket,
+    wait_message, write,
 };
 
 pub const CONSOLE: u64 = 0;
 pub const PARENT: u64 = 1;
-const PATIENCE: u64 = 5000;
 const PATIENCE_MS: u32 = 5000;
-const POLL: u64 = 10;
 const LARGEST: usize = 1 << 20;
 
 #[macro_export]
@@ -133,7 +131,6 @@ pub struct Stream<'a> {
 impl Stream<'_> {
     pub fn write_all(&self, bytes: &[u8]) -> Result<(), Error> {
         let mut sent = 0;
-        let deadline = clock() + PATIENCE;
         while sent < bytes.len() {
             let request = [&self.id[..], &bytes[sent..]].concat();
             let written = self
@@ -142,11 +139,14 @@ impl Stream<'_> {
                 .map_err(|_| Error::PeerClosed)?;
             let written = <[u8; 2]>::try_from(written.as_slice()).map_err(|_| Error::BadAddress)?;
             sent += usize::from(u16::from_le_bytes(written));
-            if clock() >= deadline {
+            if sent < bytes.len()
+                && self
+                    .network
+                    .wait(socket::WRITABLE, &self.id)
+                    .map_err(|_| Error::PeerClosed)?
+                    .is_empty()
+            {
                 return Err(Error::TimedOut);
-            }
-            if sent < bytes.len() {
-                sleep(POLL);
             }
         }
         Ok(())

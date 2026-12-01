@@ -14,6 +14,7 @@ use crate::{Result, run};
 const PORT_ATTEMPTS: usize = 200;
 
 const SHIFT_HOLD_MS: u64 = 20;
+const KEY_GAP_MS: u64 = 20;
 const SCRATCH_SECTORS: usize = 2048;
 const SCRATCH_PROGRAM: &str = "hello";
 const SCRATCH_MARK: &[u8] = b"adkos-scratch";
@@ -457,6 +458,7 @@ impl Session {
                 thread::sleep(Duration::from_millis(SHIFT_HOLD_MS * 4));
             } else {
                 writeln!(monitor, "sendkey {name}")?;
+                thread::sleep(Duration::from_millis(KEY_GAP_MS));
             }
         }
         let mut reply = Vec::new();

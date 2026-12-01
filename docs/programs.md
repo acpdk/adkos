@@ -18,10 +18,11 @@ in `run <program> [number] with <path>`.
 | `stream.write_all(bytes)`, `stream.read_to_end()` | sends and receives on that stream |
 | `Handle` | owns a raw handle and closes it when dropped |
 
-Resolving, connecting and reading block in the kernel until the network
-service answers, with no polling, and give up after 5 s with `TimedOut`. Each
-program may hold at most 4 TCP connections and 4 ports of each kind, so one
-program cannot starve the others.
+Resolving, connecting, reading and writing block in the kernel until the
+network service answers, with no polling, and give up after 5 s with
+`TimedOut`; `write_all` waits for send room with `WRITABLE` under `WAIT` while
+the send buffer is full. The shell lends each program 4 TCP connections and 4
+ports out of its own, so one program cannot starve the others.
 
 ```rust
 #![no_std]
