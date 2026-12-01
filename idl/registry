@@ -11,3 +11,10 @@
 8 account
 9 volume
 10 lane
+11 device
+12 audio
+13 serial
+14 clock
+15 power_source
+16 sensor
+17 compute

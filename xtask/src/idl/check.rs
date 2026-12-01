@@ -374,6 +374,7 @@ fn enumeration(
     if members.is_empty() {
         return Err(Error::at(at, format!("{n} has no members")));
     }
+    default(protocol, n, members[0].since, at)?;
     for member in members {
         name(member.at, &member.name, is_snake(&member.name), "member")?;
         since(protocol, member.at, member.since)?;
@@ -420,6 +421,7 @@ fn union(
     if variants.is_empty() {
         return Err(Error::at(at, format!("{n} has no variants")));
     }
+    default(protocol, n, variants[0].since, at)?;
     let mut seen = BTreeSet::new();
     let mut tags = BTreeSet::new();
     let mut shape = Shape {
@@ -453,4 +455,18 @@ fn union(
     }
     shape.max = shape.max.saturating_add(4);
     Ok(shape)
+}
+
+/// The first member or variant is the default, so every level must have it.
+fn default(protocol: &Protocol, n: &str, since: Option<u64>, at: Position) -> Result<(), Error> {
+    if since.is_some_and(|since| since > protocol.since) {
+        return Err(Error::at(
+            at,
+            format!(
+                "the first entry of {n} is its default and must exist from level {}",
+                protocol.since
+            ),
+        ));
+    }
+    Ok(())
 }

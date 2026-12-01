@@ -1,0 +1,42 @@
+/// GPUs and accelerators: memory buffers, command queues and fences.
+/// Programs submit work without knowing the vendor; the commands themselves
+/// are in a buffer the device defines.
+protocol compute = 17 @since(0) {
+    const MAX_NAME = 64;
+    const MAX_QUEUES = 8;
+
+    enum Engine : u8 { compute = 0, graphics = 1, copy = 2, video = 3 }
+
+    bits Features : u32 {
+        /// Buffers can be shared with the display.
+        display = 0x1,
+        /// Memory is shared with the CPU, without copies.
+        unified = 0x2,
+        /// Fences can be waited on by other devices.
+        shared_fences = 0x4,
+    }
+
+    struct Queue {
+        engine: Engine;
+        count: u8;
+    }
+
+    struct Capabilities {
+        name: string<MAX_NAME>;
+        memory: u64;
+        features: Features;
+        queues: vec<Queue, MAX_QUEUES>;
+    }
+
+    enum Failure : u32 { no_memory = 1, unsupported = 2, busy = 3, gone = 4 }
+
+    @1 capabilities() -> (capabilities: Capabilities);
+    /// Device memory of `bytes`, as shared memory to map and to pass around.
+    @2 allocate(bytes: u64) -> (buffer: handle) ! Failure;
+    /// A queue on `engine`, as a channel of its own.
+    @3 open_queue(engine: Engine) -> (queue: handle) ! Failure;
+    /// Runs the commands in `commands` on queue `queue`; the fence reaches
+    /// `fence` when they finish.
+    @4 submit(queue: u32, commands: handle, fence: u64) -> () ! Failure;
+    @5 event signaled(queue: u32, fence: u64);
+}
