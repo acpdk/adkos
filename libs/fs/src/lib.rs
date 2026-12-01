@@ -35,7 +35,8 @@ const ROOT: u32 = 0;
 const FREE: u8 = 0;
 const ORPHAN: u8 = 3;
 const ORPHANS: usize = 28;
-const CACHE: usize = 128;
+const PAGE_BLOCKS: usize = 8;
+const PAGES: usize = 64;
 const RESERVE: usize = 8;
 const LEAF: u8 = 1;
 const INNER: u8 = 2;
@@ -49,6 +50,19 @@ const _: () = assert!(NODE_HEADER + 4 * FANOUT <= BLOCK);
 pub trait Device {
     fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool;
     fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool;
+
+    /// Reads consecutive blocks from `block`; devices that can override it with one request.
+    fn read_blocks(&mut self, block: u64, data: &mut [[u8; BLOCK]]) -> bool {
+        data.iter_mut()
+            .zip(block..)
+            .all(|(data, block)| self.read(block, data))
+    }
+}
+
+#[derive(Debug)]
+struct Page {
+    first: u64,
+    blocks: Vec<[u8; BLOCK]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,7 +199,7 @@ pub struct Fs<D> {
     inodes: u32,
     journal: u64,
     pending: BTreeMap<u64, [u8; BLOCK]>,
-    cache: Vec<(u64, [u8; BLOCK])>,
+    cache: Vec<Page>,
     cursor: u64,
     inode_cursor: u32,
     journaling: bool,
@@ -263,7 +277,12 @@ impl<D: Device> Fs<D> {
             inodes,
             journal,
             pending: BTreeMap::new(),
-            cache: vec![(u64::MAX, [0; BLOCK]); CACHE],
+            cache: (0..PAGES)
+                .map(|_| Page {
+                    first: u64::MAX,
+                    blocks: Vec::new(),
+                })
+                .collect(),
             cursor: 0,
             inode_cursor: 1,
             journaling: true,
@@ -1108,15 +1127,23 @@ impl<D: Device> Fs<D> {
         if block >= self.blocks {
             return Err(Error::Device);
         }
+        let first = block - block % PAGE_BLOCKS as u64;
         let slot = &mut self.cache[line(block)];
-        if slot.0 == block {
-            *data = slot.1;
-            return Ok(());
+        if slot.first != first {
+            let count = usize::try_from(self.blocks - first)
+                .map_or(PAGE_BLOCKS, |left| left.min(PAGE_BLOCKS));
+            slot.blocks.resize(count, [0; BLOCK]);
+            slot.first = u64::MAX;
+            if !self.device.read_blocks(first, &mut slot.blocks) {
+                return if self.device.read(block, data) {
+                    Ok(())
+                } else {
+                    Err(Error::Device)
+                };
+            }
+            slot.first = first;
         }
-        if !self.device.read(block, data) {
-            return Err(Error::Device);
-        }
-        *slot = (block, *data);
+        *data = slot.blocks[within(block)];
         Ok(())
     }
 
@@ -1145,12 +1172,11 @@ impl<D: Device> Fs<D> {
     fn device_write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
         let written = self.device.write(block, data);
         let slot = &mut self.cache[line(block)];
-        if slot.0 == block {
-            *slot = if written {
-                (block, *data)
-            } else {
-                (u64::MAX, [0; BLOCK])
-            };
+        if slot.first == block - block % PAGE_BLOCKS as u64 {
+            match slot.blocks.get_mut(within(block)) {
+                Some(cached) if written => *cached = *data,
+                _ => slot.first = u64::MAX,
+            }
         }
         written
     }
@@ -1171,8 +1197,12 @@ fn place(position: u64) -> (u64, usize) {
     )
 }
 
+fn within(block: u64) -> usize {
+    usize::try_from(block % PAGE_BLOCKS as u64).unwrap_or(0)
+}
+
 fn line(block: u64) -> usize {
-    usize::try_from(block % CACHE as u64).unwrap_or(0)
+    usize::try_from(block / PAGE_BLOCKS as u64 % PAGES as u64).unwrap_or(0)
 }
 
 fn set_count(chain: &mut [u8; BLOCK], count: usize) {

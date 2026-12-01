@@ -343,11 +343,14 @@ multi-function devices) and lists each function under `/dev` as
   contiguous frames, clears them, maps them writable and never executable at
   a random address, and returns their physical address too. They are freed
   with the process.
-- **Driver.** `block` sets up one virtqueue and sends requests of one sector
-  each, polling the used ring. It reports the size and the start of sector 0,
-  then serves the block protocol (4) on a lane (`user::lane`, two
-  shared-memory rings per client with a channel message as the doorbell): `size`, `read <sector>` and
-  `write <sector> <512 bytes>`, answered with `done` or `failed`. The device
+- **Driver.** `block` sets up one virtqueue and sends each request as one
+  descriptor chain, polling the used ring. It reads the first page, reports the
+  size and the start of sector 0, then serves the block protocol (4) on a lane
+  (`user::lane`, two 8 KiB shared-memory rings per client with a channel
+  message as the doorbell): `size`, `read <sector> <count>` and
+  `write <sector> <count> <data>` for 1 to 8 sectors (`adkos_abi::block`),
+  answered with `done` or `failed`. `nvme` and `ahci` serve the same protocol
+  and move each request in one command. The device
   is reset before the driver exits, so it can no longer reach the DMA memory
   that is freed with the process.
 
@@ -399,8 +402,10 @@ directory is a hash trie of 16-way nodes over leaves of names up to 255 bytes;
 the root is inode 0. Writing replaces the whole content, spread over several
 transactions and swapped in atomically; writing at an offset extends or
 changes part of a file; `rename` is atomic; removing a directory needs it
-empty, and large removals survive a crash through an orphan list. A block
-cache keeps recent blocks.
+empty, and large removals survive a crash through an orphan list. A cache of
+64 pages of 4 KiB keeps recent blocks: a miss reads the whole page in one disk
+request (`Device::read_blocks`), a failed page read falls back to the one
+block, and writes go through to the disk and update the cached page.
 
 Every create, write and remove is one transaction. Its blocks are kept in
 memory, then written to the journal, which is two descriptor blocks with the
