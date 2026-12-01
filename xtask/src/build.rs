@@ -24,8 +24,8 @@ pub const TARGET_PACKAGES: [(&str, &str); 3] = [
 ];
 
 const USER_PACKAGE: &str = "adkos-user";
-const USER_PROGRAMS: [&str; 10] = [
-    "hello", "fault", "ping", "pong", "display", "input", "shell", "block", "files", "net",
+const USER_PROGRAMS: [&str; 11] = [
+    "hello", "fault", "ping", "pong", "display", "input", "shell", "block", "files", "net", "echo",
 ];
 const USER_FLAGS: &str = "-C relocation-model=pie -C code-model=small -C strip=debuginfo";
 

@@ -4,9 +4,9 @@
 
 use core::fmt::{self, Display, Write};
 
-use adkos_net::{Address, Event, FRAME, Mac, Stack};
+use adkos_net::{Address, BUFFER, DATAGRAM, Event, FRAME, Mac, Stack};
 use adkos_user::{
-    Dma, Error, Text, clock, entropy, port_in,
+    Dma, Error, Header, MAX_MESSAGE, Text, clock, entropy, port_in, receive, send_message, socket,
     virtio::{self, CONFIG, DEVICE_WRITES, Queue},
     write, yield_now,
 };
@@ -16,6 +16,7 @@ adkos_user::entry!(main);
 const DEVICE: u64 = 0;
 const MEMORY: u64 = 1;
 const CONSOLE: u64 = 2;
+const CLIENT: u64 = 3;
 const MAC_FEATURE: u32 = 1 << 5;
 const HEADER: usize = 10;
 const SLOT: usize = 2048;
@@ -151,8 +152,8 @@ fn report(
         Some(Event::Accepted(address, port)) => {
             say(format_args!("net tcp {}:{port} accepted", Ip(address)))
         }
-        Some(Event::Closed(address, port, echoed)) => say(format_args!(
-            "net tcp {}:{port} closed echoed={echoed}",
+        Some(Event::Closed(address, port, received)) => say(format_args!(
+            "net tcp {}:{port} closed received={received}",
             Ip(address)
         )),
         None => Ok(()),
@@ -197,8 +198,11 @@ fn run() -> Result<(), Error> {
             card.send(&outgoing[..len])?;
         }
         report(event, mac, &stack, &mut card, &mut outgoing)?;
+        let served = serve(&mut stack, &mut card, &mut outgoing);
         let Some(len) = card.receive(&mut incoming)? else {
-            yield_now();
+            if !served {
+                yield_now();
+            }
             continue;
         };
         stack.seed(pool.next()?);
@@ -207,6 +211,91 @@ fn run() -> Result<(), Error> {
             card.send(&outgoing[..reply])?;
         }
         report(event, mac, &stack, &mut card, &mut outgoing)?;
+    }
+}
+
+fn word(payload: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(
+        payload.get(at..at + 2)?.try_into().ok()?,
+    ))
+}
+
+fn serve(stack: &mut Stack, card: &mut Card, out: &mut [u8; FRAME]) -> bool {
+    let mut request = [0; MAX_MESSAGE];
+    let Ok((len, None)) = receive(CLIENT, &mut request) else {
+        return false;
+    };
+    let Some((header, payload)) =
+        Header::decode(&request[..len]).filter(|(header, _)| header.protocol == socket::PROTOCOL)
+    else {
+        return true;
+    };
+    let mut reply = [0; BUFFER + 8];
+    let mut frame = 0;
+    let answer = handle(stack, header.method, payload, &mut reply, out, &mut frame);
+    if frame > 0 && card.send(&out[..frame]).is_err() {
+        return true;
+    }
+    let (method, len) = answer.map_or((socket::FAILED, 0), |len| (socket::DONE, len));
+    let header = Header {
+        protocol: socket::PROTOCOL,
+        method,
+    };
+    let _ = send_message(CLIENT, header, &reply[..len], None);
+    true
+}
+
+fn handle(
+    stack: &mut Stack,
+    method: u32,
+    payload: &[u8],
+    reply: &mut [u8; BUFFER + 8],
+    out: &mut [u8; FRAME],
+    frame: &mut usize,
+) -> Option<usize> {
+    let first = word(payload, 0)?;
+    match method {
+        socket::LISTEN => stack.listen(first).then_some(0),
+        socket::BIND => stack.bind(first).then_some(0),
+        socket::ACCEPT => Some(stack.accept(first).map_or(0, |(id, address, port)| {
+            reply[..2].copy_from_slice(&id.to_le_bytes());
+            reply[2..6].copy_from_slice(&address);
+            reply[6..8].copy_from_slice(&port.to_le_bytes());
+            8
+        })),
+        socket::READ => {
+            let (read, sent) = stack.read(first, &mut reply[..BUFFER], out);
+            *frame = sent;
+            read.ok()
+        }
+        socket::WRITE => {
+            let (written, sent) = stack.write(first, &payload[2..], out);
+            *frame = sent;
+            let written = u16::try_from(written.ok()?).ok()?;
+            reply[..2].copy_from_slice(&written.to_le_bytes());
+            Some(2)
+        }
+        socket::CLOSE => {
+            *frame = stack.close(first, out).0;
+            Some(0)
+        }
+        socket::RECEIVE_FROM => Some(
+            stack
+                .receive_from(first, &mut reply[6..6 + DATAGRAM])
+                .map_or(0, |(address, port, len)| {
+                    reply[..4].copy_from_slice(&address);
+                    reply[4..6].copy_from_slice(&port.to_le_bytes());
+                    6 + len
+                }),
+        ),
+        socket::SEND_TO => {
+            let address: Address = payload.get(2..6)?.try_into().ok()?;
+            let remote = word(payload, 6)?;
+            let (sent, len) = stack.send_to(first, (address, remote), &payload[8..], out);
+            *frame = len;
+            sent.then_some(0)
+        }
+        _ => None,
     }
 }
 

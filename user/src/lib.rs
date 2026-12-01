@@ -426,6 +426,20 @@ pub mod screen {
     pub const TEXT: u32 = 0;
 }
 
+pub mod socket {
+    pub const PROTOCOL: u32 = 6;
+    pub const LISTEN: u32 = 0;
+    pub const ACCEPT: u32 = 1;
+    pub const READ: u32 = 2;
+    pub const WRITE: u32 = 3;
+    pub const CLOSE: u32 = 4;
+    pub const BIND: u32 = 5;
+    pub const RECEIVE_FROM: u32 = 6;
+    pub const SEND_TO: u32 = 7;
+    pub const DONE: u32 = 8;
+    pub const FAILED: u32 = 9;
+}
+
 pub mod echo {
     pub const PROTOCOL: u32 = 1;
     pub const LEND: u32 = 0;

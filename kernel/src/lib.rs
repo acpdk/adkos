@@ -360,6 +360,7 @@ const SHELL: u32 = 9;
 const BLOCK: u32 = 10;
 const FILES: u32 = 14;
 const NET: u32 = 15;
+const ECHO: u32 = 16;
 const MAX_BLOCKS: usize = 4;
 const VIRTIO: u16 = 0x1af4;
 const VIRTIO_BLOCK: u16 = 0x1001;
@@ -402,7 +403,7 @@ fn start_drivers(
     }
     drivers.extend(blocks.iter().map(|&(id, _)| (id, "block")));
     if net.is_some() {
-        drivers.push((NET, "net"));
+        drivers.extend([(NET, "net"), (ECHO, "echo")]);
     }
     let images = drivers
         .iter()
@@ -455,6 +456,10 @@ fn start_drivers(
             system.grant(NET, ports(range), both);
             system.grant(NET, Object::Dma, Rights::MAP);
             system.grant(NET, Object::Console, Rights::WRITE);
+            let [service, client] = system.channel();
+            system.grant(NET, service, both);
+            system.grant(ECHO, Object::Console, Rights::WRITE);
+            system.grant(ECHO, client, both);
         }
     });
     for (&(id, _), image) in drivers.iter().zip(images) {
