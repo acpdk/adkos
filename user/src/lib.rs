@@ -712,7 +712,8 @@ pub mod lane {
         server: bool,
     }
 
-    const fn header(method: u32) -> Header {
+    #[must_use]
+    pub const fn header(method: u32) -> Header {
         Header {
             protocol: PROTOCOL,
             method,

@@ -3,8 +3,8 @@ use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use crate::{
-    Error, Header, MAX_MESSAGE, call_message, close, file as files, send_message, socket,
-    wait_message, write,
+    Error, Header, MAX_MESSAGE, call_message, close, file as files, lane::Lane, send_message,
+    socket, wait_message, write,
 };
 
 pub const CONSOLE: u64 = 0;
@@ -78,7 +78,7 @@ pub mod file {
 pub type Address = [u8; 4];
 
 #[derive(Debug)]
-pub struct Network(Handle);
+pub struct Network(Handle, Lane);
 
 impl Network {
     pub fn ask() -> Result<Self, Error> {
@@ -89,7 +89,11 @@ impl Network {
         send_message(PARENT, header, &[], None)?;
         let mut reply = [0; MAX_MESSAGE];
         match wait_message(PARENT, &mut reply)? {
-            (answer, _, Some(handle)) if answer.method == socket::DONE => Ok(Self(Handle(handle))),
+            (answer, _, Some(handle)) if answer.method == socket::DONE => {
+                let handle = Handle(handle);
+                let lane = Lane::open(handle.raw())?;
+                Ok(Self(handle, lane))
+            }
             (_, _, Some(handle)) => {
                 let _ = close(handle);
                 Err(Error::AccessDenied)
@@ -99,7 +103,15 @@ impl Network {
     }
 
     fn call(&self, method: u32, payload: &[u8]) -> Result<Vec<u8>, Error> {
-        ask(self.0.raw(), socket::PROTOCOL, method, payload)
+        let mut reply = [0; MAX_MESSAGE];
+        let header = Header {
+            protocol: socket::PROTOCOL,
+            method,
+        };
+        match self.1.call(self.0.raw(), header, payload, &mut reply)? {
+            (socket::DONE, bytes) => Ok(Vec::from(bytes)),
+            _ => Err(Error::NotFound),
+        }
     }
 
     fn wait(&self, method: u32, payload: &[u8]) -> Result<Vec<u8>, Error> {
