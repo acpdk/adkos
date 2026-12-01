@@ -126,3 +126,20 @@ fn expire_removes_exactly_the_handles_past_their_deadline() {
     }
     assert!(table.next_expiry() > now || table.next_expiry() == FOREVER);
 }
+
+#[kani::proof]
+fn pressure_never_falls_as_memory_tightens() {
+    let (used, more, budget, free, less) = (
+        kani::any::<u64>(),
+        kani::any::<u64>(),
+        kani::any::<u64>(),
+        kani::any::<u64>(),
+        kani::any::<u64>(),
+    );
+    let level = pressure_level(used, budget, free);
+    assert!(level <= pressure::CRITICAL);
+    assert!(pressure_level(used.saturating_add(more), budget, free.saturating_sub(less)) >= level);
+    if budget == UNBOUNDED && free >= 4 * RESERVE_PAGES {
+        assert_eq!(level, pressure::NONE);
+    }
+}
