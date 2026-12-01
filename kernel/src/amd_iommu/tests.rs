@@ -120,7 +120,7 @@ fn devices_are_blocked_until_attached_and_reach_only_their_pages() {
     assert_eq!(fake.translate(&iommu, 0x0018, 0x10_1000), Some(0x6000));
     assert_eq!(fake.translate(&iommu, 0x0018, 0x20_0000), None);
     assert_eq!(fake.translate(&iommu, 0x0019, 0x10_0000), None);
-    assert_eq!(fake.commands, [1, 2, 3, 1, 3, 1]);
+    assert_eq!(fake.commands, [1, 2, 3, 1, 2, 3, 1, 3, 1]);
     assert_eq!(fake.translate(&iommu, 0x0010, 0), None);
     assert_eq!(
         iommu.map(&mut fake, 0x0019, 0, 0, 1),
