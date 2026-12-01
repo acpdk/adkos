@@ -98,6 +98,11 @@ pub fn load(launcher: u64, image: &[u8], argument: u64) -> Result<u64, Error> {
     )
 }
 
+pub fn channel() -> Result<(u64, u64), Error> {
+    let pair = checked(call::CHANNEL, [0; 4])?;
+    Ok((pair & u64::from(u32::MAX), pair >> 32))
+}
+
 pub fn spawn(launcher: u64, name: &str, argument: u64) -> Result<u64, Error> {
     checked(
         call::SPAWN,
@@ -747,6 +752,9 @@ pub mod socket {
     pub const DONE: u32 = 8;
     pub const FAILED: u32 = 9;
     pub const CONNECT: u32 = 10;
+    pub const OPEN: u32 = 11;
+    pub const RESOLVE: u32 = 12;
+    pub const SERVER: u32 = 13;
 }
 
 pub mod echo {

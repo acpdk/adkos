@@ -253,7 +253,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         .and_then(|rest| rest.split_whitespace().next())
         .unwrap_or_default();
     session.expect(&format!("adkos: threads ok count=16 cpus={online}"))?;
-    session.expect("adkos: initrd files=16 hello=")?;
+    session.expect("adkos: initrd files=17 hello=")?;
     for (id, outcome) in [
         (1, "exited code=0"),
         (2, "killed page-fault code=0x5 address=0xffffffff80000000"),
@@ -466,7 +466,8 @@ fn uses_the_network(session: &mut Session) -> Result {
                 return Err(format!("udp echo answered {:?}", &answer[..len]).into());
             }
             streams(session)?;
-            return connects_out(session);
+            connects_out(session)?;
+            return resolves_and_lends(session);
         }
     }
     Err("no udp echo from the guest".into())
@@ -537,6 +538,92 @@ fn connects_out(session: &mut Session) -> Result {
     }
     session.type_serial("do /net/tcp/10.0.2.2:1 send x\r")?;
     session.sees("adkos: process 9 says error: PeerClosed")?;
+    Ok(())
+}
+
+fn answer_dns(socket: &UdpSocket) -> std::io::Result<()> {
+    let mut query = [0; 512];
+    let (len, from) = socket.recv_from(&mut query)?;
+    let query = &query[..len];
+    let mut labels = Vec::new();
+    let mut at = 12;
+    while let Some(&size) = query.get(at).filter(|&&size| size > 0) {
+        labels
+            .push(String::from_utf8_lossy(&query[at + 1..at + 1 + usize::from(size)]).into_owned());
+        at += 1 + usize::from(size);
+    }
+    let known = labels.join(".") == "adkos.test";
+    let mut reply = Vec::from(&query[..2]);
+    reply.extend([
+        0x81,
+        if known { 0x80 } else { 0x83 },
+        0,
+        1,
+        0,
+        u8::from(known),
+        0,
+        0,
+        0,
+        0,
+    ]);
+    reply.extend_from_slice(&query[12..len]);
+    if known {
+        reply.extend([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 10, 0, 2, 2]);
+    }
+    socket.send_to(&reply, from).map(drop)
+}
+
+fn resolves_and_lends(session: &mut Session) -> Result {
+    let dns = UdpSocket::bind("127.0.0.1:0")?;
+    dns.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let dns_port = dns.local_addr()?.port();
+    let resolver = thread::spawn(move || {
+        let mut answered = 0;
+        while answer_dns(&dns).is_ok() {
+            answered += 1;
+        }
+        answered
+    });
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let host = thread::spawn(move || -> std::io::Result<()> {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+            let mut asked = Vec::new();
+            let mut byte = [0];
+            while asked.last() != Some(&b'\n') && stream.read(&mut byte)? == 1 {
+                asked.push(byte[0]);
+            }
+            stream.write_all(b"hello ")?;
+            stream.write_all(&asked)?;
+        }
+        Ok(())
+    });
+    session.type_serial(&format!(
+        "set /net/dns 10.0.2.2:{dns_port}\rget /net/dns/adkos.test\rget /net/dns/nowhere.test\r"
+    ))?;
+    session.type_serial(&format!(
+        "do /net/tcp/adkos.test:{port} send hola\rrun fetch {port} with /net\rrun fetch {port}\r"
+    ))?;
+    for line in [
+        "process 9 says ok",
+        "process 9 says adkos.test 10.0.2.2",
+        "process 9 says error: NotFound",
+        "process 9 says hello hola",
+        "says fetch resolved adkos.test to 10.0.2.2",
+        "says fetch got hello fetch",
+        "process 9 says exited code=0",
+        "says fetch was given no network",
+        "process 9 says exited code=1",
+    ] {
+        session.expect(line)?;
+    }
+    host.join().map_err(|_| "host server panicked")??;
+    let answered = resolver.join().map_err(|_| "dns server panicked")?;
+    if answered < 2 {
+        return Err(format!("the dns server answered {answered} queries").into());
+    }
     Ok(())
 }
 

@@ -4,10 +4,13 @@
 
 use core::fmt::{self, Display, Write};
 
-use adkos_net::{Address, DATAGRAM, Event, FRAME, Mac, Stack};
+use adkos_net::{
+    Address, DATAGRAM, Event, FRAME, Mac, Stack,
+    dns::{self, Answer, LONGEST},
+};
 use adkos_user::{
-    Dma, Error, Header, MAX_MESSAGE, Text, clock, entropy, pause, port_in, receive, send_message,
-    socket,
+    Dma, Error, Header, MAX_MESSAGE, Text, clock, close, entropy, pause, port_in, receive,
+    send_message, socket,
     virtio::{self, DEVICE_WRITES, Queue},
     wait_any, write, yield_now,
 };
@@ -17,7 +20,16 @@ adkos_user::entry!(main);
 const DEVICE: u64 = 0;
 const MEMORY: u64 = 1;
 const CONSOLE: u64 = 2;
-const CLIENTS: [u64; 2] = [3, 4];
+const FIXED: [u64; 2] = [3, 4];
+const SHELL: usize = 1;
+const CLIENTS: usize = 12;
+const RESOLVER: u8 = u8::MAX;
+const NAMES: usize = 8;
+const ASK_AGAIN: u64 = 1000;
+const TRIES: u8 = 3;
+const REMEMBER_MISSING: u64 = 5000;
+const REMEMBER_FOUND: (u64, u64) = (5000, 3_600_000);
+const EPHEMERAL: u32 = 49152;
 const CHUNK: usize = MAX_MESSAGE - 16;
 const MAC_FEATURE: u32 = 1 << 5;
 const HEADER: usize = 10;
@@ -194,6 +206,9 @@ fn run(interrupts: bool) -> Result<(), Error> {
         used: 256,
     };
     let mut stack = Stack::new(mac, pool.next()?);
+    let mut resolver = Resolver::new(&mut stack, &mut pool)?;
+    let mut clients = [None; CLIENTS];
+    clients[..FIXED.len()].copy_from_slice(&FIXED.map(Some));
     let (mut incoming, mut outgoing) = ([0; FRAME], [0; FRAME]);
     let mut asked = None;
     loop {
@@ -208,19 +223,21 @@ fn run(interrupts: bool) -> Result<(), Error> {
             card.send(&outgoing[..len])?;
         }
         report(event, mac, &stack, &mut card, &mut outgoing)?;
+        resolver.poll(now, &mut stack, &mut card, &mut outgoing);
         let mut served = false;
-        for (owner, client) in (0..).zip(CLIENTS) {
-            served |= serve(
-                (owner, client),
-                &mut stack,
-                &mut card,
-                &mut pool,
-                &mut outgoing,
-            );
+        for owner in 0..CLIENTS {
+            let mut net = Net {
+                stack: &mut stack,
+                card: &mut card,
+                pool: &mut pool,
+                out: &mut outgoing,
+                resolver: &mut resolver,
+            };
+            served |= serve(owner, &mut clients, &mut net);
         }
         let Some(len) = card.receive(&mut incoming)? else {
             if !served {
-                idle(card.line, now);
+                idle(card.line, now, &clients);
             }
             continue;
         };
@@ -239,37 +256,82 @@ fn word(payload: &[u8], at: usize) -> Option<u16> {
     ))
 }
 
-fn serve(
-    (owner, client): (u8, u64),
-    stack: &mut Stack,
-    card: &mut Card,
-    pool: &mut Pool,
-    out: &mut [u8; FRAME],
-) -> bool {
-    let mut request = [0; MAX_MESSAGE];
-    let Ok((len, None)) = receive(client, &mut request) else {
+struct Net<'a> {
+    stack: &'a mut Stack,
+    card: &'a mut Card,
+    pool: &'a mut Pool,
+    out: &'a mut [u8; FRAME],
+    resolver: &'a mut Resolver,
+}
+
+fn serve(owner: usize, clients: &mut [Option<u64>; CLIENTS], net: &mut Net<'_>) -> bool {
+    let Some(client) = clients[owner] else {
         return false;
+    };
+    let mut request = [0; MAX_MESSAGE];
+    let (len, moved) = match receive(client, &mut request) {
+        Ok(received) => received,
+        Err(Error::WouldBlock) => return false,
+        Err(_) => {
+            if owner >= FIXED.len() {
+                let _ = close(client);
+                clients[owner] = None;
+                let id = u8::try_from(owner).unwrap_or(RESOLVER);
+                while let Some(len) = net.stack.abandon(id, net.out) {
+                    if len > 0 {
+                        let _ = net.card.send(&net.out[..len]);
+                    }
+                }
+            }
+            return true;
+        }
     };
     let Some((header, payload)) =
         Header::decode(&request[..len]).filter(|(header, _)| header.protocol == socket::PROTOCOL)
     else {
+        if let Some(moved) = moved {
+            let _ = close(moved);
+        }
         return true;
     };
-    if let (socket::CONNECT, Ok(seed)) = (header.method, pool.next()) {
-        stack.seed(seed);
-    }
     let mut reply = [0; CHUNK];
-    let mut frame = 0;
-    let answer = handle(
-        (stack, owner),
-        header.method,
-        payload,
-        &mut reply,
-        (out, &mut frame),
-    );
-    if frame > 0 && card.send(&out[..frame]).is_err() {
-        return true;
-    }
+    let answer = match (header.method, moved) {
+        (socket::OPEN, Some(moved)) => {
+            let free = clients.iter().position(Option::is_none);
+            if let Some(slot) = free {
+                clients[slot] = Some(moved);
+            } else {
+                let _ = close(moved);
+            }
+            free.map(|_| 0)
+        }
+        (_, Some(moved)) => {
+            let _ = close(moved);
+            None
+        }
+        (socket::RESOLVE, None) => net.resolve(payload, &mut reply),
+        (socket::SERVER, None) if owner == SHELL => net.resolver.set(payload),
+        (method, None) => {
+            if method == socket::CONNECT
+                && let Ok(seed) = net.pool.next()
+            {
+                net.stack.seed(seed);
+            }
+            let mut frame = 0;
+            let id = u8::try_from(owner).unwrap_or(RESOLVER);
+            let answer = handle(
+                (net.stack, id),
+                method,
+                payload,
+                &mut reply,
+                (net.out, &mut frame),
+            );
+            if frame > 0 && net.card.send(&net.out[..frame]).is_err() {
+                return true;
+            }
+            answer
+        }
+    };
     let (method, len) = answer.map_or((socket::FAILED, 0), |len| (socket::DONE, len));
     let header = Header {
         protocol: socket::PROTOCOL,
@@ -277,6 +339,192 @@ fn serve(
     };
     let _ = send_message(client, header, &reply[..len], None);
     true
+}
+
+impl Net<'_> {
+    fn resolve(&mut self, name: &[u8], reply: &mut [u8; CHUNK]) -> Option<usize> {
+        let found = self
+            .resolver
+            .ask(name, (self.stack, self.card, self.pool, self.out))?;
+        Some(match found {
+            Resolution::Known(address) => {
+                reply[..4].copy_from_slice(&address);
+                4
+            }
+            Resolution::Waiting => 0,
+        })
+    }
+}
+
+enum Resolution {
+    Known(Address),
+    Waiting,
+}
+
+#[derive(Clone, Copy)]
+enum Lookup {
+    Pending { id: u16, at: u64, tries: u8 },
+    Found(Address, u64),
+    Missing(u64),
+}
+
+#[derive(Clone, Copy)]
+struct Name {
+    text: [u8; LONGEST],
+    len: usize,
+    lookup: Lookup,
+}
+
+struct Resolver {
+    names: [Option<Name>; NAMES],
+    next: usize,
+    port: u16,
+    server: Option<(Address, u16)>,
+}
+
+impl Resolver {
+    fn new(stack: &mut Stack, pool: &mut Pool) -> Result<Self, Error> {
+        let port = u16::try_from(EPHEMERAL + pool.next()? % (u32::from(u16::MAX) + 1 - EPHEMERAL))
+            .map_err(|_| Error::BadAddress)?;
+        if !stack.bind(RESOLVER, port) {
+            return Err(Error::BadAddress);
+        }
+        Ok(Self {
+            names: [None; NAMES],
+            next: 0,
+            port,
+            server: None,
+        })
+    }
+
+    fn set(&mut self, payload: &[u8]) -> Option<usize> {
+        let address: Address = payload.get(..4)?.try_into().ok()?;
+        let port = word(payload, 4)?;
+        self.server = (port != 0).then_some((address, port));
+        self.names = [None; NAMES];
+        Some(0)
+    }
+
+    fn target(&self, stack: &Stack) -> Option<(Address, u16)> {
+        self.server.or_else(|| {
+            stack
+                .lease()
+                .map(|lease| lease.dns)
+                .filter(|dns| *dns != [0; 4])
+                .map(|dns| (dns, dns::PORT))
+        })
+    }
+
+    fn ask(
+        &mut self,
+        name: &[u8],
+        (stack, card, pool, out): (&Stack, &mut Card, &mut Pool, &mut [u8; FRAME]),
+    ) -> Option<Resolution> {
+        let now = clock();
+        let known = self
+            .names
+            .iter()
+            .position(|entry| entry.is_some_and(|entry| &entry.text[..entry.len] == name));
+        if let Some(Some(entry)) = known.map(|index| self.names[index]) {
+            match entry.lookup {
+                Lookup::Found(address, until) if now < until => {
+                    return Some(Resolution::Known(address));
+                }
+                Lookup::Missing(until) if now < until => return None,
+                Lookup::Pending { .. } => return Some(Resolution::Waiting),
+                _ => {}
+            }
+        }
+        if !dns::valid(name) {
+            return None;
+        }
+        self.target(stack)?;
+        let index = known
+            .or_else(|| self.names.iter().position(Option::is_none))
+            .unwrap_or_else(|| {
+                self.next = (self.next + 1) % NAMES;
+                self.next
+            });
+        let mut text = [0; LONGEST];
+        text[..name.len()].copy_from_slice(name);
+        let [low, high, ..] = pool.next().ok()?.to_le_bytes();
+        let id = u16::from_le_bytes([low, high]);
+        self.names[index] = Some(Name {
+            text,
+            len: name.len(),
+            lookup: Lookup::Pending {
+                id,
+                at: now,
+                tries: 1,
+            },
+        });
+        self.send(id, name, stack, card, out)?;
+        Some(Resolution::Waiting)
+    }
+
+    fn send(
+        &self,
+        id: u16,
+        name: &[u8],
+        stack: &Stack,
+        card: &mut Card,
+        out: &mut [u8; FRAME],
+    ) -> Option<()> {
+        let target = self.target(stack)?;
+        let mut packet = [0; LONGEST + 18];
+        let len = dns::query(id, name, &mut packet)?;
+        let (_, frame) = stack.send_to(RESOLVER, self.port, target, &packet[..len], out);
+        if frame > 0 {
+            card.send(&out[..frame]).ok()?;
+        }
+        Some(())
+    }
+
+    fn poll(&mut self, now: u64, stack: &mut Stack, card: &mut Card, out: &mut [u8; FRAME]) {
+        let target = self.target(stack);
+        let mut packet = [0; DATAGRAM];
+        while let Some((address, port, len)) = stack.receive_from(RESOLVER, self.port, &mut packet)
+        {
+            if Some((address, port)) != target {
+                continue;
+            }
+            for entry in self.names.iter_mut().flatten() {
+                let Lookup::Pending { id, .. } = entry.lookup else {
+                    continue;
+                };
+                entry.lookup = match dns::answer(id, &entry.text[..entry.len], &packet[..len]) {
+                    Some(Answer::Found(address, ttl)) => Lookup::Found(
+                        address,
+                        now + (u64::from(ttl) * 1000).clamp(REMEMBER_FOUND.0, REMEMBER_FOUND.1),
+                    ),
+                    Some(Answer::Missing) => Lookup::Missing(now + REMEMBER_MISSING),
+                    None => continue,
+                };
+            }
+        }
+        for index in 0..NAMES {
+            let Some(mut entry) = self.names[index] else {
+                continue;
+            };
+            let Lookup::Pending { id, at, tries } = entry.lookup else {
+                continue;
+            };
+            if now.wrapping_sub(at) < ASK_AGAIN {
+                continue;
+            }
+            entry.lookup = if tries >= TRIES {
+                Lookup::Missing(now + REMEMBER_MISSING)
+            } else {
+                let _ = self.send(id, &entry.text[..entry.len], stack, card, out);
+                Lookup::Pending {
+                    id,
+                    at: now,
+                    tries: tries + 1,
+                }
+            };
+            self.names[index] = Some(entry);
+        }
+    }
 }
 
 fn handle(
@@ -339,10 +587,16 @@ fn handle(
     }
 }
 
-fn idle(line: Option<u64>, now: u64) {
+fn idle(line: Option<u64>, now: u64, clients: &[Option<u64>; CLIENTS]) {
     match line {
         Some(line) => {
-            let _ = wait_any(&[CLIENTS[0], CLIENTS[1], line], now + PAUSE);
+            let mut handles = [line; CLIENTS + 1];
+            let mut len = 1;
+            for client in clients.iter().flatten() {
+                handles[len] = *client;
+                len += 1;
+            }
+            let _ = wait_any(&handles[..len], now + PAUSE);
         }
         None => yield_now(),
     }

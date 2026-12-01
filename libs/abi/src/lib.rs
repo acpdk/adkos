@@ -1,7 +1,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 11;
+pub const VERSION: u64 = 12;
 pub const MAX_SHARED_PAGES: u64 = 256;
 pub const MAX_MAPPINGS: usize = 64;
 pub const MAX_WAIT: usize = 16;
@@ -35,6 +35,7 @@ pub mod call {
     pub const SHARE: u64 = 17;
     pub const SPAWN: u64 = 18;
     pub const LOAD: u64 = 19;
+    pub const CHANNEL: u64 = 20;
 }
 
 pub mod rights {

@@ -181,8 +181,13 @@ allowed program from the boot archive in the foreground, through a launcher
 handle that only the shell holds, and reports `exited code=N` or `killed
 <fault>`. `run /bin/hello` instead reads `/bin/hello` and `/bin/hello.sig`
 from the file system and starts it only if the signature verifies (see
-[boot.md](boot.md#signed-programs)). `do /net/tcp/<address>:<port> send
-<text>` sends a line to a TCP peer and prints its answer. Under `/user`,
+[boot.md](boot.md#signed-programs)). `run <program> with /net` lends the
+program its own channel to the network service, created with the `channel`
+call, so it opens sockets under its own name; the service frees them when the
+program ends. `do /net/tcp/<host>:<port> send <text>` sends a line to a TCP
+peer, by address or by name, and prints its answer. `get /net/dns/<name>`
+resolves a name through the DNS server the DHCP lease names, and `set /net/dns
+<address>:<port>` replaces that server. Under `/user`,
 `do /user/<name> create|unlock <password>` and `do /user/<name> lock` manage
 an encrypted user, and `set`/`get /user/<name>/<file>` write and read that
 user's sealed files (see [boot.md](boot.md#encrypted-users-and-the-tpm)). The

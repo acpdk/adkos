@@ -41,6 +41,7 @@ pub struct Lease {
     pub mask: Address,
     pub router: Address,
     pub server: Address,
+    pub dns: Address,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -512,6 +513,9 @@ impl Stack {
                     mask: address(1).unwrap_or(EVERYONE),
                     router: address(3).unwrap_or(ANY),
                     server,
+                    dns: option(options, 6)
+                        .and_then(|value| take::<4>(value, 0))
+                        .unwrap_or(ANY),
                 };
                 self.phase = Phase::Bound(lease);
                 (0, Some(Event::Bound(lease)))
@@ -539,6 +543,7 @@ fn parse_udp<'a>(packet: &Ipv4<'a>) -> Option<((u16, u16), &'a [u8])> {
     })
 }
 
+pub mod dns;
 mod tcp;
 
 #[cfg(test)]

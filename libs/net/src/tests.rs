@@ -4,7 +4,7 @@ use std::vec::Vec;
 
 use super::{
     ACK, Address, BOOTP, BROADCAST, COOKIE, ETHERNET, Event, FRAME, IP, IPV4, Lease, Mac, OFFER,
-    Stack, UDP_DATA, checksum, ethernet, ipv4, option, parse_ipv4, parse_udp, udp,
+    Stack, UDP_DATA, checksum, dns, ethernet, ipv4, option, parse_ipv4, parse_udp, udp,
 };
 
 pub(crate) const OWN: Mac = [0x52, 0x54, 0, 0x12, 0x34, 0x56];
@@ -36,6 +36,7 @@ fn reply(kind: u8, id: u32) -> Vec<u8> {
     body.extend(SERVER);
     body.extend([1, 4, 255, 255, 255, 0, 3, 4]);
     body.extend(SERVER);
+    body.extend([6, 8, 10, 0, 2, 3, 8, 8, 8, 8]);
     body.push(255);
     udp_frame((SERVER, [255; 4]), (67, 68), &body)
 }
@@ -87,6 +88,7 @@ fn dhcp_discovers_requests_and_binds() {
         mask: [255, 255, 255, 0],
         router: SERVER,
         server: SERVER,
+        dns: [10, 0, 2, 3],
     };
     assert_eq!(
         stack.receive(&reply(ACK, ID), &mut out),
@@ -202,4 +204,76 @@ fn echoes_ping_and_udp() {
     let other = udp_frame((SERVER, [10, 0, 2, 16]), (4000, 7), b"adkos");
     stack.receive(&other, &mut out);
     assert_eq!(stack.receive_from(0, 7, &mut buffer), None);
+}
+
+fn dns_reply(id: u16, answers: &[&[u8]], code: u8) -> Vec<u8> {
+    let mut packet = std::vec![0; 1024];
+    let len = dns::query(id, b"Adkos.Test", &mut packet).unwrap();
+    packet.truncate(len);
+    packet[2] = 0x81;
+    packet[3] = 0x80 | code;
+    packet[7] = u8::try_from(answers.len()).unwrap();
+    for answer in answers {
+        packet.extend_from_slice(answer);
+    }
+    packet
+}
+
+#[test]
+fn dns_queries_are_well_formed_and_reject_bad_names() {
+    let mut out = [0; 64];
+    let len = dns::query(0x1234, b"adkos.test", &mut out).unwrap();
+    assert_eq!(
+        &out[..len],
+        b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x05adkos\x04test\x00\x00\x01\x00\x01"
+    );
+    for bad in [&b""[..], b"a..b", b"-a.b", b"a b", &[b'a'; 64], b"a.b."] {
+        assert_eq!(dns::query(1, bad, &mut out), None, "{bad:?}");
+    }
+    assert!(dns::valid(&[b'a'; 63]));
+    assert_eq!(dns::query(1, b"adkos.test", &mut [0; 20]), None);
+}
+
+#[test]
+fn dns_answers_follow_compression_and_skip_other_records() {
+    let cname: &[u8] = b"\xc0\x0c\x00\x05\x00\x01\x00\x00\x00\x10\x00\x02\xc0\x0c";
+    let a: &[u8] = b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x01\x00\x00\x04\x0a\x00\x02\x02";
+    let packet = dns_reply(7, &[cname, a], 0);
+    assert_eq!(
+        dns::answer(7, b"adkos.test", &packet),
+        Some(dns::Answer::Found([10, 0, 2, 2], 256))
+    );
+    assert_eq!(dns::answer(8, b"adkos.test", &packet), None);
+    assert_eq!(dns::answer(7, b"other.test", &packet), None);
+    assert_eq!(
+        dns::answer(7, b"adkos.test", &dns_reply(7, &[], 3)),
+        Some(dns::Answer::Missing)
+    );
+    assert_eq!(
+        dns::answer(7, b"adkos.test", &dns_reply(7, &[cname], 0)),
+        Some(dns::Answer::Missing)
+    );
+    for cut in 0..packet.len() {
+        assert_ne!(
+            dns::answer(7, b"adkos.test", &packet[..cut]),
+            Some(dns::Answer::Found([10, 0, 2, 2], 256))
+        );
+    }
+    let looping: &[u8] = b"\x3f";
+    assert_eq!(
+        dns::answer(7, b"adkos.test", &dns_reply(7, &[looping], 0)),
+        None
+    );
+}
+
+#[test]
+fn abandoning_an_owner_frees_its_ports() {
+    let mut stack = Stack::new(OWN, ID);
+    let mut out = [0; FRAME];
+    assert!(stack.bind(3, 53));
+    assert!(stack.listen(3, 80));
+    assert!(!stack.bind(4, 53));
+    assert_eq!(stack.abandon(3, &mut out), None);
+    assert!(stack.bind(4, 53));
+    assert!(stack.listen(4, 80));
 }

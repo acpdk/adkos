@@ -14,7 +14,7 @@ const MAX_QUEUED: usize = 64;
 const MAX_LAUNCHED: usize = 16;
 const MAX_NAME: usize = 32;
 const FIRST_LAUNCHED: u32 = 100;
-const RUNNABLE: [&str; 3] = ["hello", "fault", "shout"];
+const RUNNABLE: [&str; 4] = ["hello", "fault", "shout", "fetch"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Object {
@@ -377,6 +377,7 @@ impl System {
             call::SHARE => self.share(&mut call, first),
             call::SPAWN => self.spawn(&mut call, first, second, third, fourth),
             call::LOAD => self.load(&mut call, first, second, third, fourth),
+            call::CHANNEL => self.pair(&mut call),
             call::WAIT => match self.wait(&mut call, first, second, third) {
                 Ok(Some(index)) => Ok(index),
                 Ok(None) => return Outcome::Block(third),
@@ -445,6 +446,21 @@ impl System {
             return Err(Error::AccessDenied);
         }
         self.grant(call.id, object, rights).ok_or(Error::NoMemory)
+    }
+
+    fn pair(&mut self, call: &mut Call<'_, impl UserAccess>) -> Result<u64, Error> {
+        let [first, second] = self.channel();
+        let rights = Rights::READ.with(Rights::WRITE).with(Rights::TRANSFER);
+        let Some(one) = self.grant(call.id, first, rights) else {
+            self.retain(first);
+            self.release(first);
+            return Err(Error::NoMemory);
+        };
+        let Some(other) = self.grant(call.id, second, rights) else {
+            let _ = self.close(call, one);
+            return Err(Error::NoMemory);
+        };
+        Ok(one | other << 32)
     }
 
     fn close(&mut self, call: &mut Call<'_, impl UserAccess>, handle: u64) -> Result<u64, Error> {

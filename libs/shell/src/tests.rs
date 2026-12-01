@@ -2,7 +2,10 @@ extern crate std;
 
 use std::string::String;
 
-use super::{Account, Command, Error, HELP, Launch, Request, Verb, account, connection, launch};
+use super::{
+    Account, Command, Error, HELP, Host, Launch, Names, Request, Verb, account, connection, launch,
+    names,
+};
 
 const PROC: &str = "id=7 handles=2\nid=8 handles=3\nid=9 handles=3\nid=10 handles=1\n";
 const DEV: &str = "name=display kind=display width=1280\nname=serial kind=ports base=0x3f8\n";
@@ -147,6 +150,10 @@ fn run_takes_a_program_and_an_optional_number() {
         launch("run shout 4 with /user/ana/b"),
         run("shout", 4, Some("/user/ana/b"))
     );
+    assert_eq!(
+        launch("run fetch 80 with /net"),
+        run("fetch", 80, Some("/net"))
+    );
     for line in [
         "run",
         "run fault x",
@@ -165,7 +172,11 @@ fn do_sends_text_to_a_tcp_peer() {
     assert_eq!(connection("run hello"), None);
     assert_eq!(
         connection(" do /net/tcp/10.0.2.2:8080 send hola adkos "),
-        Some(Ok((([10, 0, 2, 2], 8080), "hola adkos")))
+        Some(Ok(((Host::Address([10, 0, 2, 2]), 8080), "hola adkos")))
+    );
+    assert_eq!(
+        connection("do /net/tcp/adkos.test:7 send x"),
+        Some(Ok(((Host::Name("adkos.test"), 7), "x")))
     );
     for line in [
         "do /net/tcp/10.0.2.2:8080",
@@ -176,8 +187,34 @@ fn do_sends_text_to_a_tcp_peer() {
         "do /net/udp/10.0.2.2:80 send x",
         "do /net/tcp/10.0.2.2:80 get x",
         "do /net/tcp/10.0.2.2:80 send ",
+        "do /net/tcp/a/b:80 send x",
     ] {
         assert_eq!(connection(line), Some(Err(Error::BadArguments)), "{line}");
+    }
+}
+
+#[test]
+fn dns_lookups_and_the_server_are_set_through_net_dns() {
+    assert_eq!(names("get /file/a"), None);
+    assert_eq!(names("ls /net/dns"), None);
+    assert_eq!(
+        names(" get /net/dns/adkos.test "),
+        Some(Ok(Names::Lookup("adkos.test")))
+    );
+    assert_eq!(
+        names("set /net/dns 10.0.2.2:5353"),
+        Some(Ok(Names::Server([10, 0, 2, 2], 5353)))
+    );
+    for line in [
+        "get /net/dns/",
+        "get /net/dns/a/b",
+        "set /net/dns 10.0.2.2",
+        "set /net/dns 10.0.2.2:0",
+        "set /net/dns x:53",
+        "set /net/dns",
+        "set /net/dns 1.2.3.4:53 more",
+    ] {
+        assert_eq!(names(line), Some(Err(Error::BadArguments)), "{line}");
     }
 }
 

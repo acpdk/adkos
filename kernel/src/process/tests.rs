@@ -283,6 +283,60 @@ fn channels_carry_messages_and_move_handles() {
 }
 
 #[test]
+fn a_process_creates_a_channel_and_hands_one_end_away() {
+    let (mut system, mut user) = connected();
+    let pair = call(&mut system, &mut user, A, call::CHANNEL, [0; 4]);
+    let (near, far) = (pair & 0xffff_ffff, pair >> 32);
+    assert_eq!((near, far), (2, 3));
+    assert_eq!(system.live(), (2, 2));
+    user.memory.insert(0x2000, b"ping".to_vec());
+    assert_eq!(
+        call(&mut system, &mut user, A, call::SEND, [1, 0x2000, 4, far]),
+        4
+    );
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            B,
+            call::RECEIVE,
+            [0, 0x2000, 16, 0x3000]
+        ),
+        4
+    );
+    let moved = u64::from_le_bytes(user.memory[&0x3000][..8].try_into().unwrap());
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            B,
+            call::SEND,
+            [moved, 0x2000, 4, NO_HANDLE]
+        ),
+        4
+    );
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::RECEIVE,
+            [near, 0x2000, 16, 0x3000]
+        ),
+        4
+    );
+    assert_eq!(
+        call(&mut system, &mut user, A, call::CLOSE, [near, 0, 0, 0]),
+        0
+    );
+    assert_eq!(
+        call(&mut system, &mut user, B, call::CLOSE, [moved, 0, 0, 0]),
+        0
+    );
+    assert_eq!(system.live(), (2, 1));
+}
+
+#[test]
 fn closing_a_side_wakes_the_peer_and_frees_the_channel() {
     let (mut system, mut user) = connected();
     let lent = call(&mut system, &mut user, A, call::DUPLICATE, [0, 9, 0, 0]);
