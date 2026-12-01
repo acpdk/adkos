@@ -2,7 +2,7 @@ extern crate std;
 
 use std::string::String;
 
-use super::{Command, Error, HELP, Verb, connection, launch};
+use super::{Account, Command, Error, HELP, Request, Verb, account, connection, launch};
 
 const PROC: &str = "id=7 handles=2\nid=8 handles=3\nid=9 handles=3\nid=10 handles=1\n";
 const DEV: &str = "name=display kind=display width=1280\nname=serial kind=ports base=0x3f8\n";
@@ -156,4 +156,59 @@ fn do_sends_text_to_a_tcp_peer() {
     ] {
         assert_eq!(connection(line), Some(Err(Error::BadArguments)), "{line}");
     }
+}
+
+#[test]
+fn user_commands_name_the_user_the_item_and_hide_passwords() {
+    let request = |action, name, item, text| {
+        Some(Ok(Request {
+            action,
+            name,
+            item,
+            text,
+        }))
+    };
+    assert_eq!(
+        account("do /user/ana create two words"),
+        request(Account::Create, "ana", "", "two words")
+    );
+    assert_eq!(
+        account("do /user/ana unlock pw"),
+        request(Account::Unlock, "ana", "", "pw")
+    );
+    assert_eq!(
+        account("do /user/ana lock"),
+        request(Account::Lock, "ana", "", "")
+    );
+    assert_eq!(
+        account("set /user/ana/notes hello  there"),
+        request(Account::Set, "ana", "notes", "hello  there")
+    );
+    assert_eq!(
+        account("get /user/ana/notes"),
+        request(Account::Get, "ana", "notes", "")
+    );
+    assert_eq!(
+        account("do /user/ana/notes lock"),
+        Some(Err(Error::BadArguments))
+    );
+    assert_eq!(
+        account("do /user/ana create"),
+        Some(Err(Error::BadArguments))
+    );
+    assert_eq!(
+        account("do /user/ana lock now"),
+        Some(Err(Error::BadArguments))
+    );
+    assert_eq!(account("get /user/ana"), Some(Err(Error::BadArguments)));
+    assert_eq!(account("get /user//notes"), Some(Err(Error::BadArguments)));
+    assert_eq!(account("get /file/notes"), None);
+    assert_eq!(account("help"), None);
+    let secret = |line| {
+        account(line)
+            .and_then(Result::ok)
+            .and_then(|request| request.secret())
+    };
+    assert_eq!(secret("do /user/ana unlock pw"), Some("unlock"));
+    assert_eq!(secret("get /user/ana/notes"), None);
 }

@@ -38,6 +38,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "adkos-crypto"
+version = "0.1.0"
+dependencies = [
+ "adkos-sign",
+]
+
+[[package]]
 name = "adkos-elf"
 version = "0.1.0"
 
@@ -84,17 +91,34 @@ name = "adkos-sign"
 version = "0.1.0"
 
 [[package]]
+name = "adkos-tpm"
+version = "0.1.0"
+dependencies = [
+ "adkos-crypto",
+]
+
+[[package]]
 name = "adkos-user"
 version = "0.1.0"
 dependencies = [
  "adkos-abi",
  "adkos-console",
+ "adkos-crypto",
  "adkos-fs",
  "adkos-heap",
  "adkos-hid",
  "adkos-net",
  "adkos-ring",
  "adkos-shell",
+ "adkos-tpm",
+ "adkos-vault",
+]
+
+[[package]]
+name = "adkos-vault"
+version = "0.1.0"
+dependencies = [
+ "adkos-crypto",
 ]
 
 [[package]]

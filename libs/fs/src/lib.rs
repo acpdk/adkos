@@ -48,6 +48,7 @@ pub enum Error {
     NotDirectory,
     IsDirectory,
     TooLarge,
+    Denied,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

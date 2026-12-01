@@ -19,6 +19,7 @@ const SCRATCH_PROGRAM: &str = "hello";
 const FILE_CHUNK: usize = 32 * 1024;
 const SCREEN_TIMEOUT: Duration = Duration::from_secs(5);
 const SCREEN_POLL: Duration = Duration::from_millis(100);
+const TPM_TIMEOUT: Duration = Duration::from_secs(5);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
 
 const FIRMWARE_CANDIDATES: [(&str, &str); 6] = [
@@ -81,6 +82,7 @@ pub struct Machine {
     cpus: u32,
     options: Vec<&'static str>,
     scratch: &'static str,
+    tpm: bool,
 }
 
 impl Machine {
@@ -91,6 +93,7 @@ impl Machine {
             cpus: 1,
             options: Vec::new(),
             scratch: "virtio-blk-pci,drive=scratch,disable-legacy=off",
+            tpm: false,
         }
     }
 
@@ -125,6 +128,14 @@ impl Machine {
         }
     }
 
+    pub fn disk(&self) -> PathBuf {
+        sibling(&self.esp, "scratch.img")
+    }
+
+    pub fn tpm(self) -> Self {
+        Self { tpm: true, ..self }
+    }
+
     pub fn option(mut self, flag: &'static str, value: &'static str) -> Self {
         self.options.extend([flag, value]);
         self
@@ -135,6 +146,11 @@ impl Machine {
     }
 
     pub fn boot(self) -> Result<Session> {
+        let tpm = if self.tpm {
+            Some(start_tpm(&self.esp)?)
+        } else {
+            None
+        };
         let (mut command, [echo_port, stream_port]) = self.command("stdio")?;
         let mut child = command
             .stdin(Stdio::piped())
@@ -157,6 +173,7 @@ impl Machine {
             deadline: Instant::now() + BOOT_TIMEOUT,
             echo_port,
             stream_port,
+            tpm,
         })
     }
 
@@ -221,6 +238,18 @@ impl Machine {
                 "virtio-net-pci,netdev=net,disable-legacy=off,romfile=",
             ])
             .args(&self.options)
+            .args(if self.tpm {
+                vec![
+                    "-chardev".to_owned(),
+                    format!("socket,id=tpm,path={}", escape(&sibling(&self.esp, "tpm.sock"))),
+                    "-tpmdev".to_owned(),
+                    "emulator,id=tpm0,chardev=tpm".to_owned(),
+                    "-device".to_owned(),
+                    "tpm-tis,tpmdev=tpm0".to_owned(),
+                ]
+            } else {
+                Vec::new()
+            })
             .args([
                 "-drive",
                 &format!(
@@ -232,6 +261,29 @@ impl Machine {
             ]);
         Ok((command, [echo_port, stream_port]))
     }
+}
+
+fn start_tpm(esp: &Path) -> Result<Child> {
+    let state = sibling(esp, "tpm");
+    let socket = sibling(esp, "tpm.sock");
+    fs::create_dir_all(&state)?;
+    let _ = fs::remove_file(&socket);
+    let child = Command::new("swtpm")
+        .args(["socket", "--tpm2", "--terminate", "--tpmstate"])
+        .arg(format!("dir={}", state.display()))
+        .arg("--ctrl")
+        .arg(format!("type=unixio,path={}", socket.display()))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let deadline = Instant::now() + TPM_TIMEOUT;
+    while !socket.exists() {
+        if Instant::now() >= deadline {
+            return Err("swtpm did not open its socket".into());
+        }
+        thread::sleep(SCREEN_POLL);
+    }
+    Ok(child)
 }
 
 fn free_port(free: impl Fn(u16) -> bool) -> Result<u16> {
@@ -278,6 +330,16 @@ fn forward(stream: impl Read + Send + 'static, prefix: &'static str, lines: Send
             buffer.clear();
         }
     });
+}
+
+#[must_use]
+pub fn has_tpm() -> bool {
+    Command::new("swtpm")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 pub fn printable(raw: &str) -> String {
@@ -338,6 +400,7 @@ pub struct Session {
     deadline: Instant,
     pub echo_port: u16,
     pub stream_port: u16,
+    tpm: Option<Child>,
 }
 
 impl Session {
@@ -440,6 +503,10 @@ impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(tpm) = &mut self.tpm {
+            let _ = tpm.kill();
+            let _ = tpm.wait();
+        }
     }
 }
 

@@ -60,12 +60,18 @@ test = false
 bench = false
 
 [[bin]]
+name = "users"
+test = false
+bench = false
+
+[[bin]]
 name = "shell"
 test = false
 bench = false
 
 [dependencies]
 adkos-abi.workspace = true
+adkos-crypto.workspace = true
 adkos-console.workspace = true
 adkos-hid.workspace = true
 adkos-fs.workspace = true
@@ -73,6 +79,8 @@ adkos-heap.workspace = true
 adkos-net.workspace = true
 adkos-ring.workspace = true
 adkos-shell.workspace = true
+adkos-tpm.workspace = true
+adkos-vault.workspace = true
 
 [lints]
 workspace = true

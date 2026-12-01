@@ -392,6 +392,62 @@ content, or `failed` with the error name.
 The boot scenarios attach a 1 MiB scratch disk next to the boot disk: both
 block drivers must report and `files` must format the scratch disk.
 
+`files` also holds a channel to `users`. Paths whose first component is
+`users` are served only to `users`, and `users` gets nothing else; any other
+request answers `Denied`.
+
+## Encrypted users and the TPM
+
+`libs/crypto` is our own AES-256 (and XTS), SHA-256, BLAKE2b, Argon2id (one
+lane), HMAC-SHA-512, a one-block HKDF and `seal`/`open` (AES-256-CTR, then
+HMAC-SHA-512 over the nonce and ciphertext cut to 32 bytes, compared in
+constant time). Its tests check the published vectors and values computed
+with Python's `cryptography` and `hashlib`.
+
+When the ACPI `TPM2` table names the FIFO interface (start method 6), the
+kernel hands the TPM registers at `0xfed40000` (locality 0, 4 KiB) to
+`users` as an uncached register handle and tells it so in its argument.
+`users` drives the TIS FIFO with byte accesses and burst counts, and builds
+TPM 2.0 commands with `libs/tpm` (tested against the specification encoding
+and, during development, against swtpm):
+
+- on first boot it takes 32 random bytes, kernel entropy mixed with
+  `GetRandom`, and seals them under an ECC P-256 storage primary as a
+  keyed-hash object whose only authorization is a `PolicyPCR` on PCR 15 at
+  its reset value; the sealed blob goes to `/file/users/machine`;
+- on every boot it loads that blob, unseals the machine secret through a
+  policy session, extends PCR 15 and checks that a second unseal now fails,
+  so no later program can get the secret before a reboot. Without a TPM the
+  machine secret is zero and only the password protects the keys.
+
+Each user has `/file/users/<name>/key`: a random 16-byte salt and a 64-byte
+user key sealed with HKDF(Argon2id(password, salt, 4 MiB, 4 passes) and the
+machine secret, salt, name). A stolen disk without the TPM gives an offline
+attacker nothing to brute-force. Each file under
+`/file/users/<name>/files/` has its own random 64-byte key, sealed with a key
+derived from the user key and the file name, and its content is sealed with
+that key, so changing, swapping or renaming a file is detected. Unlocked user
+keys live only in `users` and are wiped on `lock`.
+
+The shell talks to `users` over the account protocol (8):
+`do /user/<name> create <password>`, `do /user/<name> unlock <password>`,
+`do /user/<name> lock`, `set /user/<name>/<file> <text>` and
+`get /user/<name>/<file>`. It echoes those lines with the password replaced by
+`***`. Every boot scenario expects `users ok tpm=no`; the
+`keeps_users_encrypted_with_a_tpm` scenario (skipped without swtpm) attaches a
+`tpm-tis` backed by swtpm, expects `users ok tpm=yes`, creates a user, stores
+a note, locks, fails with a wrong password, unlocks, reads the note back,
+checks that the shell cannot read `/file/users` and that neither the note nor
+the password reach the disk or the console in clear text.
+
+Not done yet: the CRB interface used by firmware TPMs (Intel PTT, AMD fTPM),
+measured boot (the loader does not extend PCRs yet, so the seal only proves
+that nothing after `users` started can unseal), TPM rate-limiting of password
+attempts and encrypted TPM sessions, changing a password, protection classes,
+session services that hand a user's handles to their programs, and disk
+encryption with AES-256-XTS. A restarted `users` cannot unseal again until a
+reboot.
+
 ## Network
 
 For the first legacy virtio network device (`1af4:1000`) the kernel claims
@@ -482,7 +538,8 @@ the serial line, then create, write, read, list and remove files under
 
 `do /net/tcp/<address>:<port> send <text>` opens a TCP connection, sends the
 text and a newline, prints what comes back until the peer closes (at most
-five seconds in all), and closes.
+five seconds in all), and closes. The `/user` branch is described under
+[Encrypted users and the TPM](#encrypted-users-and-the-tpm).
 
 Not done yet: `mv`, `watch`, the other `do` actions and the other branches wait for the services behind them,
 records print as `field=value` lines instead of tables, and `--json` and the

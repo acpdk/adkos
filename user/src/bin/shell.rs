@@ -7,10 +7,10 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
-use adkos_shell::{Command, Peer, Verb, connection, launch};
+use adkos_shell::{Account, Command, Peer, Request, Verb, account, connection, launch};
 use adkos_user::{
-    Error, Header, MAX_MESSAGE, call_message, clock, close, file, input, load, process, query,
-    screen, send_message, sleep, socket, spawn, wait_message, write,
+    Error, Header, MAX_MESSAGE, account as accounts, call_message, clock, close, file, input, load,
+    process, query, screen, send_message, sleep, socket, spawn, wait_message, write,
 };
 
 adkos_user::entry!(main);
@@ -21,7 +21,8 @@ const NAMESPACE: u64 = 2;
 const LAUNCHER: u64 = 3;
 const FILES: u64 = 4;
 const NET: u64 = 5;
-const SCREEN: u64 = 6;
+const USERS: u64 = 6;
+const SCREEN: u64 = 7;
 const LINE: usize = 80;
 const BACKSPACE: u8 = 0x08;
 const LARGEST: usize = 1 << 20;
@@ -238,7 +239,47 @@ fn talk(
     }
 }
 
+fn user(
+    request: &Request<'_>,
+    reply: &mut [u8; MAX_MESSAGE],
+    console: &mut Console,
+) -> fmt::Result {
+    let (method, fields): (u32, &[&str]) = match request.action {
+        Account::Create => (accounts::CREATE, &[request.text]),
+        Account::Unlock => (accounts::UNLOCK, &[request.text]),
+        Account::Lock => (accounts::LOCK, &[]),
+        Account::Get => (accounts::GET, &[request.item]),
+        Account::Set => (accounts::SET, &[request.item, request.text]),
+    };
+    let mut payload = Vec::from(request.name.as_bytes());
+    for field in fields {
+        payload.push(0);
+        payload.extend_from_slice(field.as_bytes());
+    }
+    let header = Header {
+        protocol: accounts::PROTOCOL,
+        method,
+    };
+    match call_message(USERS, header, &payload, reply) {
+        Ok((accounts::DONE, answer)) => core::str::from_utf8(answer)
+            .unwrap_or("<binary>")
+            .lines()
+            .try_for_each(|line| writeln!(console, "{line}")),
+        Ok((_, reason)) => writeln!(
+            console,
+            "error: {}",
+            core::str::from_utf8(reason).unwrap_or_default()
+        ),
+        Err(error) => writeln!(console, "error: {error:?}"),
+    }
+}
+
 fn execute(line: &str, reply: &mut [u8; MAX_MESSAGE], console: &mut Console) -> fmt::Result {
+    match account(line) {
+        Some(Ok(request)) => return user(&request, reply, console),
+        Some(Err(error)) => return writeln!(console, "error: {error:?}"),
+        None => {}
+    }
     match connection(line) {
         Some(Ok((peer, text))) => {
             return match exchange(peer, text, reply) {
@@ -318,7 +359,16 @@ fn main(_: u64) -> u64 {
                 if text.trim().is_empty() {
                     continue;
                 }
-                if writeln!(console, "> {text}")
+                let echoed = match account(text).and_then(Result::ok) {
+                    Some(request) if request.secret().is_some() => writeln!(
+                        console,
+                        "> do /user/{} {} ***",
+                        request.name,
+                        request.secret().unwrap_or_default()
+                    ),
+                    _ => writeln!(console, "> {text}"),
+                };
+                if echoed
                     .and_then(|()| execute(text, &mut reply, &mut console))
                     .is_err()
                 {

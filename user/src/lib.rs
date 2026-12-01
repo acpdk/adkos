@@ -646,6 +646,24 @@ impl Registers {
             .then(|| self.base.wrapping_add(offset / 4))
     }
 
+    fn byte(&self, offset: usize) -> Option<*mut u8> {
+        (offset < self.len).then(|| self.base.cast::<u8>().wrapping_add(offset))
+    }
+
+    #[must_use]
+    pub fn read_byte(&self, offset: usize) -> u8 {
+        // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the offset is in bounds.
+        self.byte(offset)
+            .map_or(u8::MAX, |register| unsafe { register.read_volatile() })
+    }
+
+    pub fn write_byte(&mut self, offset: usize, value: u8) {
+        if let Some(register) = self.byte(offset) {
+            // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the offset is in bounds.
+            unsafe { register.write_volatile(value) };
+        }
+    }
+
     #[must_use]
     pub fn read(&self, offset: usize) -> u32 {
         // SAFETY: the kernel mapped `len` bytes of uncached device registers at `base` for the life of the process, and the offset is aligned and in bounds.
@@ -686,6 +704,17 @@ pub fn call_message<'a>(
     } else {
         Err(Error::WrongObject)
     }
+}
+
+pub mod account {
+    pub const PROTOCOL: u32 = 8;
+    pub const CREATE: u32 = 0;
+    pub const UNLOCK: u32 = 1;
+    pub const LOCK: u32 = 2;
+    pub const GET: u32 = 3;
+    pub const SET: u32 = 4;
+    pub const DONE: u32 = 5;
+    pub const FAILED: u32 = 6;
 }
 
 pub mod screen {

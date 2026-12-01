@@ -10,11 +10,11 @@ use std::{fmt, fs};
 
 use crate::Result;
 use crate::build::{self, COMMAND_LINE_PATH, KERNEL_PATH, Profile};
-use crate::qemu::{Machine, Screen, Session};
+use crate::qemu::{self, Machine, Screen, Session};
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 17] = [
+const SCENARIOS: [(&str, Check); 18] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -75,6 +75,10 @@ const SCENARIOS: [(&str, Check); 17] = [
         )
     }),
     ("types_on_a_usb_keyboard", types_on_a_usb_keyboard),
+    (
+        "keeps_users_encrypted_with_a_tpm",
+        keeps_users_encrypted_with_a_tpm,
+    ),
     ("reports_missing_kernel", reports_missing_kernel),
     (
         "rejects_kernel_that_is_not_elf",
@@ -243,7 +247,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         .and_then(|rest| rest.split_whitespace().next())
         .unwrap_or_default();
     session.expect(&format!("adkos: threads ok count=16 cpus={online}"))?;
-    session.expect("adkos: initrd files=14 hello=")?;
+    session.expect("adkos: initrd files=15 hello=")?;
     for (id, outcome) in [
         (1, "exited code=0"),
         (2, "killed page-fault code=0x5 address=0xffffffff80000000"),
@@ -325,6 +329,7 @@ fn starts_drivers(session: &mut Session, iommu: bool, disk: &str, legacy: usize)
         return Err(format!("drivers not isolated as expected: {started:?}").into());
     }
     session.sees(&format!("{disk} ok sectors=2048 first=adkfs"))?;
+    session.sees("adkos: process 18 says users ok tpm=no")?;
     let mounted = session.sees("adkos: process 14 says files ok disk=")?;
     if !mounted.ends_with(" recovered=no blocks=2048 formatted=no") {
         return Err(format!("unexpected mount {mounted:?}").into());
@@ -349,6 +354,7 @@ fn uses_the_console(session: &mut Session) -> Result {
     let lines = [
         "shell ready, type help",
         &format!("> {typed}"),
+        "id=18",
         "id=16",
         "id=15",
         "id=14",
@@ -378,11 +384,12 @@ fn uses_the_console(session: &mut Session) -> Result {
         "ok",
         "> ls /file | pick name",
         "name=bin",
+        "name=users",
         "name=notes",
     ];
     session.sees(&format!("adkos: process 9 says {}", lines[0]))?;
     session.press_keys(&format!("{typed}\n"))?;
-    for line in &lines[1..9] {
+    for line in &lines[1..10] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
     session.type_serial("help /dev\rget /dev/display width\rls /net\rrm /\r")?;
@@ -392,7 +399,7 @@ fn uses_the_console(session: &mut Session) -> Result {
     session.type_serial(
         "ls /file/notes\rrm /file/notes\rrm /file/notes/a.txt\rls /file | pick name\r",
     )?;
-    for line in &lines[9..] {
+    for line in &lines[10..] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
     shows(session, scale, &lines)?;
@@ -550,6 +557,55 @@ fn types_on_a_usb_keyboard(esp: &Path) -> Result {
     session.sees("adkos: process 17 says xhci first key")?;
     session.sees("adkos: process 9 says > get /sys/mem free")?;
     session.reject("panic")
+}
+
+fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
+    if !qemu::has_tpm() {
+        return Err(Box::new(Skipped("swtpm is not installed".to_owned())));
+    }
+    let machine = Machine::new(esp.to_path_buf()).tpm();
+    let disk = machine.disk();
+    let mut session = machine.boot()?;
+    session.sees("adkos: process 18 says users ok tpm=yes")?;
+    session.sees("adkos: process 9 says shell ready")?;
+    session.type_serial("do /user/ana create hunter2\rset /user/ana/notes top secret\r")?;
+    session.type_serial("get /user/ana/notes\rdo /user/ana lock\rget /user/ana/notes\r")?;
+    session.type_serial("do /user/ana unlock wrong\rdo /user/ana unlock hunter2\r")?;
+    session.type_serial("get /user/ana/notes\rget /file/users/machine\rls /file | pick name\r")?;
+    for line in [
+        "> do /user/ana create ***",
+        "created ana",
+        "> set /user/ana/notes top secret",
+        "stored notes sealed=",
+        "> get /user/ana/notes",
+        "top secret",
+        "> do /user/ana lock",
+        "locked ana",
+        "> get /user/ana/notes",
+        "error: locked",
+        "> do /user/ana unlock ***",
+        "error: wrong password",
+        "> do /user/ana unlock ***",
+        "unlocked ana",
+        "> get /user/ana/notes",
+        "top secret",
+        "> get /file/users/machine",
+        "error: Denied",
+        "> ls /file | pick name",
+        "name=users",
+    ] {
+        session.expect(&format!("adkos: process 9 says {line}"))?;
+    }
+    session.reject("hunter2")?;
+    session.reject("panic")?;
+    let image = fs::read(disk)?;
+    if image
+        .windows(b"top secret".len())
+        .any(|window| window == b"top secret")
+    {
+        return Err("the note reached the disk in clear text".into());
+    }
+    Ok(())
 }
 
 fn reports_missing_kernel(esp: &Path) -> Result {

@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["boot", "core", "kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/elf", "libs/fs", "libs/heap", "libs/hid", "libs/initrd", "libs/net", "libs/ring", "libs/shell", "libs/sign", "user", "xtask"]
-default-members = ["kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/elf", "libs/fs", "libs/heap", "libs/hid", "libs/initrd", "libs/net", "libs/ring", "libs/shell", "libs/sign", "xtask"]
+members = ["boot", "core", "kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/heap", "libs/hid", "libs/initrd", "libs/net", "libs/ring", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "user", "xtask"]
+default-members = ["kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/heap", "libs/hid", "libs/initrd", "libs/net", "libs/ring", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,6 +14,7 @@ adkos-abi = { path = "libs/abi" }
 adkos-acpi = { path = "libs/acpi" }
 adkos-bootinfo = { path = "libs/bootinfo" }
 adkos-console = { path = "libs/console" }
+adkos-crypto = { path = "libs/crypto" }
 adkos-hid = { path = "libs/hid" }
 adkos-elf = { path = "libs/elf" }
 adkos-fs = { path = "libs/fs" }
@@ -23,6 +24,8 @@ adkos-ring = { path = "libs/ring" }
 adkos-initrd = { path = "libs/initrd" }
 adkos-shell = { path = "libs/shell" }
 adkos-sign = { path = "libs/sign" }
+adkos-tpm = { path = "libs/tpm" }
+adkos-vault = { path = "libs/vault" }
 adkos-kernel = { path = "kernel" }
 
 [workspace.lints.rust]
@@ -43,6 +46,9 @@ missing_safety_doc = "deny"
 panic = "abort"
 
 [profile.dev.package.adkos-sign]
+opt-level = 3
+
+[profile.dev.package.adkos-crypto]
 opt-level = 3
 
 [profile.release]

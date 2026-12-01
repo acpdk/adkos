@@ -22,6 +22,9 @@ const HARDWARE_UNIT: u16 = 0;
 const INCLUDE_ALL: u8 = 1;
 const ENDPOINT: u8 = 1;
 const MAX_SCOPE: usize = 64;
+const TPM_START_METHOD: usize = 48;
+const TPM_FIFO: u32 = 6;
+pub const TPM_REGISTERS: u64 = 0xfed4_0000;
 
 pub trait PhysicalMemory {
     fn read(&self, address: u64, len: usize) -> Option<&[u8]>;
@@ -159,6 +162,14 @@ pub fn topology(
 
 pub fn pm_timer(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<PmTimer>, Error> {
     Ok(find(memory, rsdp, *b"FACP")?.and_then(|(fadt, _)| parse_fadt(fadt)))
+}
+
+pub fn tpm(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<u64>, Error> {
+    Ok(find(memory, rsdp, *b"TPM2")?
+        .filter(|(table, _)| {
+            table.len() >= TPM_START_METHOD + 4 && u32_at(table, TPM_START_METHOD) == TPM_FIFO
+        })
+        .map(|_| TPM_REGISTERS))
 }
 
 fn find(

@@ -108,6 +108,7 @@ pub struct Hardware {
     pub clock: &'static str,
     pub timer_hz: u32,
     pub timer_input_hz: u32,
+    pub tpm: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -169,7 +170,13 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 Ok(count) => writeln!(platform, "adkos: user mode ok processes={count} aslr=yes")?,
                 Err(error) => writeln!(platform, "adkos: user mode check failed: {error:?}")?,
             }
-            match start_drivers(platform, boot.initrd, boot.display, boot.program_key) {
+            match start_drivers(
+                platform,
+                boot.initrd,
+                boot.display,
+                boot.program_key,
+                hardware.tpm,
+            ) {
                 Ok(started) => writeln!(platform, "adkos: drivers started {started}")?,
                 Err(error) => writeln!(platform, "adkos: drivers failed: {error:?}")?,
             }
@@ -373,6 +380,8 @@ const FILES: u32 = 14;
 const NET: u32 = 15;
 const ECHO: u32 = 16;
 const USB: u32 = 17;
+const USERS: u32 = 18;
+const TPM_SIZE: u64 = 0x1000;
 const XHCI_CLASS: u16 = 0x0c03;
 const XHCI_BAR: u8 = 0x10;
 const MAX_BLOCKS: usize = 4;
@@ -426,11 +435,17 @@ fn start_drivers(
     initrd: &'static [u8],
     display: Option<process::Display>,
     program_key: Option<&'static [u8; adkos_sign::PUBLIC_KEY]>,
+    tpm: Option<u64>,
 ) -> Result<String, UserCheckError> {
     use process::{Object, Rights};
     let functions = pci::enumerate(platform);
     let (hardware, blocks, net) = hardware(platform, &functions);
-    let mut drivers = Vec::from([(INPUT, "input"), (SHELL, "shell"), (FILES, "files")]);
+    let mut drivers = Vec::from([
+        (INPUT, "input"),
+        (SHELL, "shell"),
+        (FILES, "files"),
+        (USERS, "users"),
+    ]);
     if display.is_some() {
         drivers.push((DISPLAY, "display"));
     }
@@ -449,17 +464,7 @@ fn start_drivers(
         for &(id, _) in &drivers {
             system.create(id);
         }
-        let ports = |(base, count)| Object::Ports { base, count };
-        let (keyboard, serial) = (ports(KEYBOARD_PORTS), ports(SERIAL_PORTS));
-        system.register("keyboard", keyboard);
-        system.register("serial", serial);
-        system.grant(INPUT, keyboard, both);
-        system.grant(INPUT, serial, Rights::READ);
-        system.grant(INPUT, keys, Rights::WRITE);
-        system.grant(SHELL, reader, Rights::READ);
-        system.grant(SHELL, Object::Console, Rights::WRITE);
-        system.grant(SHELL, Object::Namespace, Rights::READ);
-        system.grant(SHELL, Object::Launcher, Rights::WRITE);
+        terminal(system, keys, reader);
         system.programs(initrd, program_key);
         let [service, client] = system.channel();
         system.grant(FILES, Object::Console, Rights::WRITE);
@@ -467,6 +472,7 @@ fn start_drivers(
         system.grant(SHELL, client, both);
         let [sockets, shell_sockets] = system.channel();
         system.grant(SHELL, shell_sockets, both);
+        let storage = users(system, tpm);
         if let Some(display) = display {
             let [shown, text] = system.channel();
             system.register("display", Object::Display(display));
@@ -505,6 +511,7 @@ fn start_drivers(
                 system.grant(id, sockets, both);
             }
         }
+        system.grant(FILES, storage, both);
         for &(id, vector) in &interrupts {
             system.grant(id, Object::Interrupt { vector }, Rights::READ);
         }
@@ -516,13 +523,49 @@ fn start_drivers(
             system.supervise(id, device, DRIVER_RESTARTS);
         }
     });
-    launch(platform, &drivers, images, blocks, &interrupts)?;
+    let arguments = [(FILES, blocks as u64), (USERS, u64::from(tpm.is_some()))];
+    launch(platform, &drivers, images, &arguments, &interrupts)?;
     Ok(summary(
         display.is_some(),
         blocks,
         net,
         [functions.len(), isolated, interrupts.len()],
     ))
+}
+
+fn terminal(system: &mut process::System, keys: process::Object, reader: process::Object) {
+    use process::{Object, Rights};
+    let both = Rights::READ.with(Rights::WRITE);
+    let ports = |(base, count)| Object::Ports { base, count };
+    let (keyboard, serial) = (ports(KEYBOARD_PORTS), ports(SERIAL_PORTS));
+    system.register("keyboard", keyboard);
+    system.register("serial", serial);
+    system.grant(INPUT, keyboard, both);
+    system.grant(INPUT, serial, Rights::READ);
+    system.grant(INPUT, keys, Rights::WRITE);
+    system.grant(SHELL, reader, Rights::READ);
+    system.grant(SHELL, Object::Console, Rights::WRITE);
+    system.grant(SHELL, Object::Namespace, Rights::READ);
+    system.grant(SHELL, Object::Launcher, Rights::WRITE);
+}
+
+fn users(system: &mut process::System, tpm: Option<u64>) -> process::Object {
+    use process::{Object, Rights};
+    let both = Rights::READ.with(Rights::WRITE);
+    let [accounts, shell_accounts] = system.channel();
+    system.grant(SHELL, shell_accounts, both);
+    let [vault, storage] = system.channel();
+    system.grant(USERS, Object::Console, Rights::WRITE);
+    system.grant(USERS, accounts, both);
+    system.grant(USERS, vault, both);
+    if let Some(base) = tpm {
+        let registers = Object::Registers {
+            base,
+            size: TPM_SIZE,
+        };
+        system.grant(USERS, registers, Rights::MAP);
+    }
+    storage
 }
 
 fn hardware(
@@ -626,15 +669,14 @@ fn launch(
     platform: &mut impl Platform,
     drivers: &[(u32, &str)],
     images: Vec<&'static [u8]>,
-    blocks: usize,
+    arguments: &[(u32, u64)],
     interrupts: &[(u32, u8)],
 ) -> Result<(), UserCheckError> {
     for (&(id, _), image) in drivers.iter().zip(images) {
-        let argument = if id == FILES {
-            blocks as u64
-        } else {
-            interrupts.iter().filter(|entry| entry.0 == id).count() as u64
-        };
+        let argument = arguments.iter().find(|entry| entry.0 == id).map_or_else(
+            || interrupts.iter().filter(|entry| entry.0 == id).count() as u64,
+            |entry| entry.1,
+        );
         if !platform.start_process(id, image, argument) {
             return Err(UserCheckError::NotStarted(id));
         }
@@ -842,6 +884,7 @@ mod tests {
         legacy: Vec<(u8, u32)>,
         routed: bool,
         masks: HashMap<u32, u32>,
+        launched: Vec<(u32, u64)>,
     }
 
     #[derive(Clone, Copy, PartialEq)]
@@ -939,6 +982,7 @@ mod tests {
         }
 
         fn start_process(&mut self, id: u32, _: &'static [u8], argument: u64) -> bool {
+            self.launched.push((id, argument));
             if self.user_flaw != Some(UserFlaw::FixedLayout) {
                 self.layouts += 1;
             }
@@ -1018,14 +1062,16 @@ mod tests {
         clock: "acpi-pm",
         timer_hz: 4,
         timer_input_hz: 1000,
+        tpm: None,
     };
 
     fn initrd() -> &'static [u8] {
-        let files: Vec<(&str, &[u8])> =
-            ["hello", "fault", "ping", "pong", "input", "shell", "files"]
-                .into_iter()
-                .map(|name| (name, name.as_bytes()))
-                .collect();
+        let files: Vec<(&str, &[u8])> = [
+            "hello", "fault", "ping", "pong", "input", "shell", "files", "users",
+        ]
+        .into_iter()
+        .map(|name| (name, name.as_bytes()))
+        .collect();
         adkos_initrd::archive(&files).leak()
     }
 
@@ -1066,7 +1112,7 @@ mod tests {
              adkos: sleeping 4 ticks\n\
              adkos: woke after 4 ticks\n\
              adkos: threads ok count=16 cpus=3\n\
-             adkos: initrd files=7 hello=5 fault=5 ping=4 pong=4 input=5 shell=5 files=5\n\
+             adkos: initrd files=8 hello=5 fault=5 ping=4 pong=4 input=5 shell=5 files=5 users=5\n\
              adkos: process 1 code=0x200000000 stack=0x20000000000 exited code=0\n\
              adkos: process 2 code=0x300000000 stack=0x30000000000 killed page-fault code=0x5 address=0xffffffff80000000\n\
              adkos: process 3 code=0x400000000 stack=0x40000000000 killed general-protection code=0x0\n\
@@ -1091,6 +1137,17 @@ mod tests {
         boot(&mut routed, "").unwrap();
         assert_eq!(routed.legacy, [(1, INPUT), (4, INPUT)]);
         assert!(routed.console.contains(" interrupts=2\n"));
+    }
+
+    #[test]
+    fn the_users_service_learns_whether_a_tpm_was_found() {
+        let users = |tpm| {
+            let mut platform = FakePlatform::new();
+            boot_with(&mut platform, "", Some(Hardware { tpm, ..HARDWARE })).unwrap();
+            platform.launched.into_iter().find(|entry| entry.0 == USERS)
+        };
+        assert_eq!(users(None), Some((USERS, 0)));
+        assert_eq!(users(Some(0xfed4_0000)), Some((USERS, 1)));
     }
 
     #[test]
