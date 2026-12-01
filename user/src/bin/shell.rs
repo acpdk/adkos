@@ -249,13 +249,15 @@ fn lend(child: u64, grant: Option<&str>, reply: &mut [u8; MAX_MESSAGE]) {
     }
 }
 
+const LENT: [u8; 2] = [4, 4];
+
 fn network(reply: &mut [u8; MAX_MESSAGE]) -> Option<u64> {
     let (near, far) = channel().ok()?;
     let header = Header {
         protocol: socket::PROTOCOL,
         method: socket::OPEN,
     };
-    if send_message(NET, header, &[], Some(far)).is_err() {
+    if send_message(NET, header, &LENT, Some(far)).is_err() {
         let _ = close(far);
         let _ = close(near);
         return None;

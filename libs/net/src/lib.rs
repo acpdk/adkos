@@ -7,7 +7,8 @@ pub const FRAME: usize = 1514;
 pub use tcp::{BUFFER, Closed, RETRANSMIT};
 pub const DATAGRAM: usize = FRAME - UDP_DATA;
 const SLOTS: usize = 16;
-pub const QUOTA: usize = 4;
+pub const BACKLOG: usize = 4;
+pub const OWNERS: usize = 256;
 const DATAGRAMS: usize = 8;
 pub const BROADCAST: Mac = [0xff; 6];
 
@@ -75,6 +76,49 @@ pub struct Stack {
     learned: usize,
     now: u64,
     seed: u32,
+    limits: [Limit; OWNERS],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Limit {
+    pub connections: u8,
+    pub ports: u8,
+}
+
+impl Limit {
+    pub const NONE: Self = Self {
+        connections: 0,
+        ports: 0,
+    };
+
+    #[must_use]
+    pub const fn new(connections: u8, ports: u8) -> Self {
+        Self { connections, ports }
+    }
+
+    #[must_use]
+    pub fn within(self, other: Self) -> Self {
+        Self::new(
+            self.connections.min(other.connections),
+            self.ports.min(other.ports),
+        )
+    }
+
+    #[must_use]
+    pub const fn less(self, other: Self) -> Self {
+        Self::new(
+            self.connections.saturating_sub(other.connections),
+            self.ports.saturating_sub(other.ports),
+        )
+    }
+
+    #[must_use]
+    pub const fn plus(self, other: Self) -> Self {
+        Self::new(
+            self.connections.saturating_add(other.connections),
+            self.ports.saturating_add(other.ports),
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -94,19 +138,14 @@ impl Datagram {
     };
 }
 
-fn claim(ports: &mut [(u16, u8); SLOTS], owner: u8, port: u16) -> bool {
+fn claim(ports: &mut [(u16, u8); SLOTS], owner: u8, port: u16, room: bool) -> bool {
     if port == 0 {
         return false;
     }
     if let Some(&(_, holder)) = ports.iter().find(|slot| slot.0 == port) {
         return holder == owner;
     }
-    if ports
-        .iter()
-        .filter(|slot| slot.0 != 0 && slot.1 == owner)
-        .count()
-        >= QUOTA
-    {
+    if !room {
         return false;
     }
     ports
@@ -252,6 +291,7 @@ impl Stack {
             learned: 0,
             now: 0,
             seed: id | 1,
+            limits: [Limit::NONE; OWNERS],
         }
     }
 
@@ -318,8 +358,28 @@ impl Stack {
         }
     }
 
+    pub const fn grant(&mut self, owner: u8, limit: Limit) {
+        self.limits[owner as usize] = limit;
+    }
+
+    #[must_use]
+    pub const fn limit(&self, owner: u8) -> Limit {
+        self.limits[owner as usize]
+    }
+
+    fn room(&self, owner: u8) -> bool {
+        let held = self
+            .listening
+            .iter()
+            .chain(&self.bound)
+            .filter(|slot| slot.0 != 0 && slot.1 == owner)
+            .count();
+        held < usize::from(self.limit(owner).ports)
+    }
+
     pub fn bind(&mut self, owner: u8, port: u16) -> bool {
-        claim(&mut self.bound, owner, port)
+        let room = self.room(owner);
+        claim(&mut self.bound, owner, port, room)
     }
 
     pub fn receive_from(
@@ -435,7 +495,7 @@ impl Stack {
                             .filter(|slot| slot.len > 0 && slot.port == port)
                             .count();
                         let free = self.datagrams.iter_mut().find(|slot| slot.len == 0);
-                        if let Some(slot) = free.filter(|_| queued < QUOTA) {
+                        if let Some(slot) = free.filter(|_| queued < BACKLOG) {
                             *slot = Datagram {
                                 port,
                                 from: (packet.source, from),

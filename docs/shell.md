@@ -184,7 +184,9 @@ from the file system and starts it only if the signature verifies (see
 [boot.md](boot.md#signed-programs)). `run <program> with /net` lends the
 program its own channel to the network service, created with the `channel`
 call, so it opens sockets under its own name; the service frees them when the
-program ends. `do /net/tcp/<host>:<port> send <text>` sends a line to a TCP
+program ends. The channel carries a grant of 4 connections and 4 ports taken
+out of the shell's own (16 and 32), returned when the program ends; a program
+that opens a channel of its own can lend at most what it holds. `do /net/tcp/<host>:<port> send <text>` sends a line to a TCP
 peer, by address or by name, and prints its answer. `get /net/dns/<name>`
 resolves a name through the DNS server the DHCP lease names, and `set /net/dns
 <address>:<port>` replaces that server. Under `/user`,

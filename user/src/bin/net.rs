@@ -5,7 +5,7 @@
 use core::fmt::{self, Display, Write};
 
 use adkos_net::{
-    Address, DATAGRAM, Event, FRAME, Mac, Stack,
+    Address, DATAGRAM, Event, FRAME, Limit, Mac, Stack,
     dns::{self, Answer, LONGEST},
 };
 use adkos_user::{
@@ -24,6 +24,13 @@ const FIXED: [u64; 2] = [3, 4];
 const SHELL: usize = 1;
 const CLIENTS: usize = 12;
 const RESOLVER: u8 = u8::MAX;
+const GRANTS: [Limit; 2] = [Limit::new(4, 4), Limit::new(16, 32)];
+type Tables<'a> = (
+    &'a mut [Option<u64>; CLIENTS],
+    &'a mut [Option<Deferred>; CLIENTS],
+    &'a mut [Option<(usize, Limit)>; CLIENTS],
+);
+const RESOLVING: Limit = Limit::new(0, 1);
 const NAMES: usize = 8;
 const ASK_AGAIN: u64 = 1000;
 const TRIES: u8 = 3;
@@ -208,9 +215,13 @@ fn run(interrupts: bool) -> Result<(), Error> {
         used: 256,
     };
     let mut stack = Stack::new(mac, pool.next()?);
+    for (owner, grant) in (0..).zip(GRANTS) {
+        stack.grant(owner, grant);
+    }
     let mut resolver = Resolver::new(&mut stack, &mut pool)?;
     let mut clients = [None; CLIENTS];
     let mut pending = [None; CLIENTS];
+    let mut lent = [None; CLIENTS];
     clients[..FIXED.len()].copy_from_slice(&FIXED.map(Some));
     let (mut incoming, mut outgoing) = ([0; FRAME], [0; FRAME]);
     let mut asked = None;
@@ -236,7 +247,7 @@ fn run(interrupts: bool) -> Result<(), Error> {
             resolver: &mut resolver,
         };
         for owner in 0..CLIENTS {
-            served |= serve(owner, (&mut clients, &mut pending), &mut net);
+            served |= serve(owner, (&mut clients, &mut pending, &mut lent), &mut net);
         }
         settle(&clients, &mut pending, &mut net);
         let Some(len) = card.receive(&mut incoming)? else {
@@ -331,14 +342,7 @@ fn settle(
     }
 }
 
-fn serve(
-    owner: usize,
-    (clients, pending): (
-        &mut [Option<u64>; CLIENTS],
-        &mut [Option<Deferred>; CLIENTS],
-    ),
-    net: &mut Net<'_>,
-) -> bool {
+fn serve(owner: usize, (clients, pending, lent): Tables<'_>, net: &mut Net<'_>) -> bool {
     let Some(client) = clients[owner] else {
         return false;
     };
@@ -357,6 +361,16 @@ fn serve(
                         let _ = net.card.send(&net.out[..len]);
                     }
                 }
+                net.stack.grant(id, Limit::NONE);
+                if let Some((lender, given)) = lent[owner].take() {
+                    let lender = u8::try_from(lender).unwrap_or(RESOLVER);
+                    net.stack.grant(lender, net.stack.limit(lender).plus(given));
+                }
+                for entry in lent.iter_mut() {
+                    if entry.is_some_and(|(lender, _)| lender == owner) {
+                        *entry = None;
+                    }
+                }
             }
             return true;
         }
@@ -373,12 +387,23 @@ fn serve(
     let answer = match (header.method, moved) {
         (socket::OPEN, Some(moved)) => {
             let free = clients.iter().position(Option::is_none);
-            if let Some(slot) = free {
+            let lender = u8::try_from(owner).unwrap_or(RESOLVER);
+            let asked = match payload {
+                [connections, ports, ..] => Limit::new(*connections, *ports),
+                _ => Limit::NONE,
+            };
+            let had = net.stack.limit(lender);
+            let given = asked.within(had);
+            if let Some((slot, Ok(child))) = free.map(|slot| (slot, u8::try_from(slot))) {
                 clients[slot] = Some(moved);
+                net.stack.grant(lender, had.less(given));
+                net.stack.grant(child, given);
+                lent[slot] = Some((owner, given));
+                Some(0)
             } else {
                 let _ = close(moved);
+                None
             }
-            free.map(|_| 0)
         }
         (_, Some(moved)) => {
             let _ = close(moved);
@@ -476,6 +501,7 @@ impl Resolver {
     fn new(stack: &mut Stack, pool: &mut Pool) -> Result<Self, Error> {
         let port = u16::try_from(EPHEMERAL + pool.next()? % (u32::from(u16::MAX) + 1 - EPHEMERAL))
             .map_err(|_| Error::BadAddress)?;
+        stack.grant(RESOLVER, RESOLVING);
         if !stack.bind(RESOLVER, port) {
             return Err(Error::BadAddress);
         }
