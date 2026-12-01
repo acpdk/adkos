@@ -2,13 +2,16 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
-use adkos_user::{Error, Header, duplicate, echo, rights, send_message, wait_message, write};
+use adkos_user::{
+    Error, Header, Ring, Shared, duplicate, echo, rights, send_message, wait_message, write,
+};
 
 adkos_user::entry!(main);
 
 const CONSOLE: u64 = 0;
 const CHANNEL: u64 = 1;
 const ROUNDS: u64 = 3;
+const RING_MESSAGES: u8 = 10;
 
 fn header(method: u32) -> Header {
     Header {
@@ -46,6 +49,24 @@ fn main(_: u64) -> u64 {
     }
     if write(CONSOLE, b"ping got 3 pongs").is_err() {
         return 8;
+    }
+    share()
+}
+
+fn share() -> u64 {
+    let Ok((memory, shared)) = Shared::create(1) else {
+        return 9;
+    };
+    let Some(ring) = Ring::new(shared.words()) else {
+        return 10;
+    };
+    for index in 0..RING_MESSAGES {
+        if !ring.push(&[b'r', b'i', b'n', b'g', b'0' + index]) {
+            return 11;
+        }
+    }
+    if send_message(CHANNEL, header(echo::LEND), b"ring", Some(memory)).is_err() {
+        return 12;
     }
     0
 }

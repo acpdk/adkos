@@ -1,7 +1,9 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 8;
+pub const VERSION: u64 = 9;
+pub const MAX_SHARED_PAGES: u64 = 256;
+pub const MAX_MAPPINGS: usize = 64;
 pub const MAX_WAIT: usize = 16;
 pub const FOREVER: u64 = u64::MAX;
 pub const MAX_DMA_PAGES: u64 = 16;
@@ -28,6 +30,7 @@ pub mod call {
     pub const ENTROPY: u64 = 14;
     pub const ALLOCATE: u64 = 15;
     pub const WAIT: u64 = 16;
+    pub const SHARE: u64 = 17;
 }
 
 pub mod rights {

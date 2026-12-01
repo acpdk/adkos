@@ -4,8 +4,8 @@ use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 pub use adkos_abi::{
-    Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_HEAP_PAGES, MAX_MESSAGE, MAX_WAIT,
-    NO_HANDLE, VERSION, call,
+    Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_HEAP_PAGES, MAX_MAPPINGS, MAX_MESSAGE,
+    MAX_SHARED_PAGES, MAX_WAIT, NO_HANDLE, VERSION, call,
 };
 
 const MAX_HANDLES: usize = 256;
@@ -21,6 +21,7 @@ pub enum Object {
     Dma,
     Pci(Pci),
     Interrupt { vector: u8 },
+    Memory { id: usize },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +89,8 @@ pub trait UserAccess {
     fn clock(&mut self) -> u64;
     fn entropy(&mut self) -> u64;
     fn interrupted(&mut self, vector: u8) -> bool;
+    fn share(&mut self, pages: u64) -> Option<Vec<u64>>;
+    fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +117,13 @@ struct Channel {
 struct Process {
     handles: Vec<Option<Handle>>,
     heap_pages: u64,
+    mapped: Vec<usize>,
+}
+
+#[derive(Debug)]
+struct Memory {
+    frames: Vec<u64>,
+    references: usize,
 }
 
 impl Process {
@@ -143,6 +153,8 @@ pub struct System {
     supervised: BTreeMap<u32, Supervision>,
     waiting: BTreeMap<u32, Vec<Object>>,
     wakes: Vec<u32>,
+    memories: Vec<Option<Memory>>,
+    freed: Vec<u64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -169,6 +181,8 @@ impl System {
             supervised: BTreeMap::new(),
             waiting: BTreeMap::new(),
             wakes: Vec::new(),
+            memories: Vec::new(),
+            freed: Vec::new(),
         }
     }
 
@@ -210,6 +224,9 @@ impl System {
             for (object, _) in process.handles.into_iter().flatten() {
                 self.release(object);
             }
+            for memory in process.mapped {
+                self.release(Object::Memory { id: memory });
+            }
         }
     }
 
@@ -242,11 +259,18 @@ impl System {
             .filter(|supervision| killed && supervision.left > 0)?;
         let process = self.processes.get_mut(&id)?;
         process.heap_pages = 0;
+        let mapped = core::mem::take(&mut process.mapped);
         supervision.left -= 1;
-        Some((
-            supervision.attempts - supervision.left,
-            supervision.attempts,
-        ))
+        let attempt = supervision.attempts - supervision.left;
+        let attempts = supervision.attempts;
+        for memory in mapped {
+            self.release(Object::Memory { id: memory });
+        }
+        Some((attempt, attempts))
+    }
+
+    pub fn freed(&mut self) -> Vec<u64> {
+        core::mem::take(&mut self.freed)
     }
 
     pub fn wakes(&mut self) -> Vec<u32> {
@@ -310,6 +334,7 @@ impl System {
             call::CLOCK => Ok(call.user.clock()),
             call::ENTROPY => self.entropy(&mut call, first, second),
             call::ALLOCATE => self.allocate(&mut call, first),
+            call::SHARE => self.share(&mut call, first),
             call::WAIT => match self.wait(&mut call, first, second, third) {
                 Ok(Some(index)) => Ok(index),
                 Ok(None) => return Outcome::Block(third),
@@ -551,13 +576,14 @@ impl System {
     }
 
     fn map(
-        &self,
+        &mut self,
         call: &mut Call<'_, impl UserAccess>,
         handle: u64,
         pages: u64,
         physical: u64,
     ) -> Result<u64, Error> {
-        match self.check(call, handle, Rights::MAP, "map")?.0 {
+        let (object, rights) = self.check(call, handle, Rights::MAP, "map")?;
+        match object {
             Object::Display(display) => call
                 .user
                 .map_device(display.base, display.size)
@@ -571,8 +597,73 @@ impl System {
                 }
             }
             Object::Dma => Err(Error::BadAddress),
+            Object::Memory { id } => self.map_memory(call, id, rights, physical),
             _ => Err(Error::WrongObject),
         }
+    }
+
+    fn map_memory(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        id: usize,
+        rights: Rights,
+        pages: u64,
+    ) -> Result<u64, Error> {
+        let process = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
+        if process.mapped.len() >= MAX_MAPPINGS {
+            return Err(Error::NoMemory);
+        }
+        let memory = self
+            .memories
+            .get(id)
+            .and_then(Option::as_ref)
+            .ok_or(Error::BadHandle)?;
+        let count = memory.frames.len() as u64;
+        if !call.user.write(pages, &count.to_le_bytes()) {
+            return Err(Error::BadAddress);
+        }
+        let address = call
+            .user
+            .map_shared(&memory.frames, rights.contains(Rights::WRITE))
+            .ok_or(Error::NoMemory)?;
+        if let Some(process) = self.processes.get_mut(&call.id) {
+            process.mapped.push(id);
+        }
+        self.retain(Object::Memory { id });
+        Ok(address)
+    }
+
+    fn share(&mut self, call: &mut Call<'_, impl UserAccess>, pages: u64) -> Result<u64, Error> {
+        if !(1..=MAX_SHARED_PAGES).contains(&pages) {
+            return Err(Error::BadAddress);
+        }
+        let process = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
+        let total = process.heap_pages + pages;
+        if total > MAX_HEAP_PAGES {
+            call.user
+                .audit(format_args!("process {} exceeded its heap", call.id));
+            return Err(Error::NoMemory);
+        }
+        let slot = process.free_slot().ok_or(Error::NoMemory)?;
+        let frames = call.user.share(pages).ok_or(Error::NoMemory)?;
+        let id = self
+            .memories
+            .iter()
+            .position(Option::is_none)
+            .unwrap_or(self.memories.len());
+        if id == self.memories.len() {
+            self.memories.push(None);
+        }
+        self.memories[id] = Some(Memory {
+            frames,
+            references: 0,
+        });
+        if let Some(process) = self.processes.get_mut(&call.id) {
+            process.heap_pages = total;
+            process.install(slot, (Object::Memory { id }, Rights::ALL));
+        }
+        self.retain(Object::Memory { id });
+        Ok(slot as u64)
     }
 
     fn allocate(&mut self, call: &mut Call<'_, impl UserAccess>, pages: u64) -> Result<u64, Error> {
@@ -761,16 +852,28 @@ impl System {
     }
 
     fn retain(&mut self, object: Object) {
-        if let Object::Channel { id, end } = object
-            && let Some(Some(channel)) = self.channels.get_mut(id)
-        {
-            channel.references[end] += 1;
+        match object {
+            Object::Channel { id, end } => {
+                if let Some(Some(channel)) = self.channels.get_mut(id) {
+                    channel.references[end] += 1;
+                }
+            }
+            Object::Memory { id } => {
+                if let Some(Some(memory)) = self.memories.get_mut(id) {
+                    memory.references += 1;
+                }
+            }
+            _ => {}
         }
     }
 
     fn release(&mut self, object: Object) {
         let mut pending = Vec::from([object]);
         while let Some(object) = pending.pop() {
+            if let Object::Memory { id } = object {
+                self.drop_memory(id);
+                continue;
+            }
             let Object::Channel { id, end } = object else {
                 continue;
             };
@@ -795,6 +898,20 @@ impl System {
                         .filter_map(|message| Some(message.handle?.0)),
                 );
             }
+        }
+    }
+}
+
+impl System {
+    fn drop_memory(&mut self, id: usize) {
+        let Some(Some(memory)) = self.memories.get_mut(id) else {
+            return;
+        };
+        memory.references = memory.references.saturating_sub(1);
+        if memory.references == 0
+            && let Some(memory) = self.memories[id].take()
+        {
+            self.freed.extend(memory.frames);
         }
     }
 }

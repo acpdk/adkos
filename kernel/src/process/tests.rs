@@ -14,6 +14,7 @@ struct User {
     ports: Vec<(u16, u32, u8)>,
     interrupts: Vec<u8>,
     now: u64,
+    shared: Vec<(usize, bool)>,
 }
 
 impl UserAccess for User {
@@ -71,6 +72,15 @@ impl UserAccess for User {
 
     fn clock(&mut self) -> u64 {
         90 + self.now
+    }
+
+    fn share(&mut self, pages: u64) -> Option<Vec<u64>> {
+        (pages != 9).then(|| (0..pages).map(|page| 0x10_0000 + page * 0x1000).collect())
+    }
+
+    fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64> {
+        self.shared.push((frames.len(), writable));
+        Some(0x5000_0000)
     }
 
     fn interrupted(&mut self, vector: u8) -> bool {
@@ -746,4 +756,113 @@ fn interrupts_are_waited_on_and_consumed() {
         call(&mut system, &mut user, A, call::MAP, [line, 1, 0x2000, 0]),
         Error::AccessDenied.code()
     );
+}
+
+#[test]
+fn shared_memory_maps_with_its_rights_and_lives_until_its_last_reference() {
+    let (mut system, mut user) = connected();
+    let memory = call(&mut system, &mut user, A, call::SHARE, [2, 0, 0, 0]);
+    assert_eq!(memory, 2);
+    assert_eq!(
+        call(&mut system, &mut user, A, call::MAP, [memory, 0, 0x6000, 0]),
+        0x5000_0000
+    );
+    assert_eq!(user.memory[&0x6000], 2_u64.to_le_bytes());
+    assert_eq!(
+        call(&mut system, &mut user, A, call::MAP, [memory, 0, 0, 0]),
+        Error::BadAddress.code()
+    );
+    let reading = adkos_abi::rights::MAP | adkos_abi::rights::READ | adkos_abi::rights::TRANSFER;
+    let lent = call(
+        &mut system,
+        &mut user,
+        A,
+        call::DUPLICATE,
+        [memory, reading, 0, 0],
+    );
+    call(&mut system, &mut user, A, call::SEND, [1, 0x2000, 1, lent]);
+    call(
+        &mut system,
+        &mut user,
+        B,
+        call::RECEIVE,
+        [0, 0x2000, 8, 0x3000],
+    );
+    let received = u64::from_le_bytes(user.memory[&0x3000][..8].try_into().unwrap());
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            B,
+            call::MAP,
+            [received, 0, 0x6000, 0]
+        ),
+        0x5000_0000
+    );
+    assert_eq!(user.shared, [(2, true), (2, false)]);
+    call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
+    system.remove(A);
+    call(&mut system, &mut user, B, call::CLOSE, [received, 0, 0, 0]);
+    assert!(system.freed().is_empty());
+    system.remove(B);
+    assert_eq!(system.freed(), [0x10_0000, 0x10_1000]);
+}
+
+#[test]
+fn shared_memory_is_bounded_and_counts_against_the_heap() {
+    let (mut system, mut user) = system();
+    for pages in [0, MAX_SHARED_PAGES + 1] {
+        assert_eq!(
+            call(&mut system, &mut user, A, call::SHARE, [pages, 0, 0, 0]),
+            Error::BadAddress.code()
+        );
+    }
+    assert_eq!(
+        call(&mut system, &mut user, A, call::SHARE, [9, 0, 0, 0]),
+        Error::NoMemory.code()
+    );
+    let first = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    for _ in 0..MAX_MAPPINGS {
+        call(&mut system, &mut user, A, call::MAP, [first, 0, 0x6000, 0]);
+    }
+    assert_eq!(
+        call(&mut system, &mut user, A, call::MAP, [first, 0, 0x6000, 0]),
+        Error::NoMemory.code()
+    );
+    for _ in 1..MAX_HEAP_PAGES / MAX_SHARED_PAGES {
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::SHARE,
+            [MAX_SHARED_PAGES, 0, 0, 0],
+        );
+    }
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::SHARE,
+            [MAX_SHARED_PAGES, 0, 0, 0]
+        ),
+        Error::NoMemory.code()
+    );
+    assert_eq!(user.audit, ["process 7 exceeded its heap"]);
+    system.remove(A);
+    assert_eq!(
+        system.freed().len() as u64,
+        MAX_HEAP_PAGES - MAX_SHARED_PAGES + 1
+    );
+}
+
+#[test]
+fn a_restart_drops_the_mappings_of_the_killed_run() {
+    let (mut system, mut user) = system();
+    system.supervise(A, None, 1);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    call(&mut system, &mut user, A, call::MAP, [memory, 0, 0x6000, 0]);
+    assert_eq!(system.restart(A, true), Some((1, 1)));
+    call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
+    assert_eq!(system.freed(), [0x10_0000]);
 }

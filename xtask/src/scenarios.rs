@@ -239,6 +239,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         "adkos: audit process 5 used bad handle 2 to transfer",
         "adkos: audit process 5 denied transfer on handle 2",
         "adkos: process 5 says ping got 3 pongs",
+        "adkos: process 6 says pong read 10 ring messages",
     ] {
         if session.saw(line).is_none() {
             return Err(format!("missing {line:?}").into());

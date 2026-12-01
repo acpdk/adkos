@@ -66,6 +66,10 @@ name = "adkos-net"
 version = "0.1.0"
 
 [[package]]
+name = "adkos-ring"
+version = "0.1.0"
+
+[[package]]
 name = "adkos-shell"
 version = "0.1.0"
 
@@ -78,6 +82,7 @@ dependencies = [
  "adkos-fs",
  "adkos-heap",
  "adkos-net",
+ "adkos-ring",
  "adkos-shell",
 ]
 
