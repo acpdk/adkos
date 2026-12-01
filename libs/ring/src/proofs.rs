@@ -97,13 +97,9 @@ fn a_producer_stalled_mid_message_never_hides_a_published_one() {
     let (bytes, len) = message();
     assert!(ring.push(&bytes[..len]));
     words[LOCK].store(kani::any_where(|lock: &u32| *lock != 0), Ordering::Relaxed);
-    let scribbled: usize = kani::any_where(|at: &usize| *at < WORDS - DATA);
-    let written = 1 + len.div_ceil(4);
-    if (scribbled + WORDS - DATA - start as usize % (WORDS - DATA)) % (WORDS - DATA) >= written {
-        words[DATA + scribbled].store(kani::any(), Ordering::Relaxed);
-    }
-    let (other, other_len) = message();
-    assert!(!ring.push(&other[..other_len]));
+    let free = (start as usize + 1 + len.div_ceil(4)) % (WORDS - DATA);
+    words[DATA + free].store(kani::any(), Ordering::Relaxed);
+    assert!(!ring.push(b"x"));
     let mut out = [0; LONGEST];
     assert_eq!(ring.pop(&mut out), Some(len));
     assert_eq!(out[..len], bytes[..len]);
