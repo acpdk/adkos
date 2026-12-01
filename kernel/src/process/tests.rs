@@ -928,6 +928,22 @@ fn allowed_programs_are_launched_and_their_end_is_reported() {
     assert_eq!(parent, 2);
     assert_eq!(user.started, [(100, 3, 3)]);
     assert_eq!(system.live(), (2, 1));
+    let sent = call(
+        &mut system,
+        &mut user,
+        100,
+        call::SEND,
+        [1, 0x2000, 5, NO_HANDLE],
+    );
+    assert_eq!(sent, 5);
+    let len = call(
+        &mut system,
+        &mut user,
+        A,
+        call::RECEIVE,
+        [parent, 0x3000, 64, 0x3100],
+    );
+    assert_eq!((len, user.memory[&0x3000].as_slice()), (5, &b"hello"[..]));
     let run = crate::UserRun {
         outcome: Some(crate::UserOutcome::Exited(7)),
         ..crate::UserRun::default()

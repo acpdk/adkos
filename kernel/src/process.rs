@@ -14,7 +14,7 @@ const MAX_QUEUED: usize = 64;
 const MAX_LAUNCHED: usize = 16;
 const MAX_NAME: usize = 32;
 const FIRST_LAUNCHED: u32 = 100;
-const RUNNABLE: [&str; 2] = ["hello", "fault"];
+const RUNNABLE: [&str; 3] = ["hello", "fault", "shout"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Object {
@@ -1049,6 +1049,7 @@ impl System {
         let both = Rights::READ.with(Rights::WRITE);
         self.create(id);
         self.grant(id, Object::Console, Rights::ALL);
+        self.grant(id, child, both);
         self.retain(child);
         let slot = self.grant(call.id, parent, both).ok_or(Error::NoMemory)?;
         self.launched.insert(id, [parent, child]);

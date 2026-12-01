@@ -234,6 +234,23 @@ impl Files {
         self.call(file::SET, path, data).map(drop)
     }
 
+    fn remove(&mut self, path: &str) -> Result<(), Failure> {
+        match self.call(file::REMOVE, path, &[]) {
+            Ok(_) | Err("not found") => Ok(()),
+            Err(failure) => Err(failure),
+        }
+    }
+
+    fn names(&mut self, path: &str) -> Result<Vec<String>, Failure> {
+        let listing = self.call(file::LIST, path, &[])?;
+        Ok(core::str::from_utf8(listing)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.strip_prefix("name=")?.split(' ').next())
+            .map(String::from)
+            .collect())
+    }
+
     fn directory(&mut self, path: &str) -> Result<(), Failure> {
         match self.call(file::NEW_DIRECTORY, path, &[]) {
             Ok(_) | Err("exists") => Ok(()),
@@ -431,6 +448,28 @@ impl Service {
                 let key = self.check(name, old, &machine)?;
                 self.rewrap(name, new, &machine, &key)?;
                 write!(out, "password changed for {name}").map_err(|_| "output")
+            }
+            (account::REMOVE, &[]) => {
+                let home = alloc::format!("{ROOT}/{name}");
+                self.files.read(&alloc::format!("{home}/key"))?;
+                self.lock(name);
+                for item in self.files.names(&alloc::format!("{home}/files"))? {
+                    self.files.remove(&alloc::format!("{home}/files/{item}"))?;
+                }
+                for part in ["files", "key", "failures"] {
+                    self.files.remove(&alloc::format!("{home}/{part}"))?;
+                }
+                self.files.remove(&home)?;
+                write!(out, "removed {name}").map_err(|_| "output")
+            }
+            (account::ERASE, &[item]) if valid(item) => {
+                self.key(name)?;
+                self.files.call(
+                    file::REMOVE,
+                    &alloc::format!("{ROOT}/{name}/files/{item}"),
+                    &[],
+                )?;
+                write!(out, "erased {item}").map_err(|_| "output")
             }
             (account::LOCK, &[]) => {
                 self.key(name)?;

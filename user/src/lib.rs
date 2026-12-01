@@ -716,6 +716,8 @@ pub mod account {
     pub const DONE: u32 = 5;
     pub const FAILED: u32 = 6;
     pub const PASSWORD: u32 = 7;
+    pub const REMOVE: u32 = 8;
+    pub const ERASE: u32 = 9;
 }
 
 pub mod volume {

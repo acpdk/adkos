@@ -2,7 +2,7 @@ extern crate std;
 
 use std::string::String;
 
-use super::{Account, Command, Error, HELP, Request, Verb, account, connection, launch};
+use super::{Account, Command, Error, HELP, Launch, Request, Verb, account, connection, launch};
 
 const PROC: &str = "id=7 handles=2\nid=8 handles=3\nid=9 handles=3\nid=10 handles=1\n";
 const DEV: &str = "name=display kind=display width=1280\nname=serial kind=ports base=0x3f8\n";
@@ -130,9 +130,32 @@ fn file_commands_name_their_path_and_text() {
 #[test]
 fn run_takes_a_program_and_an_optional_number() {
     assert_eq!(launch("ls /proc"), None);
-    assert_eq!(launch("  run hello "), Some(Ok(("hello", 0))));
-    assert_eq!(launch("run fault 2"), Some(Ok(("fault", 2))));
-    for line in ["run", "run fault x", "run a 1 2"] {
+    let run = |name, argument, grant| {
+        Some(Ok(Launch {
+            name,
+            argument,
+            grant,
+        }))
+    };
+    assert_eq!(launch("  run hello "), run("hello", 0, None));
+    assert_eq!(launch("run fault 2"), run("fault", 2, None));
+    assert_eq!(
+        launch("run shout with /file/a"),
+        run("shout", 0, Some("/file/a"))
+    );
+    assert_eq!(
+        launch("run shout 4 with /user/ana/b"),
+        run("shout", 4, Some("/user/ana/b"))
+    );
+    for line in [
+        "run",
+        "run fault x",
+        "run a 1 2",
+        "run a with /sys/mem",
+        "run a with",
+        "run a 1 with /file/a b",
+        "run a 1 by /file/a",
+    ] {
         assert_eq!(launch(line), Some(Err(Error::BadArguments)));
     }
 }

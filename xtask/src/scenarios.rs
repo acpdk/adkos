@@ -247,7 +247,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         .and_then(|rest| rest.split_whitespace().next())
         .unwrap_or_default();
     session.expect(&format!("adkos: threads ok count=16 cpus={online}"))?;
-    session.expect("adkos: initrd files=15 hello=")?;
+    session.expect("adkos: initrd files=16 hello=")?;
     for (id, outcome) in [
         (1, "exited code=0"),
         (2, "killed page-fault code=0x5 address=0xffffffff80000000"),
@@ -429,6 +429,18 @@ fn runs_programs(session: &mut Session) -> Result {
     ] {
         session.expect(line)?;
     }
+    session.type_serial("set /file/shout.txt hola\rrun shout with /file/shout.txt\rget /file/shout.txt\rrun shout\r")?;
+    for line in [
+        "process 9 says > run shout with /file/shout.txt",
+        "says shout cannot reach other files",
+        "says shout wrote its file",
+        "process 9 says exited code=0",
+        "process 9 says HOLA",
+        "says shout was given no file",
+        "process 9 says exited code=1",
+    ] {
+        session.expect(line)?;
+    }
     Ok(())
 }
 
@@ -570,13 +582,14 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     session.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2047 formatted=yes encrypted=yes")?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     session.sees("adkos: process 9 says shell ready")?;
-    session.type_serial("do /user/ana create hunter2\rset /user/ana/notes top secret\r")?;
+    session.type_serial("do /user/ana create hunter2\ryes\rset /user/ana/notes top secret\r")?;
     session.type_serial("get /user/ana/notes\rdo /user/ana lock\rget /user/ana/notes\r")?;
     session.type_serial("do /user/ana unlock wrong\rdo /user/ana unlock hunter2\r")?;
     session.type_serial("get /user/ana/notes\rget /file/users/machine\rls /file | pick name\r")?;
     let says = |line: &str| format!("adkos: process 9 says {line}");
     for line in [
         "> do /user/ana create ***",
+        "confirm: create user ana? type yes",
         "created ana",
         "> set /user/ana/notes top secret",
         "stored notes sealed=",
@@ -620,6 +633,24 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
         "error: wrong password",
         "unlocked ana",
         "top secret",
+    ] {
+        session.expect(&says(line))?;
+    }
+    session.type_serial("run shout with /user/ana/notes\rget /user/ana/notes\rrm /user/ana/notes\rget /user/ana/notes\r")?;
+    session.type_serial(
+        "do /user/ana remove\rno\rdo /user/ana remove\ryes\rdo /user/ana unlock swordfish\r",
+    )?;
+    session.expect("says shout wrote its file")?;
+    for line in [
+        "exited code=0",
+        "TOP SECRET",
+        "erased notes",
+        "error: not found",
+        "confirm: remove user ana? type yes",
+        "cancelled",
+        "confirm: remove user ana? type yes",
+        "removed ana",
+        "error: not found",
     ] {
         session.expect(&says(line))?;
     }

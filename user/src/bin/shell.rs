@@ -7,7 +7,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
-use adkos_shell::{Account, Command, Peer, Request, Verb, account, connection, launch};
+use adkos_shell::{Account, Command, Launch, Peer, Request, Verb, account, connection, launch};
 use adkos_user::{
     Error, Header, MAX_MESSAGE, account as accounts, call_message, clock, close, file, input, load,
     process, query, screen, send_message, sleep, socket, spawn, wait_message, write,
@@ -120,12 +120,8 @@ fn read(path: &str, suffix: &[u8], reply: &mut [u8; MAX_MESSAGE]) -> Result<Vec<
     }
 }
 
-fn run(
-    name: &str,
-    argument: u64,
-    reply: &mut [u8; MAX_MESSAGE],
-    console: &mut Console,
-) -> fmt::Result {
+fn run(launched: &Launch<'_>, reply: &mut [u8; MAX_MESSAGE], console: &mut Console) -> fmt::Result {
+    let (name, argument) = (launched.name, launched.argument);
     let started = if name.starts_with('/') {
         read(name, b"", reply).and_then(|mut image| {
             image.extend(read(name, b".sig", reply)?);
@@ -144,6 +140,16 @@ fn run(
                 if let Some(handle) = handle {
                     let _ = close(handle);
                 }
+                if header.protocol == file::PROTOCOL {
+                    let (method, answer) = granted(launched.grant, header.method, payload);
+                    let header = Header {
+                        protocol: file::PROTOCOL,
+                        method,
+                    };
+                    if send_message(child, header, &answer, None).is_err() {
+                        continue;
+                    }
+                }
                 if header.protocol == process::PROTOCOL && payload.len() >= 8 {
                     let mut code = [0; 8];
                     code.copy_from_slice(&payload[..8]);
@@ -159,6 +165,58 @@ fn run(
         Ok((process::EXITED, code, _)) => writeln!(console, "exited code={code}"),
         Ok((_, _, fault)) => writeln!(console, "killed {fault}"),
         Err(error) => writeln!(console, "error: {error:?}"),
+    }
+}
+
+fn granted(grant: Option<&str>, method: u32, payload: &[u8]) -> (u32, Vec<u8>) {
+    let denied = (file::FAILED, Vec::from(&b"Denied"[..]));
+    let (Some(path), Some((0, data))) = (grant, payload.split_first()) else {
+        return denied;
+    };
+    let mut reply = [0; MAX_MESSAGE];
+    let answer = if let Some(rest) = path.strip_prefix("/user/") {
+        let Some((name, item)) = rest.split_once('/') else {
+            return denied;
+        };
+        let (method, text) = match (method, core::str::from_utf8(data)) {
+            (file::GET, _) => (accounts::GET, None),
+            (file::SET, Ok(text)) => (accounts::SET, Some(text)),
+            _ => return denied,
+        };
+        let mut request = Vec::from(name.as_bytes());
+        for field in [Some(item), text].into_iter().flatten() {
+            request.push(0);
+            request.extend_from_slice(field.as_bytes());
+        }
+        let header = Header {
+            protocol: accounts::PROTOCOL,
+            method,
+        };
+        call_message(USERS, header, &request, &mut reply).map(|(method, bytes)| {
+            let method = if method == accounts::DONE {
+                file::DONE
+            } else {
+                file::FAILED
+            };
+            (method, bytes)
+        })
+    } else {
+        let Some(path) = path.strip_prefix("/file") else {
+            return denied;
+        };
+        if method != file::GET && method != file::SET {
+            return denied;
+        }
+        let request = [path.as_bytes(), &[0], data].concat();
+        let header = Header {
+            protocol: file::PROTOCOL,
+            method,
+        };
+        call_message(FILES, header, &request, &mut reply)
+    };
+    match answer {
+        Ok((method, bytes)) => (method, Vec::from(bytes)),
+        Err(_) => denied,
     }
 }
 
@@ -244,11 +302,25 @@ fn user(
     reply: &mut [u8; MAX_MESSAGE],
     console: &mut Console,
 ) -> fmt::Result {
+    if request.confirm() {
+        let verb = if request.action == Account::Create {
+            "create"
+        } else {
+            "remove"
+        };
+        writeln!(console, "confirm: {verb} user {}? type yes", request.name)?;
+        let mut line = [0; LINE];
+        if read_line(&mut line).map(|len| &line[..len]) != Some(b"yes") {
+            return writeln!(console, "cancelled");
+        }
+    }
     let (old, new) = request.text.split_once(' ').unwrap_or_default();
     let (method, fields): (u32, &[&str]) = match request.action {
         Account::Create => (accounts::CREATE, &[request.text]),
         Account::Unlock => (accounts::UNLOCK, &[request.text]),
         Account::Lock => (accounts::LOCK, &[]),
+        Account::Remove => (accounts::REMOVE, &[]),
+        Account::Erase => (accounts::ERASE, &[request.item]),
         Account::Password => (accounts::PASSWORD, &[old, new.trim()]),
         Account::Get => (accounts::GET, &[request.item]),
         Account::Set => (accounts::SET, &[request.item, request.text]),
@@ -299,7 +371,7 @@ fn execute(line: &str, reply: &mut [u8; MAX_MESSAGE], console: &mut Console) -> 
         None => {}
     }
     match launch(line) {
-        Some(Ok((name, argument))) => return run(name, argument, reply, console),
+        Some(Ok(launched)) => return run(&launched, reply, console),
         Some(Err(error)) => return writeln!(console, "error: {error:?}"),
         None => {}
     }
@@ -343,8 +415,37 @@ fn main(_: u64) -> u64 {
     if writeln!(console, "shell ready, type help").is_err() {
         return 1;
     }
-    let (mut reply, mut buffer) = ([0; MAX_MESSAGE], [0; 64]);
-    let (mut line, mut len) = ([0; LINE], 0);
+    let mut reply = [0; MAX_MESSAGE];
+    let mut line = [0; LINE];
+    loop {
+        let Some(len) = read_line(&mut line) else {
+            return 2;
+        };
+        let text = core::str::from_utf8(&line[..len]).unwrap_or_default();
+        if text.trim().is_empty() {
+            continue;
+        }
+        let echoed = match account(text).and_then(Result::ok) {
+            Some(request) if request.secret().is_some() => writeln!(
+                console,
+                "> do /user/{} {} ***",
+                request.name,
+                request.secret().unwrap_or_default()
+            ),
+            _ => writeln!(console, "> {text}"),
+        };
+        if echoed
+            .and_then(|()| execute(text, &mut reply, &mut console))
+            .is_err()
+        {
+            return 3;
+        }
+    }
+}
+
+fn read_line(line: &mut [u8; LINE]) -> Option<usize> {
+    let mut buffer = [0; 64];
+    let mut len = 0;
     loop {
         let key = match wait_message(INPUT, &mut buffer) {
             Ok((header, &[key], None))
@@ -352,31 +453,10 @@ fn main(_: u64) -> u64 {
             {
                 key
             }
-            _ => return 2,
+            _ => return None,
         };
         match key {
-            b'\n' => {
-                let text = core::str::from_utf8(&line[..len]).unwrap_or_default();
-                len = 0;
-                if text.trim().is_empty() {
-                    continue;
-                }
-                let echoed = match account(text).and_then(Result::ok) {
-                    Some(request) if request.secret().is_some() => writeln!(
-                        console,
-                        "> do /user/{} {} ***",
-                        request.name,
-                        request.secret().unwrap_or_default()
-                    ),
-                    _ => writeln!(console, "> {text}"),
-                };
-                if echoed
-                    .and_then(|()| execute(text, &mut reply, &mut console))
-                    .is_err()
-                {
-                    return 3;
-                }
-            }
+            b'\n' => return Some(len),
             BACKSPACE => len = len.saturating_sub(1),
             key if len < LINE && (key.is_ascii_graphic() || key == b' ') => {
                 line[len] = key;
