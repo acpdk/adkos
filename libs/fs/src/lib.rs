@@ -448,10 +448,11 @@ impl<D: Device> Fs<D> {
         if data.len() as u64 > MAX_FILE {
             return Err(Error::TooLarge);
         }
-        if self.load(inode)?.kind() != Some(Kind::File) {
+        let node = self.load(inode)?;
+        if node.kind() != Some(Kind::File) {
             return Err(Error::IsDirectory);
         }
-        if self.load(inode)?.small() && data.len() <= self.budget() {
+        if node.small() && data.len() <= self.budget() {
             let result = self.transaction(|fs| {
                 let mut node = fs.load(inode)?;
                 fs.release(&mut node)?;
