@@ -4,8 +4,8 @@
 
 adkos_user::entry!(main);
 
-fn main(argument: u64) -> u64 {
-    match argument {
+fn main(start: u64) -> u64 {
+    match adkos_user::number(start).unwrap_or(start) {
         1 => adkos_user::read_kernel(),
         2 => {
             adkos_user::privileged();

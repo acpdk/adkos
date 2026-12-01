@@ -11,8 +11,9 @@ use adkos_shell::{
     Account, Command, Host, Launch, Names, Peer, Request, Verb, account, connection, launch, names,
 };
 use adkos_user::{
-    Error, Header, MAX_MESSAGE, account as accounts, call_message, channel, clock, close, file,
-    input, load, process, query, screen, send_message, sleep, socket, spawn, wait_message, write,
+    Ended, Error, FOREVER, Header, MAX_MESSAGE, Options, Quota, Text, account as accounts,
+    call_message, channel, clock, close, duplicate, file, input, load, query, receive, rights,
+    screen, send_message, sleep, socket, spawn, wait_any, wait_message, write,
 };
 
 adkos_user::entry!(main);
@@ -125,54 +126,76 @@ fn read(path: &str, suffix: &[u8], reply: &mut [u8; MAX_MESSAGE]) -> Result<Vec<
 }
 
 fn run(launched: &Launch<'_>, reply: &mut [u8; MAX_MESSAGE], console: &mut Console) -> fmt::Result {
-    let (name, argument) = (launched.name, launched.argument);
-    let pages = launched.memory * PAGES_PER_MIB;
+    let mut text = Text::<20>::new();
+    let _ = write!(text, "{}", launched.argument);
+    let Ok(output) = duplicate(CONSOLE, rights::ALL) else {
+        return writeln!(console, "error: {:?}", Error::NoMemory);
+    };
+    let options = Options {
+        arguments: core::str::from_utf8(text.as_bytes()).unwrap_or_default(),
+        handles: &[output],
+        quota: Quota {
+            pages: launched.memory * PAGES_PER_MIB,
+            ..Quota::default()
+        },
+    };
+    let name = launched.name;
     let started = if name.starts_with('/') {
         read(name, b"", reply).and_then(|mut image| {
             image.extend(read(name, b".sig", reply)?);
-            load(LAUNCHER, &image, argument, pages)
+            load(LAUNCHER, &image, &options)
         })
     } else {
-        spawn(LAUNCHER, name, argument, pages)
+        spawn(LAUNCHER, name, &options)
     };
     let child = match started {
         Ok(child) => child,
-        Err(error) => return writeln!(console, "error: {error:?}"),
-    };
-    let ended = loop {
-        match wait_message(child, reply) {
-            Ok((header, payload, handle)) => {
-                if let Some(handle) = handle {
-                    let _ = close(handle);
-                }
-                if (header.protocol, header.method) == (socket::PROTOCOL, socket::OPEN) {
-                    lend(child, launched.grant, reply);
-                    continue;
-                }
-                if header.protocol == file::PROTOCOL {
-                    let (method, answer) = granted(launched.grant, header.method, payload);
-                    let header = Header {
-                        protocol: file::PROTOCOL,
-                        method,
-                    };
-                    if send_message(child, header, &answer, None).is_err() {
-                        continue;
-                    }
-                }
-                if header.protocol == process::PROTOCOL && payload.len() >= 8 {
-                    let mut code = [0; 8];
-                    code.copy_from_slice(&payload[..8]);
-                    let fault = core::str::from_utf8(&payload[8..]).unwrap_or_default();
-                    break Ok((header.method, u64::from_le_bytes(code), fault));
-                }
-            }
-            Err(error) => break Err(error),
+        Err(error) => {
+            let _ = close(output);
+            return writeln!(console, "error: {error:?}");
         }
     };
-    let _ = close(child);
+    let ended = loop {
+        match wait_any(&[child.process, child.channel], FOREVER) {
+            Ok(0) => {
+                break child.ended(reply).map(|ended| match ended {
+                    Ended::Exited(code) => (true, code, Vec::new()),
+                    Ended::Killed(fault) => (false, 0, Vec::from(fault.as_bytes())),
+                });
+            }
+            Ok(_) => {}
+            Err(error) => break Err(error),
+        }
+        let Ok((len, handle)) = receive(child.channel, reply) else {
+            sleep(1);
+            continue;
+        };
+        if let Some(handle) = handle {
+            let _ = close(handle);
+        }
+        let Some((header, payload)) = Header::decode(&reply[..len]) else {
+            continue;
+        };
+        let payload = Vec::from(payload);
+        if (header.protocol, header.method) == (socket::PROTOCOL, socket::OPEN) {
+            lend(child.channel, launched.grant, reply);
+        } else if header.protocol == file::PROTOCOL {
+            let (method, answer) = granted(launched.grant, header.method, &payload);
+            let header = Header {
+                protocol: file::PROTOCOL,
+                method,
+            };
+            let _ = send_message(child.channel, header, &answer, None);
+        }
+    };
+    child.close();
     match ended {
-        Ok((process::EXITED, code, _)) => writeln!(console, "exited code={code}"),
-        Ok((_, _, fault)) => writeln!(console, "killed {fault}"),
+        Ok((true, code, _)) => writeln!(console, "exited code={code}"),
+        Ok((false, _, fault)) => writeln!(
+            console,
+            "killed {}",
+            core::str::from_utf8(&fault).unwrap_or_default()
+        ),
         Err(error) => writeln!(console, "error: {error:?}"),
     }
 }
