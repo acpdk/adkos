@@ -158,10 +158,10 @@ impl Platform for Machine {
                 None => self.pci_read(address),
             }
         })?;
-        if let Err((step, value)) = allowed {
+        for (step, value) in [allowed, blocked].into_iter().filter_map(Result::err) {
             let _ = writeln!(self, "adkos: iommu probe failed at {step} value={value:#x}");
         }
-        Some((allowed.is_ok(), blocked))
+        Some((allowed.is_ok(), blocked.is_ok()))
     }
 
     fn interrupt(
