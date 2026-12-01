@@ -5,8 +5,8 @@
 extern crate alloc;
 
 use adkos_user::{
-    Error, FOREVER, VERSION, call, checked, clock, close, duplicate, entropy, rights, sleep,
-    version, wait_any, write,
+    Error, FOREVER, VERSION, call, checked, clock, close, duplicate, duplicate_until, entropy,
+    rights, sleep, version, wait_any, write,
 };
 
 adkos_user::entry!(main);
@@ -40,6 +40,7 @@ fn main(_: u64) -> u64 {
         close(one) == Ok(0),
         write(one, MESSAGE) == Err(Error::BadHandle),
         checked(99, [0; 4]) == Err(Error::BadCall),
+        expires(),
     ];
     checks
         .iter()
@@ -51,6 +52,15 @@ fn slept() -> bool {
     let start = clock();
     sleep(50);
     clock() >= start + 50
+}
+
+fn expires() -> bool {
+    let Ok(lent) = duplicate_until(CONSOLE, rights::READ, clock() + 20) else {
+        return false;
+    };
+    let live = wait_any(&[lent], 0) == Err(Error::WrongObject);
+    sleep(30);
+    live && wait_any(&[lent], 0) == Err(Error::BadHandle)
 }
 
 fn heap() -> bool {

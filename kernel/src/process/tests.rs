@@ -202,6 +202,10 @@ fn writes_through_a_handle_with_the_write_right() {
         Outcome::Exit(5)
     );
     assert_eq!(
+        submit(&mut system, &mut user, A, call::EXIT, [6, 0, 0, 0]),
+        Outcome::Exit(6)
+    );
+    assert_eq!(
         submit(&mut system, &mut user, A, call::YIELD, [0; 4]),
         Outcome::Yield
     );
@@ -210,18 +214,36 @@ fn writes_through_a_handle_with_the_write_right() {
 #[test]
 fn duplicates_only_narrow_rights_and_denials_are_audited() {
     let (mut system, mut user) = system();
-    let narrowed = call(&mut system, &mut user, A, call::DUPLICATE, [0, 1, 0, 0]);
+    let narrowed = call(
+        &mut system,
+        &mut user,
+        A,
+        call::DUPLICATE,
+        [0, 1, FOREVER, 0],
+    );
     assert_eq!(narrowed, 1);
-    let widened = call(&mut system, &mut user, A, call::DUPLICATE, [1, 15, 0, 0]);
+    let widened = call(
+        &mut system,
+        &mut user,
+        A,
+        call::DUPLICATE,
+        [1, 15, FOREVER, 0],
+    );
     assert_eq!(widened, Error::AccessDenied.code());
-    let duplicable = call(&mut system, &mut user, A, call::DUPLICATE, [0, 4, 0, 0]);
+    let duplicable = call(
+        &mut system,
+        &mut user,
+        A,
+        call::DUPLICATE,
+        [0, 4, FOREVER, 0],
+    );
     assert_eq!(
         call(
             &mut system,
             &mut user,
             A,
             call::DUPLICATE,
-            [duplicable, 15, 0, 0]
+            [duplicable, 15, FOREVER, 0]
         ),
         Error::AccessDenied.code()
     );
@@ -351,7 +373,13 @@ fn channels_carry_messages_and_move_handles() {
         [0, 0x2000, 16, 0x3000],
     );
     assert_eq!(empty, Error::WouldBlock.code());
-    let lent = call(&mut system, &mut user, A, call::DUPLICATE, [0, 9, 0, 0]);
+    let lent = call(
+        &mut system,
+        &mut user,
+        A,
+        call::DUPLICATE,
+        [0, 9, FOREVER, 0],
+    );
     assert_eq!(
         call(&mut system, &mut user, A, call::SEND, [1, 0x2000, 4, lent]),
         4
@@ -390,7 +418,13 @@ fn channels_carry_messages_and_move_handles() {
         2
     );
     assert_eq!(
-        call(&mut system, &mut user, B, call::DUPLICATE, [1, 1, 0, 0]),
+        call(
+            &mut system,
+            &mut user,
+            B,
+            call::DUPLICATE,
+            [1, 1, FOREVER, 0]
+        ),
         Error::AccessDenied.code()
     );
     assert_eq!(
@@ -482,7 +516,13 @@ fn a_channel_sent_into_itself_is_freed_once_unreachable() {
 #[test]
 fn closing_a_side_wakes_the_peer_and_frees_the_channel() {
     let (mut system, mut user) = connected();
-    let lent = call(&mut system, &mut user, A, call::DUPLICATE, [0, 9, 0, 0]);
+    let lent = call(
+        &mut system,
+        &mut user,
+        A,
+        call::DUPLICATE,
+        [0, 9, FOREVER, 0],
+    );
     let [c, _] = system.channel();
     let stray = system.grant(A, c, Rights::ALL).unwrap();
     assert_eq!(
@@ -656,7 +696,13 @@ fn devices_are_reached_only_through_their_rights() {
         );
     }
     assert!(user.ports.is_empty());
-    let narrowed = call(&mut system, &mut user, A, call::DUPLICATE, [0, 1, 0, 0]);
+    let narrowed = call(
+        &mut system,
+        &mut user,
+        A,
+        call::DUPLICATE,
+        [0, 1, FOREVER, 0],
+    );
     assert_eq!(
         call(&mut system, &mut user, A, call::MAP, [narrowed, 0, 0, 0]),
         Error::AccessDenied.code()
@@ -727,7 +773,13 @@ fn a_full_handle_table_is_out_of_memory() {
     }
     assert_eq!(system.grant(A, Object::Console, Rights::ALL), None);
     assert_eq!(
-        call(&mut system, &mut user, A, call::DUPLICATE, [0, 1, 0, 0]),
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::DUPLICATE,
+            [0, 1, FOREVER, 0]
+        ),
         Error::NoMemory.code()
     );
 }
@@ -1094,7 +1146,7 @@ fn shared_memory_maps_with_its_rights_and_lives_until_its_last_reference() {
         &mut user,
         A,
         call::DUPLICATE,
-        [memory, reading, 0, 0],
+        [memory, reading, FOREVER, 0],
     );
     call(&mut system, &mut user, A, call::SEND, [1, 0x2000, 1, lent]);
     call(
@@ -1358,7 +1410,7 @@ fn a_parent_kills_its_child_through_the_process_handle() {
         &mut user,
         A,
         call::DUPLICATE,
-        [process, Rights::READ.0, 0, 0],
+        [process, Rights::READ.0, FOREVER, 0],
     );
     assert_eq!(
         call(&mut system, &mut user, A, call::KILL, [watch_only, 0, 0, 0]),
@@ -1732,15 +1784,191 @@ fn large_messages_from_unreadable_memory_are_refunded() {
 #[test]
 fn handles_are_only_placed_in_empty_slots() {
     let mut table = Table::new(2);
-    assert_eq!(table.insert((1_u8, Rights::ALL)), Some(0));
-    assert!(!table.place(0, (2, Rights::ALL)));
-    assert!(!table.place(5, (2, Rights::ALL)));
-    assert_eq!(table.take(0), Some((1, Rights::ALL)));
-    assert!(table.place(0, (2, Rights::ALL)));
+    assert_eq!(table.insert((1_u8, Rights::ALL, FOREVER)), Some(0));
+    assert!(!table.place(0, (2, Rights::ALL, FOREVER)));
+    assert!(!table.place(5, (2, Rights::ALL, FOREVER)));
+    assert_eq!(table.take(0), Some((1, Rights::ALL, FOREVER)));
+    assert!(table.place(0, (2, Rights::DUPLICATE, 50)));
     assert_eq!(table.held(), 1);
-    assert_eq!(table.duplicate(0, Rights::NONE), Ok(1));
+    assert_eq!(
+        table.duplicate(0, Rights::READ, FOREVER),
+        Err(Error::AccessDenied)
+    );
+    assert_eq!(table.duplicate(1, Rights::NONE, 9), Err(Error::BadHandle));
+    assert_eq!(table.duplicate(0, Rights::NONE, FOREVER), Ok(1));
+    assert_eq!(table.entry(1), Some((2, Rights::NONE, 50)));
     assert_eq!(table.vacant(), None);
     assert_eq!(table.objects().collect::<Vec<_>>(), [2, 2]);
+    assert_eq!(table.next_expiry(), 50);
+    assert_eq!(table.expire(49), []);
+    assert_eq!(table.expire(50), [2, 2]);
+    assert_eq!((table.held(), table.next_expiry()), (0, FOREVER));
+    assert_eq!(table.insert((3, Rights::ALL, FOREVER)), Some(0));
+    assert_eq!(table.expire(FOREVER), []);
+}
+
+#[test]
+fn a_handle_without_the_duplicate_right_is_not_copied() {
+    let mut table = Table::new(2);
+    assert_eq!(table.insert((1_u8, Rights::READ, FOREVER)), Some(0));
+    assert_eq!(
+        table.duplicate(0, Rights::NONE, FOREVER),
+        Err(Error::AccessDenied)
+    );
+    assert_eq!(table.held(), 1);
+}
+
+fn expiring() -> (System, User) {
+    let (mut system, user) = system();
+    assert!(system.create(B, QUOTA));
+    let [a, b] = system.channel();
+    assert_eq!(system.grant(A, a, Rights::ALL), Some(1));
+    assert_eq!(
+        system.grant(B, b, Rights::READ.with(Rights::WRITE)),
+        Some(0)
+    );
+    (system, user)
+}
+
+#[test]
+fn expired_handles_are_revoked_and_release_their_objects() {
+    let (mut system, mut user) = expiring();
+    let lent = call(&mut system, &mut user, A, call::DUPLICATE, [1, 1, 100, 0]);
+    assert_eq!(lent, 2);
+    assert_eq!(
+        call(&mut system, &mut user, A, call::CLOSE, [1, 0, 0, 0]),
+        0
+    );
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::SEND,
+            [2, 0x2000, 1, NO_HANDLE]
+        ),
+        1
+    );
+    user.now = 10;
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::SEND,
+            [2, 0x2000, 1, NO_HANDLE]
+        ),
+        Error::BadHandle.code()
+    );
+    let receive = [0, 0x2000, 16, 0x3000];
+    assert_eq!(call(&mut system, &mut user, B, call::RECEIVE, receive), 1);
+    assert_eq!(
+        call(&mut system, &mut user, B, call::RECEIVE, receive),
+        Error::PeerClosed.code()
+    );
+    assert_eq!(system.processes[&A].handles.held(), 1);
+    assert_eq!(system.expiry, FOREVER);
+    assert_eq!(
+        user.audit,
+        [
+            "process 7 handles expired: 1",
+            "process 7 used bad handle 2 to send"
+        ]
+    );
+}
+
+#[test]
+fn duplicates_never_outlive_the_handle_they_come_from() {
+    let (mut system, mut user) = system();
+    let all = Rights::ALL.0;
+    assert_eq!(
+        call(&mut system, &mut user, A, call::DUPLICATE, [0, all, 100, 0]),
+        1
+    );
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::DUPLICATE,
+            [1, 1, FOREVER, 0]
+        ),
+        2
+    );
+    assert_eq!(
+        call(&mut system, &mut user, A, call::DUPLICATE, [1, 1, 95, 0]),
+        3
+    );
+    let expiry = |system: &System, slot| system.processes[&A].handles.entry(slot).map(|h| h.2);
+    assert_eq!(expiry(&system, 2), Some(100));
+    assert_eq!(expiry(&system, 3), Some(95));
+    user.now = 5;
+    let write = |handle| [handle, 0x2000, 1, 0];
+    assert_eq!(
+        call(&mut system, &mut user, A, call::WRITE, write(3)),
+        Error::BadHandle.code()
+    );
+    assert_eq!(call(&mut system, &mut user, A, call::WRITE, write(2)), 1);
+    assert_eq!(system.expiry, 100);
+    user.now = 10;
+    assert_eq!(
+        call(&mut system, &mut user, A, call::WRITE, write(2)),
+        Error::BadHandle.code()
+    );
+    assert_eq!(call(&mut system, &mut user, A, call::WRITE, write(0)), 1);
+    assert_eq!(system.processes[&A].handles.held(), 1);
+}
+
+#[test]
+fn handles_expire_while_queued_in_a_message() {
+    let (mut system, mut user) = connected();
+    for expires in [100, 200] {
+        let lent = call(
+            &mut system,
+            &mut user,
+            A,
+            call::DUPLICATE,
+            [0, 9, expires, 0],
+        );
+        assert_eq!(
+            call(&mut system, &mut user, A, call::SEND, [1, 0x2000, 4, lent]),
+            4
+        );
+    }
+    user.now = 10;
+    let receive = [0, 0x2000, 16, 0x3000];
+    assert_eq!(call(&mut system, &mut user, B, call::RECEIVE, receive), 4);
+    assert_eq!(user.memory[&0x3000], NO_HANDLE.to_le_bytes());
+    assert_eq!(call(&mut system, &mut user, B, call::RECEIVE, receive), 4);
+    assert_eq!(user.memory[&0x3000], 1_u64.to_le_bytes());
+    assert_eq!(system.processes[&B].handles.held(), 2);
+    assert_eq!(system.expiry, 200);
+    assert!(user.audit.is_empty());
+}
+
+#[test]
+fn a_waiter_wakes_when_its_handle_expires() {
+    let (mut system, mut user) = expiring();
+    let lent = call(&mut system, &mut user, A, call::DUPLICATE, [1, 2, 100, 0]);
+    assert_eq!(
+        wait(&mut system, &mut user, A, &[lent], FOREVER),
+        Outcome::Block(FOREVER)
+    );
+    user.now = 10;
+    assert_eq!(
+        call(&mut system, &mut user, B, call::VERSION, [0; 4]),
+        VERSION
+    );
+    assert_eq!(system.wakes(), [A]);
+    assert_eq!(
+        wait(&mut system, &mut user, A, &[lent], FOREVER),
+        Outcome::Return(Error::BadHandle.code())
+    );
+    assert_eq!(
+        call(&mut system, &mut user, B, call::VERSION, [0; 4]),
+        VERSION
+    );
+    assert!(system.wakes().is_empty());
 }
 
 #[test]

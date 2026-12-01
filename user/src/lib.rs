@@ -97,7 +97,11 @@ pub fn write(handle: u64, bytes: &[u8]) -> Result<u64, Error> {
 }
 
 pub fn duplicate(handle: u64, rights: u64) -> Result<u64, Error> {
-    checked(call::DUPLICATE, [handle, rights, 0, 0])
+    duplicate_until(handle, rights, FOREVER)
+}
+
+pub fn duplicate_until(handle: u64, rights: u64, expires: u64) -> Result<u64, Error> {
+    checked(call::DUPLICATE, [handle, rights, expires, 0])
 }
 
 pub fn close(handle: u64) -> Result<u64, Error> {

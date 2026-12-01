@@ -219,7 +219,7 @@ kernel stack of the next thread on every switch.
   `exit` are taken this way: every other call is an entry in the process's
   submission queue, a page it names with `queue`, and `submit` runs up to 32
   entries in order and writes their results to the completion queue. Calls act on handles that
-  carry rights: `exit`, `write`, `duplicate` (rights can only shrink),
+  carry rights: `exit`, `write`, `duplicate` (rights can only shrink, and an optional clock deadline revokes the copy),
   `close`, `version`, `send`, `receive`, `yield`, `map`, `describe`,
   `port_in`, `port_out` (1, 2 or 4 bytes) and `query` (a fourth argument goes in `r10`). The numbers, rights and errors live in `libs/abi`, versioned.
   Denied calls and bad handles are written to the audit log.

@@ -13,6 +13,7 @@ const QUEUE_BYTES: usize = queue::WORDS * 8;
 
 struct Machine {
     queue: Vec<u8>,
+    now: u64,
 }
 
 impl Machine {
@@ -73,7 +74,8 @@ impl UserAccess for Machine {
         }
     }
     fn clock(&mut self) -> u64 {
-        0
+        self.now += 1;
+        self.now
     }
     fn entropy(&mut self) -> u64 {
         7
@@ -154,6 +156,7 @@ fn random_system_calls_never_panic_or_leak() {
     let mut random = Random(0x9e37_79b9_7f4a_7c15);
     let mut machine = Machine {
         queue: vec![0; QUEUE_BYTES],
+        now: 0,
     };
     for id in [a, b] {
         let placed = system.syscall(id, &mut machine, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
