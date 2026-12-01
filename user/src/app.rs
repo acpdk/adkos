@@ -10,6 +10,7 @@ use crate::{
 pub const CONSOLE: u64 = 0;
 pub const PARENT: u64 = 1;
 const PATIENCE: u64 = 5000;
+const PATIENCE_MS: u32 = 5000;
 const POLL: u64 = 10;
 const LARGEST: usize = 1 << 20;
 
@@ -58,19 +59,6 @@ fn ask(handle: u64, protocol: u32, method: u32, payload: &[u8]) -> Result<Vec<u8
     }
 }
 
-fn patiently<T>(mut attempt: impl FnMut() -> Result<Option<T>, Error>) -> Result<T, Error> {
-    let deadline = clock() + PATIENCE;
-    loop {
-        if let Some(done) = attempt()? {
-            return Ok(done);
-        }
-        if clock() >= deadline {
-            return Err(Error::TimedOut);
-        }
-        sleep(POLL);
-    }
-}
-
 pub mod file {
     use super::{Error, PARENT, Vec, ask, files};
 
@@ -116,21 +104,22 @@ impl Network {
         ask(self.0.raw(), socket::PROTOCOL, method, payload)
     }
 
+    fn wait(&self, method: u32, payload: &[u8]) -> Result<Vec<u8>, Error> {
+        let mut request = Vec::from(method.to_le_bytes());
+        request.extend_from_slice(&PATIENCE_MS.to_le_bytes());
+        request.extend_from_slice(payload);
+        self.call(socket::WAIT, &request)
+    }
+
     pub fn resolve(&self, name: &str) -> Result<Address, Error> {
-        patiently(|| {
-            let found = self.call(socket::RESOLVE, name.as_bytes())?;
-            Ok(Address::try_from(found.as_slice()).ok())
-        })
+        let found = self.wait(socket::RESOLVE, name.as_bytes())?;
+        Address::try_from(found.as_slice()).map_err(|_| Error::TimedOut)
     }
 
     pub fn connect(&self, address: Address, port: u16) -> Result<Stream<'_>, Error> {
         let request = [&port.to_le_bytes()[..], &address].concat();
-        let id = patiently(|| {
-            Ok(self
-                .call(socket::CONNECT, &request)
-                .ok()
-                .and_then(|id| <[u8; 2]>::try_from(id.as_slice()).ok()))
-        })?;
+        let id = self.wait(socket::CONNECT, &request)?;
+        let id = <[u8; 2]>::try_from(id.as_slice()).map_err(|_| Error::BadAddress)?;
         Ok(Stream { network: self, id })
     }
 }
@@ -165,13 +154,9 @@ impl Stream<'_> {
 
     pub fn read_to_end(&self) -> Result<Vec<u8>, Error> {
         let mut received = Vec::new();
-        let deadline = clock() + PATIENCE;
         loop {
-            match self.network.call(socket::READ, &self.id) {
-                Ok(bytes) if bytes.is_empty() && clock() >= deadline => {
-                    return Err(Error::TimedOut);
-                }
-                Ok(bytes) if bytes.is_empty() => sleep(POLL),
+            match self.network.wait(socket::READ, &self.id) {
+                Ok(bytes) if bytes.is_empty() => return Err(Error::TimedOut),
                 Ok(bytes) if received.len() + bytes.len() <= LARGEST => {
                     received.extend_from_slice(&bytes);
                 }

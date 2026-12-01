@@ -6,7 +6,9 @@ extern crate alloc;
 pub const FRAME: usize = 1514;
 pub use tcp::{BUFFER, Closed, RETRANSMIT};
 pub const DATAGRAM: usize = FRAME - UDP_DATA;
-const SLOTS: usize = 4;
+const SLOTS: usize = 16;
+pub const QUOTA: usize = 4;
+const DATAGRAMS: usize = 8;
 pub const BROADCAST: Mac = [0xff; 6];
 
 pub type Mac = [u8; 6];
@@ -68,7 +70,7 @@ pub struct Stack {
     connections: [tcp::Connection; tcp::CONNECTIONS],
     listening: [(u16, u8); SLOTS],
     bound: [(u16, u8); SLOTS],
-    datagrams: [Datagram; SLOTS],
+    datagrams: [Datagram; DATAGRAMS],
     neighbors: [(Address, Mac); SLOTS],
     learned: usize,
     now: u64,
@@ -98,6 +100,14 @@ fn claim(ports: &mut [(u16, u8); SLOTS], owner: u8, port: u16) -> bool {
     }
     if let Some(&(_, holder)) = ports.iter().find(|slot| slot.0 == port) {
         return holder == owner;
+    }
+    if ports
+        .iter()
+        .filter(|slot| slot.0 != 0 && slot.1 == owner)
+        .count()
+        >= QUOTA
+    {
+        return false;
     }
     ports
         .iter_mut()
@@ -237,7 +247,7 @@ impl Stack {
             connections: [const { tcp::Connection::FREE }; tcp::CONNECTIONS],
             listening: [(0, 0); SLOTS],
             bound: [(0, 0); SLOTS],
-            datagrams: [Datagram::EMPTY; SLOTS],
+            datagrams: [Datagram::EMPTY; DATAGRAMS],
             neighbors: [(ANY, [0; 6]); SLOTS],
             learned: 0,
             now: 0,
@@ -419,7 +429,13 @@ impl Stack {
                 match ports {
                     (DHCP_SERVER, DHCP_CLIENT) => self.on_dhcp(data, out),
                     (from, port) if for_us && open(&self.bound, port) => {
-                        if let Some(slot) = self.datagrams.iter_mut().find(|slot| slot.len == 0) {
+                        let queued = self
+                            .datagrams
+                            .iter()
+                            .filter(|slot| slot.len > 0 && slot.port == port)
+                            .count();
+                        let free = self.datagrams.iter_mut().find(|slot| slot.len == 0);
+                        if let Some(slot) = free.filter(|_| queued < QUOTA) {
                             *slot = Datagram {
                                 port,
                                 from: (packet.source, from),

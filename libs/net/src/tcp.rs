@@ -7,7 +7,7 @@ use super::{
 };
 
 pub const PROTOCOL: u8 = 6;
-pub const CONNECTIONS: usize = 4;
+pub const CONNECTIONS: usize = 16;
 pub const RETRANSMIT: u64 = 1000;
 pub const BUFFER: usize = 16 * 1024;
 const LINGER: u64 = 30 * RETRANSMIT;
@@ -221,8 +221,15 @@ impl Stack {
         super::claim(&mut self.listening, owner, port)
     }
 
+    fn owned(&self, owner: u8) -> usize {
+        self.connections
+            .iter()
+            .filter(|connection| connection.accepted && connection.owner == owner)
+            .count()
+    }
+
     pub fn accept(&mut self, owner: u8, port: u16) -> Option<(u16, Address, u16)> {
-        if !held(&self.listening, owner, port) {
+        if !held(&self.listening, owner, port) || self.owned(owner) >= super::QUOTA {
             return None;
         }
         let (index, connection) = self.connections.iter_mut().enumerate().find(|(_, c)| {
@@ -245,7 +252,7 @@ impl Stack {
         (address, port): (Address, u16),
         out: &mut [u8; FRAME],
     ) -> (Option<u16>, usize) {
-        if port == 0 || address == ANY {
+        if port == 0 || address == ANY || self.owned(owner) >= super::QUOTA {
             return (None, 0);
         }
         let mac = match self.route(address) {
@@ -476,7 +483,13 @@ impl Stack {
             .connections
             .iter()
             .position(|connection| connection.state == State::Free && !connection.accepted);
-        let listening = open(&self.listening, segment.local);
+        let waiting = self
+            .connections
+            .iter()
+            .filter(|connection| connection.local == segment.local && !connection.accepted)
+            .filter(|connection| connection.state != State::Free)
+            .count();
+        let listening = open(&self.listening, segment.local) && waiting < super::QUOTA;
         match free {
             Some(index) if listening && segment.flags & (SYN | ACK | RST) == SYN => {
                 let (start, local) = (self.seed, self.local());

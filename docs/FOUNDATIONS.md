@@ -353,6 +353,7 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 - Program images up to 1 MiB; 64 CPUs; 4 I/O APICs.
 - `adkfs`: files up to 8 MiB through double-indirect blocks, names up to 27 bytes.
 - System calls are direct, not queue-based; bulk driver traffic does not use rings yet; rings are single-producer.
+- Network: 16 TCP connections and 16 ports in all, 4 of each per program; 8 datagram buffers; `write_all` still retries while the send window is full.
 - One VT-d remapping unit, no interrupt remapping, no AMD-Vi; no KASLR.
 - NVMe with one I/O queue; xHCI without hubs or mass storage; CRB firmware TPMs, protection classes and a recovery key pending.
 - Not yet tested on a physical machine.

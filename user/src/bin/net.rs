@@ -30,6 +30,8 @@ const TRIES: u8 = 3;
 const REMEMBER_MISSING: u64 = 5000;
 const REMEMBER_FOUND: (u64, u64) = (5000, 3_600_000);
 const EPHEMERAL: u32 = 49152;
+const WAITING: usize = 256;
+const LONGEST_WAIT: u64 = 30_000;
 const CHUNK: usize = MAX_MESSAGE - 16;
 const MAC_FEATURE: u32 = 1 << 5;
 const HEADER: usize = 10;
@@ -208,6 +210,7 @@ fn run(interrupts: bool) -> Result<(), Error> {
     let mut stack = Stack::new(mac, pool.next()?);
     let mut resolver = Resolver::new(&mut stack, &mut pool)?;
     let mut clients = [None; CLIENTS];
+    let mut pending = [None; CLIENTS];
     clients[..FIXED.len()].copy_from_slice(&FIXED.map(Some));
     let (mut incoming, mut outgoing) = ([0; FRAME], [0; FRAME]);
     let mut asked = None;
@@ -225,16 +228,17 @@ fn run(interrupts: bool) -> Result<(), Error> {
         report(event, mac, &stack, &mut card, &mut outgoing)?;
         resolver.poll(now, &mut stack, &mut card, &mut outgoing);
         let mut served = false;
+        let mut net = Net {
+            stack: &mut stack,
+            card: &mut card,
+            pool: &mut pool,
+            out: &mut outgoing,
+            resolver: &mut resolver,
+        };
         for owner in 0..CLIENTS {
-            let mut net = Net {
-                stack: &mut stack,
-                card: &mut card,
-                pool: &mut pool,
-                out: &mut outgoing,
-                resolver: &mut resolver,
-            };
-            served |= serve(owner, &mut clients, &mut net);
+            served |= serve(owner, (&mut clients, &mut pending), &mut net);
         }
+        settle(&clients, &mut pending, &mut net);
         let Some(len) = card.receive(&mut incoming)? else {
             if !served {
                 idle(card.line, now, &clients);
@@ -264,7 +268,77 @@ struct Net<'a> {
     resolver: &'a mut Resolver,
 }
 
-fn serve(owner: usize, clients: &mut [Option<u64>; CLIENTS], net: &mut Net<'_>) -> bool {
+#[derive(Clone, Copy)]
+struct Deferred {
+    method: u32,
+    payload: [u8; WAITING],
+    len: usize,
+    deadline: u64,
+}
+
+impl Deferred {
+    fn parse(payload: &[u8]) -> Option<Self> {
+        let method = u32::from_le_bytes(payload.get(..4)?.try_into().ok()?);
+        let patience = u32::from_le_bytes(payload.get(4..8)?.try_into().ok()?);
+        let inner = &payload[8..];
+        if !matches!(method, socket::READ | socket::RESOLVE | socket::CONNECT)
+            || inner.len() > WAITING
+        {
+            return None;
+        }
+        let mut deferred = Self {
+            method,
+            payload: [0; WAITING],
+            len: inner.len(),
+            deadline: clock() + u64::from(patience).min(LONGEST_WAIT),
+        };
+        deferred.payload[..inner.len()].copy_from_slice(inner);
+        Some(deferred)
+    }
+
+    fn ready(&self, answer: Option<usize>) -> bool {
+        match self.method {
+            socket::CONNECT => answer.is_some(),
+            _ => answer != Some(0),
+        }
+    }
+}
+
+fn respond(client: u64, answer: Option<usize>, reply: &[u8]) {
+    let (method, len) = answer.map_or((socket::FAILED, 0), |len| (socket::DONE, len));
+    let header = Header {
+        protocol: socket::PROTOCOL,
+        method,
+    };
+    let _ = send_message(client, header, &reply[..len], None);
+}
+
+fn settle(
+    clients: &[Option<u64>; CLIENTS],
+    pending: &mut [Option<Deferred>; CLIENTS],
+    net: &mut Net<'_>,
+) {
+    for owner in 0..CLIENTS {
+        let (Some(client), Some(wait)) = (clients[owner], pending[owner]) else {
+            continue;
+        };
+        let mut reply = [0; CHUNK];
+        let answer = net.answer(owner, wait.method, &wait.payload[..wait.len], &mut reply);
+        if wait.ready(answer) || clock() >= wait.deadline {
+            pending[owner] = None;
+            respond(client, answer, &reply);
+        }
+    }
+}
+
+fn serve(
+    owner: usize,
+    (clients, pending): (
+        &mut [Option<u64>; CLIENTS],
+        &mut [Option<Deferred>; CLIENTS],
+    ),
+    net: &mut Net<'_>,
+) -> bool {
     let Some(client) = clients[owner] else {
         return false;
     };
@@ -273,6 +347,7 @@ fn serve(owner: usize, clients: &mut [Option<u64>; CLIENTS], net: &mut Net<'_>) 
         Ok(received) => received,
         Err(Error::WouldBlock) => return false,
         Err(_) => {
+            pending[owner] = None;
             if owner >= FIXED.len() {
                 let _ = close(client);
                 clients[owner] = None;
@@ -309,39 +384,54 @@ fn serve(owner: usize, clients: &mut [Option<u64>; CLIENTS], net: &mut Net<'_>) 
             let _ = close(moved);
             None
         }
-        (socket::RESOLVE, None) => net.resolve(payload, &mut reply),
-        (socket::SERVER, None) if owner == SHELL => net.resolver.set(payload),
-        (method, None) => {
-            if method == socket::CONNECT
-                && let Ok(seed) = net.pool.next()
-            {
-                net.stack.seed(seed);
-            }
-            let mut frame = 0;
-            let id = u8::try_from(owner).unwrap_or(RESOLVER);
-            let answer = handle(
-                (net.stack, id),
-                method,
-                payload,
-                &mut reply,
-                (net.out, &mut frame),
-            );
-            if frame > 0 && net.card.send(&net.out[..frame]).is_err() {
+        (socket::WAIT, None) => match Deferred::parse(payload) {
+            Some(wait) => {
+                pending[owner] = Some(wait);
                 return true;
             }
-            answer
-        }
+            None => None,
+        },
+        (method, None) => net.answer(owner, method, payload, &mut reply),
     };
-    let (method, len) = answer.map_or((socket::FAILED, 0), |len| (socket::DONE, len));
-    let header = Header {
-        protocol: socket::PROTOCOL,
-        method,
-    };
-    let _ = send_message(client, header, &reply[..len], None);
+    respond(client, answer, &reply);
     true
 }
 
 impl Net<'_> {
+    fn answer(
+        &mut self,
+        owner: usize,
+        method: u32,
+        payload: &[u8],
+        reply: &mut [u8; CHUNK],
+    ) -> Option<usize> {
+        match method {
+            socket::RESOLVE => self.resolve(payload, reply),
+            socket::SERVER if owner == SHELL => self.resolver.set(payload),
+            socket::SERVER => None,
+            _ => {
+                if method == socket::CONNECT
+                    && let Ok(seed) = self.pool.next()
+                {
+                    self.stack.seed(seed);
+                }
+                let mut frame = 0;
+                let id = u8::try_from(owner).unwrap_or(RESOLVER);
+                let answer = handle(
+                    (self.stack, id),
+                    method,
+                    payload,
+                    reply,
+                    (self.out, &mut frame),
+                );
+                if frame > 0 && self.card.send(&self.out[..frame]).is_err() {
+                    return None;
+                }
+                answer
+            }
+        }
+    }
+
     fn resolve(&mut self, name: &[u8], reply: &mut [u8; CHUNK]) -> Option<usize> {
         let found = self
             .resolver
