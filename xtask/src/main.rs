@@ -36,6 +36,7 @@ fn execute(args: &[String]) -> Result {
     if let Some(unknown) = args.iter().skip(1).find(|arg| *arg != "--release") {
         return Err(format!("unknown option {unknown}\n\n{USAGE}").into());
     }
+    build::prepare_keys()?;
     match args.first().map(String::as_str) {
         Some("build") => build::system(profile).map(|esp| println!("{}", esp.display())),
         Some("run") => qemu::Machine::new(build::system(profile)?).interactive(),

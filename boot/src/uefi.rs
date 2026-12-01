@@ -17,6 +17,7 @@ impl Status {
     pub const BUFFER_TOO_SMALL: Self = Self(Self::ERROR | 5);
     pub const OUT_OF_RESOURCES: Self = Self(Self::ERROR | 9);
     pub const NOT_FOUND: Self = Self(Self::ERROR | 0xe);
+    pub const SECURITY_VIOLATION: Self = Self(Self::ERROR | 0x1a);
 
     fn result(self) -> Result<(), Self> {
         if self == Self::SUCCESS {

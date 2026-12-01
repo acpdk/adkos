@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["boot", "core", "kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/elf", "libs/fs", "libs/heap", "libs/initrd", "libs/net", "libs/ring", "libs/shell", "user", "xtask"]
-default-members = ["kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/elf", "libs/fs", "libs/heap", "libs/initrd", "libs/net", "libs/ring", "libs/shell", "xtask"]
+members = ["boot", "core", "kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/elf", "libs/fs", "libs/heap", "libs/initrd", "libs/net", "libs/ring", "libs/shell", "libs/sign", "user", "xtask"]
+default-members = ["kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/elf", "libs/fs", "libs/heap", "libs/initrd", "libs/net", "libs/ring", "libs/shell", "libs/sign", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -21,6 +21,7 @@ adkos-net = { path = "libs/net" }
 adkos-ring = { path = "libs/ring" }
 adkos-initrd = { path = "libs/initrd" }
 adkos-shell = { path = "libs/shell" }
+adkos-sign = { path = "libs/sign" }
 adkos-kernel = { path = "kernel" }
 
 [workspace.lints.rust]
@@ -39,6 +40,9 @@ missing_safety_doc = "deny"
 
 [profile.dev]
 panic = "abort"
+
+[profile.dev.package.adkos-sign]
+opt-level = 3
 
 [profile.release]
 panic = "abort"

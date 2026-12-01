@@ -13,6 +13,9 @@ use uefi::{Firmware, Handle, MemoryType, PAGE_SIZE, Status, SystemTable};
 const KERNEL_PATH: &str = "\\adkos\\kernel";
 const COMMAND_LINE_PATH: &str = "\\adkos\\cmdline";
 const INITRD_PATH: &str = "\\adkos\\initrd";
+const SIGNATURE_PATH: &str = "\\adkos\\signature";
+const BOOT_DOMAIN: &[u8] = b"adkos-boot-1\0";
+const PUBLIC_KEY: &[u8; adkos_sign::PUBLIC_KEY] = include_bytes!(env!("ADKOS_PUBLIC_KEY"));
 
 #[derive(Debug)]
 enum BootError {
@@ -20,6 +23,8 @@ enum BootError {
     KernelInvalid(adkos_elf::Error),
     CommandLineUnreadable(Status),
     InitrdUnreadable(Status),
+    SignatureUnreadable(Status),
+    SignatureInvalid,
     Firmware(Status),
 }
 
@@ -36,6 +41,10 @@ impl fmt::Display for BootError {
             Self::InitrdUnreadable(status) => {
                 write!(formatter, "cannot read {INITRD_PATH} ({status})")
             }
+            Self::SignatureUnreadable(status) => {
+                write!(formatter, "cannot read {SIGNATURE_PATH} ({status})")
+            }
+            Self::SignatureInvalid => write!(formatter, "kernel or initrd signature is invalid"),
             Self::Firmware(status) => write!(formatter, "firmware call failed ({status})"),
         }
     }
@@ -47,8 +56,10 @@ impl BootError {
             Self::KernelUnreadable(status)
             | Self::CommandLineUnreadable(status)
             | Self::InitrdUnreadable(status)
+            | Self::SignatureUnreadable(status)
             | Self::Firmware(status) => *status,
             Self::KernelInvalid(_) => Status::LOAD_ERROR,
+            Self::SignatureInvalid => Status::SECURITY_VIOLATION,
         }
     }
 }
@@ -82,10 +93,10 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
         return Status::LOAD_ERROR;
     };
     let _ = writeln!(Console(&firmware), "adkos-boot: loading {KERNEL_PATH}");
-    let prepared = load_kernel(&firmware).and_then(|kernel| {
+    let prepared = verified(&firmware).and_then(|(file, initrd)| {
+        let kernel = load_kernel(&firmware, file)?;
         let command_line = read_optional(&firmware, COMMAND_LINE_PATH)
             .map_err(BootError::CommandLineUnreadable)?;
-        let initrd = read_optional(&firmware, INITRD_PATH).map_err(BootError::InitrdUnreadable)?;
         handoff::prepare(&firmware, &kernel, command_line, initrd)
     });
     match prepared {
@@ -97,10 +108,32 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
     }
 }
 
-fn load_kernel(firmware: &Firmware) -> Result<Kernel, BootError> {
-    let file = firmware
+fn verified(firmware: &Firmware) -> Result<(&'static [u8], &'static [u8]), BootError> {
+    let kernel = firmware
         .read_file(KERNEL_PATH)
         .map_err(BootError::KernelUnreadable)?;
+    let initrd = read_optional(firmware, INITRD_PATH).map_err(BootError::InitrdUnreadable)?;
+    let signature = firmware
+        .read_file(SIGNATURE_PATH)
+        .map_err(BootError::SignatureUnreadable)?;
+    let signature = signature
+        .try_into()
+        .map_err(|_| BootError::SignatureInvalid)?;
+    let mut message = [0; BOOT_DOMAIN.len() + 128];
+    message[..BOOT_DOMAIN.len()].copy_from_slice(BOOT_DOMAIN);
+    message[BOOT_DOMAIN.len()..][..64].copy_from_slice(&adkos_sign::sha512(kernel));
+    message[BOOT_DOMAIN.len() + 64..].copy_from_slice(&adkos_sign::sha512(initrd));
+    if !adkos_sign::verify(PUBLIC_KEY, &message, signature) {
+        return Err(BootError::SignatureInvalid);
+    }
+    let _ = writeln!(
+        Console(firmware),
+        "adkos-boot: kernel and initrd signatures verified (ed25519 + ml-dsa-65)"
+    );
+    Ok((kernel, initrd))
+}
+
+fn load_kernel(firmware: &Firmware, file: &'static [u8]) -> Result<Kernel, BootError> {
     let executable = Executable::parse(file, Machine::X86_64)
         .and_then(|executable| {
             if executable.relocatable() {
