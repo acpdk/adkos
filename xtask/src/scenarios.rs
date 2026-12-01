@@ -506,6 +506,18 @@ fn runs_programs(session: &mut Session) -> Result {
     ] {
         session.expect(line)?;
     }
+    let long = "/file/nombre-de-archivo-largo-de-mas-de-27-bytes.txt";
+    session.type_serial(&format!(
+        "mv /file/shout.txt {long}\rget {long}\rmv {long} /file/users/x\rget /file/shout.txt\r"
+    ))?;
+    for line in [
+        "process 9 says ok",
+        "process 9 says HOLA",
+        "process 9 says error: Denied",
+        "process 9 says error: NotFound",
+    ] {
+        session.expect(line)?;
+    }
     Ok(())
 }
 

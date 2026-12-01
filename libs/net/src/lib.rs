@@ -3,17 +3,19 @@
 
 extern crate alloc;
 
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
+
 pub const FRAME: usize = 1514;
 pub use tcp::{BUFFER, Closed, RETRANSMIT};
 pub const DATAGRAM: usize = FRAME - UDP_DATA;
-const SLOTS: usize = 16;
+const NEIGHBORS: usize = 16;
 pub const BACKLOG: usize = 4;
-pub const OWNERS: usize = 256;
-const DATAGRAMS: usize = 8;
 pub const BROADCAST: Mac = [0xff; 6];
 
 pub type Mac = [u8; 6];
 pub type Address = [u8; 4];
+pub type Owner = u16;
 
 const ETHERNET: usize = 14;
 const IP: usize = 20;
@@ -68,15 +70,16 @@ pub struct Stack {
     mac: Mac,
     id: u32,
     phase: Phase,
-    connections: [tcp::Connection; tcp::CONNECTIONS],
-    listening: [(u16, u8); SLOTS],
-    bound: [(u16, u8); SLOTS],
-    datagrams: [Datagram; DATAGRAMS],
-    neighbors: [(Address, Mac); SLOTS],
+    connections: Vec<tcp::Connection>,
+    issued: u16,
+    listening: Vec<(u16, Owner)>,
+    bound: Vec<(u16, Owner)>,
+    datagrams: Vec<Datagram>,
+    neighbors: [(Address, Mac); NEIGHBORS],
     learned: usize,
     now: u64,
     seed: u32,
-    limits: [Limit; OWNERS],
+    limits: BTreeMap<Owner, Limit>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -121,45 +124,31 @@ impl Limit {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 struct Datagram {
     port: u16,
     from: (Address, u16),
-    len: usize,
-    data: [u8; DATAGRAM],
+    data: Vec<u8>,
 }
 
-impl Datagram {
-    const EMPTY: Self = Self {
-        port: 0,
-        from: (ANY, 0),
-        len: 0,
-        data: [0; DATAGRAM],
-    };
-}
-
-fn claim(ports: &mut [(u16, u8); SLOTS], owner: u8, port: u16, room: bool) -> bool {
+fn claim(ports: &mut Vec<(u16, Owner)>, owner: Owner, port: u16, room: bool) -> bool {
     if port == 0 {
         return false;
     }
     if let Some(&(_, holder)) = ports.iter().find(|slot| slot.0 == port) {
         return holder == owner;
     }
-    if !room {
-        return false;
+    if room {
+        ports.push((port, owner));
     }
-    ports
-        .iter_mut()
-        .find(|slot| slot.0 == 0)
-        .map(|slot| *slot = (port, owner))
-        .is_some()
+    room
 }
 
-fn held(ports: &[(u16, u8); SLOTS], owner: u8, port: u16) -> bool {
+fn held(ports: &[(u16, Owner)], owner: Owner, port: u16) -> bool {
     port != 0 && ports.contains(&(port, owner))
 }
 
-fn open(ports: &[(u16, u8); SLOTS], port: u16) -> bool {
+fn open(ports: &[(u16, Owner)], port: u16) -> bool {
     port != 0 && ports.iter().any(|slot| slot.0 == port)
 }
 
@@ -283,15 +272,16 @@ impl Stack {
             mac,
             id,
             phase: Phase::Discovering,
-            connections: [const { tcp::Connection::FREE }; tcp::CONNECTIONS],
-            listening: [(0, 0); SLOTS],
-            bound: [(0, 0); SLOTS],
-            datagrams: [Datagram::EMPTY; DATAGRAMS],
-            neighbors: [(ANY, [0; 6]); SLOTS],
+            connections: Vec::new(),
+            issued: 0,
+            listening: Vec::new(),
+            bound: Vec::new(),
+            datagrams: Vec::new(),
+            neighbors: [(ANY, [0; 6]); NEIGHBORS],
             learned: 0,
             now: 0,
             seed: id | 1,
-            limits: [Limit::NONE; OWNERS],
+            limits: BTreeMap::new(),
         }
     }
 
@@ -353,51 +343,52 @@ impl Stack {
         if let Some(entry) = self.neighbors.iter_mut().find(|entry| entry.0 == address) {
             entry.1 = mac;
         } else {
-            self.neighbors[self.learned % SLOTS] = (address, mac);
+            self.neighbors[self.learned % NEIGHBORS] = (address, mac);
             self.learned = self.learned.wrapping_add(1);
         }
     }
 
-    pub const fn grant(&mut self, owner: u8, limit: Limit) {
-        self.limits[owner as usize] = limit;
+    pub fn grant(&mut self, owner: Owner, limit: Limit) {
+        if limit == Limit::NONE {
+            self.limits.remove(&owner);
+        } else {
+            self.limits.insert(owner, limit);
+        }
     }
 
     #[must_use]
-    pub const fn limit(&self, owner: u8) -> Limit {
-        self.limits[owner as usize]
+    pub fn limit(&self, owner: Owner) -> Limit {
+        self.limits.get(&owner).copied().unwrap_or(Limit::NONE)
     }
 
-    fn room(&self, owner: u8) -> bool {
+    fn room(&self, owner: Owner) -> bool {
         let held = self
             .listening
             .iter()
             .chain(&self.bound)
-            .filter(|slot| slot.0 != 0 && slot.1 == owner)
+            .filter(|slot| slot.1 == owner)
             .count();
         held < usize::from(self.limit(owner).ports)
     }
 
-    pub fn bind(&mut self, owner: u8, port: u16) -> bool {
+    pub fn bind(&mut self, owner: Owner, port: u16) -> bool {
         let room = self.room(owner);
         claim(&mut self.bound, owner, port, room)
     }
 
     pub fn receive_from(
         &mut self,
-        owner: u8,
+        owner: Owner,
         port: u16,
         buffer: &mut [u8],
     ) -> Option<(Address, u16, usize)> {
         if !held(&self.bound, owner, port) {
             return None;
         }
-        let slot = self
-            .datagrams
-            .iter_mut()
-            .find(|slot| slot.len > 0 && slot.port == port)?;
-        let len = slot.len.min(buffer.len());
+        let at = self.datagrams.iter().position(|slot| slot.port == port)?;
+        let slot = self.datagrams.remove(at);
+        let len = slot.data.len().min(buffer.len());
         buffer[..len].copy_from_slice(&slot.data[..len]);
-        slot.len = 0;
         Some((slot.from.0, slot.from.1, len))
     }
 
@@ -418,7 +409,7 @@ impl Stack {
 
     pub fn send_to(
         &self,
-        owner: u8,
+        owner: Owner,
         port: u16,
         (address, remote): (Address, u16),
         data: &[u8],
@@ -492,17 +483,14 @@ impl Stack {
                         let queued = self
                             .datagrams
                             .iter()
-                            .filter(|slot| slot.len > 0 && slot.port == port)
+                            .filter(|slot| slot.port == port)
                             .count();
-                        let free = self.datagrams.iter_mut().find(|slot| slot.len == 0);
-                        if let Some(slot) = free.filter(|_| queued < BACKLOG) {
-                            *slot = Datagram {
+                        if queued < BACKLOG {
+                            self.datagrams.push(Datagram {
                                 port,
                                 from: (packet.source, from),
-                                len: data.len(),
-                                ..Datagram::EMPTY
-                            };
-                            slot.data[..data.len()].copy_from_slice(data);
+                                data: data.to_vec(),
+                            });
                         }
                         (0, None)
                     }

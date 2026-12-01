@@ -5,7 +5,7 @@
 use core::fmt::{self, Display, Write};
 
 use adkos_net::{
-    Address, DATAGRAM, Event, FRAME, Limit, Mac, Stack,
+    Address, DATAGRAM, Event, FRAME, Limit, Mac, Owner, Stack,
     dns::{self, Answer, LONGEST},
 };
 use adkos_user::{
@@ -23,7 +23,7 @@ const CONSOLE: u64 = 2;
 const FIXED: [u64; 2] = [3, 4];
 const SHELL: usize = 1;
 const CLIENTS: usize = 12;
-const RESOLVER: u8 = u8::MAX;
+const RESOLVER: Owner = Owner::MAX;
 const GRANTS: [Limit; 2] = [Limit::new(4, 4), Limit::new(16, 32)];
 type Tables<'a> = (
     &'a mut [Option<u64>; CLIENTS],
@@ -357,7 +357,7 @@ fn serve(owner: usize, (clients, pending, lent): Tables<'_>, net: &mut Net<'_>) 
             if owner >= FIXED.len() {
                 let _ = close(client);
                 clients[owner] = None;
-                let id = u8::try_from(owner).unwrap_or(RESOLVER);
+                let id = Owner::try_from(owner).unwrap_or(RESOLVER);
                 while let Some(len) = net.stack.abandon(id, net.out) {
                     if len > 0 {
                         let _ = net.card.send(&net.out[..len]);
@@ -365,7 +365,7 @@ fn serve(owner: usize, (clients, pending, lent): Tables<'_>, net: &mut Net<'_>) 
                 }
                 net.stack.grant(id, Limit::NONE);
                 if let Some((lender, given)) = lent[owner].take() {
-                    let lender = u8::try_from(lender).unwrap_or(RESOLVER);
+                    let lender = Owner::try_from(lender).unwrap_or(RESOLVER);
                     net.stack.grant(lender, net.stack.limit(lender).plus(given));
                 }
                 for entry in lent.iter_mut() {
@@ -389,14 +389,14 @@ fn serve(owner: usize, (clients, pending, lent): Tables<'_>, net: &mut Net<'_>) 
     let answer = match (header.method, moved) {
         (socket::OPEN, Some(moved)) => {
             let free = clients.iter().position(Option::is_none);
-            let lender = u8::try_from(owner).unwrap_or(RESOLVER);
+            let lender = Owner::try_from(owner).unwrap_or(RESOLVER);
             let asked = match payload {
                 [connections, ports, ..] => Limit::new(*connections, *ports),
                 _ => Limit::NONE,
             };
             let had = net.stack.limit(lender);
             let given = asked.within(had);
-            if let Some((slot, Ok(child))) = free.map(|slot| (slot, u8::try_from(slot))) {
+            if let Some((slot, Ok(child))) = free.map(|slot| (slot, Owner::try_from(slot))) {
                 clients[slot] = Some(moved);
                 net.stack.grant(lender, had.less(given));
                 net.stack.grant(child, given);
@@ -443,7 +443,7 @@ impl Net<'_> {
                     self.stack.seed(seed);
                 }
                 let mut frame = 0;
-                let id = u8::try_from(owner).unwrap_or(RESOLVER);
+                let id = Owner::try_from(owner).unwrap_or(RESOLVER);
                 let answer = handle(
                     (self.stack, id),
                     method,
@@ -646,7 +646,7 @@ impl Resolver {
 }
 
 fn handle(
-    (stack, owner): (&mut Stack, u8),
+    (stack, owner): (&mut Stack, Owner),
     method: u32,
     payload: &[u8],
     reply: &mut [u8; CHUNK],
