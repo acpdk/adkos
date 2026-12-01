@@ -658,3 +658,10 @@ impl Stack {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(kani)]
+pub(super) fn parse_is_bounded(packet: &Ipv4<'_>, len: usize) {
+    if let Some(segment) = parse(packet) {
+        assert!(segment.data.len() + HEADER <= len);
+    }
+}

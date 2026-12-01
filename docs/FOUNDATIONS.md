@@ -357,7 +357,7 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 - One VT-d remapping unit, no interrupt remapping, no AMD-Vi; no KASLR.
 - NVMe with one I/O queue; xHCI without hubs or mass storage; CRB firmware TPMs, protection classes and a recovery key pending.
 - `unsafe` beyond the three allowed places: `libs/heap` (allocator free lists, 10 blocks) and the user runtime's DMA, shared-memory and allocator code (18 blocks). Every block carries a `// SAFETY:` comment enforced by clippy; none is proved.
-- Verification: Kani covers rings and the key list, initrd, FADT and DMAR parsers; kernel handle rights, the MADT walk and the network parsers are covered only by tests and a 200,000-call system call fuzzer, since their harnesses exhausted memory; a lighter Kani run found that a short TCP header crashed the network service, fixed with a regression test, so the TCP parser is the first to get a harness.
+- Verification: Kani covers rings and the key list, initrd, the FADT, DMAR and MADT parsers, the IPv4, UDP, TCP, DHCP and DNS parsers, and the kernel's handle rights check. Kani found the short TCP header crash fixed in #69. `duplicate` and `close` through the whole kernel `System` still exhaust memory (over 13 GiB: handle table growth and channel collection), so they are covered only by tests and a 200,000-call system call fuzzer.
 - Not yet tested on a physical machine.
 
 ## Roadmap
@@ -380,7 +380,7 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 4. Attenuated, time-limited handles: a process can pass another a narrower right that expires.
 5. `adkfs` on top of the page cache.
 6. Complete DMA and address isolation: several VT-d units, bridge scopes, interrupt remapping, AMD-Vi, and KASLR.
-7. Deeper verification: Kani on handle rights. Later, once the kernel design stops changing, Verus for the frame allocator, page tables and IOMMU mappings, as Atmosphere and Asterinas do, and Aeneas with Lean for cryptography and parsers that need full proofs. Creusot and Prusti are not used, being less mature for kernel code. The whole kernel is out of reach (seL4 took about 20 person-years for 9,000 lines designed for the proof); drivers, hardware and configuration stay outside the proofs.
+7. Deeper verification: Kani on `duplicate` and `close` once the handle table can be checked apart from `System`. Later, once the kernel design stops changing, Verus for the frame allocator, page tables and IOMMU mappings, as Atmosphere and Asterinas do, and Aeneas with Lean for cryptography and parsers that need full proofs. Creusot and Prusti are not used, being less mature for kernel code. The whole kernel is out of reach (seL4 took about 20 person-years for 9,000 lines designed for the proof); drivers, hardware and configuration stay outside the proofs.
 8. Real hardware: xHCI hubs and mass storage, and every phase tested on a physical machine.
 
 ### System services

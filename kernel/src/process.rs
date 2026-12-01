@@ -1273,3 +1273,6 @@ mod tests;
 
 #[cfg(test)]
 mod fuzz;
+
+#[cfg(kani)]
+mod proofs;
