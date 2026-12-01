@@ -43,9 +43,11 @@ runs:
       run: |
         sudo apt-get update -q
         sudo apt-get install -yq --no-install-recommends qemu-system-x86 ovmf
-        dpkg -L ovmf | grep -E '\.fd$'
-        code=$(dpkg -L ovmf | grep -E '/OVMF_CODE(_4M)?\.fd$' | sort -r | head -1)
-        vars=$(dpkg -L ovmf | grep -E '/OVMF_VARS(_4M)?\.fd$' | sort -r | head -1)
+        # Ubuntu 26.04 splits ovmf into ovmf-generic and friends; look for the files.
+        find /usr/share -name 'OVMF_*.fd' | sort
+        code=$(find /usr/share -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' | sort -r | head -1)
+        vars=$(find /usr/share -name 'OVMF_VARS_4M.fd' -o -name 'OVMF_VARS.fd' | sort -r | head -1)
+        test -n "$code" && test -n "$vars"
         echo "ADKOS_OVMF_CODE=$code" >> "$GITHUB_ENV"
         echo "ADKOS_OVMF_VARS=$vars" >> "$GITHUB_ENV"
     # Standard rule so the runner user can open /dev/kvm.
