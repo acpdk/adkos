@@ -248,8 +248,8 @@ pub fn amd_remapping(
     Ok(true)
 }
 
-fn amd_devices(mut bytes: &[u8]) -> [Option<(u16, u16)>; MAX_SCOPE] {
-    let mut ranges = [None; MAX_SCOPE];
+fn amd_devices<const N: usize>(mut bytes: &[u8]) -> [Option<(u16, u16)>; N] {
+    let mut ranges = [None; N];
     let mut slots = ranges.iter_mut();
     let mut start = None;
     while let [kind, low, high, ..] = *bytes {
