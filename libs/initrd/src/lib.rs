@@ -152,3 +152,6 @@ fn octal(field: &mut [u8], mut value: u64) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(kani)]
+mod proofs;

@@ -100,3 +100,6 @@ pub fn encode(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(kani)]
+mod proofs;

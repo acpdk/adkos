@@ -335,3 +335,6 @@ fn u64_at(bytes: &[u8], offset: usize) -> u64 {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(kani)]
+mod proofs;

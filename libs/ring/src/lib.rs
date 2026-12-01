@@ -57,10 +57,10 @@ impl<'a> Ring<'a> {
             return false;
         }
         self.word(head).store(length, Ordering::Relaxed);
-        for (position, chunk) in (head.wrapping_add(1)..).zip(message.chunks(4)) {
+        for (step, chunk) in (1..).zip(message.chunks(4)) {
             let mut word = [0; 4];
             word[..chunk.len()].copy_from_slice(chunk);
-            self.word(position)
+            self.word(head.wrapping_add(step))
                 .store(u32::from_le_bytes(word), Ordering::Relaxed);
         }
         self.head.store(head.wrapping_add(need), Ordering::Release);
@@ -78,8 +78,11 @@ impl<'a> Ring<'a> {
         if need > used || length > out.len() {
             return None;
         }
-        for (position, chunk) in (tail.wrapping_add(1)..).zip(out[..length].chunks_mut(4)) {
-            let word = self.word(position).load(Ordering::Relaxed).to_le_bytes();
+        for (step, chunk) in (1..).zip(out[..length].chunks_mut(4)) {
+            let word = self
+                .word(tail.wrapping_add(step))
+                .load(Ordering::Relaxed)
+                .to_le_bytes();
             chunk.copy_from_slice(&word[..chunk.len()]);
         }
         self.tail.store(tail.wrapping_add(need), Ordering::Release);
@@ -89,3 +92,6 @@ impl<'a> Ring<'a> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(kani)]
+mod proofs;
