@@ -1,0 +1,49 @@
+/// What every driver serves next to its class protocols: what the device is,
+/// which protocols it speaks, and a channel to each. A driver built later
+/// adds protocols here without changing the ones already defined.
+protocol device = 11 @since(0) {
+    const MAX_TEXT = 64;
+    const MAX_PROTOCOLS = 16;
+
+    /// What a device does, whoever made it.
+    enum Class : u32 {
+        other = 0,
+        block = 1,
+        network = 2,
+        display = 3,
+        input = 4,
+        audio = 5,
+        serial = 6,
+        clock = 7,
+        power_source = 8,
+        sensor = 9,
+        compute = 10,
+    }
+
+    /// The bus the device was found on.
+    enum Bus : u8 { platform = 0, pci = 1, usb = 2, virtio = 3 }
+
+    /// Descriptive text only: nothing grants or matches on it.
+    struct Identity {
+        class: Class;
+        bus: Bus;
+        vendor: string<MAX_TEXT>;
+        model: string<MAX_TEXT>;
+    }
+
+    /// A protocol the device serves, with the levels it speaks.
+    struct Served {
+        protocol: u32;
+        min: u32;
+        max: u32;
+    }
+
+    enum Failure : u32 { not_served = 1, busy = 2, gone = 3 }
+
+    @1 identify() -> (identity: Identity);
+    @2 protocols() -> (served: vec<Served, MAX_PROTOCOLS>);
+    /// A new channel that speaks `protocol`, one of `protocols`.
+    @3 open(protocol: u32) -> (channel: handle) ! Failure;
+    /// The device was removed, or came back after a driver restart.
+    @4 event present(present: bool);
+}

@@ -1,0 +1,23 @@
+/// A serial port: UARTs, USB serial adapters and virtio consoles.
+protocol serial = 13 @since(0) {
+    const MAX_DATA = 2048;
+
+    enum Parity : u8 { none = 0, odd = 1, even = 2 }
+
+    struct Settings {
+        baud: u32;
+        data_bits: u8;
+        parity: Parity;
+        stop_bits: u8;
+    }
+
+    enum Failure : u32 { unsupported = 1, gone = 2 }
+
+    @1 configure(settings: Settings) -> () ! Failure;
+    /// Writes what fits; returns how many bytes were taken.
+    @2 write(data: bytes<MAX_DATA>) -> (written: u32) ! Failure;
+    /// Up to `max` bytes already received, possibly none.
+    @3 read(max: u32) -> (data: bytes<MAX_DATA>) ! Failure;
+    /// Data arrived since the last read.
+    @4 event readable();
+}

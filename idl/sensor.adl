@@ -1,0 +1,40 @@
+/// Sensors in SI units: temperatures, voltages, fans, light, motion.
+protocol sensor = 16 @since(0) {
+    const MAX_NAME = 32;
+    const MAX_SENSORS = 32;
+
+    enum Quantity : u8 {
+        /// Kelvin.
+        temperature = 0,
+        /// Volts.
+        voltage = 1,
+        /// Amperes.
+        current = 2,
+        /// Watts.
+        power = 3,
+        /// Revolutions per minute.
+        fan = 4,
+        /// Relative humidity, 0 to 1.
+        humidity = 5,
+        /// Lux.
+        light = 6,
+        /// Metres per second squared.
+        acceleration = 7,
+    }
+
+    struct Info {
+        index: u16;
+        quantity: Quantity;
+        name: string<MAX_NAME>;
+        minimum: f64;
+        maximum: f64;
+    }
+
+    enum Failure : u32 { unknown = 1, gone = 2 }
+
+    @1 list() -> (sensors: vec<Info, MAX_SENSORS>);
+    @2 read(index: u16) -> (value: f64) ! Failure;
+    /// Reports when a sensor leaves `[low, high]`.
+    @3 watch(index: u16, low: f64, high: f64) -> () ! Failure;
+    @4 event crossed(index: u16, value: f64);
+}

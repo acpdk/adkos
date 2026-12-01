@@ -1,0 +1,17 @@
+/// Mains, batteries and UPSs.
+protocol power_source = 15 @since(0) {
+    enum Kind : u8 { mains = 0, battery = 1, ups = 2 }
+
+    struct Status {
+        kind: Kind;
+        online: bool;
+        charging: bool;
+        /// 0 to 100, when the source has a charge.
+        percent: u8?;
+        /// Estimated minutes left, when the source can tell.
+        minutes: u32?;
+    }
+
+    @1 status() -> (status: Status);
+    @2 event changed(status: Status);
+}

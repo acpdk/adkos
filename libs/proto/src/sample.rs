@@ -596,3 +596,210 @@ impl<'a> Event<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LATEST: u32 = 3;
+
+    macro_rules! round_trip {
+        ($value:expr, $level:expr) => {{
+            let value = $value;
+            let mut bytes = [0; wire::MAX_MESSAGE];
+            let mut handles = [0; wire::MAX_HANDLES];
+            let (len, count) = wire::encode(&value, $level, &mut bytes, &mut handles).unwrap();
+            assert_eq!(
+                wire::decode(&bytes[..len], &handles[..count], $level),
+                Ok(value)
+            );
+        }};
+    }
+
+    #[test]
+    fn every_value_round_trips_at_the_first_and_latest_level() {
+        for level in [SINCE, LATEST] {
+            round_trip!(Kind::File, level);
+            round_trip!(Kind::Directory, level);
+            if level >= 2 {
+                round_trip!(Kind::Link, level);
+            }
+            round_trip!(Flags(Flags::ALL.0 & !Flags::later(level).0), level);
+            round_trip!(Failure::Missing, level);
+            round_trip!(Failure::Denied, level);
+            round_trip!(Point::default(), level);
+            round_trip!(Entry::default(), level);
+            round_trip!(Target::Point(<Point>::default()), level);
+            round_trip!(Target::Name(<wire::Text<'_, MAX_NAME>>::default()), level);
+            if level >= 2 {
+                round_trip!(Target::Raw(<wire::Bytes<'_, 4>>::default()), level);
+            }
+            round_trip!(Shape::Dot(<u8>::default()), level);
+            round_trip!(ListRequest::default(), level);
+            round_trip!(ListResponse::default(), level);
+            round_trip!(LendRequest::default(), level);
+            round_trip!(CloseRequest, level);
+            if level >= 2 {
+                round_trip!(AimRequest::default(), level);
+            }
+            if level >= 2 {
+                round_trip!(AimResponse, level);
+            }
+            round_trip!(MovedEvent::default(), level);
+            if level >= 3 {
+                round_trip!(RenamedEvent::default(), level);
+            }
+        }
+    }
+
+    /// Refused when encoded at the first level, and when decoded there after
+    /// being encoded at the latest.
+    macro_rules! later {
+        ($value:expr, $encode:expr, $decode:expr) => {{
+            fn like<T>(_: &T, result: Result<T, wire::Error>) -> Option<wire::Error> {
+                result.err()
+            }
+            let value = $value;
+            let mut bytes = [0; wire::MAX_MESSAGE];
+            let mut handles = [0; wire::MAX_HANDLES];
+            assert_eq!(
+                wire::encode(&value, SINCE, &mut bytes, &mut handles),
+                Err($encode)
+            );
+            let (len, count) = wire::encode(&value, LATEST, &mut bytes, &mut handles).unwrap();
+            let decoded = wire::decode(&bytes[..len], &handles[..count], SINCE);
+            assert_eq!(like(&value, decoded), Some($decode));
+        }};
+    }
+
+    #[test]
+    fn what_a_level_lacks_is_refused_there() {
+        later!(Kind::Link, wire::Error::Level, wire::Error::Enum);
+        assert_eq!(Kind::from_value(2), None);
+        assert_eq!(
+            wire::decode::<Kind>(&2_u8.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Enum)
+        );
+        assert!(Flags::ALL.contains(Flags::default().union(Flags::ALL)));
+        assert_eq!(
+            wire::encode(&Flags(4), LATEST, &mut [0; 8], &mut []),
+            Err(wire::Error::Enum)
+        );
+        later!(Flags::SEALED, wire::Error::Enum, wire::Error::Enum);
+        assert_eq!(Failure::from_value(0), None);
+        assert_eq!(
+            wire::decode::<Failure>(&0_u32.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Enum)
+        );
+        later!(
+            Target::Raw(<wire::Bytes<'_, 4>>::default()),
+            wire::Error::Level,
+            wire::Error::Tag
+        );
+        assert_eq!(
+            wire::decode::<Target>(&u32::MAX.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Tag)
+        );
+        assert_eq!(
+            wire::decode::<Shape>(&u32::MAX.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Tag)
+        );
+    }
+
+    #[test]
+    fn every_request_decodes_by_its_ordinal() {
+        let messages = [
+            Request::List(ListRequest::default()),
+            Request::Lend(LendRequest::default()),
+            Request::Close(CloseRequest),
+            Request::Aim(AimRequest::default()),
+        ];
+        for message in messages {
+            let mut bytes = [0; wire::MAX_MESSAGE];
+            let mut handles = [0; wire::MAX_HANDLES];
+            let (len, count) = message.encode(7, LATEST, &mut bytes, &mut handles).unwrap();
+            let (header, body) = wire::Header::decode(&bytes[..len]).unwrap();
+            let handles = &handles[..count];
+            assert_eq!(header.method, message.method());
+            assert_eq!(Request::decode(&header, body, handles, LATEST), Ok(message));
+            let unknown = wire::Header {
+                method: wire::CONTROL,
+                ..header
+            };
+            assert_eq!(
+                Request::decode(&unknown, body, handles, LATEST),
+                Err(wire::Error::Method)
+            );
+            let wrong = wire::Header {
+                kind: wire::Kind::Response,
+                ..header
+            };
+            assert_eq!(
+                Request::decode(&wrong, body, handles, LATEST),
+                Err(wire::Error::Header)
+            );
+        }
+        {
+            let message = Request::Aim(AimRequest::default());
+            let mut bytes = [0; wire::MAX_MESSAGE];
+            let mut handles = [0; wire::MAX_HANDLES];
+            assert_eq!(
+                message.encode(7, SINCE, &mut bytes, &mut handles),
+                Err(wire::Error::Level)
+            );
+            let (len, count) = message.encode(7, LATEST, &mut bytes, &mut handles).unwrap();
+            let (header, body) = wire::Header::decode(&bytes[..len]).unwrap();
+            assert_eq!(
+                Request::decode(&header, body, &handles[..count], SINCE),
+                Err(wire::Error::Method)
+            );
+        }
+    }
+    #[test]
+    fn every_event_decodes_by_its_ordinal() {
+        let messages = [
+            Event::Moved(MovedEvent::default()),
+            Event::Renamed(RenamedEvent::default()),
+        ];
+        for message in messages {
+            let mut bytes = [0; wire::MAX_MESSAGE];
+            let mut handles = [0; wire::MAX_HANDLES];
+            let (len, count) = message.encode(LATEST, &mut bytes, &mut handles).unwrap();
+            let (header, body) = wire::Header::decode(&bytes[..len]).unwrap();
+            let handles = &handles[..count];
+            assert_eq!(header.method, message.method());
+            assert_eq!(Event::decode(&header, body, handles, LATEST), Ok(message));
+            let unknown = wire::Header {
+                method: wire::CONTROL,
+                ..header
+            };
+            assert_eq!(
+                Event::decode(&unknown, body, handles, LATEST),
+                Err(wire::Error::Method)
+            );
+            let wrong = wire::Header {
+                kind: wire::Kind::Request,
+                ..header
+            };
+            assert_eq!(
+                Event::decode(&wrong, body, handles, LATEST),
+                Err(wire::Error::Header)
+            );
+        }
+        {
+            let message = Event::Renamed(RenamedEvent::default());
+            let mut bytes = [0; wire::MAX_MESSAGE];
+            let mut handles = [0; wire::MAX_HANDLES];
+            assert_eq!(
+                message.encode(SINCE, &mut bytes, &mut handles),
+                Err(wire::Error::Level)
+            );
+            let (len, count) = message.encode(LATEST, &mut bytes, &mut handles).unwrap();
+            let (header, body) = wire::Header::decode(&bytes[..len]).unwrap();
+            assert_eq!(
+                Event::decode(&header, body, &handles[..count], SINCE),
+                Err(wire::Error::Method)
+            );
+        }
+    }
+}

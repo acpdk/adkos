@@ -1,0 +1,27 @@
+/// Sound output and input, whoever made the hardware. Samples travel in a
+/// shared ring per stream; messages only set up and report.
+protocol audio = 12 @since(0) {
+    const MAX_FORMATS = 16;
+
+    enum Direction : u8 { output = 0, input = 1 }
+    enum Sample : u8 { s16 = 0, s24 = 1, s32 = 2, f32 = 3 }
+
+    struct Format {
+        direction: Direction;
+        sample: Sample;
+        rate: u32;
+        channels: u8;
+    }
+
+    enum Failure : u32 { unsupported = 1, busy = 2, gone = 3 }
+
+    @1 formats() -> (formats: vec<Format, MAX_FORMATS>);
+    /// Starts a stream of `format` with a ring of `frames`; returns the
+    /// shared memory that holds it.
+    @2 start(format: Format, frames: u32) -> (ring: handle) ! Failure;
+    @3 stop(direction: Direction);
+    /// Volume from 0 (silent) to 65535 (full).
+    @4 volume(direction: Direction, volume: u16) -> () ! Failure;
+    /// Frames played or recorded so far, for clocks and latency.
+    @5 event position(direction: Direction, frames: u64);
+}

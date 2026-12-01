@@ -183,7 +183,10 @@ on the one below:
    - `AudioDevice`, `SerialPort`, `Clock`, `PowerSource`, `Sensor`.
    - `ComputeDevice`: buffers, command queues and fences for GPUs and accelerators.
 
-Drivers serve a class protocol. File systems, the network stack, the window
+Every driver also serves `Device` (`idl/device.adl`): what the device is, which
+protocols it speaks at which levels, and a channel to each. A driver written
+later, such as Wi-Fi beside `NetworkDevice`, adds a protocol there without
+changing the classes. Drivers serve a class protocol. File systems, the network stack, the window
 system and the apps only speak class protocols, so they work on any hardware
 that has a driver. Every class is defined in the base from the start, even
 before any driver serves it, so later drivers fit without redesign.
@@ -452,7 +455,7 @@ Fixed limits and shortcuts that the base still carries. Each one is removed, or 
 - Verification: Kani covers rings and the key list, the frame allocator's large runs, the loader's check that RAM fills a gibibyte, that memory pressure never falls as memory tightens, the `adkfs` journal (hostile descriptors and the crash order of a commit; directory leaves are too large for CBMC and are covered by tests), initrd, the FADT, DMAR, MADT and IVRS parsers, the IPv4, UDP, TCP, DHCP and DNS parsers, the wire format decoder (`libs/wire`) on hostile bodies (not UTF-8 text, too large for CBMC), the kernel's handle rights check and the handle table on its own (`duplicate` with its expiry, `expire`, `close` and lending, with a bounded table). Kani found the short TCP header crash fixed in #69. Reference counting and channel collection through the whole `System` are covered only by tests and a 200,000-call system call fuzzer.
 - Miri skips `fs`, `keys`, `sign`, `vault`, the kernel and the Argon2 test in `crypto`: their tests take minutes or do not finish under it (the kernel's `iommu` hang tests spin), and the user runtime's `unsafe` has no host tests.
 - Handle expiry: an expired handle is revoked at the first system call, from any process, at or after its deadline (the millisecond clock, in 10 ms ticks), not by a timer; mappings already made from an expired memory handle stay until the process ends.
-- Protocols: only `echo` (the `ping` and `pong` scenario) uses the IDL, its generated code and `hello` negotiation; every other protocol still uses hand-written messages with the version 1 header of `libs/abi`. The kernel moves one handle per message, so the user runtime refuses to send an IDL message that carries more. Handles in the IDL are untyped (no protocol or rights in the type), lane entries are not described in it yet, and no API level is frozen: everything is level 0 until the first public release.
+- Protocols: only `echo` (the `ping` and `pong` scenario) uses the IDL, its generated code and `hello` negotiation; every other protocol still uses hand-written messages with the version 1 header of `libs/abi`. The kernel moves one handle per message, so the user runtime refuses to send an IDL message that carries more. `device` and the classes no driver serves yet (`audio`, `serial`, `clock`, `power_source`, `sensor`, `compute`) are defined in `idl/`, but nothing serves them; `BlockDevice`, `NetworkDevice`, `Display` and `InputDevice` are defined when the block, socket, screen and input protocols move. Handles in the IDL are untyped (no protocol or rights in the type), lane entries are not described in it yet, and no API level is frozen: everything is level 0 until the first public release.
 - Not yet tested on a physical machine.
 
 ## Roadmap
@@ -493,7 +496,7 @@ After the known debt and the base items below, in this order:
 ### Base, pending
 
 1. Bulk driver traffic: lanes already carry block and socket traffic, disk requests move up to a page, and `files` caches whole pages; batched system calls in the user runtime, several requests in flight per client and multiple queues per device remain. NVMe queues per CPU wait for threads in user space, since today one single-threaded driver serves one client.
-2. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later. (started: the format in [wire.md](wire.md), its runtime `libs/wire`, and `cargo xtask idl`, which generates `libs/proto` and is checked by `ci-fast`; protocols move to it one at a time, then the device classes.)
+2. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later. (started: the format in [wire.md](wire.md), its runtime `libs/wire`, and `cargo xtask idl`, which generates `libs/proto` and is checked by `ci-fast`; `echo` runs on it, and `device` and the unserved device classes are defined; the other protocols move to it one at a time.)
 3. Memory: a quota granted as a capability for every process, including the services started at boot, large pages for DMA buffers and huge pages reserved at boot, and file mappings backed by the page cache itself rather than a copy.
 4. `adkfs` on top of the page cache.
 5. Complete DMA and address isolation: AMD-Vi interrupt remapping, and KASLR for the physical window, heap and stacks.
