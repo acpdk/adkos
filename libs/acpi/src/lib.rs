@@ -157,8 +157,8 @@ pub fn remapping(
     Ok(true)
 }
 
-fn scope(mut bytes: &[u8]) -> [Option<DeviceScope>; MAX_SCOPE] {
-    let mut scopes = [None; MAX_SCOPE];
+fn scope<const N: usize>(mut bytes: &[u8]) -> [Option<DeviceScope>; N] {
+    let mut scopes = [None; N];
     let mut slots = scopes.iter_mut();
     while let [kind, len, _, _, id, bus, ..] = *bytes {
         let len = usize::from(len);
