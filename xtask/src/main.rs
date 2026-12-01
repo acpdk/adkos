@@ -226,22 +226,23 @@ fn coverage() -> Result {
 /// `fuzz/artifacts/<target>/`.
 const FUZZ_TARGETS: [&str; 4] = ["dns_answer", "fs_image", "message_header", "net_frames"];
 
-/// The host triple of `toolchain`. cargo-fuzz otherwise targets the triple
-/// it was built for, which is musl for the prebuilt binaries CI installs.
-fn host(toolchain: &str) -> Result<String> {
+/// The toolchain's host triple. cargo-fuzz defaults to the triple it was
+/// built for, which is musl for prebuilt binaries, and the sanitizer cannot
+/// link against static musl.
+fn host_triple(toolchain: &str) -> Result<String> {
     let output = Command::new("rustup")
         .args(["run", toolchain, "rustc", "-vV"])
         .output()?;
-    String::from_utf8(output.stdout)?
+    String::from_utf8_lossy(&output.stdout)
         .lines()
         .find_map(|line| line.strip_prefix("host: "))
         .map(str::to_owned)
-        .ok_or_else(|| format!("rustc {toolchain} names no host").into())
+        .ok_or_else(|| format!("rustc on {toolchain} reports no host triple").into())
 }
 
 fn fuzz(seconds: u32) -> Result {
     let toolchain = nightly_toolchain();
-    let host = host(&toolchain)?;
+    let host = host_triple(&toolchain)?;
     for target in FUZZ_TARGETS {
         let mut fuzz = nightly_cargo(&toolchain);
         fuzz.args(["fuzz", "run", "--target", &host, target, "--"])
