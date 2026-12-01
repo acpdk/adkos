@@ -5,6 +5,8 @@
 
 use alloc::vec::Vec;
 
+pub mod topology;
+
 const CAPABILITY: u32 = 0x08;
 const EXTENDED: u32 = 0x10;
 const COMMAND: u32 = 0x18;
@@ -66,6 +68,8 @@ pub enum Error {
     NoMemory,
     NoDomains,
     Timeout,
+    /// The requester ID already belongs to another device's domain.
+    Shared,
 }
 
 #[derive(Debug)]
@@ -73,6 +77,7 @@ struct Domain {
     source: u16,
     id: u64,
     table: u64,
+    aliases: Vec<u16>,
 }
 
 #[derive(Debug)]
@@ -139,27 +144,78 @@ impl Iommu {
         if self.domains.iter().any(|domain| domain.source == source) {
             return Ok(());
         }
+        if self.claimed(source) {
+            return Err(Error::Shared);
+        }
         let id = self.domains.len() as u64 + 1;
         if id >> (4 + 2 * (self.capability & 7).min(6)) != 0 {
             return Err(Error::NoDomains);
         }
-        let [function, bus] = source.to_le_bytes();
-        let bus = usize::from(bus);
-        let mut context = hardware.table(self.root)[2 * bus] & ADDRESS;
-        if context == 0 {
-            context = hardware.allocate().ok_or(Error::NoMemory)?;
-            self.write_table(hardware, self.root, 2 * bus, context | PRESENT);
-        }
+        let context = self.context(hardware, source)?;
         let table = hardware.allocate().ok_or(Error::NoMemory)?;
-        let slot = 2 * usize::from(function);
-        let width = u64::from(self.levels - 2);
-        self.write_table(hardware, context, slot + 1, width | id << 8);
-        self.write_table(hardware, context, slot, table | PRESENT);
-        self.domains.push(Domain { source, id, table });
+        self.point(hardware, context, source, id, table);
+        self.domains.push(Domain {
+            source,
+            id,
+            table,
+            aliases: Vec::new(),
+        });
         if self.capability & CACHING_MODE != 0 {
             self.invalidate(hardware)?;
         }
         Ok(())
+    }
+
+    /// Points `alias`, a requester ID that bridges give to `source`'s DMA, at `source`'s domain.
+    pub fn alias(
+        &mut self,
+        hardware: &mut impl Hardware,
+        source: u16,
+        alias: u16,
+    ) -> Result<(), Error> {
+        let at = self
+            .domains
+            .iter()
+            .position(|domain| domain.source == source)
+            .ok_or(Error::Unsupported)?;
+        if alias == source || self.domains[at].aliases.contains(&alias) {
+            return Ok(());
+        }
+        if self.claimed(alias) {
+            return Err(Error::Shared);
+        }
+        let context = self.context(hardware, alias)?;
+        let (id, table) = (self.domains[at].id, self.domains[at].table);
+        self.point(hardware, context, alias, id, table);
+        self.domains[at].aliases.push(alias);
+        if self.capability & CACHING_MODE != 0 {
+            self.invalidate(hardware)?;
+        }
+        Ok(())
+    }
+
+    fn claimed(&self, source: u16) -> bool {
+        self.domains
+            .iter()
+            .any(|domain| domain.source == source || domain.aliases.contains(&source))
+    }
+
+    fn context(&self, hardware: &mut impl Hardware, source: u16) -> Result<u64, Error> {
+        let bus = 2 * usize::from(source >> 8);
+        let context = hardware.table(self.root)[bus] & ADDRESS;
+        if context != 0 {
+            return Ok(context);
+        }
+        let context = hardware.allocate().ok_or(Error::NoMemory)?;
+        self.write_table(hardware, self.root, bus, context | PRESENT);
+        Ok(context)
+    }
+
+    fn point(&self, hardware: &mut impl Hardware, context: u64, source: u16, id: u64, table: u64) {
+        let slot = 2 * usize::from(source & 0xff);
+        let width = u64::from(self.levels - 2);
+        self.write_table(hardware, context, slot + 1, width | id << 8);
+        self.write_table(hardware, context, slot, table | PRESENT);
     }
 
     pub fn map(
@@ -215,13 +271,18 @@ impl Iommu {
         let Some(domain) = self.domains.iter().find(|domain| domain.source == source) else {
             return Ok(());
         };
-        let (old, id) = (domain.table, domain.id);
+        let old = domain.table;
         let fresh = hardware.allocate().ok_or(Error::NoMemory)?;
-        let [function, bus] = source.to_le_bytes();
-        let context = hardware.table(self.root)[2 * usize::from(bus)] & ADDRESS;
-        let slot = 2 * usize::from(function);
-        self.write_table(hardware, context, slot, fresh | PRESENT);
-        if let Some(domain) = self.domains.iter_mut().find(|domain| domain.id == id) {
+        for requester in core::iter::once(source).chain(domain.aliases.iter().copied()) {
+            let context = hardware.table(self.root)[2 * usize::from(requester >> 8)] & ADDRESS;
+            let slot = 2 * usize::from(requester & 0xff);
+            self.write_table(hardware, context, slot, fresh | PRESENT);
+        }
+        if let Some(domain) = self
+            .domains
+            .iter_mut()
+            .find(|domain| domain.source == source)
+        {
             domain.table = fresh;
         }
         self.invalidate(hardware)?;
