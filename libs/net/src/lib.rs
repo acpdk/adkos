@@ -80,6 +80,7 @@ pub struct Stack {
     now: u64,
     seed: u32,
     limits: BTreeMap<Owner, Limit>,
+    lenders: BTreeMap<Owner, Owner>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -282,6 +283,7 @@ impl Stack {
             now: 0,
             seed: id | 1,
             limits: BTreeMap::new(),
+            lenders: BTreeMap::new(),
         }
     }
 
@@ -359,6 +361,29 @@ impl Stack {
     #[must_use]
     pub fn limit(&self, owner: Owner) -> Limit {
         self.limits.get(&owner).copied().unwrap_or(Limit::NONE)
+    }
+
+    pub fn lend(&mut self, lender: Owner, borrower: Owner, asked: Limit) -> Limit {
+        let had = self.limit(lender);
+        let given = asked.within(had);
+        self.grant(lender, had.less(given));
+        self.grant(borrower, given);
+        self.lenders.insert(borrower, lender);
+        given
+    }
+
+    pub fn release(&mut self, owner: Owner) {
+        let left = self.limit(owner);
+        self.grant(owner, Limit::NONE);
+        match self.lenders.remove(&owner) {
+            Some(lender) => {
+                self.grant(lender, self.limit(lender).plus(left));
+                for up in self.lenders.values_mut().filter(|up| **up == owner) {
+                    *up = lender;
+                }
+            }
+            None => self.lenders.retain(|_, up| *up != owner),
+        }
     }
 
     fn room(&self, owner: Owner) -> bool {
