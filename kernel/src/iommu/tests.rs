@@ -100,6 +100,10 @@ impl Hardware for Fake {
         Some(self.next)
     }
 
+    fn allocate_run(&mut self, _: u32) -> Option<u64> {
+        None
+    }
+
     fn free(&mut self, frame: u64) {
         self.tables.remove(&frame);
         self.freed.push(frame);

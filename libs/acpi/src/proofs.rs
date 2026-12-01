@@ -1,4 +1,4 @@
-use super::{MAX_HOPS, MAX_SCOPE, parse_fadt, parse_madt, scope};
+use super::{MAX_HOPS, MAX_SCOPE, amd_devices, parse_fadt, parse_madt, scope};
 
 #[kani::proof]
 #[kani::unwind(66)]
@@ -36,4 +36,14 @@ fn hostile_madt_entries_never_overrun() {
         assert!(topology.processors as usize <= len.saturating_sub(44) / 8);
         assert!(topology.io_apics as usize <= len.saturating_sub(44) / 12);
     }
+}
+
+#[kani::proof]
+#[kani::unwind(26)]
+fn ivrs_device_entries_from_firmware_never_overrun() {
+    let bytes: [u8; 24] = kani::any();
+    let len = kani::any_where(|len: &usize| *len <= 24);
+    let ranges = amd_devices(&bytes[..len]);
+    assert!(ranges.iter().flatten().all(|&(first, last)| first <= last));
+    assert!(ranges.iter().filter(|range| range.is_some()).count() <= 12);
 }

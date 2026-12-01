@@ -26,6 +26,8 @@ const SCOPE_IO_APIC: u8 = 3;
 const SCOPE_HPET: u8 = 4;
 const MAX_SCOPE: usize = 64;
 pub const MAX_HOPS: usize = 4;
+const IVRS_BLOCKS: usize = 48;
+const MAX_AMD_UNITS: usize = 8;
 const TPM_START_METHOD: usize = 48;
 const TPM_FIFO: u32 = 6;
 pub const TPM_REGISTERS: u64 = 0xfed4_0000;
@@ -193,6 +195,103 @@ fn scope(mut bytes: &[u8]) -> [Option<DeviceScope>; MAX_SCOPE] {
         bytes = &bytes[len..];
     }
     scopes
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AmdUnit {
+    pub base: u64,
+    pub segment: u16,
+    pub kind: u8,
+    pub ranges: [Option<(u16, u16)>; MAX_SCOPE],
+}
+
+pub fn amd_remapping(
+    memory: &impl PhysicalMemory,
+    rsdp: u64,
+    mut unit: impl FnMut(AmdUnit),
+) -> Result<bool, Error> {
+    let Some((ivrs, address)) = find(memory, rsdp, *b"IVRS")? else {
+        return Ok(false);
+    };
+    let mut units: [Option<AmdUnit>; MAX_AMD_UNITS] = [None; MAX_AMD_UNITS];
+    let mut blocks = ivrs.get(IVRS_BLOCKS..).unwrap_or_default();
+    while let [kind, _, low, high, ..] = *blocks {
+        let len = usize::from(u16::from_le_bytes([low, high]));
+        let block = blocks
+            .get(..len)
+            .filter(|_| len >= 4)
+            .ok_or(Error::Truncated(address))?;
+        let header = match kind {
+            0x10 => 24,
+            0x11 | 0x40 => 40,
+            _ => 0,
+        };
+        if header != 0 && len >= header {
+            let found = AmdUnit {
+                base: u64_at(block, 8),
+                segment: u16::from_le_bytes([block[16], block[17]]),
+                kind,
+                ranges: amd_devices(&block[header..]),
+            };
+            let same = units
+                .iter()
+                .position(|slot| slot.is_some_and(|known| known.base == found.base));
+            if let Some(slot) = same.or_else(|| units.iter().position(Option::is_none))
+                && units[slot].is_none_or(|known| known.kind < kind)
+            {
+                units[slot] = Some(found);
+            }
+        }
+        blocks = &blocks[len..];
+    }
+    units.into_iter().flatten().for_each(&mut unit);
+    Ok(true)
+}
+
+fn amd_devices(mut bytes: &[u8]) -> [Option<(u16, u16)>; MAX_SCOPE] {
+    let mut ranges = [None; MAX_SCOPE];
+    let mut slots = ranges.iter_mut();
+    let mut start = None;
+    while let [kind, low, high, ..] = *bytes {
+        let len = match kind {
+            0xf0 => bytes
+                .get(21)
+                .map_or(usize::MAX, |&uid| 22 + usize::from(uid)),
+            0..0x40 => 4,
+            0x40..0x80 => 8,
+            _ => usize::MAX,
+        };
+        let Some(entry) = bytes.get(..len) else {
+            break;
+        };
+        let device = u16::from_le_bytes([low, high]);
+        let range = match kind {
+            1 => Some((0, u16::MAX)),
+            2 | 0x42 | 0x46 => Some((device, device)),
+            3 | 0x43 | 0x47 => {
+                start = Some(device);
+                None
+            }
+            4 => start
+                .take()
+                .filter(|&first| first <= device)
+                .map(|first| (first, device)),
+            _ => None,
+        };
+        if let Some(range) = range
+            && let Some(slot) = slots.next()
+        {
+            *slot = Some(range);
+        }
+        if kind == 0x42 || kind == 0x43 {
+            let alias = u16::from_le_bytes([entry[5], entry[6]]);
+            if let Some(slot) = slots.next() {
+                *slot = Some((alias, alias));
+            }
+        }
+        bytes = &bytes[len..];
+    }
+    ranges
 }
 
 pub fn topology(

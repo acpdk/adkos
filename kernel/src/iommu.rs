@@ -53,6 +53,7 @@ pub trait Hardware {
     fn read(&mut self, offset: u32, wide: bool) -> u64;
     fn write(&mut self, offset: u32, value: u64, wide: bool);
     fn allocate(&mut self) -> Option<u64>;
+    fn allocate_run(&mut self, pages: u32) -> Option<u64>;
     fn free(&mut self, frame: u64);
     fn table(&mut self, frame: u64) -> &mut [u64; 512];
     fn flush(&mut self, frame: u64);

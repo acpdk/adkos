@@ -319,6 +319,10 @@ fn discover(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) -> Option
         units += 1;
         started += usize::from(iommu::start(&unit));
     });
+    let _ = adkos_acpi::amd_remapping(&firmware, rsdp, |unit| {
+        units += 1;
+        started += usize::from(iommu::start_amd(&unit));
+    });
     let _ = writeln!(
         machine,
         "adkos: iommu units={units} active={}",

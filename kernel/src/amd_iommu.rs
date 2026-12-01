@@ -1,0 +1,271 @@
+use alloc::vec::Vec;
+
+use crate::iommu::{Error, Hardware};
+
+const DEVICE_TABLE: u32 = 0x00;
+const COMMAND_BUFFER: u32 = 0x08;
+const EVENT_LOG: u32 = 0x10;
+const CONTROL: u32 = 0x18;
+const COMMAND_HEAD: u32 = 0x2000;
+const COMMAND_TAIL: u32 = 0x2008;
+const EVENT_HEAD: u32 = 0x2010;
+const EVENT_TAIL: u32 = 0x2018;
+const ENABLE: u64 = 1;
+const EVENT_LOG_ON: u64 = 1 << 2;
+const COHERENT: u64 = 1 << 10;
+const COMMANDS_ON: u64 = 1 << 12;
+const ENTRIES_256: u64 = 8 << 56;
+const RING: u64 = 256 * 16;
+const DEVICE_PAGES: u32 = 512;
+const VALID: u64 = 1;
+const TRANSLATED: u64 = 1 << 1;
+const FOUR_LEVELS: u64 = 4 << 9;
+const READ_WRITE: u64 = 3 << 61;
+const PRESENT: u64 = 1;
+const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
+const PAGE: u64 = 4096;
+const LIMIT: u64 = 1 << 48;
+const WAIT: u64 = 1 << 60 | 1;
+const INVALIDATE_DEVICE: u64 = 2 << 60;
+const INVALIDATE_PAGES: u64 = 3 << 60;
+const ALL_PAGES: u64 = 0x7fff_ffff_ffff_f000 | 0b11;
+const PAGE_FAULT: u64 = 2;
+const SPINS: u32 = 1_000_000;
+
+#[derive(Debug)]
+struct Domain {
+    source: u16,
+    id: u16,
+    table: u64,
+}
+
+#[derive(Debug)]
+pub struct AmdIommu {
+    devices: u64,
+    commands: u64,
+    events: u64,
+    status: u64,
+    command_tail: u64,
+    event_head: u64,
+    domains: Vec<Domain>,
+    enabled: bool,
+}
+
+impl AmdIommu {
+    pub fn new(hardware: &mut impl Hardware) -> Result<Self, Error> {
+        let devices = hardware.allocate_run(DEVICE_PAGES).ok_or(Error::NoMemory)?;
+        let mut frames = [0; 3];
+        for at in 0..frames.len() {
+            let Some(frame) = hardware.allocate() else {
+                frames[..at].iter().for_each(|&frame| hardware.free(frame));
+                (0..u64::from(DEVICE_PAGES)).for_each(|page| hardware.free(devices + page * PAGE));
+                return Err(Error::NoMemory);
+            };
+            frames[at] = frame;
+        }
+        let [commands, events, status] = frames;
+        for page in 0..u64::from(DEVICE_PAGES) {
+            let table = hardware.table(devices + page * PAGE);
+            for entry in table.chunks_exact_mut(4) {
+                entry[0] = VALID | TRANSLATED;
+            }
+            hardware.flush(devices + page * PAGE);
+        }
+        Ok(Self {
+            devices,
+            commands,
+            events,
+            status,
+            command_tail: 0,
+            event_head: 0,
+            domains: Vec::new(),
+            enabled: false,
+        })
+    }
+
+    #[must_use]
+    pub const fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn enable(&mut self, hardware: &mut impl Hardware) -> Result<(), Error> {
+        if self.enabled {
+            return Ok(());
+        }
+        hardware.write(CONTROL, 0, true);
+        hardware.write(
+            DEVICE_TABLE,
+            self.devices | u64::from(DEVICE_PAGES - 1),
+            true,
+        );
+        hardware.write(COMMAND_BUFFER, self.commands | ENTRIES_256, true);
+        hardware.write(EVENT_LOG, self.events | ENTRIES_256, true);
+        for register in [COMMAND_HEAD, COMMAND_TAIL, EVENT_HEAD, EVENT_TAIL] {
+            hardware.write(register, 0, true);
+        }
+        hardware.write(
+            CONTROL,
+            COMMANDS_ON | EVENT_LOG_ON | COHERENT | ENABLE,
+            true,
+        );
+        self.enabled = true;
+        self.submit(hardware, &[])
+    }
+
+    pub fn attach(&mut self, hardware: &mut impl Hardware, source: u16) -> Result<(), Error> {
+        if self.domains.iter().any(|domain| domain.source == source) {
+            return Ok(());
+        }
+        let id = u16::try_from(self.domains.len() + 1).map_err(|_| Error::NoDomains)?;
+        let table = hardware.allocate().ok_or(Error::NoMemory)?;
+        self.domains.push(Domain { source, id, table });
+        self.point(hardware, source, id, table)
+    }
+
+    fn point(
+        &mut self,
+        hardware: &mut impl Hardware,
+        source: u16,
+        id: u16,
+        table: u64,
+    ) -> Result<(), Error> {
+        let (frame, index) = self.entry(source);
+        let entry = hardware.table(frame);
+        entry[index + 1] = u64::from(id);
+        entry[index] = VALID | TRANSLATED | FOUR_LEVELS | table | READ_WRITE;
+        hardware.flush(frame);
+        self.submit(
+            hardware,
+            &[
+                [INVALIDATE_DEVICE | u64::from(source), 0],
+                [INVALIDATE_PAGES | u64::from(id) << 32, ALL_PAGES],
+            ],
+        )
+    }
+
+    const fn entry(&self, source: u16) -> (u64, usize) {
+        let byte = source as u64 * 32;
+        (
+            self.devices + byte / PAGE * PAGE,
+            (byte % PAGE / 8) as usize,
+        )
+    }
+
+    pub fn map(
+        &mut self,
+        hardware: &mut impl Hardware,
+        source: u16,
+        address: u64,
+        physical: u64,
+        pages: u64,
+    ) -> Result<(), Error> {
+        let domain = self
+            .domains
+            .iter()
+            .find(|domain| domain.source == source)
+            .ok_or(Error::Unsupported)?;
+        let (table, id) = (domain.table, domain.id);
+        if address
+            .checked_add(pages.checked_mul(PAGE).ok_or(Error::Unsupported)?)
+            .is_none_or(|end| end > LIMIT)
+        {
+            return Err(Error::Unsupported);
+        }
+        for page in 0..pages {
+            let at = address + page * PAGE;
+            let mut frame = table;
+            for level in (1..4u64).rev() {
+                let index = (at >> (12 + 9 * level) & 0x1ff) as usize;
+                let entry = hardware.table(frame)[index];
+                frame = if entry & PRESENT == 0 {
+                    let child = hardware.allocate().ok_or(Error::NoMemory)?;
+                    hardware.table(frame)[index] = child | level << 9 | READ_WRITE | PRESENT;
+                    hardware.flush(frame);
+                    child
+                } else {
+                    entry & ADDRESS
+                };
+            }
+            hardware.table(frame)[(at >> 12 & 0x1ff) as usize] =
+                (physical + page * PAGE) | READ_WRITE | PRESENT;
+            hardware.flush(frame);
+        }
+        self.submit(
+            hardware,
+            &[[INVALIDATE_PAGES | u64::from(id) << 32, ALL_PAGES]],
+        )
+    }
+
+    pub fn clear(&mut self, hardware: &mut impl Hardware, source: u16) -> Result<(), Error> {
+        let Some(domain) = self
+            .domains
+            .iter_mut()
+            .find(|domain| domain.source == source)
+        else {
+            return Ok(());
+        };
+        let fresh = hardware.allocate().ok_or(Error::NoMemory)?;
+        let (old, id) = (domain.table, domain.id);
+        domain.table = fresh;
+        self.point(hardware, source, id, fresh)?;
+        release(hardware, old, 3);
+        Ok(())
+    }
+
+    pub fn fault(&mut self, hardware: &mut impl Hardware) -> Option<(u16, u64)> {
+        let tail = hardware.read(EVENT_TAIL, true) % RING;
+        let mut found = None;
+        while self.event_head != tail {
+            let index = (self.event_head / 8) as usize;
+            let (event, address) = (
+                hardware.load(self.events, index),
+                hardware.load(self.events, index + 1),
+            );
+            self.event_head = (self.event_head + 16) % RING;
+            if event >> 60 == PAGE_FAULT && found.is_none() {
+                found = Some((
+                    u16::try_from(event & 0xffff).unwrap_or(0),
+                    address & ADDRESS,
+                ));
+            }
+        }
+        hardware.write(EVENT_HEAD, self.event_head, true);
+        found
+    }
+
+    fn submit(&mut self, hardware: &mut impl Hardware, commands: &[[u64; 2]]) -> Result<(), Error> {
+        if !self.enabled {
+            return Ok(());
+        }
+        hardware.table(self.status)[0] = 0;
+        hardware.flush(self.status);
+        for &[low, high] in commands.iter().chain(&[[WAIT | self.status, 1]]) {
+            let index = (self.command_tail / 8) as usize;
+            let ring = hardware.table(self.commands);
+            ring[index] = low;
+            ring[index + 1] = high;
+            self.command_tail = (self.command_tail + 16) % RING;
+        }
+        hardware.flush(self.commands);
+        hardware.write(COMMAND_TAIL, self.command_tail, true);
+        let status = self.status;
+        if (0..SPINS).any(|_| hardware.load(status, 0) == 1) {
+            Ok(())
+        } else {
+            Err(Error::Timeout)
+        }
+    }
+}
+
+fn release(hardware: &mut impl Hardware, frame: u64, level: u32) {
+    if level > 0 {
+        let children = *hardware.table(frame);
+        for entry in children.iter().filter(|&&entry| entry & PRESENT != 0) {
+            release(hardware, entry & ADDRESS, level - 1);
+        }
+    }
+    hardware.free(frame);
+}
+
+#[cfg(test)]
+mod tests;
