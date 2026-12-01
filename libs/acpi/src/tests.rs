@@ -413,7 +413,7 @@ fn only_full_hardware_units_are_reported() {
 #[test]
 fn a_tpm_table_too_short_for_its_start_method_is_ignored() {
     let mut memory = machine(2, standard_madt());
-    let mut short = tpm2(TPM_FIFO);
+    let mut short = tpm2(TPM_FIFO, 0);
     short.truncate(TPM_START_METHOD + 2);
     let len = u32::try_from(short.len()).unwrap();
     short[4..8].copy_from_slice(&len.to_le_bytes());
