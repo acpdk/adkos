@@ -332,6 +332,19 @@ adkos/
 - Keys never leave the key service. For the cluster, a user's root key (Ed25519 + ML-DSA) signs one key per device, revocable when a device is lost.
 - Linux user IDs exist only inside the Linux personality, mapped onto this model.
 
+## Native applications
+
+adkos is a minimal, solid base in Rust; building native software on it must be easy and safe, for desktop and mobile alike.
+
+- **The app-system boundary is IPC, not libraries.** Rust has no stable ABI, so apps link their dependencies statically and talk to the system only through protocols defined in an IDL, versioned by API level as on Android. An app built today keeps running years later, and there are no shared system libraries to break.
+- **Other languages come from the wire format, not a runtime.** Every protocol has a documented, stable binary encoding; any language that reads and writes it can talk to the system. Rust is the only official SDK; SDKs for other languages can be generated later from the same IDL, and WebAssembly can run as an ordinary app, never as part of the base.
+- **Apps declare what they need** in a manifest, and the user grants it through the powerbox, never by category.
+- **Mobile lifecycle from day one.** The system can suspend or stop an app at any time and the app restores its state. Background work runs only as tasks the system schedules, so battery and memory stay under control. Actions between apps, such as share or open with, go through the system.
+- **One official UI toolkit in Rust**, declarative and adaptive, with touch, accessibility and localization from the start. The compositor isolates windows: no app sees another's screen contents or input.
+- **Signed, self-contained packages** installed atomically with rollback and delta updates, each with its own storage. Several signed sources and sideloading with a warning, not one mandatory store.
+- **One minimal tool, `adk`**, built on cargo rather than replacing it: `new`, `build`, `run` (in QEMU) and `sign`.
+- **Left out on purpose**: a POSIX or C ABI as the native base, `fork` and signals, environment variables as global configuration, root and setuid, shared global libraries, a global registry, global screen and input access, unbounded background work, and `unsafe` in apps without justification.
+
 ## Quality and verification
 
 - Unit tests on the host for pure logic; integration tests inside QEMU, both run locally with `cargo xtask test`.
