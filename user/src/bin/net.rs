@@ -2,6 +2,9 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
+use alloc::vec::Vec;
 use core::fmt::{self, Display, Write};
 
 use adkos_net::{
@@ -21,15 +24,9 @@ const DEVICE: u64 = 0;
 const MEMORY: u64 = 1;
 const CONSOLE: u64 = 2;
 const FIXED: [u64; 2] = [3, 4];
-const SHELL: usize = 1;
-const CLIENTS: usize = 12;
+const SHELL: Owner = 1;
 const RESOLVER: Owner = Owner::MAX;
 const GRANTS: [Limit; 2] = [Limit::new(4, 4), Limit::new(16, 32)];
-type Tables<'a> = (
-    &'a mut [Option<u64>; CLIENTS],
-    &'a mut [Option<Deferred>; CLIENTS],
-    &'a mut [Option<(usize, Limit)>; CLIENTS],
-);
 const RESOLVING: Limit = Limit::new(0, 1);
 const NAMES: usize = 8;
 const ASK_AGAIN: u64 = 1000;
@@ -219,10 +216,15 @@ fn run(interrupts: bool) -> Result<(), Error> {
         stack.grant(owner, grant);
     }
     let mut resolver = Resolver::new(&mut stack, &mut pool)?;
-    let mut clients = [None; CLIENTS];
-    let mut pending = [None; CLIENTS];
-    let mut lent = [None; CLIENTS];
-    clients[..FIXED.len()].copy_from_slice(&FIXED.map(Some));
+    let mut clients: Vec<Client> = (0..)
+        .zip(FIXED)
+        .map(|(owner, channel)| Client {
+            channel,
+            owner,
+            pending: None,
+        })
+        .collect();
+    let mut issued = SHELL;
     let (mut incoming, mut outgoing) = ([0; FRAME], [0; FRAME]);
     let mut asked = None;
     loop {
@@ -245,11 +247,23 @@ fn run(interrupts: bool) -> Result<(), Error> {
             pool: &mut pool,
             out: &mut outgoing,
             resolver: &mut resolver,
+            issued: &mut issued,
         };
-        for owner in 0..CLIENTS {
-            served |= serve(owner, (&mut clients, &mut pending, &mut lent), &mut net);
+        let mut index = 0;
+        while index < clients.len() {
+            match serve(&mut clients, index, &mut net) {
+                Served::Idle => index += 1,
+                Served::Busy => {
+                    served = true;
+                    index += 1;
+                }
+                Served::Ended => {
+                    served = true;
+                    end(&mut clients, index, &mut net);
+                }
+            }
         }
-        settle(&clients, &mut pending, &mut net);
+        settle(&mut clients, &mut net);
         let Some(len) = card.receive(&mut incoming)? else {
             if !served {
                 idle(card.line, now, &clients);
@@ -277,6 +291,7 @@ struct Net<'a> {
     pool: &'a mut Pool,
     out: &'a mut [u8; FRAME],
     resolver: &'a mut Resolver,
+    issued: &'a mut Owner,
 }
 
 #[derive(Clone, Copy)]
@@ -326,55 +341,67 @@ fn respond(client: u64, answer: Option<usize>, reply: &[u8]) {
     let _ = send_message(client, header, &reply[..len], None);
 }
 
-fn settle(
-    clients: &[Option<u64>; CLIENTS],
-    pending: &mut [Option<Deferred>; CLIENTS],
-    net: &mut Net<'_>,
-) {
-    for owner in 0..CLIENTS {
-        let (Some(client), Some(wait)) = (clients[owner], pending[owner]) else {
+fn settle(clients: &mut [Client], net: &mut Net<'_>) {
+    for client in clients {
+        let Some(wait) = client.pending else {
             continue;
         };
         let mut reply = [0; CHUNK];
-        let answer = net.answer(owner, wait.method, &wait.payload[..wait.len], &mut reply);
+        let answer = net.answer(
+            client.owner,
+            wait.method,
+            &wait.payload[..wait.len],
+            &mut reply,
+        );
         if wait.ready(answer) || clock() >= wait.deadline {
-            pending[owner] = None;
-            respond(client, answer, &reply);
+            client.pending = None;
+            respond(client.channel, answer, &reply);
         }
     }
 }
 
-fn serve(owner: usize, (clients, pending, lent): Tables<'_>, net: &mut Net<'_>) -> bool {
-    let Some(client) = clients[owner] else {
-        return false;
-    };
+struct Client {
+    channel: u64,
+    owner: Owner,
+    pending: Option<Deferred>,
+}
+
+enum Served {
+    Idle,
+    Busy,
+    Ended,
+}
+
+fn end(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) {
+    let gone = clients.remove(index);
+    let _ = close(gone.channel);
+    while let Some(len) = net.stack.abandon(gone.owner, net.out) {
+        if len > 0 {
+            let _ = net.card.send(&net.out[..len]);
+        }
+    }
+    net.stack.release(gone.owner);
+}
+
+fn fresh(clients: &[Client], issued: &mut Owner) -> Owner {
+    loop {
+        *issued = issued.wrapping_add(1).max(SHELL + 1);
+        if *issued != RESOLVER && clients.iter().all(|client| client.owner != *issued) {
+            return *issued;
+        }
+    }
+}
+
+fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
+    let (channel, owner) = (clients[index].channel, clients[index].owner);
     let mut request = [0; MAX_MESSAGE];
-    let (len, moved) = match receive(client, &mut request) {
+    let (len, moved) = match receive(channel, &mut request) {
         Ok(received) => received,
-        Err(Error::WouldBlock) => return false,
+        Err(Error::WouldBlock) => return Served::Idle,
+        Err(_) if usize::from(owner) >= FIXED.len() => return Served::Ended,
         Err(_) => {
-            pending[owner] = None;
-            if owner >= FIXED.len() {
-                let _ = close(client);
-                clients[owner] = None;
-                let id = Owner::try_from(owner).unwrap_or(RESOLVER);
-                while let Some(len) = net.stack.abandon(id, net.out) {
-                    if len > 0 {
-                        let _ = net.card.send(&net.out[..len]);
-                    }
-                }
-                net.stack.grant(id, Limit::NONE);
-                if let Some((lender, given)) = lent[owner].take() {
-                    let lender = Owner::try_from(lender).unwrap_or(RESOLVER);
-                    net.stack.grant(lender, net.stack.limit(lender).plus(given));
-                }
-                for entry in lent.iter_mut() {
-                    if entry.is_some_and(|(lender, _)| lender == owner) {
-                        *entry = None;
-                    }
-                }
-            }
-            return true;
+            clients[index].pending = None;
+            return Served::Busy;
         }
     };
     let Some((header, payload)) =
@@ -383,29 +410,23 @@ fn serve(owner: usize, (clients, pending, lent): Tables<'_>, net: &mut Net<'_>) 
         if let Some(moved) = moved {
             let _ = close(moved);
         }
-        return true;
+        return Served::Busy;
     };
     let mut reply = [0; CHUNK];
     let answer = match (header.method, moved) {
         (socket::OPEN, Some(moved)) => {
-            let free = clients.iter().position(Option::is_none);
-            let lender = Owner::try_from(owner).unwrap_or(RESOLVER);
             let asked = match payload {
                 [connections, ports, ..] => Limit::new(*connections, *ports),
                 _ => Limit::NONE,
             };
-            let had = net.stack.limit(lender);
-            let given = asked.within(had);
-            if let Some((slot, Ok(child))) = free.map(|slot| (slot, Owner::try_from(slot))) {
-                clients[slot] = Some(moved);
-                net.stack.grant(lender, had.less(given));
-                net.stack.grant(child, given);
-                lent[slot] = Some((owner, given));
-                Some(0)
-            } else {
-                let _ = close(moved);
-                None
-            }
+            let child = fresh(clients, net.issued);
+            net.stack.lend(owner, child, asked);
+            clients.push(Client {
+                channel: moved,
+                owner: child,
+                pending: None,
+            });
+            Some(0)
         }
         (_, Some(moved)) => {
             let _ = close(moved);
@@ -413,21 +434,21 @@ fn serve(owner: usize, (clients, pending, lent): Tables<'_>, net: &mut Net<'_>) 
         }
         (socket::WAIT, None) => match Deferred::parse(payload) {
             Some(wait) => {
-                pending[owner] = Some(wait);
-                return true;
+                clients[index].pending = Some(wait);
+                return Served::Busy;
             }
             None => None,
         },
         (method, None) => net.answer(owner, method, payload, &mut reply),
     };
-    respond(client, answer, &reply);
-    true
+    respond(channel, answer, &reply);
+    Served::Busy
 }
 
 impl Net<'_> {
     fn answer(
         &mut self,
-        owner: usize,
+        owner: Owner,
         method: u32,
         payload: &[u8],
         reply: &mut [u8; CHUNK],
@@ -443,9 +464,8 @@ impl Net<'_> {
                     self.stack.seed(seed);
                 }
                 let mut frame = 0;
-                let id = Owner::try_from(owner).unwrap_or(RESOLVER);
                 let answer = handle(
-                    (self.stack, id),
+                    (self.stack, owner),
                     method,
                     payload,
                     reply,
@@ -713,16 +733,13 @@ fn handle(
     }
 }
 
-fn idle(line: Option<u64>, now: u64, clients: &[Option<u64>; CLIENTS]) {
+fn idle(line: Option<u64>, now: u64, clients: &[Client]) {
     match line {
         Some(line) => {
-            let mut handles = [line; CLIENTS + 1];
-            let mut len = 1;
-            for client in clients.iter().flatten() {
-                handles[len] = *client;
-                len += 1;
-            }
-            let _ = wait_any(&handles[..len], now + PAUSE);
+            let mut handles = Vec::with_capacity(clients.len() + 1);
+            handles.push(line);
+            handles.extend(clients.iter().map(|client| client.channel));
+            let _ = wait_any(&handles, now + PAUSE);
         }
         None => yield_now(),
     }
