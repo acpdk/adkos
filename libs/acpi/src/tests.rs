@@ -86,12 +86,16 @@ fn machine(revision: u8, madt_bytes: Vec<u8>) -> Memory {
 
 fn standard_madt() -> Vec<u8> {
     let io_apic = [IO_APIC, 12, 0, 0, 0, 0, 0xc0, 0xfe, 0, 0, 0, 0];
+    let timer = [2, 10, 0, 0, 2, 0, 0, 0, 0, 0];
+    let shared = [2, 10, 0, 9, 9, 0, 0, 0, 0x0f, 0];
     madt(&[
         &local_apic(0, 1),
         &local_apic(1, 1),
         &local_apic(2, 0),
         &local_apic(3, 2),
         &io_apic,
+        &timer,
+        &shared,
     ])
 }
 
@@ -103,13 +107,32 @@ fn topology(memory: &Memory, rsdp: u64) -> Result<Topology, Error> {
 fn lists_enabled_processors_and_counts_io_apics_through_the_xsdt() {
     let mut ids = Vec::new();
     let topology = super::topology(&machine(2, standard_madt()), RSDP, |id| ids.push(id));
+    let topology = topology.unwrap();
+    assert_eq!((topology.processors, topology.io_apics), (2, 1));
     assert_eq!(
-        topology,
-        Ok(Topology {
-            processors: 2,
-            io_apics: 1
-        })
+        topology.controllers[..2],
+        [
+            Some(super::IoApic {
+                address: 0xfec0_0000,
+                base: 0
+            }),
+            None
+        ]
     );
+    let route = |gsi, low_active, level| super::Route {
+        gsi,
+        low_active,
+        level,
+    };
+    assert_eq!(
+        topology.isa[..3],
+        [
+            route(2, false, false),
+            route(1, false, false),
+            route(2, false, false)
+        ]
+    );
+    assert_eq!(topology.isa[9], route(9, true, true));
     assert_eq!(ids, [0, 1]);
 }
 

@@ -93,6 +93,8 @@ pub trait Platform: Write {
     fn pci_read(&mut self, address: u32) -> u32;
     fn pci_write(&mut self, address: u32, value: u32);
     fn interrupt(&mut self, table: u64, owner: u32) -> Option<u8>;
+    fn message(&mut self, owner: u32) -> Option<(u64, u8)>;
+    fn legacy_interrupt(&mut self, line: u8, owner: u32) -> Option<u8>;
     fn isolate(&mut self, pci: &process::Pci) -> bool;
     fn probe_isolation(&mut self, pci: &process::Pci) -> Option<(bool, bool)>;
 }
@@ -377,6 +379,7 @@ const VIRTIO_NET: u16 = 0x1000;
 const NVME_CLASS: u16 = 0x0108;
 const NVME_BAR: u8 = 0x10;
 const AHCI_CLASS: u16 = 0x0106;
+const LEGACY_LINES: [u8; 2] = [1, 4];
 const AHCI_BAR: u8 = 0x24;
 const KEYBOARD_PORTS: (u16, u16) = (0x60, 5);
 const SERIAL_PORTS: (u16, u16) = (0x3f8, 6);
@@ -571,10 +574,16 @@ fn protect(
         .filter(|(_, _, pci)| platform.isolate(pci))
         .count();
     probe_isolation(platform, functions);
-    let interrupts = hardware
+    let mut interrupts: Vec<_> = hardware
         .iter()
         .filter_map(|&(id, _, pci)| Some((id, interrupt(platform, &pci, id)?)))
         .collect();
+    for line in LEGACY_LINES {
+        match platform.legacy_interrupt(line, INPUT) {
+            Some(vector) => interrupts.push((INPUT, vector)),
+            None => break,
+        }
+    }
     (isolated, interrupts)
 }
 
@@ -608,7 +617,7 @@ fn launch(
         let argument = if id == FILES {
             blocks as u64
         } else {
-            u64::from(interrupts.iter().any(|entry| entry.0 == id))
+            interrupts.iter().filter(|entry| entry.0 == id).count() as u64
         };
         if !platform.start_process(id, image, argument) {
             return Err(UserCheckError::NotStarted(id));
@@ -618,10 +627,15 @@ fn launch(
 }
 
 fn interrupt(platform: &mut impl Platform, pci: &process::Pci, owner: u32) -> Option<u8> {
-    let (at, table) = pci::message_interrupts(platform, pci)?;
-    let vector = platform.interrupt(table, owner);
-    pci::finish_message_interrupts(platform, pci, at, vector.is_some());
-    vector
+    if let Some((at, table)) = pci::message_interrupts(platform, pci) {
+        let vector = platform.interrupt(table, owner);
+        pci::finish_message_interrupts(platform, pci, at, vector.is_some());
+        return vector;
+    }
+    let at = pci::message_capability(platform, pci)?;
+    let (address, vector) = platform.message(owner)?;
+    pci::enable_message(platform, pci, at, address, vector);
+    Some(vector)
 }
 
 fn check_user(
@@ -809,6 +823,8 @@ mod tests {
         system: process::System,
         config: HashMap<u32, u32>,
         tables: Vec<(u64, u32)>,
+        legacy: Vec<(u8, u32)>,
+        routed: bool,
         masks: HashMap<u32, u32>,
     }
 
@@ -967,6 +983,15 @@ mod tests {
             self.tables.push((table, owner));
             (owner != 0).then_some(48)
         }
+
+        fn message(&mut self, owner: u32) -> Option<(u64, u8)> {
+            (owner != 0).then_some((0xfee0_0000, 49))
+        }
+
+        fn legacy_interrupt(&mut self, line: u8, owner: u32) -> Option<u8> {
+            self.legacy.push((line, owner));
+            self.routed.then_some(50 + line)
+        }
     }
 
     const HARDWARE: Hardware = Hardware {
@@ -1036,6 +1061,20 @@ mod tests {
              adkos: drivers started display=no blocks=0 net=no pci=0 isolated=0 interrupts=0\n\
              adkos: idle\n"
         );
+    }
+
+    #[test]
+    fn the_keyboard_and_serial_lines_go_to_input_through_the_io_apic() {
+        let mut platform = FakePlatform::new();
+        boot(&mut platform, "").unwrap();
+        assert_eq!(platform.legacy, [(1, INPUT)]);
+        let mut routed = FakePlatform {
+            routed: true,
+            ..FakePlatform::new()
+        };
+        boot(&mut routed, "").unwrap();
+        assert_eq!(routed.legacy, [(1, INPUT), (4, INPUT)]);
+        assert!(routed.console.contains(" interrupts=2\n"));
     }
 
     #[test]
@@ -1180,6 +1219,40 @@ mod tests {
         platform.config.insert(at(0x04), 0x0000_0005);
         assert_eq!(interrupt(&mut platform, &pci, NET), None);
         assert_eq!(platform.tables.len(), 2);
+    }
+
+    #[test]
+    fn plain_message_interrupts_are_programmed_when_there_is_no_table() {
+        let pci = process::Pci {
+            bus: 0,
+            device: 31,
+            function: 2,
+            vendor: 0x8086,
+            id: 0x2922,
+            class: AHCI_CLASS,
+        };
+        let at = |offset: u32| 0x8000_fa00 | offset;
+        let mut platform = FakePlatform::new();
+        for (offset, value) in [
+            (0x04, 0x0010_0007),
+            (0x34, 0x80),
+            (0x80, 0x0080_a805),
+            (0x84, 0),
+            (0x88, 0),
+            (0x8c, 0),
+            (0xa8, 0x0000_0012),
+        ] {
+            platform.config.insert(at(offset), value);
+        }
+        assert_eq!(interrupt(&mut platform, &pci, 5), Some(49));
+        assert_eq!(
+            [0x80, 0x84, 0x88, 0x8c, 0x04].map(|offset| platform.config[&at(offset)]),
+            [0x0081_a805, 0xfee0_0000, 0, 49, 0x0000_0407]
+        );
+        assert!(platform.tables.is_empty());
+        platform.config.insert(at(0x80), 0x0000_a805);
+        assert_eq!(interrupt(&mut platform, &pci, 0), None);
+        assert_eq!(platform.config[&at(0x80)], 0x0000_a805);
     }
 
     #[test]

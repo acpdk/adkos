@@ -262,7 +262,7 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   read right and `port_out` the write right, and the kernel performs the
   access, so no process gets I/O privilege. `input` gets the PS/2 controller
   (read and write) and the serial port (read only, the kernel still writes
-  logs there), polls both, translates PS/2 scancodes (set 1, US layout with
+  logs there), sleeps until one of them interrupts, translates PS/2 scancodes (set 1, US layout with
   shift) and sends each key over a channel to the shell.
 
 - **Text on screen.** After its self-test, `display` clears the framebuffer
@@ -275,8 +275,21 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
 The boot scenarios take a QEMU screen dump after the shell session and compare
 every pixel of the twelve lines it printed with the font.
 
-Not done yet: drivers poll because interrupts are not routed to user space
-(that needs the I/O APIC), there is one keyboard layout, the font covers
+**Legacy interrupts.** The kernel keeps the MADT's I/O APICs and its ISA
+overrides (the line's global interrupt and its polarity and trigger). It
+routes ISA line 1 (PS/2 keyboard) and line 4 (COM1, whose receive interrupt it
+enables) to two vectors owned by `input`, aimed at the boot CPU, and hands
+them over as interrupt handles. `input` turns on the controller's keyboard
+interrupt, drains both devices, checks that nothing is left, and only then
+blocks on both handles. Without ACPI (or an I/O APIC) it falls back to polling
+every 10 ms.
+
+PCI devices without MSI-X but with plain MSI (AHCI on q35) get one vector
+programmed into the capability, with INTx turned off. `ahci` enables the
+port's completion and task-file-error interrupts and sleeps on its handle
+between checks.
+
+Not done yet: there is one keyboard layout, the font covers
 printable ASCII only and there is no cursor or colour.
 
 ## PCI and disks

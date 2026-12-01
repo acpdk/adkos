@@ -8,7 +8,8 @@ const DIVISOR_LATCH: u8 = 1 << 7;
 const EIGHT_BITS_NO_PARITY_ONE_STOP: u8 = 0b11;
 const BAUD_115200_DIVISOR: u8 = 1;
 const FIFO_ENABLE_AND_CLEAR: u8 = 0b111;
-const DATA_TERMINAL_READY_AND_REQUEST_TO_SEND: u8 = 0b11;
+const DATA_TERMINAL_READY_AND_REQUEST_TO_SEND_AND_OUT2: u8 = 0b1011;
+const RECEIVED_DATA: u8 = 1;
 
 #[derive(Debug)]
 pub struct Serial {
@@ -48,7 +49,8 @@ impl Serial {
         self.line_control.write(EIGHT_BITS_NO_PARITY_ONE_STOP);
         self.fifo.write(FIFO_ENABLE_AND_CLEAR);
         self.modem_control
-            .write(DATA_TERMINAL_READY_AND_REQUEST_TO_SEND);
+            .write(DATA_TERMINAL_READY_AND_REQUEST_TO_SEND_AND_OUT2);
+        self.interrupts.write(RECEIVED_DATA);
     }
 
     pub fn write_bytes(&self, bytes: &[u8]) {

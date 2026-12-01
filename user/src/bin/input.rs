@@ -2,7 +2,9 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
-use adkos_user::{Error, Header, input, port_in, send_message, sleep};
+use adkos_user::{
+    Error, FOREVER, Header, clock, input, port_in, port_out, send_message, sleep, wait_any,
+};
 
 adkos_user::entry!(main);
 
@@ -25,6 +27,49 @@ const ROWS: [(u8, &[u8], &[u8]); 5] = [
 const ENTER: u8 = 0x1c;
 const SHIFTS: [u8; 2] = [0x2a, 0x36];
 const PAUSE: u64 = 10;
+const LINES: [u64; 2] = [3, 4];
+const COMMAND: u64 = 4;
+const READ_CONFIGURATION: u8 = 0x20;
+const WRITE_CONFIGURATION: u8 = 0x60;
+const KEYBOARD_INTERRUPT: u8 = 1;
+const BUSY: u8 = 1 << 1;
+const SETTLE: u64 = 100;
+
+fn settle(full: bool) -> Option<()> {
+    let limit = clock() + SETTLE;
+    loop {
+        let status = port_in(KEYBOARD, STATUS).ok()?;
+        let ready = if full {
+            status & READY != 0
+        } else {
+            status & BUSY == 0
+        };
+        if ready {
+            return Some(());
+        }
+        if clock() >= limit {
+            return None;
+        }
+        sleep(1);
+    }
+}
+
+fn enable_keyboard_interrupt() -> Option<()> {
+    settle(false)?;
+    port_out(KEYBOARD, COMMAND, READ_CONFIGURATION).ok()?;
+    settle(true)?;
+    let configuration = port_in(KEYBOARD, DATA).ok()?;
+    settle(false)?;
+    port_out(KEYBOARD, COMMAND, WRITE_CONFIGURATION).ok()?;
+    settle(false)?;
+    port_out(KEYBOARD, DATA, configuration | KEYBOARD_INTERRUPT).ok()?;
+    Some(())
+}
+
+fn waiting() -> bool {
+    let ready = |handle, offset| port_in(handle, offset).is_ok_and(|status| status & READY != 0);
+    !ready(KEYBOARD, STATUS) && !ready(SERIAL, LINE_STATUS)
+}
 
 fn translate(scancode: u8, shifted: bool) -> Option<u8> {
     if scancode == ENTER {
@@ -66,7 +111,12 @@ fn serial() -> Option<u8> {
     }
 }
 
-fn main(_: u64) -> u64 {
+fn main(argument: u64) -> u64 {
+    let count = usize::try_from(argument).unwrap_or(0).min(LINES.len());
+    let lines = &LINES[..count];
+    if count > 0 && enable_keyboard_interrupt().is_none() {
+        return 2;
+    }
     let header = Header {
         protocol: input::PROTOCOL,
         method: input::KEY,
@@ -84,8 +134,12 @@ fn main(_: u64) -> u64 {
                 }
             }
         }
-        if idle {
-            sleep(PAUSE);
+        if idle && waiting() {
+            let _ = match count {
+                0 => wait_any(&[], clock() + PAUSE),
+                2 => wait_any(lines, FOREVER),
+                _ => wait_any(lines, clock() + PAUSE),
+            };
         }
     }
 }
