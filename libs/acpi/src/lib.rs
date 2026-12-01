@@ -7,6 +7,9 @@ const RSDP_V2: usize = 36;
 const LOCAL_APIC: u8 = 0;
 const IO_APIC: u8 = 1;
 const LOCAL_X2APIC: u8 = 9;
+const OVERRIDE: u8 = 2;
+pub const MAX_IO_APICS: usize = 4;
+pub const ISA_LINES: usize = 16;
 const ENABLED: u32 = 1;
 const PM_TIMER_BLOCK: usize = 76;
 const FADT_FLAGS: usize = 112;
@@ -38,6 +41,43 @@ pub enum Error {
 pub struct Topology {
     pub processors: u32,
     pub io_apics: u32,
+    pub controllers: [Option<IoApic>; MAX_IO_APICS],
+    pub isa: [Route; ISA_LINES],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IoApic {
+    pub address: u64,
+    pub base: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Route {
+    pub gsi: u32,
+    pub low_active: bool,
+    pub level: bool,
+}
+
+impl Topology {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            processors: 0,
+            io_apics: 0,
+            controllers: [None; MAX_IO_APICS],
+            isa: core::array::from_fn(|line| Route {
+                gsi: u32::try_from(line).unwrap_or(0),
+                low_active: false,
+                level: false,
+            }),
+        }
+    }
+}
+
+impl Default for Topology {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,10 +248,7 @@ fn parse_madt(
     address: u64,
     mut processor: impl FnMut(u32),
 ) -> Result<Topology, Error> {
-    let mut topology = Topology {
-        processors: 0,
-        io_apics: 0,
-    };
+    let mut topology = Topology::new();
     let mut entries = madt.get(HEADER + 8..).unwrap_or_default();
     while let [kind, len, ..] = *entries {
         let len = usize::from(len);
@@ -223,7 +260,25 @@ fn parse_madt(
             (LOCAL_APIC, 8..) => Some((u32::from(entry[3]), u32_at(entry, 4))),
             (LOCAL_X2APIC, 16..) => Some((u32_at(entry, 4), u32_at(entry, 8))),
             (IO_APIC, 12..) => {
+                let slot = topology.controllers.iter_mut().find(|slot| slot.is_none());
+                if let Some(slot) = slot {
+                    *slot = Some(IoApic {
+                        address: u64::from(u32_at(entry, 4)),
+                        base: u32_at(entry, 8),
+                    });
+                }
                 topology.io_apics += 1;
+                None
+            }
+            (OVERRIDE, 10..) => {
+                let flags = u16::from_le_bytes([entry[8], entry[9]]);
+                if let Some(route) = topology.isa.get_mut(usize::from(entry[3])) {
+                    *route = Route {
+                        gsi: u32_at(entry, 4),
+                        low_active: flags & 3 == 3,
+                        level: flags >> 2 & 3 == 3,
+                    };
+                }
                 None
             }
             _ => None,

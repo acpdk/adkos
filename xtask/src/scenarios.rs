@@ -279,7 +279,12 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     if !SLEEP_RANGE.contains(&slept) {
         return Err(format!("a 1 s sleep took {slept:?}").into());
     }
-    starts_drivers(&mut session, iommu, disk)?;
+    let legacy = if hardware.contains("io-apics=0") {
+        0
+    } else {
+        2
+    };
+    starts_drivers(&mut session, iommu, disk, legacy)?;
     uses_the_console(&mut session)?;
     uses_the_network(&mut session)?;
     stays_idle(&mut session)?;
@@ -299,12 +304,12 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     }
 }
 
-fn starts_drivers(session: &mut Session, iommu: bool, disk: &str) -> Result {
+fn starts_drivers(session: &mut Session, iommu: bool, disk: &str, legacy: usize) -> Result {
     let blocks = 2;
     let started = session.expect(&format!(
         "adkos: drivers started display=yes blocks={blocks} net=yes pci="
     ))?;
-    let interrupts = if disk == "ahci" { 2 } else { 3 };
+    let interrupts = 3 + legacy;
     if !started.ends_with(&format!(" interrupts={interrupts}")) {
         return Err(format!("drivers lack interrupts: {started:?}").into());
     }

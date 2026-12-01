@@ -14,6 +14,12 @@ const REGISTERS: u64 = 0;
 const MEMORY: u64 = 1;
 const CONSOLE: u64 = 2;
 const CLIENT: u64 = 3;
+const INTERRUPT: u64 = 4;
+const PENDING: usize = 0x08;
+const INTERRUPTS_ON: u32 = 1 << 1;
+const PORT_ENABLE: usize = 0x14;
+const COMPLETIONS: u32 = 1 | 1 << 1 | 1 << 30;
+const PAUSE: u64 = 10;
 const CAPABILITIES: usize = 0x00;
 const CONTROL: usize = 0x04;
 const IMPLEMENTED: usize = 0x0c;
@@ -69,18 +75,21 @@ struct Port {
     memory: Dma,
     base: usize,
     sectors: u64,
+    line: Option<u64>,
 }
 
 impl Port {
-    fn open() -> Result<Option<Self>, Error> {
+    fn open(interrupts: bool) -> Result<Option<Self>, Error> {
         let mut registers = Registers::map(REGISTERS)?;
         if registers.read(CAPABILITIES_2) & HANDOFF_SUPPORTED != 0 {
             let owned = registers.read(HANDOFF);
             registers.write(HANDOFF, owned | SYSTEM_OWNED);
-            wait(SETTLE, || registers.read(HANDOFF) & FIRMWARE_OWNED == 0)?;
+            wait(None, SETTLE, || {
+                registers.read(HANDOFF) & FIRMWARE_OWNED == 0
+            })?;
         }
-        let control = registers.read(CONTROL);
-        registers.write(CONTROL, control | AHCI_ENABLE);
+        let control = registers.read(CONTROL) | AHCI_ENABLE;
+        registers.write(CONTROL, control);
         let implemented = registers.read(IMPLEMENTED);
         let Some(base) = (0..32)
             .filter(|port| implemented & 1 << port != 0)
@@ -101,8 +110,14 @@ impl Port {
             memory,
             base,
             sectors: 0,
+            line: None,
         };
         port.start()?;
+        if interrupts {
+            port.write(PORT_ENABLE, COMPLETIONS);
+            port.registers.write(CONTROL, control | INTERRUPTS_ON);
+            port.line = Some(INTERRUPT);
+        }
         Ok(Some(port))
     }
 
@@ -117,9 +132,9 @@ impl Port {
     fn start(&mut self) -> Result<(), Error> {
         let command = self.read(COMMAND);
         self.write(COMMAND, command & !START);
-        wait(SETTLE, || self.read(COMMAND) & RUNNING == 0)?;
+        wait(None, SETTLE, || self.read(COMMAND) & RUNNING == 0)?;
         self.write(COMMAND, command & !(START | RECEIVE));
-        wait(SETTLE, || self.read(COMMAND) & RECEIVING == 0)?;
+        wait(None, SETTLE, || self.read(COMMAND) & RECEIVING == 0)?;
         for (offset, at) in [(LIST, LIST_AT), (RECEIVED, RECEIVED_AT)] {
             let [low, high] = halves(self.address(at));
             self.write(offset, low);
@@ -129,7 +144,9 @@ impl Port {
         self.write(PORT_INTERRUPTS, u32::MAX);
         let command = self.read(COMMAND);
         self.write(COMMAND, command | RECEIVE);
-        wait(SETTLE, || self.read(TASK_FILE) & (BUSY | REQUEST) == 0)?;
+        wait(None, SETTLE, || {
+            self.read(TASK_FILE) & (BUSY | REQUEST) == 0
+        })?;
         self.write(COMMAND, command | RECEIVE | START);
         self.issue(IDENTIFY, 0, false)?;
         let word = |index: usize| {
@@ -181,9 +198,12 @@ impl Port {
         }
         barrier();
         self.write(PORT_INTERRUPTS, u32::MAX);
+        let index = (self.base - PORTS) / PORT_SIZE;
+        self.registers.write(PENDING, 1 << index);
         self.write(ISSUED, 1);
         let mut failed = false;
-        wait(LIMIT, || {
+        let line = self.line;
+        wait(line, LIMIT, || {
             failed = self.read(PORT_INTERRUPTS) & TASK_FILE_ERROR != 0
                 || self.read(TASK_FILE) & FAILED != 0;
             failed || self.read(ISSUED) & 1 == 0
@@ -225,19 +245,19 @@ fn halves(value: u64) -> [u32; 2] {
     [low, value >> 32].map(|half| u32::try_from(half).unwrap_or_default())
 }
 
-fn wait(milliseconds: u64, mut done: impl FnMut() -> bool) -> Result<(), Error> {
+fn wait(line: Option<u64>, milliseconds: u64, mut done: impl FnMut() -> bool) -> Result<(), Error> {
     let limit = clock() + milliseconds;
     while !done() {
         if clock() >= limit {
             return Err(Error::WouldBlock);
         }
-        pause(None, 0);
+        pause(line, PAUSE);
     }
     Ok(())
 }
 
-fn main(_: u64) -> u64 {
-    match Port::open() {
+fn main(argument: u64) -> u64 {
+    match Port::open(argument == 1) {
         Ok(Some(mut port)) => {
             let code = block::serve(&mut port, "ahci", CONSOLE, CLIENT);
             port.stop();

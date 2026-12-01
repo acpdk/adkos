@@ -19,6 +19,11 @@ const MEMORY_SPACE: u32 = 1 << 1;
 const CAPABILITIES: u32 = 1 << 20;
 const CAPABILITY_POINTER: u8 = 0x34;
 const MSIX: u32 = 0x11;
+const MSI: u32 = 0x05;
+const MSI_ENABLE: u32 = 1 << 16;
+const MSI_WIDE: u32 = 1 << 23;
+const MSI_MULTIPLE: u32 = 0b111 << 20;
+const LEGACY_OFF: u32 = 1 << 10;
 const MSIX_ENABLE: u32 = 1 << 31;
 const FUNCTION_MASK: u32 = 1 << 30;
 const MEMORY_64: u32 = 0b100;
@@ -170,6 +175,41 @@ pub fn message_interrupts(platform: &mut impl Platform, pci: &Pci) -> Option<(u8
         at = ((header >> 8) & 0xfc) as u8;
     }
     None
+}
+
+pub fn message_capability(platform: &mut impl Platform, pci: &Pci) -> Option<u8> {
+    if read(platform, pci, COMMAND) & CAPABILITIES == 0 {
+        return None;
+    }
+    let mut at = (read(platform, pci, CAPABILITY_POINTER) & 0xfc) as u8;
+    for _ in 0..MAX_CAPABILITIES {
+        if at < 0x40 {
+            return None;
+        }
+        let header = read(platform, pci, at);
+        if header & 0xff == MSI {
+            return Some(at);
+        }
+        at = ((header >> 8) & 0xfc) as u8;
+    }
+    None
+}
+
+pub fn enable_message(platform: &mut impl Platform, pci: &Pci, at: u8, address: u64, vector: u8) {
+    let header = read(platform, pci, at);
+    let low = u32::try_from(address & u64::from(u32::MAX)).unwrap_or(0);
+    let high = u32::try_from(address >> 32).unwrap_or(0);
+    platform.pci_write(self::address(pci, at + 4), low);
+    let data = if header & MSI_WIDE == 0 {
+        at + 8
+    } else {
+        platform.pci_write(self::address(pci, at + 8), high);
+        at + 12
+    };
+    platform.pci_write(self::address(pci, data), u32::from(vector));
+    let command = read(platform, pci, COMMAND) & 0xffff;
+    platform.pci_write(self::address(pci, COMMAND), command | LEGACY_OFF);
+    platform.pci_write(self::address(pci, at), header & !MSI_MULTIPLE | MSI_ENABLE);
 }
 
 pub fn finish_message_interrupts(platform: &mut impl Platform, pci: &Pci, at: u8, enabled: bool) {

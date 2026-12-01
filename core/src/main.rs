@@ -164,12 +164,8 @@ impl Platform for Machine {
         if !table.is_multiple_of(16) {
             return None;
         }
-        let page = REGISTER_PAGES.fetch_add(PAGE, Ordering::Relaxed);
-        if page >= REGISTERS_END || !arch::map_registers(page, table, allocate_frame) {
-            return None;
-        }
+        let entry = with_exposed_provenance_mut::<u32>(map_page(table)? as usize);
         let vector = arch::claim_vector(owner)?;
-        let entry = with_exposed_provenance_mut::<u32>((page + table % PAGE) as usize);
         let address = arch::message_address();
         let words = [address as u32, (address >> 32) as u32, u32::from(vector), 0];
         for (index, word) in words.into_iter().enumerate() {
@@ -177,6 +173,14 @@ impl Platform for Machine {
             unsafe { entry.add(index).write_volatile(word) };
         }
         Some(vector)
+    }
+
+    fn message(&mut self, owner: u32) -> Option<(u64, u8)> {
+        Some((arch::message_address(), arch::claim_vector(owner)?))
+    }
+
+    fn legacy_interrupt(&mut self, line: u8, owner: u32) -> Option<u8> {
+        route_legacy(line, owner)
     }
 }
 
@@ -188,6 +192,71 @@ const TIMER_HZ: u32 = 100;
 const PAGE: u64 = 4096;
 const REGISTERS_END: u64 = 0xffff_f000_0010_0000;
 static REGISTER_PAGES: AtomicU64 = AtomicU64::new(0xffff_f000_0000_0000);
+static ROUTING: sync::SpinLock<Option<Topology>> = sync::SpinLock::new(None);
+const SELECT: usize = 0;
+const WINDOW: usize = 4;
+const VERSION: u32 = 1;
+const REDIRECTIONS: u32 = 0x10;
+const LOW_ACTIVE: u32 = 1 << 13;
+const LEVEL: u32 = 1 << 15;
+
+fn map_page(physical: u64) -> Option<u64> {
+    let page = REGISTER_PAGES.fetch_add(PAGE, Ordering::Relaxed);
+    (page < REGISTERS_END && arch::map_registers(page, physical & !(PAGE - 1), allocate_frame))
+        .then_some(page + physical % PAGE)
+}
+
+struct IoApic(*mut u32);
+
+impl IoApic {
+    fn read(&self, register: u32) -> u32 {
+        // SAFETY: the pointer is a mapped, uncached I/O APIC register window; the select and window registers are 16 bytes apart.
+        unsafe {
+            self.0.add(SELECT).write_volatile(register);
+            self.0.add(WINDOW).read_volatile()
+        }
+    }
+
+    fn write(&self, register: u32, value: u32) {
+        // SAFETY: as in `read`.
+        unsafe {
+            self.0.add(SELECT).write_volatile(register);
+            self.0.add(WINDOW).write_volatile(value);
+        }
+    }
+}
+
+fn route_legacy(line: u8, owner: u32) -> Option<u8> {
+    let topology = (*ROUTING.lock())?;
+    let route = *topology.isa.get(usize::from(line))?;
+    for controller in topology.controllers.iter().flatten() {
+        let Some(window) = map_page(controller.address) else {
+            continue;
+        };
+        let apic = IoApic(with_exposed_provenance_mut(window as usize));
+        let entries = (apic.read(VERSION) >> 16 & 0xff) + 1;
+        let Some(index) = route
+            .gsi
+            .checked_sub(controller.base)
+            .filter(|&index| index < entries)
+        else {
+            continue;
+        };
+        let vector = arch::claim_vector(owner)?;
+        let destination = (arch::message_address() >> 12 & 0xff) as u32;
+        let mut low = u32::from(vector);
+        if route.low_active {
+            low |= LOW_ACTIVE;
+        }
+        if route.level {
+            low |= LEVEL;
+        }
+        apic.write(REDIRECTIONS + 2 * index + 1, destination << 24);
+        apic.write(REDIRECTIONS + 2 * index, low);
+        return Some(vector);
+    }
+    None
+}
 
 struct Firmware<'a> {
     physical_offset: u64,
@@ -227,9 +296,10 @@ fn discover(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) -> Option
         let _ = writeln!(machine, "adkos: acpi error {error:?}, assuming one cpu");
         Topology {
             processors: 1,
-            io_apics: 0,
+            ..Topology::new()
         }
     });
+    *ROUTING.lock() = Some(topology);
     let pm_timer = adkos_acpi::pm_timer(&firmware, rsdp).ok().flatten();
     let mut units = 0;
     let mut started = false;
