@@ -906,7 +906,7 @@ pub mod block {
                     size = sectors.to_le_bytes();
                     Some(&size[..])
                 }
-                (OPEN, Some(memory)) => {
+                (OPEN, Some(memory)) if shared.is_none() => {
                     shared = Shared::map(memory)
                         .ok()
                         .filter(|shared| Rings::new(shared.words()).is_some());
