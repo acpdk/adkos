@@ -6,7 +6,7 @@ extern crate alloc;
 
 use adkos_user::{
     Error, FOREVER, VERSION, call, checked, clock, close, duplicate, duplicate_until, entropy,
-    rights, sleep, version, wait_any, write,
+    pressure, pressure_level, rights, sleep, version, wait_any, write,
 };
 
 adkos_user::entry!(main);
@@ -31,6 +31,7 @@ fn main(_: u64) -> u64 {
         wait_any(&[CONSOLE], FOREVER) == Err(Error::WrongObject),
         checked(call::WAIT, [KERNEL, 1, FOREVER, 0]) == Err(Error::BadAddress),
         heap(),
+        own_pressure(),
         version() == VERSION,
         copy.is_ok() && limited == Ok(one + 1),
         write(one, MESSAGE) == Ok(MESSAGE.len() as u64),
@@ -46,6 +47,14 @@ fn main(_: u64) -> u64 {
         .iter()
         .position(|passed| !passed)
         .map_or(0, |failed| failed as u64 + 1)
+}
+
+fn own_pressure() -> bool {
+    pressure().is_ok_and(|handle| {
+        pressure_level(handle) == Ok(adkos_user::pressure::NONE)
+            && wait_any(&[handle], 0) == Err(Error::TimedOut)
+            && close(handle) == Ok(0)
+    })
 }
 
 fn slept() -> bool {

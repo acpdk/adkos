@@ -174,7 +174,7 @@ fn random_system_calls_never_panic_or_leak() {
         let arguments = [(); 4].map(|()| argument());
         match random.next() % 32 {
             0 => {
-                let number = random.next() % 24;
+                let number = random.next() % 25;
                 let _ = system.syscall(caller, &mut machine, number, arguments);
                 let _ = system.syscall(caller, &mut machine, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
             }
@@ -185,7 +185,7 @@ fn random_system_calls_never_panic_or_leak() {
                     let at = head.wrapping_add(step) % queue::SLOTS;
                     let entry = queue::SUBMISSIONS + at * queue::ENTRY_WORDS as u64;
                     machine.store(entry, step);
-                    machine.store(entry + 1, random.next() % 24);
+                    machine.store(entry + 1, random.next() % 25);
                     for (offset, value) in (2..).zip([(); 4].map(|()| random.pick(&VALUES))) {
                         machine.store(entry + offset, value);
                     }
