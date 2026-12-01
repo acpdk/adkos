@@ -19,9 +19,10 @@ fn fetch(port: u16) -> Result<(), Error> {
     Ok(())
 }
 
-fn main(port: u64) -> u64 {
-    match u16::try_from(port)
-        .map_err(|_| Error::BadAddress)
+fn main(start: u64) -> u64 {
+    match adkos_user::number(start)
+        .and_then(|port| u16::try_from(port).ok())
+        .ok_or(Error::BadAddress)
         .and_then(fetch)
     {
         Ok(()) => 0,

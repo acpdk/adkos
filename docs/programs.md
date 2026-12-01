@@ -1,10 +1,20 @@
 # Writing programs
 
 A program is a `no_std` Rust binary in `user/src/bin` that names its entry
-point with `adkos_user::entry!`. It starts with two handles: `0`, the console,
-and `1`, a channel back to the shell that launched it. It can touch nothing
-else until the shell lends it something, and the person lends that by naming it
-in `run <program> [number] with <path>`.
+point with `adkos_user::entry!`. The shell starts it with two handles: `0`, the
+console, and `1`, a channel back to the shell. It can touch nothing else until
+the shell lends it something, and the person lends that by naming it in
+`run <program> [number] with <path>`.
+
+Launching is one call, `spawn` (from the boot archive) or `load` (a signed
+image), with `Options`: text arguments, handles moved into the child and a
+`Quota` of memory pages, handles, queued messages and programs lent out of the
+caller's own (`0` lends a quarter of what is left). The child gets the moved
+handles at `0..n` and its parent channel at `n`; `main` receives a `Start`
+word with `n` and the length of the arguments, read with
+`adkos_user::arguments` or `adkos_user::number`. The caller gets a `Child`: a
+process handle, ready under `WAIT` when the child ends, read with `ended` and
+stopped with `kill`, and the parent channel.
 
 `adkos_user::app` wraps that model in a few calls:
 
