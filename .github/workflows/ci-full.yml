@@ -32,7 +32,8 @@ env:
 
 jobs:
   # `code` is false only for a pull request whose changed files all end in
-  # `.md`. Any doubt (an empty or failed diff) runs everything or fails.
+  # `.md`, a rename counting as a deletion and an addition. Any doubt (an
+  # empty or failed diff) runs everything or fails.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -51,7 +52,7 @@ jobs:
         run: |
           code=true
           if [ "$EVENT" = pull_request ]; then
-            files=$(git diff --name-only "origin/$BASE...HEAD")
+            files=$(git diff --name-only --no-renames "origin/$BASE...HEAD")
             printf '%s\n' "$files"
             grep -qvE '\.md$' <<<"$files" || code=false
           fi

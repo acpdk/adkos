@@ -11,13 +11,12 @@ cache) lives in `.github/actions/setup`.
 | `ci-full` | every pull request, every merge to `main` and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs | ~7 min |
 | `nightly` | every night at 03:17 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
 
-`ci-fast` is the required check for merging into `main`. On pull requests,
-`ci-full` leaves lint and host tests to `ci-fast`, skips every job but its
-`ci-full` summary when the pull request changes only Markdown files (`*.md`),
-and proves a crate with Kani
-only when something it builds from changed (`cargo xtask verify <crate> --since
-<rev>`); merges, the nightly run and manual runs prove every crate. `nightly` fuzzes each
-target for ten minutes, then runs cargo mutants over the files listed in
+`ci-fast` and `ci-full` are the required checks for merging into `main`. On
+pull requests, `ci-full` leaves lint and host tests to `ci-fast`, skips every
+heavy job when the pull request changes only Markdown files (`*.md`), and
+proves a crate with Kani only when something it builds from changed
+(`cargo xtask verify <crate> --since <rev>`); merges, the nightly run and
+manual runs prove every crate. `nightly` fuzzes each target for ten minutes, then runs cargo mutants over the files listed in
 `.cargo/mutants.toml`; it goes red on a fuzzer crash, an undetected mutant or a
 timeout. Equivalent mutants are excluded by file, column, function and
 mutation, not by line, so moving code keeps the run green; editing one of those
