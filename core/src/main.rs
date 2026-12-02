@@ -206,9 +206,9 @@ const TIMER_HZ: u32 = 100;
 const PAGE: u64 = 4096;
 const REGISTERS_START: u64 = 0xffff_f000_0000_0000;
 const REGISTERS_ROOM: u64 = 1 << 43;
-const REGISTER_PAGES: u64 = 256;
+const REGISTERS_SIZE: u64 = 256 * PAGE;
 static REGISTERS: AtomicU64 = AtomicU64::new(REGISTERS_START);
-static REGISTERS_USED: AtomicU64 = AtomicU64::new(0);
+static REGISTERS_NEXT: AtomicU64 = AtomicU64::new(REGISTERS_START);
 static ROUTING: sync::SpinLock<Option<Topology>> = sync::SpinLock::new(None);
 const SELECT: usize = 0;
 const WINDOW: usize = 4;
@@ -217,10 +217,16 @@ const REDIRECTIONS: u32 = 0x10;
 const LOW_ACTIVE: u32 = 1 << 13;
 const LEVEL: u32 = 1 << 15;
 
+fn place_registers(random: Option<u64>) {
+    let start = REGISTERS_START + adkos_bootinfo::slide(random, REGISTERS_ROOM, arch::LARGE);
+    REGISTERS.store(start, Ordering::Relaxed);
+    REGISTERS_NEXT.store(start, Ordering::Relaxed);
+}
+
 fn map_page(physical: u64) -> Option<u64> {
-    let used = REGISTERS_USED.fetch_add(1, Ordering::Relaxed);
-    let page = REGISTERS.load(Ordering::Relaxed) + used * PAGE;
-    (used < REGISTER_PAGES && arch::map_registers(page, physical & !(PAGE - 1), allocate_frame))
+    let page = REGISTERS_NEXT.fetch_add(PAGE, Ordering::Relaxed);
+    let end = REGISTERS.load(Ordering::Relaxed) + REGISTERS_SIZE;
+    (page < end && arch::map_registers(page, physical & !(PAGE - 1), allocate_frame))
         .then_some(page + physical % PAGE)
 }
 
@@ -388,8 +394,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
     arch::init(info.physical_offset);
     heap::place(arch::hardware_random());
     scheduler::place_stacks(arch::hardware_random());
-    let registers = adkos_bootinfo::slide(arch::hardware_random(), REGISTERS_ROOM, arch::LARGE);
-    REGISTERS.store(REGISTERS_START + registers, Ordering::Relaxed);
+    place_registers(arch::hardware_random());
     let mut machine = Machine {
         serial,
         line: [0; LINE],

@@ -48,9 +48,10 @@ unsafe impl GlobalAlloc for KernelHeap {
     }
 }
 
-/// Moves the start of the heap by up to half its span, before the first allocation.
 pub fn place(random: Option<u64>) {
-    HEAP.lock().next = START + adkos_bootinfo::slide(random, (END - START) / 2, arch::LARGE);
+    let mut heap = HEAP.lock();
+    debug_assert_eq!(heap.mapped, 0);
+    heap.next = START + adkos_bootinfo::slide(random, (END - START) / 2, arch::LARGE);
 }
 
 impl Heap {

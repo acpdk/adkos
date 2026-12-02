@@ -57,10 +57,13 @@ pub fn prepare(
         .map(|descriptor| descriptor.start + descriptor.pages * 4096)
         .fold(MINIMUM_PHYSICAL_WINDOW, u64::max)
         .next_multiple_of(GIB);
-    let room = PHYSICAL_WINDOW_AREA.saturating_sub(top);
+    let room = PHYSICAL_WINDOW_AREA
+        .checked_sub(top)
+        .ok_or(Status::OUT_OF_RESOURCES)?;
     let offset = PHYSICAL_OFFSET + slide(x86_64::random(), room, GIB);
+    let window_directories = ((offset + top - 1) >> 39) - (offset >> 39) + 1;
     let (start, end) = kernel.executable.span();
-    let tables = 8 + top / GIB + (end - start).div_ceil(LARGE_PAGE) + 1;
+    let tables = 7 + window_directories + top / GIB + (end - start).div_ceil(LARGE_PAGE) + 1;
     let tables = usize::try_from(tables).map_err(|_| Status::OUT_OF_RESOURCES)?;
     let mut address_space = AddressSpace::new(firmware.allocate_array::<Table>(tables, [0; 512])?);
     let no_execute = x86_64::no_execute();

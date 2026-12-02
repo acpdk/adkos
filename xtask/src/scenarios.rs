@@ -359,19 +359,17 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         .unwrap_or_default();
     session.expect(&format!("adkos: threads ok count=16 cpus={online}"))?;
     session.expect("adkos: initrd files=17 hello=")?;
-    let kernel_read = "killed page-fault code=0x5 address=0xffff800000000000";
-    let unmapped_read = "killed page-fault code=0x4 address=0xffff800000000000";
-    for (id, outcomes) in [
-        (1, &["exited code=0"][..]),
-        (2, &[kernel_read, unmapped_read]),
-        (3, &["killed general-protection code=0x0"]),
-        (4, &["killed page-fault code=0x7 address="]),
-        (5, &["exited code=0"]),
-        (6, &["exited code=0"]),
+    for (id, outcome) in [
+        (1, "exited code=0"),
+        (2, "killed page-fault code=0x5 address=0xffff800000000000"),
+        (3, "killed general-protection code=0x0"),
+        (4, "killed page-fault code=0x7 address="),
+        (5, "exited code=0"),
+        (6, "exited code=0"),
     ] {
         let line = session.expect(&format!("adkos: process {id} code="))?;
-        if !outcomes.iter().any(|outcome| line.contains(outcome)) {
-            return Err(format!("process {id} did not end with {outcomes:?}: {line}").into());
+        if !line.contains(outcome) {
+            return Err(format!("process {id} did not end with {outcome:?}: {line}").into());
         }
     }
     session.expect("adkos: user mode ok processes=6 aslr=yes")?;

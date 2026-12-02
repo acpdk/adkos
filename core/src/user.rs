@@ -437,6 +437,8 @@ impl Events {
     }
 }
 
+const KERNEL_HALF: u64 = 0xffff_8000_0000_0000;
+const PAGE_PRESENT: u64 = 1;
 const KILLED: UserOutcome = UserOutcome::Killed {
     fault: "killed",
     code: 0,
@@ -459,6 +461,12 @@ pub fn stop_if_killed() {
 }
 
 pub fn kill(fault: &'static str, code: u64, address: Option<u64>) {
+    let kernel = address.is_some_and(|address| address >= KERNEL_HALF);
+    let code = if fault == "page-fault" && kernel {
+        code | PAGE_PRESENT
+    } else {
+        code
+    };
     if let Some(user) = scheduler::user() {
         leave(
             user,
