@@ -447,8 +447,10 @@ free-block bitmap and the inode table. An inode takes 128 bytes and maps its
 data with extents, five inline and the rest in chained extent blocks. A
 directory is a hash trie of 16-way nodes over leaves of names up to 255 bytes,
 indexed by SipHash-2-4 of the name under the volume's key (`files` draws it from `entropy`;
-`Fs::format` uses an all-zero key); the root is inode 0. Format 5 is not
-compatible with format 4, whose hash had no key: older volumes are refused. Writing replaces the whole content, spread over several
+`Fs::format` uses an all-zero key); the root is inode 0. A format 4
+volume, whose hash had no key, still mounts and keeps hashing names with
+unkeyed FNV-1a, so it stays readable by both releases; it is never converted
+in place, and only new volumes get a key. Older formats are refused. Writing replaces the whole content, spread over several
 transactions and swapped in atomically; writing at an offset extends or
 changes part of a file; `rename` is atomic; removing a directory needs it
 empty, and large removals survive a crash through an orphan list. A cache of
