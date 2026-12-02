@@ -1080,20 +1080,12 @@ impl Registers {
 /// Calls to a file service over the `file` protocol, at its first level.
 pub mod file {
     pub use adkos_proto::file::*;
-    use adkos_wire::{Bytes, MAX_MESSAGE, Text, Wire, reply};
+    use adkos_wire::{Bytes, MAX_MESSAGE, Text, Wire};
 
-    use super::{Error, close, protocol};
+    use super::protocol;
 
     /// Why a call did not succeed.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum Fault {
-        /// The service answered with this failure.
-        Failed(Failure),
-        /// The service answered with a common status code.
-        Status(u32),
-        /// The call did not reach the service or its answer did not decode.
-        Channel(Error),
-    }
+    pub type Fault = protocol::Fault<Failure>;
 
     fn call<'b, T: Wire<'b>>(
         channel: u64,
@@ -1101,34 +1093,13 @@ pub mod file {
         buffer: &'b mut [u8; MAX_MESSAGE],
         slot: &'b mut u64,
     ) -> Result<T, Fault> {
-        let (header, body, handle) = protocol::call(
+        protocol::ask(
             channel,
             |bytes, handles| request.encode(protocol::CALL, SINCE, bytes, handles),
-            buffer,
+            (buffer, slot),
+            SINCE,
+            Failure::from_value,
         )
-        .map_err(Fault::Channel)?;
-        *slot = handle.unwrap_or_default();
-        let slot: &'b u64 = slot;
-        let handles = if handle.is_some() {
-            core::slice::from_ref(slot)
-        } else {
-            &[]
-        };
-        match reply::<T>(&header, body, handles, SINCE) {
-            Ok(Ok(value)) => Ok(value),
-            Ok(Err(code)) => {
-                if let Some(handle) = handle {
-                    let _ = close(handle);
-                }
-                Err(Failure::from_value(code).map_or(Fault::Status(code), Fault::Failed))
-            }
-            Err(_) => {
-                if let Some(handle) = handle {
-                    let _ = close(handle);
-                }
-                Err(Fault::Channel(Error::BadAddress))
-            }
-        }
     }
 
     fn done(channel: u64, request: &Request<'_>) -> Result<(), Fault> {
@@ -1286,31 +1257,58 @@ pub fn call_message_handle<'a>(
     }
 }
 
+/// Calls to the users service over the `account` protocol, at its first level.
 pub mod account {
-    pub const PROTOCOL: u32 = 8;
-    pub const CREATE: u32 = 0;
-    pub const UNLOCK: u32 = 1;
-    pub const LOCK: u32 = 2;
-    pub const GET: u32 = 3;
-    pub const SET: u32 = 4;
-    pub const DONE: u32 = 5;
-    pub const FAILED: u32 = 6;
-    pub const PASSWORD: u32 = 7;
-    pub const REMOVE: u32 = 8;
-    pub const ERASE: u32 = 9;
-    pub const KEEP: u32 = 10;
-    pub const RECOVER: u32 = 11;
-    pub const WRITE: u32 = 12;
+    pub use adkos_proto::account::*;
+    use adkos_wire::MAX_MESSAGE;
+
+    use super::protocol;
+
+    /// Why a call did not succeed.
+    pub type Fault = protocol::Fault<Failure>;
+
+    /// Sends `request` to the users service on `channel` and decodes its answer as `T`.
+    pub fn call<'b, T: adkos_wire::Wire<'b>>(
+        channel: u64,
+        request: &Request<'_>,
+        buffer: &'b mut [u8; MAX_MESSAGE],
+        slot: &'b mut u64,
+    ) -> Result<T, Fault> {
+        protocol::ask(
+            channel,
+            |bytes, handles| request.encode(protocol::CALL, SINCE, bytes, handles),
+            (buffer, slot),
+            SINCE,
+            Failure::from_value,
+        )
+    }
+
+    /// The reason the shell prints for a failure.
+    #[must_use]
+    pub const fn reason(failure: Failure) -> &'static str {
+        match failure {
+            Failure::BadRequest => "bad request",
+            Failure::BadName => "bad name",
+            Failure::Exists => "exists",
+            Failure::NotFound => "not found",
+            Failure::Locked => "locked",
+            Failure::WrongPassword => "wrong password",
+            Failure::TooManyAttempts => "too many attempts, wait",
+            Failure::TooManyUnlocked => "too many unlocked",
+            Failure::TooLarge => "too large",
+            Failure::PastTheEnd => "past the end",
+            Failure::Tampered => "tampered",
+            Failure::Storage => "storage",
+            Failure::StorageFull => "storage full",
+            Failure::StorageDevice => "storage device",
+            Failure::StorageCorrupt => "storage corrupt",
+            Failure::NoStorage => "no storage",
+            Failure::Unavailable => "unavailable",
+        }
+    }
 }
 
-pub mod volume {
-    pub const PROTOCOL: u32 = 9;
-    pub const NONE: u32 = 0;
-    pub const NEW: u32 = 1;
-    pub const OPEN: u32 = 2;
-    pub const KEY: u32 = 3;
-    pub const FAILED: u32 = 4;
-}
+pub use adkos_proto::volume;
 
 pub mod screen {
     pub const PROTOCOL: u32 = 3;
@@ -1406,6 +1404,48 @@ pub mod protocol {
             Ok(value) => message(reply(Kind::Response), value, level, bytes, handles),
             Err(code) => message(reply(Kind::Error), &code, level, bytes, handles),
         })
+    }
+
+    /// Why a call did not succeed.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Fault<F> {
+        /// The service answered with this failure of the method.
+        Failed(F),
+        /// The service answered with a common status code.
+        Status(u32),
+        /// The call did not reach the service or its answer did not decode.
+        Channel(Error),
+    }
+
+    /// Calls with [`CALL`] and decodes the answer as `T` at `level`, or its
+    /// error code with `failure`. A handle that came with the answer is kept
+    /// in the slot that `buffer` brings, so `T` can borrow it.
+    pub fn ask<'b, T: Wire<'b>, F>(
+        channel: u64,
+        encode: impl FnOnce(&mut [u8], &mut [u64]) -> Result<(usize, usize), adkos_wire::Error>,
+        (buffer, slot): (&'b mut [u8; MAX_MESSAGE], &'b mut u64),
+        level: u32,
+        failure: fn(u32) -> Option<F>,
+    ) -> Result<T, Fault<F>> {
+        let (header, body, handle) = call(channel, encode, buffer).map_err(Fault::Channel)?;
+        *slot = handle.unwrap_or_default();
+        let slot: &'b u64 = slot;
+        let handles = if handle.is_some() {
+            core::slice::from_ref(slot)
+        } else {
+            &[]
+        };
+        let answer = adkos_wire::reply::<T>(&header, body, handles, level);
+        if !matches!(answer, Ok(Ok(_)))
+            && let Some(handle) = handle
+        {
+            let _ = close(handle);
+        }
+        match answer {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(code)) => Err(failure(code).map_or(Fault::Status(code), Fault::Failed)),
+            Err(_) => Err(Fault::Channel(Error::BadAddress)),
+        }
     }
 
     /// Answers the `hello` in `body` with the highest level both ends

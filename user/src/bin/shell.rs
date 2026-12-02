@@ -237,6 +237,14 @@ fn granted(child: u64, grant: Option<&str>, header: &wire::Header, body: &[u8]) 
     }
 }
 
+/// Text a child writes to an account item: UTF-8 without NUL bytes.
+fn text<const N: usize>(data: &[u8]) -> Result<Text<'_, N>, u32> {
+    match core::str::from_utf8(data) {
+        Ok(text) if !text.contains('\0') => Ok(Text(text)),
+        _ => Err(file::Failure::Denied.value()),
+    }
+}
+
 /// Reads, sets or writes an account item for a child, which sees it as a file.
 fn account_item(
     child: u64,
@@ -246,49 +254,45 @@ fn account_item(
 ) -> Result<(), u32> {
     let denied = file::Failure::Denied.value();
     let (name, item) = rest.split_once('/').ok_or(denied)?;
-    let mut at = None;
-    let (method, data) = match request {
-        FileRequest::Get(_) => (accounts::GET, None),
-        FileRequest::Set(set) => (accounts::SET, Some(set.data.0)),
-        FileRequest::Write(write) => {
-            at = Some(alloc::format!("{}", write.offset));
-            (accounts::WRITE, Some(write.data.0))
-        }
+    let (name, item) = (Text(name), Text(item));
+    let call = match request {
+        FileRequest::Get(_) => accounts::Request::Get(accounts::GetRequest { name, item }),
+        FileRequest::Set(set) => accounts::Request::Set(accounts::SetRequest {
+            name,
+            item,
+            text: text(set.data.0)?,
+        }),
+        FileRequest::Write(write) => accounts::Request::Write(accounts::WriteRequest {
+            name,
+            item,
+            offset: write.offset,
+            text: text(write.data.0)?,
+        }),
         _ => return Err(denied),
     };
-    let text = match data.map(core::str::from_utf8) {
-        Some(Ok(text)) if !text.contains('\0') => Some(text),
-        Some(_) => return Err(denied),
-        None => None,
-    };
-    let mut payload = Vec::from(name.as_bytes());
-    for field in [Some(item), at.as_deref(), text].into_iter().flatten() {
-        payload.push(0);
-        payload.extend_from_slice(field.as_bytes());
-    }
-    let account = Header {
-        protocol: accounts::PROTOCOL,
-        method,
-    };
     let mut reply = [0; MAX_MESSAGE];
-    let Ok((accounts::DONE, bytes)) = call_message(USERS, account, &payload, &mut reply) else {
-        return Err(denied);
-    };
-    let sent = match request {
-        FileRequest::Get(get) => {
-            let start = usize::try_from(get.offset)
-                .ok()
-                .filter(|&start| start <= bytes.len())
-                .ok_or(file::Failure::TooLarge.value())?;
-            if header.transaction == 0 {
-                return Ok(());
-            }
-            let data = &bytes[start..bytes.len().min(start + file::MAX_DATA)];
-            let response = file::GetResponse { data: Bytes(data) };
-            protocol::answer(child, header, Ok(&response), file::SINCE)
+    let mut slot = 0;
+    let sent = if let FileRequest::Get(get) = request {
+        let got = accounts::call::<accounts::GetResponse<'_>>(USERS, &call, &mut reply, &mut slot)
+            .map_err(|_| denied)?;
+        let bytes = got.data.0;
+        let start = usize::try_from(get.offset)
+            .ok()
+            .filter(|&start| start <= bytes.len())
+            .ok_or(file::Failure::TooLarge.value())?;
+        if header.transaction == 0 {
+            return Ok(());
         }
-        _ if header.transaction == 0 => return Ok(()),
-        _ => protocol::answer(child, header, Ok(&file::SetResponse), file::SINCE),
+        let data = &bytes[start..bytes.len().min(start + file::MAX_DATA)];
+        let response = file::GetResponse { data: Bytes(data) };
+        protocol::answer(child, header, Ok(&response), file::SINCE)
+    } else {
+        accounts::call::<accounts::SetResponse>(USERS, &call, &mut reply, &mut slot)
+            .map_err(|_| denied)?;
+        if header.transaction == 0 {
+            return Ok(());
+        }
+        protocol::answer(child, header, Ok(&file::SetResponse), file::SINCE)
     };
     sent.map(drop).map_err(|_| denied)
 }
@@ -506,38 +510,86 @@ fn user(
         }
     }
     let (old, new) = request.text.split_once(' ').unwrap_or_default();
-    let (method, fields): (u32, &[&str]) = match request.action {
-        Account::Create => (accounts::CREATE, &[request.text]),
-        Account::Unlock => (accounts::UNLOCK, &[request.text]),
-        Account::Lock => (accounts::LOCK, &[]),
-        Account::Remove => (accounts::REMOVE, &[]),
-        Account::Erase => (accounts::ERASE, &[request.item]),
-        Account::Password => (accounts::PASSWORD, &[old, new.trim()]),
-        Account::Get => (accounts::GET, &[request.item]),
-        Account::Set => (accounts::SET, &[request.item, request.text]),
-        Account::Keep => (accounts::KEEP, &[request.item, request.text]),
-        Account::Recover => (accounts::RECOVER, &[old, new.trim()]),
+    let (old, new) = (Text(old), Text(new.trim()));
+    let (name, item, text) = (Text(request.name), Text(request.item), Text(request.text));
+    let call = match request.action {
+        Account::Create => accounts::Request::Create(accounts::CreateRequest {
+            name,
+            password: text,
+        }),
+        Account::Unlock => accounts::Request::Unlock(accounts::UnlockRequest {
+            name,
+            password: text,
+        }),
+        Account::Lock => accounts::Request::Lock(accounts::LockRequest { name }),
+        Account::Remove => accounts::Request::Remove(accounts::RemoveRequest { name }),
+        Account::Erase => accounts::Request::Erase(accounts::EraseRequest { name, item }),
+        Account::Password => {
+            accounts::Request::Password(accounts::PasswordRequest { name, old, new })
+        }
+        Account::Get => accounts::Request::Get(accounts::GetRequest { name, item }),
+        Account::Set => accounts::Request::Set(accounts::SetRequest {
+            name,
+            item,
+            text: Text(request.text),
+        }),
+        Account::Keep => accounts::Request::Keep(accounts::KeepRequest {
+            name,
+            item,
+            text: Text(request.text),
+        }),
+        Account::Recover => accounts::Request::Recover(accounts::RecoverRequest {
+            name,
+            code: Text(old.0),
+            new,
+        }),
     };
-    let mut payload = Vec::from(request.name.as_bytes());
-    for field in fields {
-        payload.push(0);
-        payload.extend_from_slice(field.as_bytes());
-    }
-    let header = Header {
-        protocol: accounts::PROTOCOL,
-        method,
+    let (name, item) = (request.name, request.item);
+    let mut slot = 0;
+    let shown = match request.action {
+        Account::Create => accounts::call::<accounts::CreateResponse<'_>>(
+            USERS, &call, reply, &mut slot,
+        )
+        .map(|created| {
+            writeln!(
+                console,
+                "created {name}\nrecovery key {}",
+                created.recovery.0
+            )
+        }),
+        Account::Get => accounts::call::<accounts::GetResponse<'_>>(USERS, &call, reply, &mut slot)
+            .map(|got| {
+                core::str::from_utf8(got.data.0)
+                    .unwrap_or("<binary>")
+                    .lines()
+                    .try_for_each(|line| writeln!(console, "{line}"))
+            }),
+        Account::Set | Account::Keep => {
+            accounts::call::<accounts::SetResponse>(USERS, &call, reply, &mut slot)
+                .map(|set| writeln!(console, "stored {item} sealed={}", set.sealed))
+        }
+        action => {
+            accounts::call::<accounts::UnlockResponse>(USERS, &call, reply, &mut slot).map(|_| {
+                match action {
+                    Account::Unlock => writeln!(console, "unlocked {name}"),
+                    Account::Lock => writeln!(console, "locked {name}"),
+                    Account::Remove => writeln!(console, "removed {name}"),
+                    Account::Erase => writeln!(console, "erased {item}"),
+                    Account::Password => writeln!(console, "password changed for {name}"),
+                    _ => writeln!(console, "recovered {name}"),
+                }
+            })
+        }
     };
-    match call_message(USERS, header, &payload, reply) {
-        Ok((accounts::DONE, answer)) => core::str::from_utf8(answer)
-            .unwrap_or("<binary>")
-            .lines()
-            .try_for_each(|line| writeln!(console, "{line}")),
-        Ok((_, reason)) => writeln!(
-            console,
-            "error: {}",
-            core::str::from_utf8(reason).unwrap_or_default()
-        ),
-        Err(error) => writeln!(console, "error: {error:?}"),
+    match shown {
+        Ok(written) => written,
+        Err(accounts::Fault::Failed(failure)) => {
+            writeln!(console, "error: {}", accounts::reason(failure))
+        }
+        Err(accounts::Fault::Status(code)) => writeln!(console, "error: status {code:#x}"),
+        // A field past its maximum does not encode.
+        Err(accounts::Fault::Channel(Error::BadCall)) => writeln!(console, "error: too long"),
+        Err(accounts::Fault::Channel(error)) => writeln!(console, "error: {error:?}"),
     }
 }
 
