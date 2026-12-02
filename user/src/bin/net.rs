@@ -19,7 +19,6 @@ use adkos_user::{
     virtio::{self, DEVICE_WRITES, Queue},
     wait_any, write, yield_now,
 };
-use adkos_wire::control::HELLO;
 use adkos_wire::{Bytes, Header, Kind, Wire, message, status};
 
 adkos_user::entry!(main);
@@ -226,6 +225,7 @@ fn run(interrupts: bool) -> Result<(), Error> {
             owner,
             pending: None,
             lane: None,
+            session: protocol::Session::default(),
         })
         .collect();
     let mut issued = SHELL;
@@ -455,8 +455,8 @@ fn settle(clients: &mut [Client], net: &mut Net<'_>) {
         let Some(wait) = client.pending else {
             continue;
         };
-        let Ok(request) = Request::decode(&wait.header, &wait.body[..wait.len], &[], socket::SINCE)
-        else {
+        let level = client.session.speak(socket::SINCE);
+        let Ok(request) = Request::decode(&wait.header, &wait.body[..wait.len], &[], level) else {
             client.pending = None;
             continue;
         };
@@ -474,6 +474,7 @@ struct Client {
     owner: Owner,
     pending: Option<Deferred>,
     lane: Option<Lane>,
+    session: protocol::Session,
 }
 
 enum Served {
@@ -536,12 +537,21 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
         }
         return Served::Busy;
     };
-    let client = &clients[index];
-    if header.method == HELLO && !carried {
-        let _ = protocol::welcome(channel, &header, body, socket::SINCE, socket::SINCE);
+    let session = &mut clients[index].session;
+    let level = if carried {
+        Some(session.speak(socket::SINCE))
+    } else {
+        let levels = (socket::SINCE, socket::SINCE);
+        protocol::accept(channel, session, &header, body, levels).unwrap_or(None)
+    };
+    let Some(level) = level else {
+        if let Some(moved) = moved {
+            let _ = close(moved);
+        }
         return Served::Busy;
-    }
-    let request = match Request::decode(&header, body, moved.as_slice(), socket::SINCE) {
+    };
+    let client = &clients[index];
+    let request = match Request::decode(&header, body, moved.as_slice(), level) {
         Ok(request) if !carried || socket::on_lane(request.method()) => request,
         failed => {
             if let Some(moved) = moved {
@@ -570,6 +580,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
                 owner: child,
                 pending: None,
                 lane: None,
+                session: protocol::Session::default(),
             });
             Ok(Outcome::Done)
         }

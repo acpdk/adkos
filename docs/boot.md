@@ -598,7 +598,8 @@ checksum before it trusts a byte, and drops IPv4 fragments.
 
 **Sockets.** `net` serves the socket protocol of `idl/socket.adl` to any
 program the shell hands a network channel, one request and one answer at a
-time, and answers `hello` and bad requests instead of stopping. A program
+time, keeps the level each channel's first request fixes (`hello` or the
+first level), and answers bad requests and a late `hello` instead of stopping. A program
 opens a lane on that channel (`app::Network`) so payloads skip the kernel; the
 lane carries every call but `open` and `network`, which lend channels, while
 the shell's own calls stay on the channel: `listen`, `accept`, `connect`,
