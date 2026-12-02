@@ -95,10 +95,10 @@ impl Engine {
         }
     }
 
-    const fn can_remap(&self, x2apic: bool) -> bool {
+    fn can_remap(&self, x2apic: bool) -> bool {
         match self {
             Self::Intel(iommu) => iommu.can_remap(x2apic),
-            Self::Amd(_) => true,
+            Self::Amd(_) => AmdIommu::can_remap(arch::apic_id()),
         }
     }
 
@@ -109,8 +109,6 @@ impl Engine {
         }
     }
 
-    /// Returns the Intel handle to place in the message, or none when the message keeps
-    /// its usual format.
     fn remap(
         &mut self,
         unit: &mut Unit,

@@ -207,7 +207,6 @@ pub struct AmdUnit {
     pub segment: u16,
     pub kind: u8,
     pub ranges: [Option<(u16, u16)>; MAX_SCOPE],
-    /// The I/O APICs whose interrupts pass through this unit, by ID with their requester ID.
     pub io_apics: [Option<(u8, u16)>; MAX_IO_APICS],
 }
 
@@ -295,18 +294,17 @@ fn amd_devices<const N: usize>(mut bytes: &[u8]) -> AmdDevices<N> {
         {
             *slot = Some(range);
         }
-        let at = || u16::from_le_bytes([entry[5], entry[6]]);
-        if kind == 0x42 || kind == 0x43 {
-            let at = at();
-            if let Some(slot) = slots.next() {
-                *slot = Some((at, at));
-            }
+        let id = || u16::from_le_bytes([entry[5], entry[6]]);
+        if (kind == 0x42 || kind == 0x43)
+            && let Some(slot) = slots.next()
+        {
+            *slot = Some((id(), id()));
         }
         if kind == 0x48
             && entry[7] == SPECIAL_IO_APIC
             && let Some(slot) = apic_slots.next()
         {
-            *slot = Some((entry[4], at()));
+            *slot = Some((entry[4], id()));
         }
         bytes = &bytes[len..];
     }
