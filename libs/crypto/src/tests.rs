@@ -78,7 +78,6 @@ fn hashes_match_reference_values() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "takes minutes under Miri")]
 fn argon2id_matches_the_reference_implementation() {
     for (memory_kib, passes, expected) in [
         (
