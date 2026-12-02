@@ -111,7 +111,7 @@ impl Network {
     /// Asks the parent for a channel to the network service and opens a lane on it.
     pub fn ask() -> Result<Self, Error> {
         let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
-        let request = socket::Request::Network(socket::NetworkRequest);
+        let request = socket::Request::Network(socket::NetworkRequest::default());
         let answer: socket::NetworkResponse =
             socket::call(PARENT, &request, &mut buffer, &mut slot).map_err(|fault| {
                 match socket::error(fault) {
@@ -133,20 +133,22 @@ impl Network {
     }
 
     pub fn resolve(&self, name: &str) -> Result<Address, Error> {
-        let request = socket::Request::Resolve(socket::ResolveRequest {
-            name: Text(name),
-            patience: PATIENCE_MS,
-        });
+        let request = socket::Request::Resolve(
+            socket::ResolveRequest::default()
+                .with_name(Text(name))
+                .with_patience(PATIENCE_MS),
+        );
         let found: socket::ResolveResponse = self.call(&request, &mut [0; lane::MESSAGE])?;
         Ok(found.address.to_le_bytes())
     }
 
     pub fn connect(&self, address: Address, port: u16) -> Result<Stream<'_>, Error> {
-        let request = socket::Request::Connect(socket::ConnectRequest {
-            address: u32::from_le_bytes(address),
-            port,
-            patience: PATIENCE_MS,
-        });
+        let request = socket::Request::Connect(
+            socket::ConnectRequest::default()
+                .with_address(u32::from_le_bytes(address))
+                .with_port(port)
+                .with_patience(PATIENCE_MS),
+        );
         let opened: socket::ConnectResponse = self.call(&request, &mut [0; lane::MESSAGE])?;
         Ok(Stream {
             network: self,
@@ -167,20 +169,22 @@ impl Stream<'_> {
         let mut sent = 0;
         while sent < bytes.len() {
             let end = bytes.len().min(sent + socket::MAX_DATA);
-            let request = socket::Request::Write(socket::WriteRequest {
-                id: self.id,
-                data: Bytes(&bytes[sent..end]),
-            });
+            let request = socket::Request::Write(
+                socket::WriteRequest::default()
+                    .with_id(self.id)
+                    .with_data(Bytes(&bytes[sent..end])),
+            );
             let written: socket::WriteResponse = self
                 .network
                 .call(&request, &mut reply)
                 .map_err(|_| Error::PeerClosed)?;
             sent += usize::from(written.written);
             if sent < bytes.len() {
-                let request = socket::Request::Writable(socket::WritableRequest {
-                    id: self.id,
-                    patience: PATIENCE_MS,
-                });
+                let request = socket::Request::Writable(
+                    socket::WritableRequest::default()
+                        .with_id(self.id)
+                        .with_patience(PATIENCE_MS),
+                );
                 let room: socket::WritableResponse = self
                     .network
                     .call(&request, &mut reply)
@@ -196,10 +200,11 @@ impl Stream<'_> {
     pub fn read_to_end(&self) -> Result<Vec<u8>, Error> {
         let mut received = Vec::new();
         let mut reply = [0; lane::MESSAGE];
-        let request = socket::Request::Read(socket::ReadRequest {
-            id: self.id,
-            patience: PATIENCE_MS,
-        });
+        let request = socket::Request::Read(
+            socket::ReadRequest::default()
+                .with_id(self.id)
+                .with_patience(PATIENCE_MS),
+        );
         loop {
             match self
                 .network
@@ -218,7 +223,7 @@ impl Stream<'_> {
 
 impl Drop for Stream<'_> {
     fn drop(&mut self) {
-        let request = socket::Request::Close(socket::CloseRequest { id: self.id });
+        let request = socket::Request::Close(socket::CloseRequest::default().with_id(self.id));
         let _ = self
             .network
             .call::<socket::CloseResponse>(&request, &mut [0; lane::MESSAGE]);

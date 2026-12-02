@@ -401,6 +401,7 @@ impl Service {
                 self.release(&blob).map(|secret| (secret, blob))
             }
             volume::Request::None(_) => Ok(([0; SECRET], Vec::new())),
+            _ => Err("no storage"),
         };
         let key = opened
             .as_ref()
@@ -409,19 +410,16 @@ impl Service {
         let level = volume::SINCE;
         let sent = match (&request, &opened, &key) {
             (volume::Request::None(_), Ok(_), _) => {
-                protocol::answer(FILES, &header, Ok(&volume::NoneResponse), level)
+                protocol::answer(FILES, &header, Ok(&volume::NoneResponse::default()), level)
             }
             (volume::Request::New(_), Ok((_, sealed)), Some(key)) => {
-                let response = volume::NewResponse {
-                    key: wire::Bytes(key),
-                    sealed: wire::Bytes(sealed),
-                };
+                let response = volume::NewResponse::default()
+                    .with_key(wire::Bytes(key))
+                    .with_sealed(wire::Bytes(sealed));
                 protocol::answer(FILES, &header, Ok(&response), level)
             }
             (volume::Request::Open(_), Ok(_), Some(key)) => {
-                let response = volume::OpenResponse {
-                    key: wire::Bytes(key),
-                };
+                let response = volume::OpenResponse::default().with_key(wire::Bytes(key));
                 protocol::answer(FILES, &header, Ok(&response), level)
             }
             _ => Err(adkos_user::Error::BadCall),
@@ -719,15 +717,16 @@ fn account_name<'r>(request: &Request<'r>) -> &'r str {
     match *request {
         Request::Create(account::CreateRequest { name, .. })
         | Request::Unlock(account::UnlockRequest { name, .. })
-        | Request::Lock(account::LockRequest { name })
+        | Request::Lock(account::LockRequest { name, .. })
         | Request::Get(account::GetRequest { name, .. })
         | Request::Set(account::SetRequest { name, .. })
         | Request::Password(account::PasswordRequest { name, .. })
-        | Request::Remove(account::RemoveRequest { name })
+        | Request::Remove(account::RemoveRequest { name, .. })
         | Request::Erase(account::EraseRequest { name, .. })
         | Request::Keep(account::KeepRequest { name, .. })
         | Request::Recover(account::RecoverRequest { name, .. })
         | Request::Write(account::WriteRequest { name, .. }) => name.0,
+        _ => "",
     }
 }
 
@@ -861,23 +860,23 @@ fn fail(request: &wire::Header, code: u32) -> Result<(), adkos_user::Error> {
 fn reply(request: &wire::Header, answer: Result<Answer, Failure>) -> Result<(), adkos_user::Error> {
     let level = account::SINCE;
     let sent = match answer {
-        Ok(Answer::Done) => protocol::answer(SHELL, request, Ok(&account::UnlockResponse), level),
+        Ok(Answer::Done) => protocol::answer(
+            SHELL,
+            request,
+            Ok(&account::UnlockResponse::default()),
+            level,
+        ),
         Ok(Answer::Recovery(code)) => {
-            let response = account::CreateResponse {
-                recovery: wire::Text(&code),
-            };
+            let response = account::CreateResponse::default().with_recovery(wire::Text(&code));
             protocol::answer(SHELL, request, Ok(&response), level)
         }
         Ok(Answer::Data(data)) => {
-            let response = account::GetResponse {
-                data: wire::Bytes(&data),
-            };
+            let response = account::GetResponse::default().with_data(wire::Bytes(&data));
             protocol::answer(SHELL, request, Ok(&response), level)
         }
         Ok(Answer::Sealed(sealed)) => {
-            let response = account::SetResponse {
-                sealed: u32::try_from(sealed).unwrap_or(u32::MAX),
-            };
+            let response = account::SetResponse::default()
+                .with_sealed(u32::try_from(sealed).unwrap_or(u32::MAX));
             protocol::answer(SHELL, request, Ok(&response), level)
         }
         Err(failure) => return fail(request, code(failure).value()),

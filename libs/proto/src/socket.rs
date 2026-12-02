@@ -19,6 +19,7 @@ pub const MAX_DATAGRAM: usize = 1472;
 pub const MAX_NAME: usize = 253;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Failure {
     /// Not allowed: the port is taken, the share is spent, or only the
     /// shell may ask.
@@ -72,11 +73,48 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Failure {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true, true, true]) {
+            1 => Self::Closed,
+            2 => Self::Unreachable,
+            3 => Self::NotFound,
+            4 => Self::TimedOut,
+            _ => Self::Refused,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct Connection {
     pub id: u16,
     pub address: u32,
     pub port: u16,
+}
+
+impl Connection {
+    /// Sets `id`.
+    #[must_use]
+    pub const fn with_id(mut self, id: u16) -> Self {
+        self.id = id;
+        self
+    }
+
+    /// Sets `address`.
+    #[must_use]
+    pub const fn with_address(mut self, address: u32) -> Self {
+        self.address = address;
+        self
+    }
+
+    /// Sets `port`.
+    #[must_use]
+    pub const fn with_port(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
 }
 
 impl wire::Wire<'_> for Connection {
@@ -96,11 +134,46 @@ impl wire::Wire<'_> for Connection {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Connection {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            id: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            address: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            port: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct Datagram<'a> {
     pub address: u32,
     pub port: u16,
     pub data: wire::Bytes<'a, MAX_DATAGRAM>,
+}
+
+impl<'a> Datagram<'a> {
+    /// Sets `address`.
+    #[must_use]
+    pub const fn with_address(mut self, address: u32) -> Self {
+        self.address = address;
+        self
+    }
+
+    /// Sets `port`.
+    #[must_use]
+    pub const fn with_port(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
+
+    /// Sets `data`.
+    #[must_use]
+    pub const fn with_data(mut self, data: wire::Bytes<'a, MAX_DATAGRAM>) -> Self {
+        self.data = data;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for Datagram<'a> {
@@ -120,6 +193,17 @@ impl<'a> wire::Wire<'a> for Datagram<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Datagram<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            address: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            port: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Lends `channel` to a new client with up to this many connections and
 /// ports of the sender's share.
 ///
@@ -128,10 +212,34 @@ pub const OPEN: u32 = 0;
 
 /// The request of [`OPEN`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct OpenRequest {
     pub connections: u8,
     pub ports: u8,
     pub channel: wire::Handle,
+}
+
+impl OpenRequest {
+    /// Sets `connections`.
+    #[must_use]
+    pub const fn with_connections(mut self, connections: u8) -> Self {
+        self.connections = connections;
+        self
+    }
+
+    /// Sets `ports`.
+    #[must_use]
+    pub const fn with_ports(mut self, ports: u8) -> Self {
+        self.ports = ports;
+        self
+    }
+
+    /// Sets `channel`.
+    #[must_use]
+    pub const fn with_channel(mut self, channel: wire::Handle) -> Self {
+        self.channel = channel;
+        self
+    }
 }
 
 impl wire::Wire<'_> for OpenRequest {
@@ -151,8 +259,20 @@ impl wire::Wire<'_> for OpenRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for OpenRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            connections: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            ports: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            channel: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`OPEN`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct OpenResponse;
 
 impl wire::Wire<'_> for OpenResponse {
@@ -165,6 +285,13 @@ impl wire::Wire<'_> for OpenResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for OpenResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 /// Asks the parent for a channel of its own to the network service.
 ///
 /// Fails with [`Failure`].
@@ -172,6 +299,7 @@ pub const NETWORK: u32 = 1;
 
 /// The request of [`NETWORK`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct NetworkRequest;
 
 impl wire::Wire<'_> for NetworkRequest {
@@ -184,10 +312,27 @@ impl wire::Wire<'_> for NetworkRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for NetworkRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 /// The response to [`NETWORK`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct NetworkResponse {
     pub channel: wire::Handle,
+}
+
+impl NetworkResponse {
+    /// Sets `channel`.
+    #[must_use]
+    pub const fn with_channel(mut self, channel: wire::Handle) -> Self {
+        self.channel = channel;
+        self
+    }
 }
 
 impl wire::Wire<'_> for NetworkResponse {
@@ -203,14 +348,33 @@ impl wire::Wire<'_> for NetworkResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for NetworkResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            channel: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 ///
 /// Fails with [`Failure`].
 pub const LISTEN: u32 = 2;
 
 /// The request of [`LISTEN`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ListenRequest {
     pub port: u16,
+}
+
+impl ListenRequest {
+    /// Sets `port`.
+    #[must_use]
+    pub const fn with_port(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
 }
 
 impl wire::Wire<'_> for ListenRequest {
@@ -226,8 +390,18 @@ impl wire::Wire<'_> for ListenRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for ListenRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            port: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`LISTEN`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ListenResponse;
 
 impl wire::Wire<'_> for ListenResponse {
@@ -240,14 +414,31 @@ impl wire::Wire<'_> for ListenResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for ListenResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 ///
 /// Fails with [`Failure`].
 pub const BIND: u32 = 3;
 
 /// The request of [`BIND`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct BindRequest {
     pub port: u16,
+}
+
+impl BindRequest {
+    /// Sets `port`.
+    #[must_use]
+    pub const fn with_port(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
 }
 
 impl wire::Wire<'_> for BindRequest {
@@ -263,8 +454,18 @@ impl wire::Wire<'_> for BindRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for BindRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            port: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`BIND`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct BindResponse;
 
 impl wire::Wire<'_> for BindResponse {
@@ -277,6 +478,13 @@ impl wire::Wire<'_> for BindResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for BindResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 /// Starts or checks a connection; waits until it opens.
 ///
 /// Fails with [`Failure`].
@@ -284,10 +492,34 @@ pub const CONNECT: u32 = 4;
 
 /// The request of [`CONNECT`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ConnectRequest {
     pub address: u32,
     pub port: u16,
     pub patience: u32,
+}
+
+impl ConnectRequest {
+    /// Sets `address`.
+    #[must_use]
+    pub const fn with_address(mut self, address: u32) -> Self {
+        self.address = address;
+        self
+    }
+
+    /// Sets `port`.
+    #[must_use]
+    pub const fn with_port(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
+
+    /// Sets `patience`.
+    #[must_use]
+    pub const fn with_patience(mut self, patience: u32) -> Self {
+        self.patience = patience;
+        self
+    }
 }
 
 impl wire::Wire<'_> for ConnectRequest {
@@ -307,10 +539,31 @@ impl wire::Wire<'_> for ConnectRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for ConnectRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            address: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            port: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            patience: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`CONNECT`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ConnectResponse {
     pub id: u16,
+}
+
+impl ConnectResponse {
+    /// Sets `id`.
+    #[must_use]
+    pub const fn with_id(mut self, id: u16) -> Self {
+        self.id = id;
+        self
+    }
 }
 
 impl wire::Wire<'_> for ConnectResponse {
@@ -326,6 +579,15 @@ impl wire::Wire<'_> for ConnectResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for ConnectResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            id: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// A connection that arrived on a listening port, if any.
 ///
 /// Fails with [`Failure`].
@@ -333,8 +595,18 @@ pub const ACCEPT: u32 = 5;
 
 /// The request of [`ACCEPT`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct AcceptRequest {
     pub port: u16,
+}
+
+impl AcceptRequest {
+    /// Sets `port`.
+    #[must_use]
+    pub const fn with_port(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
 }
 
 impl wire::Wire<'_> for AcceptRequest {
@@ -350,10 +622,29 @@ impl wire::Wire<'_> for AcceptRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for AcceptRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            port: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`ACCEPT`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct AcceptResponse {
     pub connection: Option<Connection>,
+}
+
+impl AcceptResponse {
+    /// Sets `connection`.
+    #[must_use]
+    pub const fn with_connection(mut self, connection: Option<Connection>) -> Self {
+        self.connection = connection;
+        self
+    }
 }
 
 impl wire::Wire<'_> for AcceptResponse {
@@ -369,6 +660,15 @@ impl wire::Wire<'_> for AcceptResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for AcceptResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            connection: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Received bytes, none if nothing arrived; fails once the peer closed
 /// and everything was read.
 ///
@@ -377,9 +677,26 @@ pub const READ: u32 = 6;
 
 /// The request of [`READ`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ReadRequest {
     pub id: u16,
     pub patience: u32,
+}
+
+impl ReadRequest {
+    /// Sets `id`.
+    #[must_use]
+    pub const fn with_id(mut self, id: u16) -> Self {
+        self.id = id;
+        self
+    }
+
+    /// Sets `patience`.
+    #[must_use]
+    pub const fn with_patience(mut self, patience: u32) -> Self {
+        self.patience = patience;
+        self
+    }
 }
 
 impl wire::Wire<'_> for ReadRequest {
@@ -397,10 +714,30 @@ impl wire::Wire<'_> for ReadRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for ReadRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            id: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            patience: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`READ`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ReadResponse<'a> {
     pub data: wire::Bytes<'a, MAX_DATA>,
+}
+
+impl<'a> ReadResponse<'a> {
+    /// Sets `data`.
+    #[must_use]
+    pub const fn with_data(mut self, data: wire::Bytes<'a, MAX_DATA>) -> Self {
+        self.data = data;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for ReadResponse<'a> {
@@ -416,6 +753,15 @@ impl<'a> wire::Wire<'a> for ReadResponse<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for ReadResponse<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Queues bytes and says how many fit.
 ///
 /// Fails with [`Failure`].
@@ -423,9 +769,26 @@ pub const WRITE: u32 = 7;
 
 /// The request of [`WRITE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct WriteRequest<'a> {
     pub id: u16,
     pub data: wire::Bytes<'a, MAX_DATA>,
+}
+
+impl<'a> WriteRequest<'a> {
+    /// Sets `id`.
+    #[must_use]
+    pub const fn with_id(mut self, id: u16) -> Self {
+        self.id = id;
+        self
+    }
+
+    /// Sets `data`.
+    #[must_use]
+    pub const fn with_data(mut self, data: wire::Bytes<'a, MAX_DATA>) -> Self {
+        self.data = data;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for WriteRequest<'a> {
@@ -443,10 +806,30 @@ impl<'a> wire::Wire<'a> for WriteRequest<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for WriteRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            id: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`WRITE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct WriteResponse {
     pub written: u16,
+}
+
+impl WriteResponse {
+    /// Sets `written`.
+    #[must_use]
+    pub const fn with_written(mut self, written: u16) -> Self {
+        self.written = written;
+        self
+    }
 }
 
 impl wire::Wire<'_> for WriteResponse {
@@ -462,6 +845,15 @@ impl wire::Wire<'_> for WriteResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for WriteResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            written: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Room to write; waits until there is some.
 ///
 /// Fails with [`Failure`].
@@ -469,9 +861,26 @@ pub const WRITABLE: u32 = 8;
 
 /// The request of [`WRITABLE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct WritableRequest {
     pub id: u16,
     pub patience: u32,
+}
+
+impl WritableRequest {
+    /// Sets `id`.
+    #[must_use]
+    pub const fn with_id(mut self, id: u16) -> Self {
+        self.id = id;
+        self
+    }
+
+    /// Sets `patience`.
+    #[must_use]
+    pub const fn with_patience(mut self, patience: u32) -> Self {
+        self.patience = patience;
+        self
+    }
 }
 
 impl wire::Wire<'_> for WritableRequest {
@@ -489,10 +898,30 @@ impl wire::Wire<'_> for WritableRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for WritableRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            id: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            patience: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`WRITABLE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct WritableResponse {
     pub room: u16,
+}
+
+impl WritableResponse {
+    /// Sets `room`.
+    #[must_use]
+    pub const fn with_room(mut self, room: u16) -> Self {
+        self.room = room;
+        self
+    }
 }
 
 impl wire::Wire<'_> for WritableResponse {
@@ -508,14 +937,33 @@ impl wire::Wire<'_> for WritableResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for WritableResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            room: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 ///
 /// Fails with [`Failure`].
 pub const CLOSE: u32 = 9;
 
 /// The request of [`CLOSE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct CloseRequest {
     pub id: u16,
+}
+
+impl CloseRequest {
+    /// Sets `id`.
+    #[must_use]
+    pub const fn with_id(mut self, id: u16) -> Self {
+        self.id = id;
+        self
+    }
 }
 
 impl wire::Wire<'_> for CloseRequest {
@@ -531,8 +979,18 @@ impl wire::Wire<'_> for CloseRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for CloseRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            id: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`CLOSE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct CloseResponse;
 
 impl wire::Wire<'_> for CloseResponse {
@@ -545,14 +1003,31 @@ impl wire::Wire<'_> for CloseResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for CloseResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 ///
 /// Fails with [`Failure`].
 pub const RECEIVE_FROM: u32 = 10;
 
 /// The request of [`RECEIVE_FROM`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ReceiveFromRequest {
     pub port: u16,
+}
+
+impl ReceiveFromRequest {
+    /// Sets `port`.
+    #[must_use]
+    pub const fn with_port(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
 }
 
 impl wire::Wire<'_> for ReceiveFromRequest {
@@ -568,10 +1043,29 @@ impl wire::Wire<'_> for ReceiveFromRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for ReceiveFromRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            port: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`RECEIVE_FROM`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ReceiveFromResponse<'a> {
     pub datagram: Option<Datagram<'a>>,
+}
+
+impl<'a> ReceiveFromResponse<'a> {
+    /// Sets `datagram`.
+    #[must_use]
+    pub const fn with_datagram(mut self, datagram: Option<Datagram<'a>>) -> Self {
+        self.datagram = datagram;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for ReceiveFromResponse<'a> {
@@ -587,17 +1081,57 @@ impl<'a> wire::Wire<'a> for ReceiveFromResponse<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for ReceiveFromResponse<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            datagram: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 ///
 /// Fails with [`Failure`].
 pub const SEND_TO: u32 = 11;
 
 /// The request of [`SEND_TO`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct SendToRequest<'a> {
     pub port: u16,
     pub address: u32,
     pub remote: u16,
     pub data: wire::Bytes<'a, MAX_DATAGRAM>,
+}
+
+impl<'a> SendToRequest<'a> {
+    /// Sets `port`.
+    #[must_use]
+    pub const fn with_port(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
+
+    /// Sets `address`.
+    #[must_use]
+    pub const fn with_address(mut self, address: u32) -> Self {
+        self.address = address;
+        self
+    }
+
+    /// Sets `remote`.
+    #[must_use]
+    pub const fn with_remote(mut self, remote: u16) -> Self {
+        self.remote = remote;
+        self
+    }
+
+    /// Sets `data`.
+    #[must_use]
+    pub const fn with_data(mut self, data: wire::Bytes<'a, MAX_DATAGRAM>) -> Self {
+        self.data = data;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for SendToRequest<'a> {
@@ -619,8 +1153,21 @@ impl<'a> wire::Wire<'a> for SendToRequest<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for SendToRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            port: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            address: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            remote: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`SEND_TO`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct SendToResponse;
 
 impl wire::Wire<'_> for SendToResponse {
@@ -633,6 +1180,13 @@ impl wire::Wire<'_> for SendToResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for SendToResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 /// The address of a name; waits for the answer.
 ///
 /// Fails with [`Failure`].
@@ -640,9 +1194,26 @@ pub const RESOLVE: u32 = 12;
 
 /// The request of [`RESOLVE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ResolveRequest<'a> {
     pub name: wire::Text<'a, MAX_NAME>,
     pub patience: u32,
+}
+
+impl<'a> ResolveRequest<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets `patience`.
+    #[must_use]
+    pub const fn with_patience(mut self, patience: u32) -> Self {
+        self.patience = patience;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for ResolveRequest<'a> {
@@ -660,10 +1231,30 @@ impl<'a> wire::Wire<'a> for ResolveRequest<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for ResolveRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            patience: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`RESOLVE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ResolveResponse {
     pub address: u32,
+}
+
+impl ResolveResponse {
+    /// Sets `address`.
+    #[must_use]
+    pub const fn with_address(mut self, address: u32) -> Self {
+        self.address = address;
+        self
+    }
 }
 
 impl wire::Wire<'_> for ResolveResponse {
@@ -679,6 +1270,15 @@ impl wire::Wire<'_> for ResolveResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for ResolveResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            address: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Sets the name server, or with port 0 goes back to the one the lease
 /// gave; only the shell may.
 ///
@@ -687,9 +1287,26 @@ pub const SERVER: u32 = 13;
 
 /// The request of [`SERVER`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ServerRequest {
     pub address: u32,
     pub port: u16,
+}
+
+impl ServerRequest {
+    /// Sets `address`.
+    #[must_use]
+    pub const fn with_address(mut self, address: u32) -> Self {
+        self.address = address;
+        self
+    }
+
+    /// Sets `port`.
+    #[must_use]
+    pub const fn with_port(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
 }
 
 impl wire::Wire<'_> for ServerRequest {
@@ -707,8 +1324,19 @@ impl wire::Wire<'_> for ServerRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for ServerRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            address: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            port: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`SERVER`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ServerResponse;
 
 impl wire::Wire<'_> for ServerResponse {
@@ -718,6 +1346,13 @@ impl wire::Wire<'_> for ServerResponse {
 
     fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Ok(Self)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for ServerResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
     }
 }
 
@@ -759,6 +1394,7 @@ pub const fn on_lane(method: u32) -> bool {
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request<'a> {
     Open(OpenRequest),
     Network(NetworkRequest),
@@ -856,6 +1492,30 @@ impl<'a> Request<'a> {
             Self::SendTo(body) => wire::message(header, body, level, bytes, handles),
             Self::Resolve(body) => wire::message(header, body, level, bytes, handles),
             Self::Server(body) => wire::message(header, body, level, bytes, handles),
+        }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        match source.pick(&[
+            true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+        ]) {
+            1 => Self::Network(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            2 => Self::Listen(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            3 => Self::Bind(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            4 => Self::Connect(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            5 => Self::Accept(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            6 => Self::Read(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            7 => Self::Write(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            8 => Self::Writable(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            9 => Self::Close(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            10 => Self::ReceiveFrom(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            11 => Self::SendTo(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            12 => Self::Resolve(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            13 => Self::Server(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }
@@ -972,5 +1632,135 @@ mod tests {
                 Err(wire::Error::Header)
             );
         }
+    }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            Connection::default()
+                .with_id(<u16>::default())
+                .with_address(<u32>::default())
+                .with_port(<u16>::default()),
+            Connection::default()
+        );
+        assert_eq!(
+            Datagram::default()
+                .with_address(<u32>::default())
+                .with_port(<u16>::default())
+                .with_data(<wire::Bytes<'_, MAX_DATAGRAM>>::default()),
+            Datagram::default()
+        );
+        assert_eq!(
+            OpenRequest::default()
+                .with_connections(<u8>::default())
+                .with_ports(<u8>::default())
+                .with_channel(<wire::Handle>::default()),
+            OpenRequest::default()
+        );
+        assert_eq!(
+            NetworkResponse::default().with_channel(<wire::Handle>::default()),
+            NetworkResponse::default()
+        );
+        assert_eq!(
+            ListenRequest::default().with_port(<u16>::default()),
+            ListenRequest::default()
+        );
+        assert_eq!(
+            BindRequest::default().with_port(<u16>::default()),
+            BindRequest::default()
+        );
+        assert_eq!(
+            ConnectRequest::default()
+                .with_address(<u32>::default())
+                .with_port(<u16>::default())
+                .with_patience(<u32>::default()),
+            ConnectRequest::default()
+        );
+        assert_eq!(
+            ConnectResponse::default().with_id(<u16>::default()),
+            ConnectResponse::default()
+        );
+    }
+
+    #[test]
+    fn setters_build_values_1() {
+        assert_eq!(
+            AcceptRequest::default().with_port(<u16>::default()),
+            AcceptRequest::default()
+        );
+        assert_eq!(
+            AcceptResponse::default().with_connection(<Option<Connection>>::default()),
+            AcceptResponse::default()
+        );
+        assert_eq!(
+            ReadRequest::default()
+                .with_id(<u16>::default())
+                .with_patience(<u32>::default()),
+            ReadRequest::default()
+        );
+        assert_eq!(
+            ReadResponse::default().with_data(<wire::Bytes<'_, MAX_DATA>>::default()),
+            ReadResponse::default()
+        );
+        assert_eq!(
+            WriteRequest::default()
+                .with_id(<u16>::default())
+                .with_data(<wire::Bytes<'_, MAX_DATA>>::default()),
+            WriteRequest::default()
+        );
+        assert_eq!(
+            WriteResponse::default().with_written(<u16>::default()),
+            WriteResponse::default()
+        );
+        assert_eq!(
+            WritableRequest::default()
+                .with_id(<u16>::default())
+                .with_patience(<u32>::default()),
+            WritableRequest::default()
+        );
+        assert_eq!(
+            WritableResponse::default().with_room(<u16>::default()),
+            WritableResponse::default()
+        );
+    }
+
+    #[test]
+    fn setters_build_values_2() {
+        assert_eq!(
+            CloseRequest::default().with_id(<u16>::default()),
+            CloseRequest::default()
+        );
+        assert_eq!(
+            ReceiveFromRequest::default().with_port(<u16>::default()),
+            ReceiveFromRequest::default()
+        );
+        assert_eq!(
+            ReceiveFromResponse::default().with_datagram(<Option<Datagram<'_>>>::default()),
+            ReceiveFromResponse::default()
+        );
+        assert_eq!(
+            SendToRequest::default()
+                .with_port(<u16>::default())
+                .with_address(<u32>::default())
+                .with_remote(<u16>::default())
+                .with_data(<wire::Bytes<'_, MAX_DATAGRAM>>::default()),
+            SendToRequest::default()
+        );
+        assert_eq!(
+            ResolveRequest::default()
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_patience(<u32>::default()),
+            ResolveRequest::default()
+        );
+        assert_eq!(
+            ResolveResponse::default().with_address(<u32>::default()),
+            ResolveResponse::default()
+        );
+        assert_eq!(
+            ServerRequest::default()
+                .with_address(<u32>::default())
+                .with_port(<u16>::default()),
+            ServerRequest::default()
+        );
     }
 }
