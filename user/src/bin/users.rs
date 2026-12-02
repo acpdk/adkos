@@ -8,13 +8,16 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
+use adkos_proto::account::Request;
 use adkos_user::{
-    Header, MAX_MESSAGE, Registers, Text, account, clock, entropy, file, send_message, sleep,
-    volume, wait_message, write,
+    MAX_MESSAGE, Registers, Text, account, clock, close, entropy, file, protocol, sleep, volume,
+    write,
 };
 use adkos_vault::{
     AFTER_FIRST_UNLOCK, COST, FILE_RANDOM, KEY, Key, RECOVERY, UNLOCKED, WRAP_RANDOM,
 };
+use adkos_wire::control::HELLO;
+use adkos_wire::{self as wire, Kind, status};
 
 adkos_user::entry!(main);
 
@@ -383,34 +386,55 @@ impl Service {
                 Err(_) => return Err("startup"),
             }
         }
-        let mut request = [0; MAX_MESSAGE];
-        let (method, blob) = match wait_message(FILES, &mut request) {
-            Ok((header, blob, None)) if header.protocol == volume::PROTOCOL => {
-                (header.method, Vec::from(blob))
+        let mut buffer = [0; MAX_MESSAGE];
+        let (header, body, handle) =
+            protocol::wait_message(FILES, &mut buffer).map_err(|_| "no storage")?;
+        if let Some(handle) = handle {
+            let _ = close(handle);
+        }
+        let request =
+            volume::Request::decode(&header, body, &[], volume::SINCE).map_err(|_| "no storage")?;
+        let none = matches!(request, volume::Request::None(_));
+        let opened = match request {
+            volume::Request::New(_) => self.fresh(),
+            volume::Request::Open(open) => {
+                let blob = Vec::from(open.sealed.0);
+                self.release(&blob).map(|secret| (secret, blob))
             }
-            _ => return Err("no storage"),
+            volume::Request::None(_) => Ok(([0; SECRET], Vec::new())),
         };
-        let opened = match method {
-            volume::NEW => self.fresh(),
-            volume::OPEN => self.release(&blob).map(|secret| (secret, blob)),
-            _ => Ok(([0; SECRET], Vec::new())),
-        };
-        let answer = match &opened {
-            Ok((secret, sealed)) if method != volume::NONE => {
-                let key = adkos_crypto::derive(secret, VOLUME, b"");
-                (volume::KEY, [&key[..], sealed].concat())
+        let key = opened
+            .as_ref()
+            .ok()
+            .map(|(secret, _)| adkos_crypto::derive(secret, VOLUME, b""));
+        let level = volume::SINCE;
+        let sent = match (&request, &opened, &key) {
+            (volume::Request::None(_), Ok(_), _) => {
+                protocol::answer(FILES, &header, Ok(&volume::NoneResponse), level)
             }
-            Ok(_) => (volume::KEY, Vec::new()),
-            Err(_) => (volume::FAILED, Vec::new()),
+            (volume::Request::New(_), Ok((_, sealed)), Some(key)) => {
+                let response = volume::NewResponse {
+                    key: wire::Bytes(key),
+                    sealed: wire::Bytes(sealed),
+                };
+                protocol::answer(FILES, &header, Ok(&response), level)
+            }
+            (volume::Request::Open(_), Ok(_), Some(key)) => {
+                let response = volume::OpenResponse {
+                    key: wire::Bytes(key),
+                };
+                protocol::answer(FILES, &header, Ok(&response), level)
+            }
+            _ => Err(adkos_user::Error::BadCall),
         };
-        let header = Header {
-            protocol: volume::PROTOCOL,
-            method: answer.0,
-        };
-        send_message(FILES, header, &answer.1, None).map_err(|_| "no storage")?;
+        if sent.is_err() {
+            let refused = volume::Failure::Refused.value();
+            protocol::answer::<u32>(FILES, &header, Err(refused), level)
+                .map_err(|_| "no storage")?;
+        }
         let (mut secret, mut sealed) = opened?;
         self.files.directory(ROOT)?;
-        if method == volume::NONE {
+        if none {
             sealed = match self.files.read(MACHINE) {
                 Ok(sealed) => sealed,
                 Err("not found") => {
@@ -579,19 +603,26 @@ impl Service {
         Ok(())
     }
 
-    fn handle(
-        &mut self,
-        method: u32,
-        fields: &[&str],
-        out: &mut Text<ITEM>,
-    ) -> Result<(), Failure> {
+    fn handle(&mut self, request: &Request<'_>) -> Result<Answer, Failure> {
         let machine = self.machine?;
-        let (&name, rest) = fields.split_first().ok_or("bad request")?;
+        let name = account_name(request);
         if !valid(name) {
             return Err("bad name");
         }
-        match (method, rest) {
-            (account::CREATE, &[password]) if !password.is_empty() => {
+        let item = match request {
+            Request::Get(get) => Some(get.item.0),
+            Request::Set(set) => Some(set.item.0),
+            Request::Erase(erase) => Some(erase.item.0),
+            Request::Keep(keep) => Some(keep.item.0),
+            Request::Write(write) => Some(write.item.0),
+            _ => None,
+        };
+        if item.is_some_and(|item| !valid(item)) {
+            return Err("bad name");
+        }
+        match request {
+            Request::Create(create) if !create.password.0.is_empty() => {
+                let password = create.password.0;
                 match self.files.read(&alloc::format!("{ROOT}/{name}/key")) {
                     Err("not found") => {}
                     Ok(_) => return Err("exists"),
@@ -606,25 +637,25 @@ impl Service {
                 self.rewrap(name, password, &machine, &key, "key")?;
                 self.rewrap(name, code, &machine, &key, "recovery")?;
                 self.remember(name, key)?;
-                write!(out, "created {name}\nrecovery key {code}").map_err(|_| "output")
+                Ok(Answer::Recovery(String::from(code)))
             }
-            (account::UNLOCK, &[password]) => {
-                let key = self.check(name, password, &machine, "key")?;
+            Request::Unlock(unlock) => {
+                let key = self.check(name, unlock.password.0, &machine, "key")?;
                 self.remember(name, key)?;
-                write!(out, "unlocked {name}").map_err(|_| "output")
+                Ok(Answer::Done)
             }
-            (account::PASSWORD, &[old, new]) if !new.is_empty() => {
-                let key = self.check(name, old, &machine, "key")?;
-                self.rewrap(name, new, &machine, &key, "key")?;
-                write!(out, "password changed for {name}").map_err(|_| "output")
+            Request::Password(change) if !change.new.0.is_empty() => {
+                let key = self.check(name, change.old.0, &machine, "key")?;
+                self.rewrap(name, change.new.0, &machine, &key, "key")?;
+                Ok(Answer::Done)
             }
-            (account::RECOVER, &[code, new]) if !new.is_empty() => {
-                let key = self.check(name, code, &machine, "recovery")?;
-                self.rewrap(name, new, &machine, &key, "key")?;
+            Request::Recover(recover) if !recover.new.0.is_empty() => {
+                let key = self.check(name, recover.code.0, &machine, "recovery")?;
+                self.rewrap(name, recover.new.0, &machine, &key, "key")?;
                 self.remember(name, key)?;
-                write!(out, "recovered {name}").map_err(|_| "output")
+                Ok(Answer::Done)
             }
-            (account::REMOVE, &[]) => {
+            Request::Remove(_) => {
                 let home = alloc::format!("{ROOT}/{name}");
                 self.files.read(&alloc::format!("{home}/key"))?;
                 self.forget(name);
@@ -635,44 +666,93 @@ impl Service {
                     self.files.remove(&alloc::format!("{home}/{part}"))?;
                 }
                 self.files.remove(&home)?;
-                write!(out, "removed {name}").map_err(|_| "output")
+                Ok(Answer::Done)
             }
-            (account::ERASE, &[item]) if valid(item) => {
+            Request::Erase(erase) => {
                 self.key(name)?;
-                let path = alloc::format!("{ROOT}/{name}/files/{item}");
+                let path = alloc::format!("{ROOT}/{name}/files/{}", erase.item.0);
                 Files::check(file::remove(self.files.0, &path))?;
-                write!(out, "erased {item}").map_err(|_| "output")
+                Ok(Answer::Done)
             }
-            (account::LOCK, &[]) => {
+            Request::Lock(_) => {
                 self.key(name)?;
                 self.lock(name);
-                write!(out, "locked {name}").map_err(|_| "output")
+                Ok(Answer::Done)
             }
-            (method @ (account::SET | account::KEEP), &[item, text]) if valid(item) => {
-                let class = if method == account::SET {
-                    UNLOCKED
-                } else {
-                    AFTER_FIRST_UNLOCK
-                };
-                let sealed = self.store(name, item, text.as_bytes(), class)?;
-                write!(out, "stored {item} sealed={sealed}").map_err(|_| "output")
+            Request::Set(set) => self
+                .store(name, set.item.0, set.text.0.as_bytes(), UNLOCKED)
+                .map(Answer::Sealed),
+            Request::Keep(keep) => self
+                .store(
+                    name,
+                    keep.item.0,
+                    keep.text.0.as_bytes(),
+                    AFTER_FIRST_UNLOCK,
+                )
+                .map(Answer::Sealed),
+            Request::Write(write) => {
+                let offset = usize::try_from(write.offset).map_err(|_| "past the end")?;
+                self.write_at(name, write.item.0, offset, write.text.0.as_bytes())
+                    .map(Answer::Sealed)
             }
-            (account::WRITE, &[item, offset, text]) if valid(item) => {
-                let offset = offset.parse().map_err(|_| "bad request")?;
-                let sealed = self.write_at(name, item, offset, text.as_bytes())?;
-                write!(out, "stored {item} sealed={sealed}").map_err(|_| "output")
-            }
-            (account::GET, &[item]) if valid(item) => {
-                let (_, plain) = self.load(name, item)?;
-                out.bytes
-                    .get_mut(..plain.len())
-                    .ok_or("too large")?
-                    .copy_from_slice(&plain);
-                out.len = plain.len();
-                Ok(())
+            Request::Get(get) => {
+                let (_, plain) = self.load(name, get.item.0)?;
+                if plain.len() > ITEM {
+                    return Err("too large");
+                }
+                Ok(Answer::Data(plain))
             }
             _ => Err("bad request"),
         }
+    }
+}
+
+/// What a request answers when it succeeds.
+enum Answer {
+    Done,
+    Recovery(String),
+    Data(Vec<u8>),
+    Sealed(usize),
+}
+
+/// The account every request names first.
+fn account_name<'r>(request: &Request<'r>) -> &'r str {
+    match *request {
+        Request::Create(account::CreateRequest { name, .. })
+        | Request::Unlock(account::UnlockRequest { name, .. })
+        | Request::Lock(account::LockRequest { name })
+        | Request::Get(account::GetRequest { name, .. })
+        | Request::Set(account::SetRequest { name, .. })
+        | Request::Password(account::PasswordRequest { name, .. })
+        | Request::Remove(account::RemoveRequest { name })
+        | Request::Erase(account::EraseRequest { name, .. })
+        | Request::Keep(account::KeepRequest { name, .. })
+        | Request::Recover(account::RecoverRequest { name, .. })
+        | Request::Write(account::WriteRequest { name, .. }) => name.0,
+    }
+}
+
+/// The code the shell gets for a failure; the detailed reason stays here.
+fn code(failure: Failure) -> account::Failure {
+    use account::Failure as Code;
+    match failure {
+        "bad request" => Code::BadRequest,
+        "bad name" => Code::BadName,
+        "exists" => Code::Exists,
+        "not found" => Code::NotFound,
+        "locked" => Code::Locked,
+        "wrong password" => Code::WrongPassword,
+        "too many attempts, wait" => Code::TooManyAttempts,
+        "too many unlocked" => Code::TooManyUnlocked,
+        "too large" => Code::TooLarge,
+        "past the end" => Code::PastTheEnd,
+        "tampered" | "corrupt seal" => Code::Tampered,
+        "storage" => Code::Storage,
+        "storage full" => Code::StorageFull,
+        "storage device" => Code::StorageDevice,
+        "storage corrupt" => Code::StorageCorrupt,
+        "no storage" => Code::NoStorage,
+        _ => Code::Unavailable,
     }
 }
 
@@ -739,36 +819,65 @@ fn main(tpm: u64) -> u64 {
 }
 
 fn serve(service: &mut Service) -> u64 {
-    let mut request = [0; MAX_MESSAGE];
-    let mut out = Text::<ITEM>::new();
+    let mut buffer = [0; MAX_MESSAGE];
     loop {
-        let (method, payload) = match wait_message(SHELL, &mut request) {
-            Ok((header, payload, None)) if header.protocol == account::PROTOCOL => {
-                (header.method, payload)
+        let Ok((header, body, handle)) = protocol::wait_message(SHELL, &mut buffer) else {
+            return 0;
+        };
+        if let Some(handle) = handle {
+            let _ = close(handle);
+        }
+        if header.kind != Kind::Request {
+            continue;
+        }
+        let sent = match Request::decode(&header, body, &[], account::SINCE) {
+            Err(_) if header.method == HELLO => {
+                protocol::welcome(SHELL, &header, body, account::SINCE, account::SINCE).map(drop)
             }
-            _ => return 0,
-        };
-        out.len = 0;
-        let result = core::str::from_utf8(payload)
-            .map_err(|_| "bad request")
-            .and_then(|text| {
-                let fields: Vec<&str> = text.split('\0').collect();
-                service.handle(method, &fields, &mut out)
-            });
-        let answer = match result {
-            Ok(()) => account::DONE,
-            Err(failure) => {
-                out.len = 0;
-                let _ = write!(out, "{failure}");
-                account::FAILED
+            Ok(request) => {
+                let answer = service.handle(&request);
+                if header.transaction == 0 {
+                    continue;
+                }
+                reply(&header, answer)
             }
+            Err(_) if header.transaction == 0 => continue,
+            Err(wire::Error::Method) => fail(&header, status::UNKNOWN_METHOD),
+            Err(_) => fail(&header, status::BAD_MESSAGE),
         };
-        let header = Header {
-            protocol: account::PROTOCOL,
-            method: answer,
-        };
-        if send_message(SHELL, header, out.as_bytes(), None).is_err() {
+        if sent.is_err() {
             return 0;
         }
     }
+}
+
+fn fail(request: &wire::Header, code: u32) -> Result<(), adkos_user::Error> {
+    protocol::answer::<u32>(SHELL, request, Err(code), account::SINCE).map(drop)
+}
+
+fn reply(request: &wire::Header, answer: Result<Answer, Failure>) -> Result<(), adkos_user::Error> {
+    let level = account::SINCE;
+    let sent = match answer {
+        Ok(Answer::Done) => protocol::answer(SHELL, request, Ok(&account::UnlockResponse), level),
+        Ok(Answer::Recovery(code)) => {
+            let response = account::CreateResponse {
+                recovery: wire::Text(&code),
+            };
+            protocol::answer(SHELL, request, Ok(&response), level)
+        }
+        Ok(Answer::Data(data)) => {
+            let response = account::GetResponse {
+                data: wire::Bytes(&data),
+            };
+            protocol::answer(SHELL, request, Ok(&response), level)
+        }
+        Ok(Answer::Sealed(sealed)) => {
+            let response = account::SetResponse {
+                sealed: u32::try_from(sealed).unwrap_or(u32::MAX),
+            };
+            protocol::answer(SHELL, request, Ok(&response), level)
+        }
+        Err(failure) => return fail(request, code(failure).value()),
+    };
+    sent.map(drop)
 }

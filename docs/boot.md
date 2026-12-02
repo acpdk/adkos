@@ -497,7 +497,8 @@ After unsealing it, `users` extends PCR 15 and checks that a second unseal
 fails, so no later program can get the secret before a reboot. Without a TPM
 the machine secret is zero and only the password protects the keys.
 
-`files` asks `users` for the volume key before mounting (volume protocol 9):
+`files` asks `users` for the volume key before mounting, with one call of the
+`volume` protocol of `idl/volume.adl` (`none`, `new` or `open`):
 
 - a disk whose first sector starts with `adkos-scratch` is formatted
   encrypted: `users` makes and seals a new machine secret, `files` writes
@@ -509,7 +510,10 @@ the machine secret is zero and only the password protects the keys.
 - a plain `adkfs` disk mounts unencrypted (`encrypted=no`), and `users` keeps
   its sealed blob in `/file/users/machine`.
 
-The shell talks to `users` over the account protocol (8):
+The shell talks to `users` over the `account` protocol of `idl/account.adl`,
+whose failures are a typed code that the shell prints as a short reason
+(`wrong password`, `locked`, `not found`), while `users` keeps the detailed
+one to itself:
 `do /user/<name> create <password>`, `do /user/<name> unlock <password>`,
 `do /user/<name> lock`, `do /user/<name> password <old> <new>`,
 `set /user/<name>/<file> <text>` and
@@ -534,8 +538,8 @@ shell (handle 1). `run <program> [number] with <path>` is the powerbox: the
 person picks one file under `/file` or `/user/<name>`, and the shell answers
 `get`, `set` and `write` from that child (`file` requests with an empty path)
 for that file only, and `map` too for a file under `/file`; for a file under
-`/user/<name>` it turns them into the account protocol's `GET`, `SET` and
-`WRITE`, and `users` opens the sealed file, writes at the offset (at most its
+`/user/<name>` it turns them into the `account` calls `get`, `set` and
+`write`, and `users` opens the sealed file, writes at the offset (at most its
 size, at most 256 bytes in all) and seals it again in the same class; any
 request that names a path, or comes from a child given no file,
 answers `Denied`. `shout`, an allowed program, tries another path, then

@@ -142,6 +142,7 @@ Programs send and receive these messages with `adkos_user::protocol`:
 header, the body and the handle that came with it. `user/src/bin/ping.rs` and
 `pong.rs` show a whole exchange: `hello`, one-way requests that lend handles,
 and calls answered by transaction. `call` sends a request and waits for its
-answer, `answer` replies to one, and `welcome` answers a `hello`.
-`adkos_user::file` wraps the `file` protocol in one function per method, as
-`files`, the shell and `users` use it.
+answer, `ask` also decodes the answer or its typed failure, `answer`
+replies to a request, and `welcome` answers a `hello`. `adkos_user::file`
+wraps the `file` protocol in one function per method, and
+`adkos_user::account` gives `account` calls their failure reasons.

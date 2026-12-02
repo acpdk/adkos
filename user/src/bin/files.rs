@@ -12,8 +12,8 @@ use adkos_crypto::Xts;
 use adkos_fs::{BLOCK, Device, Error, Fs, Kind, MAX_BLOCKS};
 use adkos_proto::file::{self, Failure, Request};
 use adkos_user::{
-    FOREVER, Header, MAX_MESSAGE, MAX_SHARED_PAGES, Shared, Text, block, call_message, close,
-    duplicate, protocol, rights, volume, wait_any, write,
+    FOREVER, MAX_MESSAGE, MAX_SHARED_PAGES, Shared, Text, block, close, duplicate, protocol,
+    rights, volume, wait_any, write,
 };
 use adkos_wire::control::HELLO;
 use adkos_wire::{self as wire, Bytes, status};
@@ -84,16 +84,58 @@ impl Device for Volume {
     }
 }
 
-fn ask(users: u64, method: u32, blob: &[u8]) -> Option<Vec<u8>> {
-    let mut reply = [0; MAX_MESSAGE];
-    let header = Header {
-        protocol: volume::PROTOCOL,
-        method,
+/// Asks users for the key of the volume, and for a new volume the secret
+/// sealed to store in it.
+fn ask(users: u64, request: &volume::Request<'_>) -> Option<([u8; KEY], Vec<u8>)> {
+    let mut buffer = [0; MAX_MESSAGE];
+    let mut slot = 0;
+    let encode = |bytes: &mut [u8], handles: &mut [u64]| {
+        request.encode(protocol::CALL, volume::SINCE, bytes, handles)
     };
-    match call_message(users, header, blob, &mut reply) {
-        Ok((volume::KEY, answer)) => Some(Vec::from(answer)),
-        _ => None,
-    }
+    let (key, sealed) = match request {
+        volume::Request::New(_) => {
+            let answer: volume::NewResponse<'_> = protocol::ask(
+                users,
+                encode,
+                (&mut buffer, &mut slot),
+                volume::SINCE,
+                no_failure,
+            )
+            .ok()?;
+            (answer.key.0, answer.sealed.0)
+        }
+        volume::Request::Open(_) => {
+            let answer: volume::OpenResponse<'_> = protocol::ask(
+                users,
+                encode,
+                (&mut buffer, &mut slot),
+                volume::SINCE,
+                no_failure,
+            )
+            .ok()?;
+            (answer.key.0, &[][..])
+        }
+        volume::Request::None(_) => {
+            let _: Result<volume::NoneResponse, _> = protocol::ask(
+                users,
+                encode,
+                (&mut buffer, &mut slot),
+                volume::SINCE,
+                no_failure,
+            );
+            return None;
+        }
+    };
+    Some((key.try_into().ok()?, Vec::from(sealed)))
+}
+
+fn no_failure(_: u32) -> Option<()> {
+    None
+}
+
+/// Tells users that no volume is encrypted.
+fn tell_none(users: u64) {
+    let _ = ask(users, &volume::Request::None(volume::NoneRequest));
 }
 
 fn open(users: u64, disk: Disk, first: &[u8; BLOCK], sectors: u64) -> Option<Fs<Volume>> {
@@ -105,9 +147,15 @@ fn open(users: u64, disk: Disk, first: &[u8; BLOCK], sectors: u64) -> Option<Fs<
             rest.get(2..2 + len)
         })
         .filter(|_| !fresh);
-    let method = if fresh { volume::NEW } else { volume::OPEN };
-    let answer = ask(users, method, blob.unwrap_or_default())?;
-    let (key, sealed) = answer.split_first_chunk::<KEY>()?;
+    let request = if fresh {
+        volume::Request::New(volume::NewRequest)
+    } else {
+        volume::Request::Open(volume::OpenRequest {
+            sealed: Bytes(blob.unwrap_or_default()),
+        })
+    };
+    let (key, sealed) = ask(users, &request)?;
+    let key = &key;
     let mut volume = Volume {
         disk,
         cipher: Some(Xts::new(key)),
@@ -122,7 +170,7 @@ fn open(users: u64, disk: Disk, first: &[u8; BLOCK], sectors: u64) -> Option<Fs<
     header[CRYPT.len()..CRYPT.len() + 2].copy_from_slice(&len.to_le_bytes());
     header
         .get_mut(CRYPT.len() + 2..CRYPT.len() + 2 + sealed.len())?
-        .copy_from_slice(sealed);
+        .copy_from_slice(&sealed);
     volume.disk.write(0, &header).then_some(())?;
     let mut key = [0; 16];
     adkos_user::entropy(&mut key).ok()?;
@@ -158,7 +206,7 @@ fn main(disks: u64) -> u64 {
             .ok()
             .inspect(|_| {
                 asked = true;
-                let _ = ask(users, volume::NONE, &[]);
+                tell_none(users);
             })
         };
         if let Some(fs) = mounted {
@@ -181,7 +229,7 @@ fn main(disks: u64) -> u64 {
         }
     }
     if !asked {
-        let _ = ask(users, volume::NONE, &[]);
+        tell_none(users);
     }
     if write(CONSOLE, b"files found no file system").is_err() {
         return 1;
