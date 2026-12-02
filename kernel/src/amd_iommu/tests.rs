@@ -148,7 +148,7 @@ fn page_faults_are_read_from_the_event_log_once() {
         0,
         PAGE_FAULT << 60 | INTERRUPT_FAULT | 0x10,
         0xfee0_0000,
-        PAGE_FAULT << 60 | 0x18,
+        PAGE_FAULT << 60 | INTERRUPT_FAULT | 0x18,
         0x20_0123,
     ]);
     fake.registers.insert(EVENT_TAIL, 48);

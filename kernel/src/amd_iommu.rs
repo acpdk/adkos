@@ -32,6 +32,7 @@ const ALL_PAGES: u64 = 0x7fff_ffff_ffff_f000 | 0b11;
 const INVALIDATE_INTERRUPTS: u64 = 5 << 60;
 const PAGE_FAULT: u64 = 2;
 const INTERRUPT_FAULT: u64 = 1 << 51;
+const INTERRUPT_ADDRESSES: core::ops::Range<u64> = 0xfee0_0000..0xfef0_0000;
 const INTERRUPTS_CHECKED: u64 = 1;
 const INTERRUPTS_256: u64 = 8 << 1;
 const INTERRUPTS_REMAPPED: u64 = 2 << 60;
@@ -316,7 +317,8 @@ impl AmdIommu {
                 hardware.load(self.events, index + 1),
             );
             self.event_head = (self.event_head + 16) % RING;
-            if event >> 60 == PAGE_FAULT && event & INTERRUPT_FAULT == 0 && found.is_none() {
+            let interrupt = event & INTERRUPT_FAULT != 0 && INTERRUPT_ADDRESSES.contains(&address);
+            if event >> 60 == PAGE_FAULT && !interrupt && found.is_none() {
                 found = Some((
                     u16::try_from(event & 0xffff).unwrap_or(0),
                     address & ADDRESS,
