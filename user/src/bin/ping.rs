@@ -21,10 +21,11 @@ fn send(request: &Request, transaction: u32, level: u32) -> Result<u64, Error> {
 }
 
 fn lend(label: &str, handle: u64, level: u32) -> Result<u64, Error> {
-    let request = Request::Lend(LendRequest {
-        label: Text(label),
-        handle: Handle(handle),
-    });
+    let request = Request::Lend(
+        LendRequest::default()
+            .with_label(Text(label))
+            .with_handle(Handle(handle)),
+    );
     send(&request, 0, level)
 }
 
@@ -77,14 +78,21 @@ fn main(_: u64) -> u64 {
     }
     for round in 0..ROUNDS {
         let transaction = u32::try_from(round + 2).unwrap_or(0);
-        if send(&Request::Ping(PingRequest { round }), transaction, level).is_err() {
+        if send(
+            &Request::Ping(PingRequest::default().with_round(round)),
+            transaction,
+            level,
+        )
+        .is_err()
+        {
             return 6;
         }
         match protocol::wait_message(CHANNEL, &mut buffer) {
             Ok((answer, body, None))
                 if answer.transaction == transaction
                     && answer.method == echo::PING
-                    && reply(&answer, body, &[], level) == Ok(Ok(PingResponse { round })) => {}
+                    && reply(&answer, body, &[], level)
+                        == Ok(Ok(PingResponse::default().with_round(round))) => {}
             _ => return 7,
         }
     }

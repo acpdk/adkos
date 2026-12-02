@@ -13,6 +13,7 @@ pub const MAX_NAME: usize = 32;
 pub const MAX_SENSORS: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Quantity {
     /// Kelvin.
     #[default]
@@ -77,13 +78,67 @@ impl wire::Wire<'_> for Quantity {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Quantity {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true, true, true, true, true, true]) {
+            1 => Self::Voltage,
+            2 => Self::Current,
+            3 => Self::Power,
+            4 => Self::Fan,
+            5 => Self::Humidity,
+            6 => Self::Light,
+            7 => Self::Acceleration,
+            _ => Self::Temperature,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct Info<'a> {
     pub index: u16,
     pub quantity: Quantity,
     pub name: wire::Text<'a, MAX_NAME>,
     pub minimum: f64,
     pub maximum: f64,
+}
+
+impl<'a> Info<'a> {
+    /// Sets `index`.
+    #[must_use]
+    pub const fn with_index(mut self, index: u16) -> Self {
+        self.index = index;
+        self
+    }
+
+    /// Sets `quantity`.
+    #[must_use]
+    pub const fn with_quantity(mut self, quantity: Quantity) -> Self {
+        self.quantity = quantity;
+        self
+    }
+
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets `minimum`.
+    #[must_use]
+    pub const fn with_minimum(mut self, minimum: f64) -> Self {
+        self.minimum = minimum;
+        self
+    }
+
+    /// Sets `maximum`.
+    #[must_use]
+    pub const fn with_maximum(mut self, maximum: f64) -> Self {
+        self.maximum = maximum;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for Info<'a> {
@@ -107,7 +162,21 @@ impl<'a> wire::Wire<'a> for Info<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Info<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            index: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            quantity: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            minimum: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            maximum: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Failure {
     #[default]
     Unknown,
@@ -146,10 +215,21 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Failure {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true]) {
+            1 => Self::Gone,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 pub const LIST: u32 = 1;
 
 /// The request of [`LIST`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ListRequest;
 
 impl wire::Wire<'_> for ListRequest {
@@ -162,10 +242,27 @@ impl wire::Wire<'_> for ListRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for ListRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 /// The response to [`LIST`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ListResponse<'a> {
     pub sensors: wire::List<Info<'a>, MAX_SENSORS>,
+}
+
+impl<'a> ListResponse<'a> {
+    /// Sets `sensors`.
+    #[must_use]
+    pub const fn with_sensors(mut self, sensors: wire::List<Info<'a>, MAX_SENSORS>) -> Self {
+        self.sensors = sensors;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for ListResponse<'a> {
@@ -181,14 +278,33 @@ impl<'a> wire::Wire<'a> for ListResponse<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for ListResponse<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            sensors: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 ///
 /// Fails with [`Failure`].
 pub const READ: u32 = 2;
 
 /// The request of [`READ`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ReadRequest {
     pub index: u16,
+}
+
+impl ReadRequest {
+    /// Sets `index`.
+    #[must_use]
+    pub const fn with_index(mut self, index: u16) -> Self {
+        self.index = index;
+        self
+    }
 }
 
 impl wire::Wire<'_> for ReadRequest {
@@ -204,10 +320,29 @@ impl wire::Wire<'_> for ReadRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for ReadRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            index: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`READ`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ReadResponse {
     pub value: f64,
+}
+
+impl ReadResponse {
+    /// Sets `value`.
+    #[must_use]
+    pub const fn with_value(mut self, value: f64) -> Self {
+        self.value = value;
+        self
+    }
 }
 
 impl wire::Wire<'_> for ReadResponse {
@@ -223,6 +358,15 @@ impl wire::Wire<'_> for ReadResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for ReadResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            value: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Reports when a sensor leaves `[low, high]`.
 ///
 /// Fails with [`Failure`].
@@ -230,10 +374,34 @@ pub const WATCH: u32 = 3;
 
 /// The request of [`WATCH`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct WatchRequest {
     pub index: u16,
     pub low: f64,
     pub high: f64,
+}
+
+impl WatchRequest {
+    /// Sets `index`.
+    #[must_use]
+    pub const fn with_index(mut self, index: u16) -> Self {
+        self.index = index;
+        self
+    }
+
+    /// Sets `low`.
+    #[must_use]
+    pub const fn with_low(mut self, low: f64) -> Self {
+        self.low = low;
+        self
+    }
+
+    /// Sets `high`.
+    #[must_use]
+    pub const fn with_high(mut self, high: f64) -> Self {
+        self.high = high;
+        self
+    }
 }
 
 impl wire::Wire<'_> for WatchRequest {
@@ -253,8 +421,20 @@ impl wire::Wire<'_> for WatchRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for WatchRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            index: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            low: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            high: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`WATCH`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct WatchResponse;
 
 impl wire::Wire<'_> for WatchResponse {
@@ -267,13 +447,37 @@ impl wire::Wire<'_> for WatchResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for WatchResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 pub const CROSSED: u32 = 4;
 
 /// The event of [`CROSSED`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct CrossedEvent {
     pub index: u16,
     pub value: f64,
+}
+
+impl CrossedEvent {
+    /// Sets `index`.
+    #[must_use]
+    pub const fn with_index(mut self, index: u16) -> Self {
+        self.index = index;
+        self
+    }
+
+    /// Sets `value`.
+    #[must_use]
+    pub const fn with_value(mut self, value: f64) -> Self {
+        self.value = value;
+        self
+    }
 }
 
 impl wire::Wire<'_> for CrossedEvent {
@@ -291,8 +495,19 @@ impl wire::Wire<'_> for CrossedEvent {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for CrossedEvent {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            index: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            value: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request {
     List(ListRequest),
     Read(ReadRequest),
@@ -350,8 +565,20 @@ impl Request {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Request {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        match source.pick(&[true, true, true]) {
+            1 => Self::Read(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            2 => Self::Watch(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::List(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        }
+    }
+}
+
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Event {
     Crossed(CrossedEvent),
 }
@@ -397,6 +624,13 @@ impl Event {
         match self {
             Self::Crossed(body) => wire::message(header, body, level, bytes, handles),
         }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Event {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self::Crossed(wire::arbitrary::Arbitrary::arbitrary(source, level))
     }
 }
 
@@ -518,5 +752,43 @@ mod tests {
                 Err(wire::Error::Header)
             );
         }
+    }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            Info::default()
+                .with_index(<u16>::default())
+                .with_quantity(<Quantity>::default())
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_minimum(<f64>::default())
+                .with_maximum(<f64>::default()),
+            Info::default()
+        );
+        assert_eq!(
+            ListResponse::default().with_sensors(<wire::List<Info<'_>, MAX_SENSORS>>::default()),
+            ListResponse::default()
+        );
+        assert_eq!(
+            ReadRequest::default().with_index(<u16>::default()),
+            ReadRequest::default()
+        );
+        assert_eq!(
+            ReadResponse::default().with_value(<f64>::default()),
+            ReadResponse::default()
+        );
+        assert_eq!(
+            WatchRequest::default()
+                .with_index(<u16>::default())
+                .with_low(<f64>::default())
+                .with_high(<f64>::default()),
+            WatchRequest::default()
+        );
+        assert_eq!(
+            CrossedEvent::default()
+                .with_index(<u16>::default())
+                .with_value(<f64>::default()),
+            CrossedEvent::default()
+        );
     }
 }
