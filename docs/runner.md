@@ -12,7 +12,9 @@ cache) lives in `.github/actions/setup`.
 | `nightly` | every night at 03:17 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
 
 `ci-fast` is the required check for merging into `main`. On pull requests,
-`ci-full` leaves lint and host tests to `ci-fast` and proves a crate with Kani
+`ci-full` leaves lint and host tests to `ci-fast`, skips every job but its
+`ci-full` summary when the pull request changes only Markdown files (`*.md`),
+and proves a crate with Kani
 only when something it builds from changed (`cargo xtask verify <crate> --since
 <rev>`); merges, the nightly run and manual runs prove every crate. `nightly` fuzzes each
 target for ten minutes, then runs cargo mutants over the files listed in
