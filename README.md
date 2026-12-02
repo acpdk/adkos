@@ -160,7 +160,8 @@ docs/     design and guides
 ```
 
 Further reading: [boot](docs/boot.md), [writing a program](docs/programs.md),
-[the shell](docs/shell.md) and [protocols and the wire format](docs/wire.md).
+[the shell](docs/shell.md), [protocols and the wire format](docs/wire.md)
+and [updates](docs/updates.md).
 
 ## License
 
