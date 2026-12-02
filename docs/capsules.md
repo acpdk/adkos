@@ -4,8 +4,8 @@ How everything above the base is built, started and confined: apps, desktops,
 services and drivers. This is a design: nothing here is built yet beyond what
 [FOUNDATIONS](FOUNDATIONS.md) lists as done (handles with rights, quotas lent by
 the parent, the powerbox, the trusted confirmation, isolated drivers that
-restart). It covers roadmap items 9, 14 and 15 and the device manager of the
-priorities.
+restart). It covers the profile of roadmap item 9, the manifest and lifecycle
+of item 14, the compositor of item 15 and the device manager of the priorities.
 
 adkos is a sealed base: one signed A/B image ([updates](updates.md)). Above it
 there are only **capsules**, and one signed **profile** decides which capsules
@@ -49,7 +49,8 @@ system above the base, the same format on a server, a laptop and a kiosk.
   to a capsule does not exist in its namespace, so nothing is reached by a
   global name.
 - **Quotas**: what each capsule is lent out of the session's own budget, so the
-  whole tree is bounded by what the profile was given. A profile may also bind
+  whole tree is bounded by what the profile was given (this needs base item 3,
+since services started at boot are not bounded yet). A profile may also bind
   memory to a NUMA node and grant isolated cores, which are capabilities like
   any other ([performance path](FOUNDATIONS.md#performance-path)).
 - **Publishers**: the keys accepted for third-party capsules beyond the
@@ -68,8 +69,8 @@ since nothing skips the waves, configuration included.
 ## Encoding
 
 Manifests and profiles use the [wire format](wire.md) and are described in
-`idl/`, so the base gains no new parser and their decoders are the generated,
-fuzzed and proved ones. Every record fits one 4080-byte body; a profile is a
+`idl/`, so the base gains no new parser and their decoders are the generated ones,
+fuzzed and resting on the Kani-checked `libs/wire`. Every record fits one 4080-byte body; a profile is a
 signed list of records addressed by hash, as a package manifest lists blobs,
 so its size is bounded by its entries, not by one message. Both carry an API
 level, and new fields are added at the end with a higher `@since`.
@@ -88,8 +89,10 @@ level, and new fields are added at the end with a higher `@since`.
 
 ## Compositor and input
 
-- The compositor and the input service are small base services; the display
-  driver is separate and serves the `Display` class.
+- The compositor and the input service are small base services, because window
+  isolation and the trusted path are security rather than a desktop; the
+  desktop itself stays a capsule. The display driver is separate and serves
+  the `Display` class.
 - Each capsule receives a surface handle. Buffers are lent shared memory, so a
   frame is never copied; when the peer is not local the protocol falls back to
   copying in pieces of at most 4080 bytes, as every bulk protocol does.
@@ -132,18 +135,20 @@ no launcher.
   or a protocol of its own, which the profile routes only to who needs it: a
   card reader only to the cash machine capsule.
 - The base still ships only its own drivers. A third party may publish a native
-  adkos driver as a signed capsule: user space, behind the IOMMU, against
-  versioned class protocols. Drivers of other systems, compatibility layers and
-  code in the kernel are never run, so a bad driver loses only its device.
+  adkos driver as a signed capsule, so a bad one loses only its device; drivers
+  of other systems are never run ([policy](FOUNDATIONS.md#drivers-by-standard-not-by-product)).
 - Class protocols follow API levels, so a base update does not break a driver
   built for an earlier level.
 
 ## Updates and stability
 
 - Capsules update as packages: blobs by hash, TUF roles, the transparency log
-  and staged rollout of [updates](updates.md). The base keeps every released
-  level; a capsule declares `min_level` and `target_level`, and the generated
-  types are `#[non_exhaustive]`, so a new level does not break it.
+  and staged rollout of [updates](updates.md). A capsule declares `min_level`
+  and `target_level`; a built capsule keeps running because each channel
+  negotiates its level and the base keeps released levels
+  ([protocol compatibility](updates.md#protocol-compatibility)), and the
+  generated types are `#[non_exhaustive]`, so rebuilding against a newer level
+  does not break its source.
 - **Permissions never grow silently**: an update whose manifest asks for more
   than the installed one waits for the user's consent through the trusted path,
   or, on a managed device, for a new profile signed by the owner.
@@ -163,8 +168,6 @@ no launcher.
 - Boot scenarios in CI: a kiosk profile that starts one capsule, one that
   crashes until the out-of-service screen, and a profile that asks for an
   unrouted protocol and is refused.
-- Recorded messages of every supported level are replayed against new servers,
-  as for every protocol.
 
 ## Lessons from other systems
 
@@ -187,7 +190,9 @@ Nitpicker and Qubes the trusted screen that no program can imitate.
 
 ## Order of work
 
-After the known debt and the base items, in this order:
+These steps order only the capsule work, after the known debt and the base
+items; the device manager itself keeps its place in the
+[priorities](FOUNDATIONS.md#priorities).
 
 1. Manifest and profile schemas in `idl/`, and the owner key role that signs
    profiles (item 9).
@@ -195,4 +200,5 @@ After the known debt and the base items, in this order:
 3. The `launch` protocol, with the shell as the first launcher.
 4. The compositor with surfaces and focus (item 15), and the kiosk boot
    scenario in CI.
-5. The device manager and a first driver shipped as a separate signed capsule.
+5. A first driver shipped as a separate signed capsule, through the device
+   manager.
