@@ -328,8 +328,8 @@ after, and the simple path stays as the reference it must match.
    both. The kernel uses no SIMD. In order: `rep movsb`/`stosb` (ERMS) to
    copy and clear memory in the kernel (page cache, IPC copies, cleared
    pages); CRC32C in hardware (SSE4.2, ARMv8 CRC32) for `adkfs` and its
-   journal, with a table as the fallback, which changes the checksum and so
-   the on-disk format; accelerated cryptography (AES-NI or ARMv8 Crypto, SHA,
+   journal, with a table as the fallback, replacing today's CRC32 and so
+   changing the on-disk format; accelerated cryptography (AES-NI or ARMv8 Crypto, SHA,
    AVX2 for ML-DSA and Argon2) in user-space services, always in constant
    time; bit operations (`trailing_zeros`) in the frame allocator and bitmaps;
    time from a calibrated TSC with multiply and shift instead of division.
@@ -454,7 +454,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 
 - Unit tests on the host for pure logic; integration tests inside QEMU, both run locally with `cargo xtask test`.
 - Fuzzing, Kani proofs, Miri, property tests, an exhaustive test of channel collection, a 96 % line coverage floor, mutation testing and the other tools in [What each tool covers](#what-each-tool-covers), run in the CI tiers of the README. The plan for deeper proofs is base item 6.
-- Benchmarks for syscall latency, context switch and I/O, tracked over time.
+- Benchmarks for syscall latency, context switch and I/O, tracked over time, are planned as step 1 of the [performance path](#performance-path).
 - Every pull request is small, has one goal and brings its own documentation.
   Before it merges, it is audited in the same pull request, and the pull
   request summarizes what the audit found. A fresh agent does the audit,
@@ -494,14 +494,14 @@ not stop to wait for him.
 | Tool | Runs in | Covers | Does not cover |
 |------|---------|--------|----------------|
 | Clippy, rustfmt | `ci-fast` | lints on the whole workspace; every `unsafe` block carries a `// SAFETY:` comment | whether that comment is true |
-| Host unit tests | `ci-fast` | the pure logic of the kernel, libraries and services | anything that needs the hardware |
-| `cargo deny` | `ci-fast` | licenses, advisories and the short list of allowed crates | the crates' own code |
+| Host unit tests | `ci-fast` | the pure logic of the kernel, libraries and services, with a seeded fuzzer of 200,000 system calls | anything that needs the hardware |
+| `cargo deny` | `ci-fast` | licenses, advisories, duplicate versions and crate sources | the crates' own code |
 | `cargo xtask semver` | `ci-fast` | the public API of the app library and the protocols does not break without a new version | wire compatibility, kept by [wire.md](wire.md) and API levels |
 | QEMU scenarios | `ci-full` | boot, drivers, services and isolation end to end on several emulated CPU models | real device timing, firmware bugs and real cycle counts |
 | Coverage | `ci-full` | a 96 % line floor for the host tests | whether the covered lines are checked well (mutation testing does) |
 | Miri | `ci-full` | undefined behaviour in the host tests of the kernel and the shared libraries | inline assembly, MMIO and live page tables; slow tests run shrunk (see Known debt) |
 | Kani | `ci-full` (changed crates on pull requests, all on merges and at night) | bounded proofs of rings, parsers, the handle table, the `adkfs` journal and shared memory release | unbounded state; channel collection is beyond CBMC, so an exhaustive test covers three channels |
-| Fuzzing | `ci-full` short, `nightly` ten minutes per target | system calls, parsers, the wire decoder, rings against a queue model, and the block, file and socket services (`libs/serve`) fed any valid IDL message, against a model of the disk and files | code reached only on hardware |
+| Fuzzing | `ci-full` short, `nightly` ten minutes per target | message headers, parsers, the wire decoder, rings against a queue model, and the block, file and socket services (`libs/serve`) fed any valid IDL message, against a model of the disk and files | code reached only on hardware |
 | Property tests (proptest) | host tests, a few cases; `nightly`, 200,000 | `adkfs` operations against a model of the tree, cut by a power loss at any write, whole or torn | write reordering, since `block` has no flush yet |
 | Loom | being added (`ci-full`) | every interleaving of the shared-memory ring's producers and consumer in the C11 memory model | code outside the ring; the kernel's own locks |
 | ASan, TSan | being added (`nightly`) | memory errors and data races in the host tests | `no_std` code as it runs on the target |
@@ -541,8 +541,7 @@ After the known debt and the base items below, in this order:
   multiqueue, virtio-mmio with PVH boot, vsock, rng, balloon and paravirtual
   clocks, then ENA, VMBus and the VMware devices
   ([detail](#servers-and-virtual-machines)).
-- **Performance and energy**, starting once the current known debt is closed:
-  measurement first, then the CPU features of the
+- **Performance and energy**: measurement first, then the CPU features of the
   [performance path](#performance-path) (fast copies and hardware CRC32C),
   then performance per watt for servers and AI.
 - **Clusters and HPC**: RDMA, CXL memory tiers and open accelerators

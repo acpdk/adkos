@@ -79,8 +79,8 @@ How the work is done:
   author's reasoning, and the debt it finds is fixed or recorded before merging
   ([method](docs/FOUNDATIONS.md#how-the-work-is-done)).
 - **Tools check what review cannot.** Every change goes through the tests,
-  boot scenarios in QEMU, Clippy, Miri, fuzzing, Kani proofs and mutation
-  testing; [what each tool covers](docs/FOUNDATIONS.md#what-each-tool-covers),
+  boot scenarios in QEMU, Clippy, Miri, fuzzing and Kani proofs, and every
+  night through longer fuzzing and mutation testing; [what each tool covers](docs/FOUNDATIONS.md#what-each-tool-covers),
   and what it does not, is listed. They catch many mistakes, but not all.
 
 What that means for you:
