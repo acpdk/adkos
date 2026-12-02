@@ -120,6 +120,21 @@ protocol file = 5 @since(0) {
 }
 ```
 
+A protocol whose bulk calls travel on a lane (`idl/lane.adl`: two rings in
+shared memory, with `kick` on the channel as the doorbell) lists them in one
+`lane` block, after their declarations:
+
+```
+lane { read, write }
+```
+
+Each entry of a ring is a whole message in this format, up to 4096 bytes,
+with no handles: a listed method must be a call with a reply, and nothing in
+its parameters or reply may hold a handle. Calls left out of the lane, such as
+those that move handles, travel only on the channel. The generator adds
+`LANE`, the listed ordinals, and `on_lane(method)`, which a server uses to
+refuse the rest when they arrive on the lane.
+
 Types are `CamelCase`, everything else `snake_case`, constants `UPPER_CASE`.
 A type must be declared before it is used, so no type can contain itself and
 decoding depth is bounded. `///` comments become documentation in the
@@ -144,5 +159,7 @@ header, the body and the handle that came with it. `user/src/bin/ping.rs` and
 and calls answered by transaction. `call` sends a request and waits for its
 answer, `ask` also decodes the answer or its typed failure, `answer`
 replies to a request, and `welcome` answers a `hello`. `adkos_user::file`
-wraps the `file` protocol in one function per method, and
-`adkos_user::account` gives `account` calls their failure reasons.
+wraps the `file` protocol in one function per method,
+`adkos_user::account` gives `account` calls their failure reasons, and
+`adkos_user::socket` calls `socket` on the channel or, with `ask_lane`
+underneath, on a lane.

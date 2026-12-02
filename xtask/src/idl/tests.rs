@@ -202,3 +202,39 @@ fn the_example_in_the_wire_format_document_compiles() {
     let (name, _, id) = compile(example, "docs/wire.md", false).unwrap();
     assert_eq!((name.as_str(), id), ("file", 5));
 }
+
+#[test]
+fn a_lane_lists_calls_without_handles() {
+    let (_, code, _) = compile(
+        &wrap("@1 go(x: u8) -> ();\n@2 stop() -> ();\n/// Doc.\nlane { go, stop, }"),
+        "test",
+        false,
+    )
+    .unwrap();
+    assert!(code.contains("pub const LANE: [u32; 2] = [GO, STOP];"));
+    assert!(code.contains("matches!(method, GO | STOP)"));
+    assert_eq!(
+        error(&wrap("lane { go }\n@1 go() -> ();")),
+        "2:8: go is not a method declared before the lane"
+    );
+    assert_eq!(
+        error(&wrap("@1 go(h: handle) -> ();\nlane { go }")),
+        "3:8: go carries a handle"
+    );
+    assert_eq!(
+        error(&wrap("@1 go();\nlane { go }")),
+        "3:8: go must be a call with a reply"
+    );
+    assert_eq!(
+        error(&wrap("@1 go() -> ();\nlane { go, go }")),
+        "3:12: go is on the lane twice"
+    );
+    assert_eq!(
+        error(&wrap("@1 go() -> ();\nlane { go }\nlane { go }")),
+        "4:1: LANE is declared twice"
+    );
+    assert_eq!(
+        error(&wrap("lane { }")),
+        "2:1: a lane needs at least one method"
+    );
+}

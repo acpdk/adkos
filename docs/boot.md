@@ -369,8 +369,9 @@ multi-function devices) and lists each function under `/dev` as
 - **Driver.** `block` sets up one virtqueue and sends each request as one
   descriptor chain, polling the used ring. It reads the first page, reports the
   size and the start of sector 0, then serves the block protocol (4) on a lane
-  (`user::lane`, two 8 KiB shared-memory rings per client with a channel
-  message as the doorbell): `size`, `read <sector> <count>` and
+  (`user::lane`, the `lane` protocol of `idl/lane.adl`: two 8 KiB
+  shared-memory rings per client with `kick` on the channel as the
+  doorbell): `size`, `read <sector> <count>` and
   `write <sector> <count> <data>` for 1 to 8 sectors (`adkos_abi::block`),
   answered with `done` or `failed`. `nvme` and `ahci` serve the same protocol
   and move each request in one command. The device
@@ -594,18 +595,23 @@ checksum before it trusts a byte, and drops IPv4 fragments.
 - **DNS.** Names of up to 253 bytes resolve to an IPv4 address (A records)
   through the server the DHCP lease names, which `set /net/dns` can replace.
 
-**Sockets.** `net` serves the socket protocol (6) to any program the shell
-hands a network channel, one request and one answer at a time; a program opens
-a lane on that channel (`app::Network`) so payloads skip the kernel, while the
-shell's own calls and handle moves stay on the channel: `listen`,
-`accept`, `connect`, `read`, `write` and `close` for TCP, and `bind`,
-`receive from` and `send to` for UDP. Every port and connection belongs to the
-client that claimed or opened it: another client cannot listen or bind on the
-same port, accept on it, or read, write or close the connection, and gets the
-same answer as for one that does not exist. A connection is named
-by its slot and a generation number, so a stale name never reaches a newer
-connection. Nothing is pushed to the client: it asks, and an empty answer
-means nothing is waiting yet.
+**Sockets.** `net` serves the socket protocol of `idl/socket.adl` to any
+program the shell hands a network channel, one request and one answer at a
+time, and answers `hello` and bad requests instead of stopping. A program
+opens a lane on that channel (`app::Network`) so payloads skip the kernel; the
+lane carries every call but `open` and `network`, which lend channels, while
+the shell's own calls stay on the channel: `listen`, `accept`, `connect`,
+`read`, `write`, `writable` and `close` for TCP, `bind`, `receive_from` and
+`send_to` for UDP, and `resolve` and `server` for names. Failures are typed
+(`refused`, `closed`, `unreachable`, `not_found`, `timed_out`). Every port and
+connection belongs to the client that claimed or opened it: another client
+cannot listen or bind on the same port, accept on it, or read, write or close
+the connection, and gets the same answer as for one that does not exist. A
+connection is named by its slot and a generation number, so a stale name never
+reaches a newer connection. Nothing is pushed to the client: it asks, and an
+empty answer means nothing is waiting yet; `connect`, `read`, `writable` and
+`resolve` take a patience in milliseconds (at most 30 s) and `net` answers them
+once something happens or the patience runs out.
 
 The `echo` program is the first client. It listens on TCP and UDP port 7 and
 sends every byte back. `net` reports `net ok mac=... ip=... mask=...

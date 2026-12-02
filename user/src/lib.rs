@@ -751,31 +751,52 @@ impl Framebuffer {
     }
 }
 
+/// Lanes (`idl/lane.adl`): two rings in shared memory, one each way, that
+/// carry whole messages of the channel's protocol, with `kick` on the
+/// channel as the doorbell.
 pub mod lane {
-    use super::{Error, Header, MAX_MESSAGE, Ring, Shared, send_message, wait_message};
+    pub use adkos_proto::lane::{KICK, OPEN, PROTOCOL};
+    use adkos_proto::lane::{KickRequest, OpenRequest, Request, SINCE};
+    use adkos_wire::{Handle, Header, MAX_MESSAGE};
 
-    pub const PROTOCOL: u32 = 10;
-    pub const OPEN: u32 = 0;
-    pub const KICK: u32 = 1;
+    use super::{Error, Ring, Shared, close, protocol, wait};
 
     const RING: usize = 2048;
     const HALF: usize = 32 + RING;
     const PAGES: u64 = 5;
     const _: () = assert!(2 * HALF as u64 * 4 <= PAGES * 4096);
+    /// The largest message a ring takes.
     pub const MESSAGE: usize = 4 * (RING - 1);
+
+    /// A lane message that came on the channel.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Bell {
+        /// The memory of a new lane.
+        Open(u64),
+        /// The peer pushed into its ring.
+        Kick,
+    }
+
+    impl Bell {
+        /// The lane message in `bytes`, which came with `handle`; the caller
+        /// still owns a handle that is not returned in [`Bell::Open`].
+        #[must_use]
+        pub fn read(bytes: &[u8], handle: Option<u64>) -> Option<Self> {
+            let (header, body) = Header::decode(bytes).ok()?;
+            let handles = handle.as_slice();
+            match Request::decode(&header, body, handles, SINCE).ok()? {
+                Request::Open(OpenRequest {
+                    memory: Handle(memory),
+                }) => Some(Self::Open(memory)),
+                Request::Kick(KickRequest) => Some(Self::Kick),
+            }
+        }
+    }
 
     #[derive(Debug)]
     pub struct Lane {
         shared: Shared,
         server: bool,
-    }
-
-    #[must_use]
-    pub const fn header(method: u32) -> Header {
-        Header {
-            protocol: PROTOCOL,
-            method,
-        }
     }
 
     impl Lane {
@@ -786,7 +807,12 @@ pub mod lane {
                 server: false,
             };
             lane.rings().ok_or(Error::NoMemory)?;
-            send_message(channel, header(OPEN), &[], Some(memory))?;
+            let open = Request::Open(OpenRequest {
+                memory: Handle(memory),
+            });
+            protocol::send_with(channel, |bytes, handles| {
+                open.encode(0, SINCE, bytes, handles)
+            })?;
             Ok(lane)
         }
 
@@ -797,11 +823,6 @@ pub mod lane {
             };
             lane.rings().ok_or(Error::NoMemory)?;
             Ok(lane)
-        }
-
-        #[must_use]
-        pub fn is_kick(header: Header) -> bool {
-            header == self::header(KICK)
         }
 
         fn rings(&self) -> Option<(Ring<'_>, Ring<'_>)> {
@@ -820,41 +841,43 @@ pub mod lane {
             })
         }
 
-        pub fn send(&self, channel: u64, header: Header, payload: &[u8]) -> Result<(), Error> {
-            let mut message = alloc::vec![0; adkos_abi::message::HEADER_SIZE + payload.len()];
-            let len = header
-                .encode(payload, &mut message)
-                .ok_or(Error::BadAddress)?;
+        /// Pushes one message into the outgoing ring and rings the bell.
+        pub fn push(&self, channel: u64, message: &[u8]) -> Result<(), Error> {
             let (outgoing, _) = self.rings().ok_or(Error::NoMemory)?;
-            if len > MESSAGE || !outgoing.push(&message) {
+            if message.len() > MESSAGE || !outgoing.push(message) {
                 return Err(Error::WouldBlock);
             }
-            send_message(channel, self::header(KICK), &[], None).map(drop)
+            let kick = Request::Kick(KickRequest);
+            protocol::send_with(channel, |bytes, handles| {
+                kick.encode(0, SINCE, bytes, handles)
+            })
+            .map(drop)
         }
 
-        pub fn take<'a>(&self, buffer: &'a mut [u8; MESSAGE]) -> Option<(Header, &'a [u8])> {
+        /// The next message in the incoming ring.
+        pub fn take<'a>(&self, buffer: &'a mut [u8; MESSAGE]) -> Option<&'a [u8]> {
             let (_, incoming) = self.rings()?;
             let len = incoming.pop(buffer)?;
-            Header::decode(&buffer[..len])
+            Some(&buffer[..len])
         }
 
+        /// Pushes `message` and waits for the bell that brings the answer;
+        /// anything else on the channel is dropped.
         pub fn call<'a>(
             &self,
             channel: u64,
-            header: Header,
-            payload: &[u8],
+            message: &[u8],
             reply: &'a mut [u8; MESSAGE],
-        ) -> Result<(u32, &'a [u8]), Error> {
-            self.send(channel, header, payload)?;
+        ) -> Result<&'a [u8], Error> {
+            self.push(channel, message)?;
             let mut bell = [0; MAX_MESSAGE];
             loop {
-                let (answer, _, moved) = wait_message(channel, &mut bell)?;
+                let (len, moved) = wait(channel, &mut bell)?;
                 if let Some(moved) = moved {
-                    let _ = super::close(moved);
+                    let _ = close(moved);
                 }
-                if Self::is_kick(answer) {
-                    let (answer, bytes) = self.take(reply).ok_or(Error::BadAddress)?;
-                    return Ok((answer.method, bytes));
+                if Bell::read(&bell[..len], None) == Some(Bell::Kick) {
+                    return self.take(reply).ok_or(Error::BadAddress);
                 }
             }
         }
@@ -868,8 +891,8 @@ pub mod block {
 
     use super::{
         Error, Header, MAX_MESSAGE, Text,
-        lane::{Lane, MESSAGE},
-        wait_message,
+        lane::{Bell, Lane, MESSAGE},
+        wait,
     };
 
     pub trait Disk {
@@ -900,12 +923,14 @@ pub mod block {
         }
 
         fn call(&self, method: u32, payload: &[u8], answer: &mut [u8]) -> bool {
+            let mut message = [0; MESSAGE];
+            let Some(len) = header(method).encode(payload, &mut message) else {
+                return false;
+            };
             let mut reply = [0; MESSAGE];
-            match self
-                .lane
-                .call(self.channel, header(method), payload, &mut reply)
-            {
-                Ok((DONE, bytes)) if bytes.len() == answer.len() => {
+            let answered = self.lane.call(self.channel, &message[..len], &mut reply);
+            match answered.ok().and_then(Header::decode) {
+                Some((Header { method: DONE, .. }, bytes)) if bytes.len() == answer.len() => {
                     answer.copy_from_slice(bytes);
                     true
                 }
@@ -988,23 +1013,28 @@ pub mod block {
         let mut request = [0; MESSAGE];
         let mut open = None;
         loop {
-            let (kick, memory) = match wait_message(client, &mut bell) {
-                Ok((header, _, memory)) => (Lane::is_kick(header), memory),
+            let (bell, moved) = match wait(client, &mut bell) {
+                Ok((len, moved)) => (Bell::read(&bell[..len], moved), moved),
                 Err(Error::PeerClosed | Error::BadHandle) => return 0,
                 Err(_) => return 5,
             };
-            if let Some(memory) = memory {
-                if open.is_some() {
-                    let _ = super::close(memory);
-                } else {
+            match (bell, moved) {
+                (Some(Bell::Open(memory)), _) if open.is_none() => {
                     open = Lane::accept(memory).ok();
+                    continue;
                 }
-                continue;
+                (Some(Bell::Kick), None) => {}
+                (_, moved) => {
+                    if let Some(moved) = moved {
+                        let _ = super::close(moved);
+                    }
+                    continue;
+                }
             }
-            let Some(peer) = open.as_ref().filter(|_| kick) else {
+            let Some(peer) = open.as_ref() else {
                 continue;
             };
-            let Some((header, payload)) = peer.take(&mut request) else {
+            let Some((header, payload)) = peer.take(&mut request).and_then(Header::decode) else {
                 continue;
             };
             let mut data = [0; MAX_BYTES];
@@ -1012,10 +1042,12 @@ pub mod block {
                 .then(|| answer(disk, header.method, payload, &mut data))
                 .flatten();
             let method = if reply.is_some() { DONE } else { FAILED };
-            if peer
-                .send(client, self::header(method), reply.unwrap_or_default())
-                .is_err()
-            {
+            let mut message = [0; MESSAGE];
+            let sent = self::header(method)
+                .encode(reply.unwrap_or_default(), &mut message)
+                .ok_or(Error::BadAddress)
+                .and_then(|len| peer.push(client, &message[..len]));
+            if sent.is_err() {
                 return 0;
             }
         }
@@ -1315,24 +1347,60 @@ pub mod screen {
     pub const TEXT: u32 = 0;
 }
 
+/// Calls to the network service over the `socket` protocol, at its first
+/// level, on the channel or on a lane.
 pub mod socket {
-    pub const PROTOCOL: u32 = 6;
-    pub const LISTEN: u32 = 0;
-    pub const ACCEPT: u32 = 1;
-    pub const READ: u32 = 2;
-    pub const WRITE: u32 = 3;
-    pub const CLOSE: u32 = 4;
-    pub const BIND: u32 = 5;
-    pub const RECEIVE_FROM: u32 = 6;
-    pub const SEND_TO: u32 = 7;
-    pub const DONE: u32 = 8;
-    pub const FAILED: u32 = 9;
-    pub const CONNECT: u32 = 10;
-    pub const OPEN: u32 = 11;
-    pub const RESOLVE: u32 = 12;
-    pub const SERVER: u32 = 13;
-    pub const WAIT: u32 = 14;
-    pub const WRITABLE: u32 = 15;
+    pub use adkos_proto::socket::*;
+    use adkos_wire::{MAX_MESSAGE, Wire};
+
+    use super::lane::{Lane, MESSAGE};
+    use super::{Error, protocol};
+
+    /// Why a call did not succeed.
+    pub type Fault = protocol::Fault<Failure>;
+
+    /// Sends `request` on `channel` and decodes its answer as `T`.
+    pub fn call<'b, T: Wire<'b>>(
+        channel: u64,
+        request: &Request<'_>,
+        buffer: &'b mut [u8; MAX_MESSAGE],
+        slot: &'b mut u64,
+    ) -> Result<T, Fault> {
+        protocol::ask(
+            channel,
+            |bytes, handles| request.encode(protocol::CALL, SINCE, bytes, handles),
+            (buffer, slot),
+            SINCE,
+            Failure::from_value,
+        )
+    }
+
+    /// Sends `request` on the lane of `channel` and decodes its answer as `T`.
+    pub fn call_lane<'b, T: Wire<'b>>(
+        lane: (&Lane, u64),
+        request: &Request<'_>,
+        reply: &'b mut [u8; MESSAGE],
+    ) -> Result<T, Fault> {
+        protocol::ask_lane(
+            lane,
+            |bytes, handles| request.encode(protocol::CALL, SINCE, bytes, handles),
+            reply,
+            SINCE,
+            Failure::from_value,
+        )
+    }
+
+    /// The error a program sees for a fault.
+    #[must_use]
+    pub const fn error(fault: Fault) -> Error {
+        match fault {
+            Fault::Channel(error) => error,
+            Fault::Failed(Failure::TimedOut | Failure::Unreachable) => Error::TimedOut,
+            Fault::Failed(Failure::Closed) => Error::PeerClosed,
+            Fault::Failed(Failure::Refused) => Error::AccessDenied,
+            Fault::Failed(Failure::NotFound) | Fault::Status(_) => Error::NotFound,
+        }
+    }
 }
 
 /// Messages in the IDL wire format (`docs/wire.md`), whose types `adkos_proto`
@@ -1341,6 +1409,7 @@ pub mod protocol {
     use adkos_wire::control::{Hello, Welcome};
     use adkos_wire::{Header, Kind, MAX_MESSAGE, Wire, decode, message, status};
 
+    use super::lane::{self, Lane};
     use super::{ARGUMENTS, Error, close, send, wait};
 
     /// The transaction of the calls a program makes one at a time.
@@ -1441,6 +1510,35 @@ pub mod protocol {
         {
             let _ = close(handle);
         }
+        outcome(answer, failure)
+    }
+
+    /// Like [`ask`], on `lane` instead of the channel; the answer comes in
+    /// `reply` and carries no handle.
+    pub fn ask_lane<'b, T: Wire<'b>, F>(
+        (lane, channel): (&Lane, u64),
+        encode: impl FnOnce(&mut [u8], &mut [u64]) -> Result<(usize, usize), adkos_wire::Error>,
+        reply: &'b mut [u8; lane::MESSAGE],
+        level: u32,
+        failure: fn(u32) -> Option<F>,
+    ) -> Result<T, Fault<F>> {
+        let mut bytes = [0; MAX_MESSAGE];
+        let (len, _) = encode(&mut bytes, &mut []).map_err(|_| Fault::Channel(Error::BadCall))?;
+        let answer = lane
+            .call(channel, &bytes[..len], reply)
+            .map_err(Fault::Channel)?;
+        let (header, body) =
+            Header::decode(answer).map_err(|_| Fault::Channel(Error::BadAddress))?;
+        if header.transaction != CALL {
+            return Err(Fault::Channel(Error::WrongObject));
+        }
+        outcome(adkos_wire::reply::<T>(&header, body, &[], level), failure)
+    }
+
+    fn outcome<T, F>(
+        answer: Result<Result<T, u32>, adkos_wire::Error>,
+        failure: fn(u32) -> Option<F>,
+    ) -> Result<T, Fault<F>> {
         match answer {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(code)) => Err(failure(code).map_or(Fault::Status(code), Fault::Failed)),
