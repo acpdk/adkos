@@ -1,0 +1,28 @@
+/// Disks: `block`, `nvme` and `ahci` serve it to `files`, which holds one
+/// channel to each disk. Sectors move through a page the client lends with
+/// `buffer`, so no message carries them, and the calls that move them travel
+/// on a lane. A client has one call in flight.
+protocol block = 4 @since(0) {
+    const SECTOR = 512;
+    const MAX_SECTORS = 8;
+
+    enum Failure : u32 {
+        /// No buffer yet, a count outside 1 to `MAX_SECTORS`, sectors past
+        /// the end of the disk, or a second buffer.
+        refused = 1,
+        /// The disk did not do it.
+        failed = 2,
+    }
+
+    /// Lends one page, shared with the driver, that `read` fills and `write`
+    /// takes from its start; sent once, before them.
+    @0 buffer(memory: handle) -> () ! Failure;
+    /// How many sectors the disk holds.
+    @1 size() -> (sectors: u64) ! Failure;
+    /// Reads `count` sectors from `sector` into the buffer.
+    @2 read(sector: u64, count: u8) -> () ! Failure;
+    /// Writes `count` sectors from the buffer at `sector`.
+    @3 write(sector: u64, count: u8) -> () ! Failure;
+
+    lane { size, read, write }
+}

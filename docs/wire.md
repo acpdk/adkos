@@ -162,6 +162,7 @@ replies to a request, and `welcome` answers a `hello`. `adkos_user::file`
 wraps the `file` protocol in one function per method,
 `adkos_user::account` gives `account` calls their failure reasons, and
 `adkos_user::socket` calls `socket` on the channel or, with `ask_lane`
-underneath, on a lane. `adkos_user::screen` and `adkos_user::input` send and
+underneath, on a lane, and `adkos_user::block` does the same for `block`,
+with the sectors in a page lent by `buffer`. `adkos_user::screen` and `adkos_user::input` send and
 receive on the one-way channels of the text console, waiting while a channel
 is full.

@@ -912,13 +912,21 @@ pub mod lane {
 pub mod block {
     use core::fmt::Write;
 
-    pub use adkos_abi::block::*;
+    pub use adkos_proto::block::*;
+    use adkos_wire::control::HELLO;
+    use adkos_wire::{Handle, Header, Kind, MAX_MESSAGE, Wire, message, status};
 
     use super::{
-        Error, Header, MAX_MESSAGE, Text,
+        Error, Shared, Text, close,
         lane::{Bell, Lane, MESSAGE},
-        wait,
+        protocol, send, wait,
     };
+
+    /// The most bytes one call moves.
+    pub const MAX_BYTES: usize = SECTOR * MAX_SECTORS;
+
+    /// Why a call did not succeed.
+    pub type Fault = protocol::Fault<Failure>;
 
     pub trait Disk {
         fn sectors(&self) -> u64;
@@ -926,102 +934,193 @@ pub mod block {
         fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error>;
     }
 
-    const fn header(method: u32) -> Header {
-        Header {
-            protocol: PROTOCOL,
-            method,
-        }
-    }
-
     #[derive(Debug)]
     pub struct Client {
         channel: u64,
         lane: Lane,
+        buffer: Shared,
     }
 
     impl Client {
+        /// Opens a lane on `channel` and lends the driver a buffer.
         pub fn open(channel: u64) -> Result<Self, Error> {
+            let lane = Lane::open(channel)?;
+            let (memory, buffer) = Shared::create(1)?;
+            let request = Request::Buffer(BufferRequest {
+                memory: Handle(memory),
+            });
+            let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
+            protocol::ask::<BufferResponse, _>(
+                channel,
+                |bytes, handles| request.encode(protocol::CALL, SINCE, bytes, handles),
+                (&mut reply, &mut slot),
+                SINCE,
+                Failure::from_value,
+            )
+            .map_err(|_| Error::BadCall)?;
             Ok(Self {
                 channel,
-                lane: Lane::open(channel)?,
+                lane,
+                buffer,
             })
         }
 
-        fn call(&self, method: u32, payload: &[u8], answer: &mut [u8]) -> bool {
-            let mut message = [0; MESSAGE];
-            let Some(len) = header(method).encode(payload, &mut message) else {
-                return false;
-            };
+        fn call<T: for<'b> Wire<'b>>(&self, request: &Request) -> Result<T, Fault> {
             let mut reply = [0; MESSAGE];
-            let answered = self.lane.call(self.channel, &message[..len], &mut reply);
-            match answered.ok().and_then(Header::decode) {
-                Some((Header { method: DONE, .. }, bytes)) if bytes.len() == answer.len() => {
-                    answer.copy_from_slice(bytes);
-                    true
-                }
-                _ => false,
-            }
+            protocol::ask_lane(
+                (&self.lane, self.channel),
+                |bytes, handles| request.encode(protocol::CALL, SINCE, bytes, handles),
+                &mut reply,
+                SINCE,
+                Failure::from_value,
+            )
         }
 
         #[must_use]
         pub fn sectors(&self) -> Option<u64> {
-            let mut size = [0; 8];
-            self.call(SIZE, &[], &mut size)
-                .then(|| u64::from_le_bytes(size))
+            let size = self.call::<SizeResponse>(&Request::Size(SizeRequest));
+            size.ok().map(|size| size.sectors)
         }
 
         /// `data` holds 1 to `MAX_SECTORS` whole sectors.
         pub fn transfer(&self, write: bool, sector: u64, data: &mut [u8]) -> bool {
             let count = data.len() / SECTOR;
-            if !data.len().is_multiple_of(SECTOR) || !(1..=MAX_SECTORS).contains(&count) {
+            let Ok(count) = u8::try_from(count) else {
+                return false;
+            };
+            if !data.len().is_multiple_of(SECTOR) || !(1..=MAX_SECTORS).contains(&count.into()) {
                 return false;
             }
-            let mut request = [0; REQUEST + MAX_BYTES];
-            request[..REQUEST].copy_from_slice(&Request { sector, count }.encode());
             if write {
-                request[REQUEST..][..data.len()].copy_from_slice(data);
-                self.call(WRITE, &request[..REQUEST + data.len()], &mut [])
+                let request = Request::Write(WriteRequest { sector, count });
+                self.buffer.write_bytes(0, data) == data.len()
+                    && self.call::<WriteResponse>(&request).is_ok()
             } else {
-                self.call(READ, &request[..REQUEST], data)
+                let request = Request::Read(ReadRequest { sector, count });
+                self.call::<ReadResponse>(&request).is_ok()
+                    && self.buffer.read_bytes(0, data) == data.len()
             }
         }
     }
 
-    fn answer<'a>(
+    /// Moves `count` sectors between the disk and the client's buffer.
+    fn transfer(
         disk: &mut impl Disk,
-        method: u32,
-        payload: &[u8],
-        data: &'a mut [u8; MAX_BYTES],
-    ) -> Option<&'a [u8]> {
-        let sectors = disk.sectors();
-        if method == SIZE {
-            data[..8].copy_from_slice(&sectors.to_le_bytes());
-            return Some(&data[..8]);
+        buffer: Option<&Shared>,
+        write: bool,
+        (sector, count): (u64, u8),
+    ) -> Result<(), Failure> {
+        let buffer = buffer.ok_or(Failure::Refused)?;
+        let count = usize::from(count);
+        let inside = sector
+            .checked_add(count as u64)
+            .is_some_and(|end| end <= disk.sectors());
+        if !inside || !(1..=MAX_SECTORS).contains(&count) {
+            return Err(Failure::Refused);
         }
-        let write = method == WRITE;
-        if !write && method != READ {
-            return None;
+        let mut data = [0; MAX_BYTES];
+        let data = &mut data[..count * SECTOR];
+        if write && buffer.read_bytes(0, data) != data.len() {
+            return Err(Failure::Refused);
         }
-        let (request, bytes) = Request::decode(write, payload, sectors)?;
-        let data = &mut data[..request.bytes()];
-        if write {
-            data.copy_from_slice(bytes);
+        disk.transfer(write, sector, data)
+            .map_err(|_| Failure::Failed)?;
+        if !write && buffer.write_bytes(0, data) != data.len() {
+            return Err(Failure::Refused);
         }
-        disk.transfer(write, request.sector, data).ok()?;
-        Some(if write { &data[..0] } else { data })
+        Ok(())
     }
 
-    pub fn serve(disk: &mut impl Disk, name: &str, console: u64, client: u64) -> u64 {
+    /// What a driver holds for its client.
+    struct Peer {
+        channel: u64,
+        lane: Option<Lane>,
+        buffer: Option<Shared>,
+        /// The client sent `open` or `buffer` already: another is refused, so
+        /// the driver maps at most two pieces of its memory.
+        opened: bool,
+        lent: bool,
+    }
+
+    impl Peer {
+        /// Sends `value`, or the error `code`, as the answer to `request`, on
+        /// the lane when the request came on it. A client that stops draining
+        /// its lane or channel only loses its own answers.
+        fn reply<'v, T: Wire<'v>>(&self, request: &Header, carried: bool, value: Result<&T, u32>) {
+            if request.transaction == 0 {
+                return;
+            }
+            let mut bytes = [0; MAX_MESSAGE];
+            let header = |kind| Header { kind, ..*request };
+            let encoded = match value {
+                Ok(value) => message(header(Kind::Response), value, SINCE, &mut bytes, &mut []),
+                Err(code) => message(header(Kind::Error), &code, SINCE, &mut bytes, &mut []),
+            };
+            let Ok((len, _)) = encoded else {
+                return;
+            };
+            let _ = match self.lane.as_ref().filter(|_| carried) {
+                Some(lane) => lane.push(self.channel, &bytes[..len]),
+                None => send(self.channel, &bytes[..len], None).map(drop),
+            };
+        }
+
+        fn lend(&mut self, memory: u64) -> Result<(), Failure> {
+            let first = !core::mem::replace(&mut self.lent, true);
+            let mapped = first
+                .then(|| Shared::map(memory).ok())
+                .flatten()
+                .filter(|buffer| buffer.words().len() * 4 >= MAX_BYTES);
+            if mapped.is_none() {
+                let _ = close(memory);
+            }
+            self.buffer = Some(mapped.ok_or(Failure::Refused)?);
+            Ok(())
+        }
+
+        fn answer(
+            &mut self,
+            disk: &mut impl Disk,
+            header: &Header,
+            carried: bool,
+            request: Request,
+        ) {
+            let failed = |failure: Failure| Err(failure.value());
+            match request {
+                request if carried && !on_lane(request.method()) => {
+                    self.reply::<u32>(header, carried, failed(Failure::Refused));
+                }
+                Request::Buffer(BufferRequest {
+                    memory: Handle(memory),
+                }) => match self.lend(memory) {
+                    Ok(()) => self.reply(header, carried, Ok(&BufferResponse)),
+                    Err(failure) => self.reply::<u32>(header, carried, failed(failure)),
+                },
+                Request::Size(SizeRequest) => {
+                    let sectors = disk.sectors();
+                    self.reply(header, carried, Ok(&SizeResponse { sectors }));
+                }
+                Request::Read(ReadRequest { sector, count })
+                | Request::Write(WriteRequest { sector, count }) => {
+                    let write = matches!(request, Request::Write(_));
+                    match transfer(disk, self.buffer.as_ref(), write, (sector, count)) {
+                        Ok(()) if write => self.reply(header, carried, Ok(&WriteResponse)),
+                        Ok(()) => self.reply(header, carried, Ok(&ReadResponse)),
+                        Err(failure) => self.reply::<u32>(header, carried, failed(failure)),
+                    }
+                }
+            }
+        }
+    }
+
+    fn announce(disk: &mut impl Disk, name: &str, console: u64) -> Option<()> {
         let sectors = disk.sectors();
         let mut first = [0; MAX_BYTES];
         let probe = usize::try_from(sectors).map_or(MAX_SECTORS, |all| all.min(MAX_SECTORS));
-        if sectors == 0
-            || disk
-                .transfer(false, 0, &mut first[..probe * SECTOR])
-                .is_err()
-        {
-            return 3;
+        if sectors == 0 {
+            return None;
         }
+        disk.transfer(false, 0, &mut first[..probe * SECTOR]).ok()?;
         let label = first
             .iter()
             .take_while(|byte| byte.is_ascii_graphic())
@@ -1029,51 +1128,76 @@ pub mod block {
             .count();
         let mut line = Text::<96>::new();
         let shown = core::str::from_utf8(&first[..label]).unwrap_or_default();
-        if write!(line, "{name} ok sectors={sectors} first={shown}").is_err()
-            || super::write(console, line.as_bytes()).is_err()
-        {
+        write!(line, "{name} ok sectors={sectors} first={shown}").ok()?;
+        super::write(console, line.as_bytes()).ok().map(drop)
+    }
+
+    /// Serves the block protocol to `client` until it hangs up. A client
+    /// that misbehaves gets refusals or no answer; the driver keeps going.
+    pub fn serve(disk: &mut impl Disk, name: &str, console: u64, client: u64) -> u64 {
+        if disk.sectors() == 0 {
+            return 3;
+        }
+        if announce(disk, name, console).is_none() {
             return 4;
         }
-        let mut bell = [0; MAX_MESSAGE];
-        let mut request = [0; MESSAGE];
-        let mut open = None;
+        let mut peer = Peer {
+            channel: client,
+            lane: None,
+            buffer: None,
+            opened: false,
+            lent: false,
+        };
+        let mut received = [0; MAX_MESSAGE];
+        let mut taken = [0; MESSAGE];
         loop {
-            let (bell, moved) = match wait(client, &mut bell) {
-                Ok((len, moved)) => (Bell::read(&bell[..len], moved), moved),
+            let (len, moved) = match wait(client, &mut received) {
+                Ok(received) => received,
                 Err(Error::PeerClosed | Error::BadHandle) => return 0,
                 Err(_) => return 5,
             };
-            match (bell, moved) {
-                (Some(Bell::Open(memory)), _) if open.is_none() => {
-                    open = Lane::accept(memory).ok();
-                    continue;
-                }
-                (Some(Bell::Kick), None) => {}
-                (_, moved) => {
-                    if let Some(moved) = moved {
-                        let _ = super::close(moved);
+            let (bytes, carried) = match Bell::read(&received[..len], moved) {
+                Some(Bell::Open(memory)) => {
+                    if core::mem::replace(&mut peer.opened, true) {
+                        let _ = close(memory);
+                    } else {
+                        peer.lane = Lane::accept(memory).ok();
                     }
                     continue;
                 }
+                Some(Bell::Kick) => match peer.lane.as_ref().and_then(|lane| lane.take(&mut taken))
+                {
+                    Some(bytes) => (bytes, true),
+                    None => continue,
+                },
+                None => (&received[..len], false),
+            };
+            let decoded = Header::decode(bytes)
+                .ok()
+                .filter(|(header, _)| header.protocol == PROTOCOL && header.kind == Kind::Request);
+            let Some((header, body)) = decoded else {
+                if let Some(moved) = moved {
+                    let _ = close(moved);
+                }
+                continue;
+            };
+            if header.method == HELLO && !carried {
+                let _ = protocol::welcome(client, &header, body, SINCE, SINCE);
+                continue;
             }
-            let Some(peer) = open.as_ref() else {
-                continue;
-            };
-            let Some((header, payload)) = peer.take(&mut request).and_then(Header::decode) else {
-                continue;
-            };
-            let mut data = [0; MAX_BYTES];
-            let reply = (header.protocol == PROTOCOL)
-                .then(|| answer(disk, header.method, payload, &mut data))
-                .flatten();
-            let method = if reply.is_some() { DONE } else { FAILED };
-            let mut message = [0; MESSAGE];
-            let sent = self::header(method)
-                .encode(reply.unwrap_or_default(), &mut message)
-                .ok_or(Error::BadAddress)
-                .and_then(|len| peer.push(client, &message[..len]));
-            if sent.is_err() {
-                return 0;
+            match Request::decode(&header, body, moved.as_slice(), SINCE) {
+                Ok(request) => peer.answer(disk, &header, carried, request),
+                Err(failed) => {
+                    if let Some(moved) = moved {
+                        let _ = close(moved);
+                    }
+                    let code = if failed == adkos_wire::Error::Method {
+                        status::UNKNOWN_METHOD
+                    } else {
+                        status::BAD_MESSAGE
+                    };
+                    peer.reply::<u32>(&header, carried, Err(code));
+                }
             }
         }
     }

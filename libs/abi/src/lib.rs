@@ -204,54 +204,6 @@ pub mod display {
     pub const FIELDS: usize = 4;
 }
 
-pub mod block {
-    pub const PROTOCOL: u32 = 4;
-    pub const READ: u32 = 0;
-    pub const WRITE: u32 = 1;
-    pub const SIZE: u32 = 2;
-    pub const DONE: u32 = 3;
-    pub const FAILED: u32 = 4;
-    pub const SECTOR: usize = 512;
-    pub const MAX_SECTORS: usize = 8;
-    pub const MAX_BYTES: usize = SECTOR * MAX_SECTORS;
-    pub const REQUEST: usize = 12;
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub struct Request {
-        pub sector: u64,
-        pub count: usize,
-    }
-
-    impl Request {
-        #[must_use]
-        pub const fn bytes(self) -> usize {
-            self.count * SECTOR
-        }
-
-        #[must_use]
-        pub fn encode(self) -> [u8; REQUEST] {
-            let mut out = [0; REQUEST];
-            out[..8].copy_from_slice(&self.sector.to_le_bytes());
-            out[8..].copy_from_slice(&u32::try_from(self.count).unwrap_or(u32::MAX).to_le_bytes());
-            out
-        }
-
-        /// A read carries only the request; a write carries its sectors after it.
-        #[must_use]
-        pub fn decode(write: bool, payload: &[u8], sectors: u64) -> Option<(Self, &[u8])> {
-            let (head, data) = payload.split_first_chunk::<REQUEST>()?;
-            let (sector, count) = head.split_first_chunk::<8>()?;
-            let sector = u64::from_le_bytes(*sector);
-            let count = usize::try_from(u32::from_le_bytes(count.try_into().ok()?)).ok()?;
-            let request = Self { sector, count };
-            let end = sector.checked_add(count as u64)?;
-            let len = if write { request.bytes() } else { 0 };
-            ((1..=MAX_SECTORS).contains(&count) && end <= sectors && data.len() == len)
-                .then_some((request, data))
-        }
-    }
-}
-
 pub mod message {
     pub const VERSION: u16 = 1;
     pub const HEADER_SIZE: usize = 12;

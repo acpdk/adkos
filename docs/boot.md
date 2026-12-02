@@ -369,12 +369,15 @@ multi-function devices) and lists each function under `/dev` as
   with the process.
 - **Driver.** `block` sets up one virtqueue and sends each request as one
   descriptor chain, polling the used ring. It reads the first page, reports the
-  size and the start of sector 0, then serves the block protocol (4) on a lane
-  (`user::lane`, the `lane` protocol of `idl/lane.adl`: two 8 KiB
-  shared-memory rings per client with `kick` on the channel as the
-  doorbell): `size`, `read <sector> <count>` and
-  `write <sector> <count> <data>` for 1 to 8 sectors (`adkos_abi::block`),
-  answered with `done` or `failed`. `nvme` and `ahci` serve the same protocol
+  size and the start of sector 0, then serves the `block` protocol of
+  `idl/block.adl` (`adkos_user::block`): the client lends one shared page
+  with `buffer` on the channel, then `size`, `read` and `write` of 1 to 8
+  sectors travel on a lane (`user::lane`, the `lane` protocol of
+  `idl/lane.adl`: two 8 KiB shared-memory rings per client with `kick` on the
+  channel as the doorbell) while the sectors themselves move through that
+  page. The driver answers `hello` too. A client that sends what does not
+  decode gets an error, and one that stops reading its answers only loses
+  them: the driver keeps serving. `nvme` and `ahci` serve the same protocol
   and move each request in one command. The device
   is reset before the driver exits, so it can no longer reach the DMA memory
   that is freed with the process.
