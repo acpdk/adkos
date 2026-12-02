@@ -623,3 +623,40 @@ fn a_keyed_volume_finds_its_names_after_a_remount() {
     }
     assert_eq!(names(&mut fs, "/d").len(), count);
 }
+
+#[test]
+fn format_4_volumes_keep_their_unkeyed_hash() {
+    let mut disk = disk(4096);
+    drop(Fs::format_with_key(&mut disk, 4096, [7; 16]).unwrap());
+    disk.blocks[0][7] = 4;
+    disk.blocks[0][32..48].fill(0);
+    let count = 120;
+    {
+        let mut fs = Fs::mount(&mut disk).unwrap();
+        fs.create("/d", Kind::Directory).unwrap();
+        for at in 0..count {
+            let file = fs.create(&std::format!("/d/n{at}"), Kind::File).unwrap();
+            fs.write(file, &[u8::try_from(at % 251).unwrap()]).unwrap();
+        }
+    }
+    assert_eq!(disk.blocks[0][..8], *b"adkfs\0\0\x04");
+    let mut fs = Fs::mount(&mut disk).unwrap();
+    assert_eq!(names(&mut fs, "/d").len(), count);
+    for at in 0..count {
+        let (inode, _, size) = fs.lookup(&std::format!("/d/n{at}")).unwrap();
+        let mut byte = [0];
+        assert_eq!(size, 1);
+        fs.read(inode, 0, &mut byte).unwrap();
+        assert_eq!(byte[0], u8::try_from(at % 251).unwrap());
+    }
+    fs.remove("/d/n0").unwrap();
+    assert_eq!(fs.lookup("/d/n0").map(drop), Err(Error::NotFound));
+    drop(fs);
+    assert_eq!(super::unkeyed("a"), 0xaf63_dc4c_8601_ec8c);
+    disk.blocks[0][7] = 5;
+    let mut fs = Fs::mount(&mut disk).unwrap();
+    assert!((1..count).any(|at| fs.lookup(&std::format!("/d/n{at}")).is_err()));
+    drop(fs);
+    disk.blocks[0][7] = 3;
+    assert_eq!(Fs::mount(&mut disk).map(drop), Err(Error::Corrupt));
+}

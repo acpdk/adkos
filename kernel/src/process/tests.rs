@@ -1221,28 +1221,44 @@ fn a_restart_drops_the_mappings_of_the_killed_run() {
 fn launcher() -> (System, User, u64) {
     let (mut system, mut user) = system();
     let launcher = system.grant(A, Object::Launcher, Rights::WRITE).unwrap();
-    let key = adkos_sign::public_key(&SEED);
-    let revoked = adkos_sign::public_key(&[9; adkos_sign::SEED]);
-    let mut list = vec![0; 1 << 14];
-    let len = adkos_keys::encode(
-        1,
-        &[
-            (adkos_keys::PROGRAMS, &key),
-            (adkos_keys::PROGRAMS, &revoked),
-        ],
-        &[&revoked],
-        &mut list,
-    )
-    .unwrap();
-    list.truncate(len);
-    let keys = adkos_keys::List::parse(list.leak()).map(|(keys, _)| keys);
+    let keys = adkos_keys::List::parse(program_keys()).map(|(keys, _)| keys);
     system.programs(
-        adkos_initrd::archive(&[("hello", b"xyz"), ("net", b"n")]).leak(),
+        crate::tests::keep(adkos_initrd::archive(&[("hello", b"xyz"), ("net", b"n")])),
         keys,
     );
     user.memory.insert(0x2000, b"hello".to_vec());
     user.memory.insert(0x2100, b"net".to_vec());
     (system, user, launcher)
+}
+
+/// The key list every launcher trusts, built once. Deriving a hybrid key takes
+/// minutes under Miri, where no test that runs checks a signature, so there the
+/// keys are stand-in bytes (as in `adkos-keys`' own tests).
+fn program_keys() -> &'static [u8] {
+    static LIST: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let key = |seed| {
+        if cfg!(miri) {
+            [seed; adkos_sign::PUBLIC_KEY]
+        } else {
+            adkos_sign::public_key(&[seed; adkos_sign::SEED])
+        }
+    };
+    LIST.get_or_init(|| {
+        let (key, revoked) = (key(SEED[0]), key(9));
+        let mut list = vec![0; 1 << 14];
+        let len = adkos_keys::encode(
+            1,
+            &[
+                (adkos_keys::PROGRAMS, &key),
+                (adkos_keys::PROGRAMS, &revoked),
+            ],
+            &[&revoked],
+            &mut list,
+        )
+        .unwrap();
+        list.truncate(len);
+        list
+    })
 }
 
 fn spawn(system: &mut System, user: &mut User, launcher: u64, name: (u64, u64)) -> u64 {
@@ -1635,6 +1651,10 @@ fn load(system: &mut System, user: &mut User, launcher: u64, bytes: Vec<u8>) -> 
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "signs and verifies hybrid signatures, minutes each under Miri"
+)]
 fn signed_programs_load_and_others_are_refused_and_audited() {
     let (mut system, mut user, launcher) = launcher();
     let parent = load(&mut system, &mut user, launcher, signed(b"program"));
@@ -2073,7 +2093,7 @@ fn a_reply_may_fill_a_message_but_not_more() {
     let line = "name=\n".len();
     for (extra, expected) in [(0, MAX_MESSAGE as u64), (1, Error::NoMemory.code())] {
         let (mut system, mut user) = system();
-        let name = "d".repeat(MAX_MESSAGE - line + extra).leak();
+        let name = crate::tests::keep_str("d".repeat(MAX_MESSAGE - line + extra));
         system.register(name, Object::Console);
         let space = system.grant(A, Object::Namespace, Rights::READ).unwrap();
         user.memory.insert(0x2000, b"/dev".to_vec());
@@ -2091,6 +2111,10 @@ fn a_reply_may_fill_a_message_but_not_more() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "hashes and checks a 1 MiB signed image, minutes under Miri"
+)]
 fn an_image_may_reach_the_limit_but_not_pass_it() {
     let (mut system, mut user, launcher) = launcher();
     let at_limit = usize::try_from(MAX_IMAGE).unwrap() + adkos_sign::SIGNATURE;
@@ -2360,7 +2384,9 @@ fn an_exit_collects_exactly_the_channels_no_survivor_reaches() {
         id: end / 2,
         end: end % 2,
     };
-    for code in 0..(0..ENDS).fold(1, |states, _| states * PLACES) {
+    // Miri checks a spread sample (a prime stride); the native run checks all.
+    let stride = if cfg!(miri) { 1021 } else { 1 };
+    for code in (0..(0..ENDS).fold(1, |states, _| states * PLACES)).step_by(stride) {
         let mut rest = code;
         let places: [usize; ENDS] = core::array::from_fn(|_| {
             let place = rest % PLACES;

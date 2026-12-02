@@ -28,7 +28,7 @@ commands:
              one crate, and `--since <rev>` skips it when nothing it builds
              from changed since <rev>
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
-  miri       run the library unit tests under Miri (needs the nightly miri component)
+  miri       run the kernel and library unit tests under Miri (needs the nightly miri component)
   coverage   fail if host unit tests reach fewer lines than before (needs cargo-llvm-cov)
   fuzz       fuzz the parsers, a minute each (needs cargo-fuzz and nightly)
   fuzz-short the short fuzz of ci-full: ten seconds per parser
@@ -396,8 +396,16 @@ const MIRI_PACKAGES: [&str; 15] = [
 /// Slower tests (minutes each under Miri, even at the reduced sizes their
 /// tests pick with `cfg(miri)`), each job its own process so they run side by
 /// side. A job that names a test filter is paired with one that skips it, so
-/// no test is lost. The kernel stays out (see Known debt).
-const MIRI_SLOW: [&[&str]; 8] = [
+/// no test is lost.
+const MIRI_SLOW: [&[&str]; 10] = [
+    &["--package", "adkos-kernel", "--", "random_system_calls"],
+    &[
+        "--package",
+        "adkos-kernel",
+        "--",
+        "--skip",
+        "random_system_calls",
+    ],
     &["--package", "adkos-fs", "--", "crash"],
     &["--package", "adkos-fs", "--", "--skip", "crash"],
     &["--package", "adkos-vault"],
