@@ -165,8 +165,10 @@ fn allocator_gives_each_thread_its_own_blocks() {
                         Layout::from_size_align(8 + round % 5 * 24, 8).unwrap()
                     };
                     // SAFETY: the layout is not empty.
-                    let block = unsafe { heap.alloc(layout) };
-                    assert!(!block.is_null());
+                    let Some(block) = NonNull::new(unsafe { heap.alloc(layout) }) else {
+                        panic!("the heap ran out of host pages");
+                    };
+                    let block = block.as_ptr();
                     assert!(block.addr().is_multiple_of(8));
                     // SAFETY: the block holds `layout.size()` bytes that only this thread uses.
                     unsafe { block.write_bytes(thread, layout.size()) };
