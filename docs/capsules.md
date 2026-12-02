@@ -141,11 +141,12 @@ no launcher.
   - never in the kernel or the base, which ships only its own drivers by
     standard;
   - only on machines with an IOMMU: without one they are not loaded;
-  - only through IDL device classes, with quotas, and restarted when they fail;
+  - with quotas, like every capsule;
   - signed, in the transparency log and rolled out in waves, like any package;
   - installed explicitly by the device owner, through the profile.
-- "No foreign drivers" still means no code from other systems and no
-  compatibility layers ([policy](FOUNDATIONS.md#drivers-by-standard-not-by-product));
+- "Foreign drivers are never run" still means no code from other systems in
+  any form: no driver VM, compatibility layer or binary module
+  ([policy](FOUNDATIONS.md#drivers-by-standard-not-by-product));
   a native adkos driver from a third party is one more isolated capsule, and a
   bad one loses only its device.
 
