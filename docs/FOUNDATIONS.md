@@ -11,9 +11,10 @@ built on top of it as ordinary isolated programs. Every subsystem is our own des
 operating systems to keep what proved right and discard what proved wrong, and
 we do not copy code or graft pieces from other projects.
 
-adkos is also a personal experiment: it is built to test the limits of LLMs in
-software development. The design, the code and the documentation are developed
-with LLMs, and the project records what works and where they fall short.
+adkos is a personal project: the operating system its author wanted to build
+since childhood, with no commercial goal. The design, the code and the
+documentation are developed with LLMs, and along the way the project records
+what works and where they fall short.
 
 ## Goals
 
@@ -499,7 +500,7 @@ After the known debt and the base items below, in this order:
 ### Base, pending
 
 1. Bulk driver traffic: lanes already carry block and socket traffic, disk requests move up to a page, and `files` caches whole pages; batched system calls in the user runtime, several requests in flight per client and multiple queues per device remain. NVMe queues per CPU wait for threads in user space, since today one single-threaded driver serves one client.
-2. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later. (started: the format in [wire.md](wire.md), its runtime `libs/wire`, and `cargo xtask idl`, which generates `libs/proto` and is checked by `ci-fast`; `echo`, `file`, `account`, `volume`, `screen`, `input`, `socket` and `lane` run on it, each channel keeps the level its `hello` chose, and `device` and the unserved device classes are defined; the block protocol and the rest move to it one at a time.)
+2. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later. (started: the format in [wire.md](wire.md), its runtime `libs/wire`, and `cargo xtask idl`, which generates `libs/proto` and is checked by `ci-fast`; `echo`, `file`, `account`, `volume`, `screen`, `input`, `socket`, `block` and `lane` run on it, each channel keeps the level its `hello` chose, and `device` and the unserved device classes are defined; the rest move to it one at a time.)
 3. Memory: a quota granted as a capability for every process, including the services started at boot, large pages for DMA buffers and huge pages reserved at boot, and file mappings backed by the page cache itself rather than a copy.
 4. `adkfs` on top of the page cache.
 5. Complete DMA and address isolation: AMD-Vi interrupt remapping, and KASLR for the physical window, heap and stacks.
