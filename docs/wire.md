@@ -6,8 +6,9 @@ Every system protocol is described once, in an `.adl` file under `idl/`, and
 language that reads and writes these bytes can talk to the system, without
 Rust and without a runtime of ours.
 
-Protocols move to this format one by one; until then the others still use the
-hand-written messages and the version 1 header of `libs/abi`
+`echo`, `file`, `account`, `volume`, `screen`, `input`, `socket`, `block` and
+`lane` already use this format. The others move to it one by one; until then they
+still use the hand-written messages and the version 1 header of `libs/abi`
 ([Known debt](FOUNDATIONS.md#known-debt)).
 
 ## Messages
@@ -169,6 +170,7 @@ of the channel a request is served at. `adkos_user::file`
 wraps the `file` protocol in one function per method,
 `adkos_user::account` gives `account` calls their failure reasons, and
 `adkos_user::socket` calls `socket` on the channel or, with `ask_lane`
-underneath, on a lane. `adkos_user::screen` and `adkos_user::input` send and
+underneath, on a lane, and `adkos_user::block` does the same for `block`,
+with the sectors inside the messages or, once `buffer` lends a page, in that page. `adkos_user::screen` and `adkos_user::input` send and
 receive on the one-way channels of the text console, waiting while a channel
 is full.

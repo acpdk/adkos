@@ -1,0 +1,34 @@
+/// Disks: `block`, `nvme` and `ahci` serve it to `files`, which holds one
+/// channel to each disk. Sectors travel in the messages, up to seven at a
+/// time; a local client can instead lend a page with `buffer`, and then they
+/// move through it, a whole page per call. The calls that move sectors also
+/// travel on a lane. A client has one call in flight.
+protocol block = 4 @since(0) {
+    const SECTOR = 512;
+    const MAX_SECTORS = 8;
+    /// Seven sectors, the most that fit in a message.
+    const MAX_DATA = 3584;
+
+    enum Failure : u32 {
+        /// A count outside 1 to `MAX_SECTORS`, or more than fit in `data`
+        /// without a buffer; data that is not `count` sectors; sectors past
+        /// the end of the disk; or a second buffer.
+        refused = 1,
+        /// The disk did not do it.
+        failed = 2,
+    }
+
+    /// Lends one page, shared with the driver, that `read` fills and `write`
+    /// takes from its start instead of `data`; sent at most once.
+    @0 buffer(memory: handle) -> () ! Failure;
+    /// How many sectors the disk holds.
+    @1 size() -> (sectors: u64) ! Failure;
+    /// Reads `count` sectors from `sector`, in `data` or, with a buffer,
+    /// into it, leaving `data` empty.
+    @2 read(sector: u64, count: u8) -> (data: bytes<MAX_DATA>) ! Failure;
+    /// Writes `count` sectors at `sector`, from `data` or, with a buffer,
+    /// from it, with `data` empty.
+    @3 write(sector: u64, count: u8, data: bytes<MAX_DATA>) -> () ! Failure;
+
+    lane { size, read, write }
+}

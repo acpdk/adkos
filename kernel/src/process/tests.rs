@@ -2347,3 +2347,86 @@ fn pressure_handles_need_a_process_handle_and_room_for_the_level() {
     );
     assert_eq!(level(&mut system, &mut user, A, own), pressure::CRITICAL);
 }
+
+/// Every way to place the six ends of three channels: each held by process 1
+/// (which exits) or 2 (which lives on), or in flight in the inbox of any end,
+/// sent by process 2. This covers every cycle of channels sent over themselves
+/// or each other; Kani cannot, as the `System` is too large for CBMC.
+#[test]
+fn an_exit_collects_exactly_the_channels_no_survivor_reaches() {
+    const ENDS: usize = 6;
+    const PLACES: usize = ENDS + 2;
+    let object = |end: usize| Object::Channel {
+        id: end / 2,
+        end: end % 2,
+    };
+    for code in 0..(0..ENDS).fold(1, |states, _| states * PLACES) {
+        let mut rest = code;
+        let places: [usize; ENDS] = core::array::from_fn(|_| {
+            let place = rest % PLACES;
+            rest /= PLACES;
+            place
+        });
+        if !places.contains(&0) {
+            continue;
+        }
+        let mut system = System::new();
+        assert!(system.create(1, QUOTA) && system.create(2, QUOTA));
+        let (serial, messages) = (system.processes[&2].serial, system.processes[&2].messages);
+        for _ in 0..ENDS / 2 {
+            system.channel();
+        }
+        for (end, place) in places.into_iter().enumerate() {
+            if place < 2 {
+                assert!(
+                    system
+                        .grant(if place == 0 { 1 } else { 2 }, object(end), Rights::ALL)
+                        .is_some()
+                );
+                continue;
+            }
+            system.retain(object(end));
+            let inbox = place - 2;
+            system.channels[inbox / 2].as_mut().unwrap().inbox[inbox % 2].push_back(Message {
+                bytes: Vec::new(),
+                handle: Some((object(end), Rights::ALL, FOREVER)),
+                sender: Some((2, serial)),
+                pages: 0,
+            });
+            system.processes.get_mut(&2).unwrap().messages -= 1;
+        }
+        let mut reached = places.map(|place| place == 1);
+        for _ in 0..ENDS {
+            for (end, place) in places.into_iter().enumerate() {
+                reached[end] |= place >= 2 && reached[place - 2];
+            }
+        }
+        system.remove(1);
+        let mut queued = 0;
+        for end in 0..ENDS {
+            let channel = system.channels[end / 2].as_ref();
+            assert_eq!(
+                channel.is_some(),
+                reached[end] || reached[end ^ 1],
+                "{places:?}"
+            );
+            let Some(channel) = channel else { continue };
+            let sent = places.iter().filter(|place| **place == end + 2).count();
+            let inbox = channel.inbox[end % 2].len();
+            assert_eq!(inbox, if reached[end] { sent } else { 0 }, "{places:?}");
+            assert_eq!(
+                channel.references[end % 2],
+                usize::from(reached[end]),
+                "{places:?}"
+            );
+            queued += inbox as u64;
+        }
+        assert_eq!(
+            system.processes[&2].messages,
+            messages - queued,
+            "{places:?}"
+        );
+        system.remove(2);
+        assert!(system.channels.iter().all(Option::is_none), "{places:?}");
+    }
+}
