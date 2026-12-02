@@ -287,7 +287,7 @@ impl AddressSpace {
         end <= USER_END
             && (address..end)
                 .step_by(PAGE as usize)
-                .all(|page| translate(self.root, page).is_none_or(|entry| entry & PRESENT == 0))
+                .all(|page| translate(self.root, page).is_none_or(|entry| entry == 0))
     }
 
     pub fn map_physical(
@@ -343,7 +343,7 @@ impl AddressSpace {
             if let Some(entry) = leaf(self.root, page, false, || None) {
                 // SAFETY: the entry belongs to this space and maps a borrowed frame this space never releases; the space is loaded only on this CPU, whose stale translation `invlpg` drops, and every other CPU reloads its root before running it.
                 unsafe {
-                    *entry = 0;
+                    *entry = DEVICE;
                     core::arch::asm!("invlpg [{}]", in(reg) page, options(nostack, preserves_flags));
                 }
             }

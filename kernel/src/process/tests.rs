@@ -2503,7 +2503,7 @@ fn an_expired_mapping_closes_at_the_next_call_of_its_process() {
 }
 
 #[test]
-fn a_mapping_that_cannot_be_closed_keeps_its_memory_until_exit() {
+fn a_process_whose_expired_mapping_cannot_close_is_killed() {
     let (mut system, mut user) = system();
     let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
     let lent = call(
@@ -2517,13 +2517,54 @@ fn a_mapping_that_cannot_be_closed_keeps_its_memory_until_exit() {
     call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
     user.now = 10;
     user.refuse = true;
-    call(&mut system, &mut user, A, call::VERSION, [0; 4]);
-    assert!(system.freed().is_empty());
+    assert_eq!(
+        system.run(A, &mut user, call::VERSION, [0; 4]),
+        Outcome::Killed
+    );
+    assert!(system.doomed(A));
     assert_eq!(
         user.audit.last().unwrap(),
-        "process 7 kept 1 expired mappings"
+        "process 7 killed: 1 expired mappings could not be closed"
     );
-    assert_eq!(system.processes[&A].mapped[0].until, FOREVER);
+    assert!(system.freed().is_empty());
     system.remove(A);
     assert_eq!(system.freed(), [0x10_0000]);
+}
+
+#[test]
+fn a_restart_drops_revoked_mappings_not_yet_closed() {
+    let (mut system, mut user) = expiring();
+    system.supervise(B, None, 1);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let lent = call(
+        &mut system,
+        &mut user,
+        A,
+        call::DUPLICATE,
+        [memory, Rights::ALL.0, 100, 0],
+    );
+    call(&mut system, &mut user, A, call::SEND, [1, 0x2000, 1, lent]);
+    call(
+        &mut system,
+        &mut user,
+        B,
+        call::RECEIVE,
+        [0, 0x2000, 8, 0x3000],
+    );
+    let received = u64::from_le_bytes(user.memory[&0x3000][..8].try_into().unwrap());
+    call(
+        &mut system,
+        &mut user,
+        B,
+        call::MAP,
+        [received, 0, 0x6000, 0],
+    );
+    call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
+    user.now = 10;
+    call(&mut system, &mut user, A, call::VERSION, [0; 4]);
+    assert!(system.revoking());
+    assert!(system.restart(B, true).is_some());
+    assert!(!system.revoking());
+    assert_eq!(system.freed(), [0x10_0000]);
+    assert!(user.unmapped.is_empty());
 }

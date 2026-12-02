@@ -465,6 +465,7 @@ pub fn unmap_expired() {
         let mut system = SYSTEM.lock();
         system.unmap_expired(session.id, &mut access);
         REVOKING.store(system.revoking(), Ordering::Relaxed);
+        KILLING.store(system.killing(), Ordering::Relaxed);
         drop(system);
         if !access.output.is_empty() {
             let _guard = OUTPUT.lock();

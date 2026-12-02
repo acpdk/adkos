@@ -541,7 +541,9 @@ impl System {
                 self.expire(&mut call, now);
             }
         }
-        self.unmap_revoked(&mut call);
+        if !self.unmap_revoked(&mut call) {
+            return Outcome::Killed;
+        }
         let result = match number {
             call::EXIT => return Outcome::Exit(first),
             call::YIELD => return Outcome::Yield,
@@ -639,11 +641,9 @@ impl System {
     fn expire(&mut self, call: &mut Call<'_, impl UserAccess>, now: u64) {
         let mut expired = Vec::new();
         for (&id, process) in &mut self.processes {
-            let (revoked, kept) = process
+            let revoked = process
                 .mapped
-                .drain(..)
-                .partition::<Vec<_>, _>(|mapping| mapping.until <= now);
-            process.mapped = kept;
+                .extract_if(.., |mapping| mapping.until <= now);
             process.revoked.extend(revoked);
             let objects = process.handles.expire(now);
             if !objects.is_empty() {
@@ -957,6 +957,11 @@ impl System {
         physical: u64,
     ) -> Result<u64, Error> {
         let (object, rights) = self.check(call, handle, Rights::MAP, "map")?;
+        let until = self
+            .processes
+            .get(&call.id)
+            .and_then(|process| process.handles.entry(handle))
+            .map_or(FOREVER, |(_, _, until)| until);
         match object {
             Object::Display(display) => call
                 .user
@@ -984,14 +989,7 @@ impl System {
                 }
             }
             Object::Dma => Err(Error::BadAddress),
-            Object::Memory { id } => {
-                let until = self
-                    .processes
-                    .get(&call.id)
-                    .and_then(|process| process.handles.entry(handle))
-                    .map_or(FOREVER, |(_, _, until)| until);
-                self.map_memory(call, (id, until), rights, physical)
-            }
+            Object::Memory { id } => self.map_memory(call, (id, until), rights, physical),
             _ => Err(Error::WrongObject),
         }
     }
@@ -1041,39 +1039,32 @@ impl System {
     }
 
     pub fn unmap_expired(&mut self, id: u32, user: &mut impl UserAccess) {
-        self.unmap_revoked(&mut Call { id, user });
+        let _ = self.unmap_revoked(&mut Call { id, user });
     }
 
-    fn unmap_revoked(&mut self, call: &mut Call<'_, impl UserAccess>) {
+    fn unmap_revoked(&mut self, call: &mut Call<'_, impl UserAccess>) -> bool {
         let Some(process) = self.processes.get_mut(&call.id) else {
-            return;
+            return true;
         };
-        if process.revoked.is_empty() {
-            return;
+        let mut objects = Vec::new();
+        let mut stuck = 0;
+        for mapping in core::mem::take(&mut process.revoked) {
+            if call.user.unmap_shared(mapping.address, mapping.pages) {
+                objects.push(Object::Memory { id: mapping.memory });
+            } else {
+                stuck += 1;
+                process.mapped.push(mapping);
+            }
         }
-        let revoked = core::mem::take(&mut process.revoked);
-        let (unmapped, stuck) = revoked.into_iter().partition::<Vec<_>, _>(|mapping| {
-            call.user.unmap_shared(mapping.address, mapping.pages)
-        });
-        if !stuck.is_empty() {
+        if stuck > 0 {
             let id = call.id;
-            let count = stuck.len();
-            call.user
-                .audit(format_args!("process {id} kept {count} expired mappings"));
+            call.user.audit(format_args!(
+                "process {id} killed: {stuck} expired mappings could not be closed"
+            ));
+            self.doomed.insert(id);
         }
-        if let Some(process) = self.processes.get_mut(&call.id) {
-            process
-                .mapped
-                .extend(stuck.into_iter().map(|mapping| Mapping {
-                    until: FOREVER,
-                    ..mapping
-                }));
-        }
-        let objects = unmapped
-            .into_iter()
-            .map(|mapping| Object::Memory { id: mapping.memory })
-            .collect();
         self.drop_references(objects);
+        stuck == 0
     }
 
     fn share(&mut self, call: &mut Call<'_, impl UserAccess>, pages: u64) -> Result<u64, Error> {

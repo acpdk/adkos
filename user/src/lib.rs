@@ -484,7 +484,7 @@ impl Shared {
 
     #[must_use]
     pub fn words(&self) -> &[core::sync::atomic::AtomicU32] {
-        // SAFETY: the kernel mapped `words` aligned words at `base` until the process ends, or until the handle it was mapped through expires, after which an access faults and ends the process; the kernel only touches them through atomics shared with other processes.
+        // SAFETY: the kernel mapped `words` aligned words at `base` until the process ends, or until the handle it was mapped through expires, after which the range stays reserved and an access faults and ends the process; the kernel only touches them through atomics shared with other processes.
         unsafe { core::slice::from_raw_parts(self.base, self.words) }
     }
 }
