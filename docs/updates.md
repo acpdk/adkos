@@ -24,10 +24,12 @@ Every rule below answers a real failure of another system; the
 
 ## Atomicity and rollback
 
-- **Base, A/B**: two slots (for example `\adkos\a` and `\adkos\b` on the EFI
-  partition). The update writes only the inactive slot; the loader tries it a
+- **Base, A/B**: two slots, each a GPT partition whose attribute bits keep its
+  priority, tries left and success, as in ChromeOS. Only our own code reads and
+  writes them, in the loader and in the running system; no file system and no
+  firmware call after boot are involved. The update writes only the inactive slot; the loader tries it a
   limited number of times and falls back unless the new system confirms a
-  healthy boot. The active slot is never touched while it runs. The boot path
+  healthy boot (started, see [boot](boot.md#base-slots-ab)). The active slot is never touched while it runs. The boot path
   never depends on a writable file system being consistent.
 - **Packages, generations**: blobs are written first, then one pointer moves to
   the new manifest. The previous generation stays until the next one is

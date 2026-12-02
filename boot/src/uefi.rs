@@ -50,6 +50,13 @@ const SIMPLE_FILE_SYSTEM: Guid = Guid(
     0x11d2,
     [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
 );
+const BLOCK_IO: Guid = Guid(
+    0x964e_5b21,
+    0x6459,
+    0x11d2,
+    [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
+);
+const BY_PROTOCOL: u32 = 2;
 const GRAPHICS_OUTPUT: Guid = Guid(
     0x9042_a9de,
     0x23dc,
@@ -184,9 +191,99 @@ struct BootServicesTable {
     reserved: usize,
     protocol_lookup_and_image_services: [usize; 8],
     exit_boot_services: unsafe extern "efiapi" fn(Handle, usize) -> Status,
-    miscellaneous_and_driver_support: [usize; 10],
+    miscellaneous_and_driver_support: [usize; 9],
+    locate_handle_buffer: unsafe extern "efiapi" fn(
+        u32,
+        *const Guid,
+        *mut c_void,
+        *mut usize,
+        *mut *mut Handle,
+    ) -> Status,
     locate_protocol:
         unsafe extern "efiapi" fn(*const Guid, *mut c_void, *mut *mut c_void) -> Status,
+}
+
+#[repr(C)]
+#[derive(Debug)]
+struct BlockIo {
+    revision: u64,
+    media: *const Media,
+    reset: usize,
+    read_blocks: unsafe extern "efiapi" fn(*mut Self, u32, u64, usize, *mut c_void) -> Status,
+    write_blocks: unsafe extern "efiapi" fn(*mut Self, u32, u64, usize, *const c_void) -> Status,
+    flush_blocks: unsafe extern "efiapi" fn(*mut Self) -> Status,
+}
+
+#[repr(C)]
+#[derive(Debug)]
+struct Media {
+    id: u32,
+    removable: u8,
+    present: u8,
+    logical_partition: u8,
+    read_only: u8,
+    write_caching: u8,
+    block_size: u32,
+    io_align: u32,
+    last_block: u64,
+}
+
+#[derive(Debug)]
+pub struct BlockDisk {
+    io: *mut BlockIo,
+    media_id: u32,
+    last: u64,
+    bounce: &'static mut [u8],
+}
+
+impl adkos_gpt::Disk for BlockDisk {
+    fn read(&mut self, block: u64, data: &mut [u8]) -> bool {
+        data.chunks_mut(PAGE_SIZE)
+            .zip((block..).step_by(PAGE_SIZE / adkos_gpt::BLOCK))
+            .all(|(chunk, at)| {
+                let len = chunk.len().next_multiple_of(adkos_gpt::BLOCK);
+                // SAFETY: `io` is the firmware's block protocol for this disk, and the bounce
+                // buffer is page aligned and holds `len` bytes.
+                let status = unsafe {
+                    ((*self.io).read_blocks)(
+                        self.io,
+                        self.media_id,
+                        at,
+                        len,
+                        self.bounce.as_mut_ptr().cast(),
+                    )
+                };
+                status.result().is_ok() && {
+                    chunk.copy_from_slice(&self.bounce[..chunk.len()]);
+                    true
+                }
+            })
+    }
+
+    fn write(&mut self, block: u64, data: &[u8]) -> bool {
+        if !data.len().is_multiple_of(adkos_gpt::BLOCK) || data.len() > PAGE_SIZE {
+            return false;
+        }
+        self.bounce[..data.len()].copy_from_slice(data);
+        // SAFETY: `io` is the firmware's block protocol for this disk, and the bounce buffer
+        // is page aligned and holds `data.len()` bytes.
+        unsafe {
+            ((*self.io).write_blocks)(
+                self.io,
+                self.media_id,
+                block,
+                data.len(),
+                self.bounce.as_ptr().cast(),
+            )
+            .result()
+            .is_ok()
+                && ((*self.io).flush_blocks)(self.io).result().is_ok()
+        }
+    }
+
+    fn last_block(&self) -> u64 {
+        self.last
+    }
 }
 
 #[repr(C)]
@@ -554,6 +651,45 @@ impl Firmware {
         );
         // SAFETY: the firmware just allocated `pages` pages at `pointer` for the loader only.
         Ok(unsafe { core::slice::from_raw_parts_mut(pointer, pages * PAGE_SIZE) })
+    }
+
+    pub fn disks(&self) -> impl Iterator<Item = BlockDisk> + '_ {
+        let mut count = 0;
+        let mut handles = ptr::null_mut();
+        // SAFETY: the GUID is valid and both outputs are valid locations.
+        let status = unsafe {
+            (self.boot_services.locate_handle_buffer)(
+                BY_PROTOCOL,
+                &BLOCK_IO,
+                ptr::null_mut(),
+                &raw mut count,
+                &raw mut handles,
+            )
+        };
+        let handles: &[Handle] = if status.result().is_ok() && !handles.is_null() {
+            // SAFETY: the firmware returned `count` handles at `handles`, kept until exit.
+            unsafe { core::slice::from_raw_parts(handles, count) }
+        } else {
+            &[]
+        };
+        handles.iter().filter_map(|&handle| {
+            let io: *mut BlockIo = self.protocol(handle, &BLOCK_IO).ok()?;
+            // SAFETY: `io` is a block protocol returned by the firmware, with valid media.
+            let media = unsafe { (*io).media.as_ref()? };
+            let whole = media.present != 0
+                && media.logical_partition == 0
+                && media.block_size as usize == adkos_gpt::BLOCK
+                && media.io_align as usize <= PAGE_SIZE;
+            let bounce = whole
+                .then(|| self.allocate_pages(MemoryType::LoaderData, 1).ok())
+                .flatten()?;
+            Some(BlockDisk {
+                io,
+                media_id: media.id,
+                last: media.last_block,
+                bounce,
+            })
+        })
     }
 
     pub fn read_file(&self, path: &str) -> Result<&'static [u8], Status> {

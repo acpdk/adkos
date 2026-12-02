@@ -89,6 +89,50 @@ Not covered yet: the loader itself is trusted as it is, so its own signature
 by UEFI Secure Boot (with our key enrolled) and a measured boot into the TPM
 are still to come; the boot options in `\adkos\cmdline` are not signed.
 
+## Base slots (A/B)
+
+The base can live in two or more slots: GPT partitions of type
+`adkos-base-slot` (the 16 bytes of that name) on one disk, read through the
+firmware's block I/O with our own GPT code (`libs/gpt`, tested on the host and
+with Kani). The loader checks the header and entry checksums of both copies of
+the table, uses the primary and falls back to the backup, and writes every
+change to every valid copy. A slot holds `adkos-slot-1` padded to 16 bytes,
+the kernel and initrd lengths, the release record, the boot signature at byte
+512, the kernel at byte 4096 and the initrd after it; lengths beyond the
+partition are refused.
+
+Each slot keeps its boot state in the type-specific attribute bits of its
+entry, as ChromeOS does: priority (bits 48 to 51), tries left (52 to 55),
+successful (56) and trying (57). The loader picks the bootable slot with the
+highest priority (successful, or with tries left); a slot that is not yet
+successful spends one try and is marked trying, and that change is written
+before the slot is read, so a release that never confirms runs out of tries
+and the previous slot boots again. A slot whose image, signature or release
+is refused prints `slot N refused: <reason>` and loses its priority, unless it
+was successful, in which case it is only skipped for this boot so a passing
+read error cannot disable a good slot. The security floor is raised only by a
+successful slot, so a release on trial cannot lock out the one before it.
+
+The running system confirms the slot: `files` reads the table of every disk
+when it starts and marks the trying slot successful (`files confirmed base
+slot N`). Nothing else changes the table, and the loader trusts it only to
+choose among signed releases at or above the floor. With no disk holding
+slots the loader boots the files on the ESP as before; more than one such disk
+stops the boot.
+
+`cargo xtask` builds a slot image from the ESP and a GPT disk with a
+protective MBR. The `boots_the_base_from_ab_slots` scenario boots an old
+release in slot 0 and a new one with a flipped byte in slot 1 (slot 1 refused
+and disabled, slot 0 boots), then a valid new release with one try (it boots
+on trial, `files` confirms it, the floor stays at 0), boots again (slot 1
+confirmed, floor raised to 2), and finally gives the old release the highest
+priority (refused below the floor, slot 1 boots).
+
+Not covered yet: a healthy boot means only that `files` started; the update
+client that writes a new slot; a table copy found invalid is not rewritten
+from the valid one; and the slot disk is not tied to the disk the loader came
+from.
+
 ## Signed programs
 
 Programs on disk run only when signed with the same hybrid key. The shell

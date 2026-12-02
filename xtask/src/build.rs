@@ -6,7 +6,7 @@ use std::process::Command;
 
 use crate::{Result, run};
 
-pub const HOST_PACKAGES: [&str; 21] = [
+pub const HOST_PACKAGES: [&str; 22] = [
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
@@ -14,6 +14,7 @@ pub const HOST_PACKAGES: [&str; 21] = [
     "adkos-crypto",
     "adkos-elf",
     "adkos-fs",
+    "adkos-gpt",
     "adkos-heap",
     "adkos-hid",
     "adkos-initrd",
