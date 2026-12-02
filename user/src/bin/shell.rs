@@ -587,6 +587,8 @@ fn user(
             writeln!(console, "error: {}", accounts::reason(failure))
         }
         Err(accounts::Fault::Status(code)) => writeln!(console, "error: status {code:#x}"),
+        // A field past its maximum does not encode.
+        Err(accounts::Fault::Channel(Error::BadCall)) => writeln!(console, "error: too long"),
         Err(accounts::Fault::Channel(error)) => writeln!(console, "error: {error:?}"),
     }
 }
