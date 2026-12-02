@@ -16,9 +16,9 @@ use adkos_shell::{
     Account, Command, Host, Launch, Names, Peer, Request, Verb, account, connection, launch, names,
 };
 use adkos_user::{
-    Ended, Error, FOREVER, Header, MAX_MESSAGE, Options, Quota, Text as Line, account as accounts,
-    channel, clock, close, duplicate, file, input, load, protocol, query, receive, rights, screen,
-    send, send_message, sleep, socket, spawn, wait_any, wait_message, write,
+    Ended, Error, FOREVER, MAX_MESSAGE, Options, Quota, Text as Line, account as accounts, channel,
+    clock, close, duplicate, file, input, load, protocol, query, receive, rights, screen, send,
+    sleep, socket, spawn, wait_any, write,
 };
 
 adkos_user::entry!(main);
@@ -61,19 +61,10 @@ impl Write for Console {
 }
 
 fn show(line: &[u8]) -> bool {
-    let header = Header {
-        protocol: screen::PROTOCOL,
-        method: screen::TEXT,
-    };
     let mut text = [0; 2 * LINE + 1];
     text[..line.len()].copy_from_slice(line);
     text[line.len()] = b'\n';
-    loop {
-        match send_message(SCREEN, header, &text[..=line.len()], None) {
-            Err(Error::WouldBlock) => sleep(1),
-            result => return result.is_ok(),
-        }
-    }
+    screen::text(SCREEN, &text[..=line.len()]).is_ok()
 }
 
 /// What a file command answers: the records of a listing or the bytes of a file.
@@ -684,18 +675,9 @@ fn main(_: u64) -> u64 {
 }
 
 fn read_line(line: &mut [u8; LINE]) -> Option<usize> {
-    let mut buffer = [0; 64];
     let mut len = 0;
     loop {
-        let key = match wait_message(INPUT, &mut buffer) {
-            Ok((header, &[key], None))
-                if header.protocol == input::PROTOCOL && header.method == input::KEY =>
-            {
-                key
-            }
-            _ => return None,
-        };
-        match key {
+        match input::receive(INPUT).ok()? {
             b'\n' => return Some(len),
             BACKSPACE => len = len.saturating_sub(1),
             key if len < LINE && (key.is_ascii_graphic() || key == b' ') => {
