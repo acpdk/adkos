@@ -31,7 +31,8 @@ const PRESENT: u64 = 1;
 const READ_WRITE: u64 = 0b11;
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 const PAGE: u64 = 4096;
-const SPINS: u32 = 1_000_000;
+/// Polls before a unit counts as hung; fewer under Miri, where each is slow.
+const SPINS: u32 = if cfg!(miri) { 1_000 } else { 1_000_000 };
 const QUEUE_TAIL: u32 = 0x88;
 const QUEUE_ADDRESS: u32 = 0x90;
 const REMAP_TABLE: u32 = 0xb8;

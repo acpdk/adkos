@@ -30,7 +30,8 @@ const INVALIDATE_DEVICE: u64 = 2 << 60;
 const INVALIDATE_PAGES: u64 = 3 << 60;
 const ALL_PAGES: u64 = 0x7fff_ffff_ffff_f000 | 0b11;
 const PAGE_FAULT: u64 = 2;
-const SPINS: u32 = 1_000_000;
+/// Polls before a unit counts as hung; fewer under Miri, where each is slow.
+const SPINS: u32 = if cfg!(miri) { 1_000 } else { 1_000_000 };
 
 #[derive(Debug)]
 struct Domain {
