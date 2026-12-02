@@ -47,6 +47,12 @@ fn disk(blocks: usize) -> Disk {
     }
 }
 
+/// Miri runs every block operation thousands of times slower, so the sizes and
+/// loop counts that only add volume shrink under it.
+const fn scaled(full: usize, miri: usize) -> usize {
+    if cfg!(miri) { miri } else { full }
+}
+
 fn names(fs: &mut Fs<&mut Disk>, path: &str) -> Vec<(String, Kind, u64)> {
     let (inode, _, _) = fs.lookup(path).unwrap();
     let mut found = Vec::new();
@@ -59,13 +65,14 @@ fn names(fs: &mut Fs<&mut Disk>, path: &str) -> Vec<(String, Kind, u64)> {
 
 #[test]
 fn files_and_directories_survive_a_remount() {
-    let mut disk = disk(8192);
-    let mut fs = Fs::format(&mut disk, 8192).unwrap();
+    let (blocks, len) = (scaled(8192, 1024), scaled(3 << 20, 64 << 10));
+    let mut disk = disk(blocks);
+    let mut fs = Fs::format(&mut disk, blocks as u64).unwrap();
     fs.create("/notes", Kind::Directory).unwrap();
     let file = fs.create("/notes/todo.txt", Kind::File).unwrap();
     fs.write(file, b"write the file system").unwrap();
     let big = fs.create("/big", Kind::File).unwrap();
-    let data: Vec<u8> = (0..251).cycle().take(3 << 20).collect();
+    let data: Vec<u8> = (0..251).cycle().take(len).collect();
     fs.write(big, &data).unwrap();
     let mut fs = Fs::mount(&mut disk).unwrap();
     assert!(!fs.recovered());
@@ -73,7 +80,7 @@ fn files_and_directories_survive_a_remount() {
         names(&mut fs, "/"),
         [
             ("notes".into(), Kind::Directory, 512),
-            ("big".into(), Kind::File, 3 << 20)
+            ("big".into(), Kind::File, len as u64)
         ]
     );
     let (inode, kind, size) = fs.lookup("notes/todo.txt").unwrap();
@@ -81,9 +88,9 @@ fn files_and_directories_survive_a_remount() {
     let mut text = [0; 64];
     assert_eq!(fs.read(inode, 6, &mut text).unwrap(), 15);
     assert_eq!(&text[..15], b"the file system");
-    let mut back = std::vec![0; (3 << 20) + 10];
-    assert_eq!(fs.read(big, 0, &mut back).unwrap(), 3 << 20);
-    assert_eq!(back[..3 << 20], data[..]);
+    let mut back = std::vec![0; len + 10];
+    assert_eq!(fs.read(big, 0, &mut back).unwrap(), len);
+    assert_eq!(back[..len], data[..]);
     assert_eq!(fs.write_at(big, MAX_FILE, b"x"), Err(Error::TooLarge));
 }
 
@@ -93,7 +100,7 @@ const CHUNK: usize = 64 * 1024;
 fn removing_frees_blocks_and_slots() {
     let mut disk = disk(1024);
     let mut fs = Fs::format(&mut disk, 1024).unwrap();
-    for round in 0..20 {
+    for round in (0..20u8).take(scaled(20, 3)) {
         let file = fs.create("/a", Kind::File).unwrap();
         fs.write(file, &std::vec![round; 40 * BLOCK]).unwrap();
         fs.remove("/a").unwrap();
@@ -259,11 +266,12 @@ fn content(fs: &mut Fs<&mut Disk>, path: &str) -> Vec<u8> {
 
 #[test]
 fn large_files_use_few_extents_and_free_everything() {
-    let mut disk = disk(24576);
-    let mut fs = Fs::format(&mut disk, 24576).unwrap();
+    let blocks = scaled(24576, 1024);
+    let mut disk = disk(blocks);
+    let mut fs = Fs::format(&mut disk, blocks as u64).unwrap();
     let big = fs.create("/big", Kind::File).unwrap();
     let empty = fs.free();
-    let data: Vec<u8> = (0..253).cycle().take(10 << 20).collect();
+    let data: Vec<u8> = (0..253).cycle().take(scaled(10 << 20, 256 << 10)).collect();
     fill(&mut fs, big, &data);
     let node = fs.load(big).unwrap();
     assert_eq!((node.chain, node.extents[1].len), (0, 0));
@@ -282,14 +290,15 @@ fn fragmented_files_chain_their_extents() {
     let a = fs.create("/a", Kind::File).unwrap();
     let b = fs.create("/b", Kind::File).unwrap();
     let empty = fs.free();
-    for index in 0..300u64 {
+    let count = scaled(300, 30) as u64;
+    for index in 0..count {
         let byte = u8::try_from(index % 251).unwrap();
         fs.write_at(a, index * 512, &[byte; BLOCK]).unwrap();
         fs.write_at(b, index * 512, &[!byte; BLOCK]).unwrap();
     }
     assert_ne!(fs.load(a).unwrap().chain, 0);
     let mut fs = Fs::mount(&mut disk).unwrap();
-    let expected: Vec<u8> = (0..300u64)
+    let expected: Vec<u8> = (0..count)
         .flat_map(|index| [u8::try_from(index % 251).unwrap(); BLOCK])
         .collect();
     assert_eq!(content(&mut fs, "/a"), expected);
@@ -302,11 +311,12 @@ fn fragmented_files_chain_their_extents() {
 
 #[test]
 fn a_crash_while_removing_a_large_file_leaks_nothing() {
-    let mut base = disk(16384);
-    let mut fs = Fs::format(&mut base, 16384).unwrap();
+    let blocks = scaled(16384, 2048);
+    let mut base = disk(blocks);
+    let mut fs = Fs::format(&mut base, blocks as u64).unwrap();
     let file = fs.create("/log", Kind::File).unwrap();
     let empty = fs.free();
-    let data: Vec<u8> = (0..241).cycle().take(5 << 20).collect();
+    let data: Vec<u8> = (0..241).cycle().take(scaled(5 << 20, 256 << 10)).collect();
     fill(&mut fs, file, &data);
     for budget in 0.. {
         let mut disk = Disk {
@@ -330,11 +340,12 @@ fn a_crash_while_removing_a_large_file_leaks_nothing() {
 
 #[test]
 fn large_directories_find_long_names() {
-    let mut disk = disk(16384);
-    let mut fs = Fs::format(&mut disk, 16384).unwrap();
+    let (blocks, count) = (scaled(16384, 2048), scaled(600, 60));
+    let mut disk = disk(blocks);
+    let mut fs = Fs::format(&mut disk, blocks as u64).unwrap();
     fs.create("/dir", Kind::Directory).unwrap();
     let name = |index: usize| std::format!("{index:04}-{}-ñ", "x".repeat(200 + index % 40));
-    for index in 0..600 {
+    for index in 0..count {
         fs.create(&std::format!("/dir/{}", name(index)), Kind::File)
             .unwrap();
     }
@@ -342,13 +353,13 @@ fn large_directories_find_long_names() {
         fs.create(&std::format!("/dir/{}", name(7)), Kind::File),
         Err(Error::Exists)
     );
-    for index in (0..600).step_by(2) {
+    for index in (0..count).step_by(2) {
         fs.remove(&std::format!("/dir/{}", name(index))).unwrap();
     }
     let mut fs = Fs::mount(&mut disk).unwrap();
     let listed = names(&mut fs, "/dir");
-    assert_eq!(listed.len(), 300);
-    for index in 0..600 {
+    assert_eq!(listed.len(), count / 2);
+    for index in 0..count {
         let found = fs.lookup(&std::format!("/dir/{}", name(index)));
         assert_eq!(found.is_ok(), index % 2 == 1, "{index}");
     }
@@ -408,12 +419,13 @@ fn rename_moves_and_replaces_in_one_step() {
 
 #[test]
 fn a_crash_while_replacing_a_large_file_keeps_one_version() {
-    let mut base = disk(4096);
-    let mut fs = Fs::format(&mut base, 4096).unwrap();
+    let (blocks, old_blocks, new_blocks) = (scaled(4096, 512), scaled(200, 20), scaled(700, 70));
+    let mut base = disk(blocks);
+    let mut fs = Fs::format(&mut base, blocks as u64).unwrap();
     let file = fs.create("/log", Kind::File).unwrap();
     let empty = fs.free();
-    let old: Vec<u8> = (0..241).cycle().take(200 * BLOCK).collect();
-    let new: Vec<u8> = (0..239).cycle().take(700 * BLOCK + 7).collect();
+    let old: Vec<u8> = (0..241).cycle().take(old_blocks * BLOCK).collect();
+    let new: Vec<u8> = (0..239).cycle().take(new_blocks * BLOCK + 7).collect();
     fs.write(file, &old).unwrap();
     let mut transactions = 0;
     for budget in (0..).step_by(7) {
@@ -428,10 +440,13 @@ fn a_crash_while_replacing_a_large_file_keeps_one_version() {
         let data = content(&mut fs, "/log");
         let used = empty - fs.free();
         if data == new {
-            assert_eq!(used, 701, "budget {budget}");
+            assert_eq!(used, new_blocks as u64 + 1, "budget {budget}");
             transactions += 1;
         } else {
-            assert!(data == old && used == 200, "budget {budget} used {used}");
+            assert!(
+                data == old && used == old_blocks as u64,
+                "budget {budget} used {used}"
+            );
         }
         if done {
             break;
@@ -474,6 +489,7 @@ fn pattern(word: u64, data: &mut [u8]) {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "a gibibyte of blocks takes hours under Miri")]
 fn a_one_gibibyte_file_is_written_read_renamed_and_freed() {
     const SIZE: u64 = 1 << 30;
     const PART: usize = 4 << 20;
@@ -593,16 +609,17 @@ fn directory_names_hash_with_siphash_2_4_under_the_volume_key() {
 
 #[test]
 fn a_keyed_volume_finds_its_names_after_a_remount() {
-    let mut disk = disk(16384);
+    let (blocks, count) = (scaled(16384, 2048), scaled(600, 60));
+    let mut disk = disk(blocks);
     let key = *b"0123456789abcdef";
-    let mut fs = Fs::format_with_key(&mut disk, 16384, key).unwrap();
+    let mut fs = Fs::format_with_key(&mut disk, blocks as u64, key).unwrap();
     fs.create("/d", Kind::Directory).unwrap();
-    for n in 0..600 {
+    for n in 0..count {
         fs.create(&std::format!("/d/{n}"), Kind::File).unwrap();
     }
     let mut fs = Fs::mount(&mut disk).unwrap();
-    for n in 0..600 {
+    for n in 0..count {
         assert!(fs.lookup(&std::format!("/d/{n}")).is_ok());
     }
-    assert_eq!(names(&mut fs, "/d").len(), 600);
+    assert_eq!(names(&mut fs, "/d").len(), count);
 }
