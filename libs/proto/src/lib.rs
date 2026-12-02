@@ -5,6 +5,7 @@
 
 pub mod account;
 pub mod audio;
+pub mod block;
 pub mod clock;
 pub mod compute;
 pub mod device;
