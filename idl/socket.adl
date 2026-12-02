@@ -1,0 +1,69 @@
+/// TCP and UDP over IPv4, served by `net`. The shell holds a channel to it
+/// and lends programs their own, each with a share of its connections and
+/// ports. Addresses are `u32` with the first octet in the low byte. Calls
+/// that take `patience` wait up to that many milliseconds (at most 30 s) for
+/// something to happen, and answer at once with 0.
+protocol socket = 6 @since(0) {
+    const MAX_DATA = 4000;
+    const MAX_DATAGRAM = 1472;
+    const MAX_NAME = 253;
+
+    enum Failure : u32 {
+        /// Not allowed: the port is taken, the share is spent, or only the
+        /// shell may ask.
+        refused = 1,
+        /// The connection is closed or was never open.
+        closed = 2,
+        /// The connection did not open in time.
+        unreachable = 3,
+        /// The name has no address, or nobody to ask.
+        not_found = 4,
+        /// Nothing came within the patience.
+        timed_out = 5,
+    }
+
+    struct Connection {
+        id: u16;
+        address: u32;
+        port: u16;
+    }
+
+    struct Datagram {
+        address: u32;
+        port: u16;
+        data: bytes<MAX_DATAGRAM>;
+    }
+
+    /// Lends `channel` to a new client with up to this many connections and
+    /// ports of the sender's share.
+    @0 open(connections: u8, ports: u8, channel: handle) -> () ! Failure;
+    /// Asks the parent for a channel of its own to the network service.
+    @1 network() -> (channel: handle) ! Failure;
+    @2 listen(port: u16) -> () ! Failure;
+    @3 bind(port: u16) -> () ! Failure;
+    /// Starts or checks a connection; waits until it opens.
+    @4 connect(address: u32, port: u16, patience: u32) -> (id: u16) ! Failure;
+    /// A connection that arrived on a listening port, if any.
+    @5 accept(port: u16) -> (connection: Connection?) ! Failure;
+    /// Received bytes, none if nothing arrived; fails once the peer closed
+    /// and everything was read.
+    @6 read(id: u16, patience: u32) -> (data: bytes<MAX_DATA>) ! Failure;
+    /// Queues bytes and says how many fit.
+    @7 write(id: u16, data: bytes<MAX_DATA>) -> (written: u16) ! Failure;
+    /// Room to write; waits until there is some.
+    @8 writable(id: u16, patience: u32) -> (room: u16) ! Failure;
+    @9 close(id: u16) -> () ! Failure;
+    @10 receive_from(port: u16) -> (datagram: Datagram?) ! Failure;
+    @11 send_to(port: u16, address: u32, remote: u16, data: bytes<MAX_DATAGRAM>) -> () ! Failure;
+    /// The address of a name; waits for the answer.
+    @12 resolve(name: string<MAX_NAME>, patience: u32) -> (address: u32) ! Failure;
+    /// Sets the name server, or with port 0 goes back to the one the lease
+    /// gave; only the shell may.
+    @13 server(address: u32, port: u16) -> () ! Failure;
+
+    /// Every call but those that lend a channel.
+    lane {
+        listen, bind, connect, accept, read, write, writable, close,
+        receive_from, send_to, resolve, server,
+    }
+}

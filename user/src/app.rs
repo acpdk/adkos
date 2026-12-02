@@ -2,10 +2,12 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
+use adkos_wire::{Bytes, Text, Wire};
+
 use crate::{
-    Error, Header, MAX_MESSAGE, Shared, close, file as files,
+    Error, MAX_MESSAGE, Shared, close, file as files,
     lane::{self, Lane},
-    send_message, socket, wait_message, write,
+    socket, write,
 };
 
 pub const CONSOLE: u64 = 0;
@@ -106,84 +108,86 @@ pub type Address = [u8; 4];
 pub struct Network(Handle, Lane);
 
 impl Network {
+    /// Asks the parent for a channel to the network service and opens a lane on it.
     pub fn ask() -> Result<Self, Error> {
-        let header = Header {
-            protocol: socket::PROTOCOL,
-            method: socket::OPEN,
-        };
-        send_message(PARENT, header, &[], None)?;
-        let mut reply = [0; MAX_MESSAGE];
-        match wait_message(PARENT, &mut reply)? {
-            (answer, _, Some(handle)) if answer.method == socket::DONE => {
-                let handle = Handle(handle);
-                let lane = Lane::open(handle.raw())?;
-                Ok(Self(handle, lane))
-            }
-            (_, _, Some(handle)) => {
-                let _ = close(handle);
-                Err(Error::AccessDenied)
-            }
-            _ => Err(Error::AccessDenied),
-        }
+        let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
+        let request = socket::Request::Network(socket::NetworkRequest);
+        let answer: socket::NetworkResponse =
+            socket::call(PARENT, &request, &mut buffer, &mut slot).map_err(|fault| {
+                match socket::error(fault) {
+                    Error::NotFound => Error::AccessDenied,
+                    error => error,
+                }
+            })?;
+        let handle = Handle(answer.channel.0);
+        let lane = Lane::open(handle.raw())?;
+        Ok(Self(handle, lane))
     }
 
-    fn call(&self, method: u32, payload: &[u8]) -> Result<Vec<u8>, Error> {
-        let mut reply = [0; lane::MESSAGE];
-        let header = Header {
-            protocol: socket::PROTOCOL,
-            method,
-        };
-        match self.1.call(self.0.raw(), header, payload, &mut reply)? {
-            (socket::DONE, bytes) => Ok(Vec::from(bytes)),
-            _ => Err(Error::NotFound),
-        }
-    }
-
-    fn wait(&self, method: u32, payload: &[u8]) -> Result<Vec<u8>, Error> {
-        let mut request = Vec::from(method.to_le_bytes());
-        request.extend_from_slice(&PATIENCE_MS.to_le_bytes());
-        request.extend_from_slice(payload);
-        self.call(socket::WAIT, &request)
+    fn call<'b, T: Wire<'b>>(
+        &self,
+        request: &socket::Request<'_>,
+        reply: &'b mut [u8; lane::MESSAGE],
+    ) -> Result<T, Error> {
+        socket::call_lane((&self.1, self.0.raw()), request, reply).map_err(socket::error)
     }
 
     pub fn resolve(&self, name: &str) -> Result<Address, Error> {
-        let found = self.wait(socket::RESOLVE, name.as_bytes())?;
-        Address::try_from(found.as_slice()).map_err(|_| Error::TimedOut)
+        let request = socket::Request::Resolve(socket::ResolveRequest {
+            name: Text(name),
+            patience: PATIENCE_MS,
+        });
+        let found: socket::ResolveResponse = self.call(&request, &mut [0; lane::MESSAGE])?;
+        Ok(found.address.to_le_bytes())
     }
 
     pub fn connect(&self, address: Address, port: u16) -> Result<Stream<'_>, Error> {
-        let request = [&port.to_le_bytes()[..], &address].concat();
-        let id = self.wait(socket::CONNECT, &request)?;
-        let id = <[u8; 2]>::try_from(id.as_slice()).map_err(|_| Error::BadAddress)?;
-        Ok(Stream { network: self, id })
+        let request = socket::Request::Connect(socket::ConnectRequest {
+            address: u32::from_le_bytes(address),
+            port,
+            patience: PATIENCE_MS,
+        });
+        let opened: socket::ConnectResponse = self.call(&request, &mut [0; lane::MESSAGE])?;
+        Ok(Stream {
+            network: self,
+            id: opened.id,
+        })
     }
 }
 
 #[derive(Debug)]
 pub struct Stream<'a> {
     network: &'a Network,
-    id: [u8; 2],
+    id: u16,
 }
 
 impl Stream<'_> {
     pub fn write_all(&self, bytes: &[u8]) -> Result<(), Error> {
+        let mut reply = [0; lane::MESSAGE];
         let mut sent = 0;
         while sent < bytes.len() {
-            let request = [&self.id[..], &bytes[sent..]].concat();
-            let written = self
+            let end = bytes.len().min(sent + socket::MAX_DATA);
+            let request = socket::Request::Write(socket::WriteRequest {
+                id: self.id,
+                data: Bytes(&bytes[sent..end]),
+            });
+            let written: socket::WriteResponse = self
                 .network
-                .call(socket::WRITE, &request)
+                .call(&request, &mut reply)
                 .map_err(|_| Error::PeerClosed)?;
-            let written = <[u8; 2]>::try_from(written.as_slice()).map_err(|_| Error::BadAddress)?;
-            sent += usize::from(u16::from_le_bytes(written));
-            if sent < bytes.len()
-                && self
+            sent += usize::from(written.written);
+            if sent < bytes.len() {
+                let request = socket::Request::Writable(socket::WritableRequest {
+                    id: self.id,
+                    patience: PATIENCE_MS,
+                });
+                let room: socket::WritableResponse = self
                     .network
-                    .wait(socket::WRITABLE, &self.id)
-                    .map_err(|_| Error::PeerClosed)?
-                    .is_empty()
-            {
-                return Err(Error::TimedOut);
+                    .call(&request, &mut reply)
+                    .map_err(|_| Error::PeerClosed)?;
+                if room.room == 0 {
+                    return Err(Error::TimedOut);
+                }
             }
         }
         Ok(())
@@ -191,11 +195,19 @@ impl Stream<'_> {
 
     pub fn read_to_end(&self) -> Result<Vec<u8>, Error> {
         let mut received = Vec::new();
+        let mut reply = [0; lane::MESSAGE];
+        let request = socket::Request::Read(socket::ReadRequest {
+            id: self.id,
+            patience: PATIENCE_MS,
+        });
         loop {
-            match self.network.wait(socket::READ, &self.id) {
-                Ok(bytes) if bytes.is_empty() => return Err(Error::TimedOut),
-                Ok(bytes) if received.len() + bytes.len() <= LARGEST => {
-                    received.extend_from_slice(&bytes);
+            match self
+                .network
+                .call::<socket::ReadResponse<'_>>(&request, &mut reply)
+            {
+                Ok(read) if read.data.0.is_empty() => return Err(Error::TimedOut),
+                Ok(read) if received.len() + read.data.0.len() <= LARGEST => {
+                    received.extend_from_slice(read.data.0);
                 }
                 Ok(_) => return Err(Error::NoMemory),
                 Err(_) => return Ok(received),
@@ -206,6 +218,9 @@ impl Stream<'_> {
 
 impl Drop for Stream<'_> {
     fn drop(&mut self) {
-        let _ = self.network.call(socket::CLOSE, &self.id);
+        let request = socket::Request::Close(socket::CloseRequest { id: self.id });
+        let _ = self
+            .network
+            .call::<socket::CloseResponse>(&request, &mut [0; lane::MESSAGE]);
     }
 }

@@ -99,6 +99,10 @@ fn hybrid_keys_and_signatures_interoperate() {
     let message = b"adkos boot vector";
     assert_eq!(public_key(&seed()), *expected);
     assert!(verify(expected, message, foreign));
+    if cfg!(miri) {
+        // Each hybrid operation takes minutes under Miri; the next test signs.
+        return;
+    }
     let own = sign(&seed(), message);
     assert!(verify(expected, message, &own));
     assert!(!verify(expected, b"adkos boot vectos", &own));
@@ -109,10 +113,19 @@ fn either_broken_half_rejects_the_signature() {
     let public = public_key(&seed());
     let message = b"kernel and initrd digests";
     let signature = sign(&seed(), message);
-    for at in [0, 40, 64, 64 + 47, 64 + 48, SIGNATURE - 60, SIGNATURE - 1] {
+    // Under Miri, which takes minutes per verification, one byte in each half.
+    let positions: &[usize] = if cfg!(miri) {
+        &[0, SIGNATURE - 1]
+    } else {
+        &[0, 40, 64, 64 + 47, 64 + 48, SIGNATURE - 60, SIGNATURE - 1]
+    };
+    for &at in positions {
         let mut broken = signature;
         broken[at] ^= 1;
         assert!(!verify(&public, message, &broken), "byte {at}");
+    }
+    if cfg!(miri) {
+        return;
     }
     let mut other = seed();
     other[40] ^= 1;

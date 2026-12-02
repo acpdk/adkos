@@ -161,6 +161,12 @@ pub enum Decl {
         at: Position,
     },
     Method(Method),
+    /// The methods whose calls may also travel on a lane.
+    Lane {
+        docs: Vec<String>,
+        methods: Vec<(String, Position)>,
+        at: Position,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -401,16 +407,7 @@ impl Parser {
         let docs = self.docs();
         let at = self.at();
         if self.keyword("const") {
-            let name = self.word()?;
-            self.expect("=")?;
-            let value = self.number()?;
-            self.expect(";")?;
-            return Ok(Decl::Const {
-                docs,
-                name,
-                value,
-                at,
-            });
+            return self.constant(docs, at);
         }
         let bits = self.keyword("bits");
         if bits || self.keyword("enum") {
@@ -494,10 +491,40 @@ impl Parser {
                 at,
             });
         }
+        if self.keyword("lane") {
+            return self.lane(docs, at);
+        }
         if *self.peek() == Token::Punct("@") {
             return self.method(docs, at).map(Decl::Method);
         }
         Err(self.unexpected("a declaration"))
+    }
+
+    fn constant(&mut self, docs: Vec<String>, at: Position) -> Result<Decl, Error> {
+        let name = self.word()?;
+        self.expect("=")?;
+        let value = self.number()?;
+        self.expect(";")?;
+        Ok(Decl::Const {
+            docs,
+            name,
+            value,
+            at,
+        })
+    }
+
+    fn lane(&mut self, docs: Vec<String>, at: Position) -> Result<Decl, Error> {
+        self.expect("{")?;
+        let mut methods = Vec::new();
+        while !self.eat("}") {
+            let at = self.at();
+            methods.push((self.word()?, at));
+            if !self.eat(",") {
+                self.expect("}")?;
+                break;
+            }
+        }
+        Ok(Decl::Lane { docs, methods, at })
     }
 
     fn method(&mut self, docs: Vec<String>, at: Position) -> Result<Method, Error> {

@@ -314,9 +314,7 @@ fn deny() -> Result {
     )
 }
 
-/// Libraries whose unit tests Miri interprets, each in seconds (crypto in
-/// about two minutes, its Argon2 test ignored). fs, keys, sign, vault and the
-/// kernel are too slow under Miri (see Known debt).
+/// Libraries whose unit tests Miri interprets in seconds, run as one job.
 const MIRI_PACKAGES: [&str; 15] = [
     "adkos-abi",
     "adkos-acpi",
@@ -333,6 +331,29 @@ const MIRI_PACKAGES: [&str; 15] = [
     "adkos-shell",
     "adkos-tpm",
     "adkos-wire",
+];
+
+/// Slower tests (minutes each under Miri, even at the reduced sizes their
+/// tests pick with `cfg(miri)`), each job its own process so they run side by
+/// side. A job that names a test filter is paired with one that skips it, so
+/// no test is lost. The kernel stays out (see Known debt).
+const MIRI_SLOW: [&[&str]; 8] = [
+    &["--package", "adkos-fs", "--", "crash"],
+    &["--package", "adkos-fs", "--", "--skip", "crash"],
+    &["--package", "adkos-vault"],
+    &["--package", "adkos-keys", "--", "only_lists"],
+    &["--package", "adkos-keys", "--", "--skip", "only_lists"],
+    &["--package", "adkos-sign", "--", "either_broken_half"],
+    &["--package", "adkos-sign", "--", "hybrid_keys"],
+    &[
+        "--package",
+        "adkos-sign",
+        "--",
+        "--skip",
+        "either_broken_half",
+        "--skip",
+        "hybrid_keys",
+    ],
 ];
 
 /// Miri and cargo-fuzz need a nightly toolchain; `ADKOS_NIGHTLY` picks which one.
@@ -352,15 +373,49 @@ fn nightly_cargo(toolchain: &str) -> Command {
 
 fn miri() -> Result {
     let toolchain = nightly_toolchain();
-    let mut miri = nightly_cargo(&toolchain);
-    miri.args(["miri", "test"]).args(
-        MIRI_PACKAGES
-            .iter()
-            .flat_map(|package| ["--package", package]),
-    );
-    run(&mut miri).map_err(|error| {
-        format!("{error}\nmiri needs: rustup toolchain install {toolchain} --component miri").into()
-    })
+    let fast: Vec<&str> = MIRI_PACKAGES
+        .iter()
+        .flat_map(|package| ["--package", package])
+        .collect();
+    let jobs: Vec<&[&str]> = std::iter::once(&fast[..]).chain(MIRI_SLOW).collect();
+    let packages = jobs
+        .iter()
+        .flat_map(|job| job.iter().take_while(|arg| **arg != "--"));
+    // Build everything first, so the jobs below do not wait on Cargo's lock.
+    let mut build = nightly_cargo(&toolchain);
+    build.args(["miri", "test", "--no-run"]).args(packages);
+    if let Err(error) = run(&mut build) {
+        return Err(format!(
+            "{error}\nmiri needs: rustup toolchain install {toolchain} --component miri"
+        )
+        .into());
+    }
+    let children = jobs
+        .iter()
+        .map(|job| {
+            let mut command = nightly_cargo(&toolchain);
+            command.args(["miri", "test"]).args(*job);
+            let child = command
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()?;
+            Ok((command, child))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut failed = Vec::new();
+    for (command, child) in children {
+        let output = child.wait_with_output()?;
+        print!("{}", String::from_utf8_lossy(&output.stdout));
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        if !output.status.success() {
+            failed.push(format!("{command:?} failed with {}", output.status));
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("\n").into())
+    }
 }
 
 /// Line coverage of the host unit tests may only go up; raise it as tests grow.

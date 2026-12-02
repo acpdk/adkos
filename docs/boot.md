@@ -312,11 +312,12 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   access, so no process gets I/O privilege. `input` gets the PS/2 controller
   (read and write) and the serial port (read only, the kernel still writes
   logs there), sleeps until one of them interrupts, translates PS/2 scancodes (set 1, US layout with
-  shift) and sends each key over a channel to the shell.
+  shift) and sends each key to the shell as a `key` event of
+  the `input` protocol (`idl/input.adl`).
 
 - **Text on screen.** After its self-test, `display` clears the framebuffer
-  and becomes the text console: it receives lines over a channel (screen
-  protocol) and draws them with an 8x8 font (`libs/console`, scaled 2x from
+  and becomes the text console: it receives lines over a one-way channel (the
+  `screen` protocol, `idl/screen.adl`) and draws them with an 8x8 font (`libs/console`, scaled 2x from
   1024 pixels wide), wrapping long lines and scrolling. Scrolling moves the pixels up one text
   row in a single copy and clears the last row, instead of redrawing glyphs. The shell sends every line it prints to the screen
   as well as to the serial port.
@@ -369,8 +370,9 @@ multi-function devices) and lists each function under `/dev` as
 - **Driver.** `block` sets up one virtqueue and sends each request as one
   descriptor chain, polling the used ring. It reads the first page, reports the
   size and the start of sector 0, then serves the block protocol (4) on a lane
-  (`user::lane`, two 8 KiB shared-memory rings per client with a channel
-  message as the doorbell): `size`, `read <sector> <count>` and
+  (`user::lane`, the `lane` protocol of `idl/lane.adl`: two 8 KiB
+  shared-memory rings per client with `kick` on the channel as the
+  doorbell): `size`, `read <sector> <count>` and
   `write <sector> <count> <data>` for 1 to 8 sectors (`adkos_abi::block`),
   answered with `done` or `failed`. `nvme` and `ahci` serve the same protocol
   and move each request in one command. The device
@@ -497,7 +499,8 @@ After unsealing it, `users` extends PCR 15 and checks that a second unseal
 fails, so no later program can get the secret before a reboot. Without a TPM
 the machine secret is zero and only the password protects the keys.
 
-`files` asks `users` for the volume key before mounting (volume protocol 9):
+`files` asks `users` for the volume key before mounting, with one call of the
+`volume` protocol of `idl/volume.adl` (`none`, `new` or `open`):
 
 - a disk whose first sector starts with `adkos-scratch` is formatted
   encrypted: `users` makes and seals a new machine secret, `files` writes
@@ -509,7 +512,10 @@ the machine secret is zero and only the password protects the keys.
 - a plain `adkfs` disk mounts unencrypted (`encrypted=no`), and `users` keeps
   its sealed blob in `/file/users/machine`.
 
-The shell talks to `users` over the account protocol (8):
+The shell talks to `users` over the `account` protocol of `idl/account.adl`,
+whose failures are a typed code that the shell prints as a short reason
+(`wrong password`, `locked`, `not found`), while `users` keeps the detailed
+one to itself:
 `do /user/<name> create <password>`, `do /user/<name> unlock <password>`,
 `do /user/<name> lock`, `do /user/<name> password <old> <new>`,
 `set /user/<name>/<file> <text>` and
@@ -534,8 +540,8 @@ shell (handle 1). `run <program> [number] with <path>` is the powerbox: the
 person picks one file under `/file` or `/user/<name>`, and the shell answers
 `get`, `set` and `write` from that child (`file` requests with an empty path)
 for that file only, and `map` too for a file under `/file`; for a file under
-`/user/<name>` it turns them into the account protocol's `GET`, `SET` and
-`WRITE`, and `users` opens the sealed file, writes at the offset (at most its
+`/user/<name>` it turns them into the `account` calls `get`, `set` and
+`write`, and `users` opens the sealed file, writes at the offset (at most its
 size, at most 256 bytes in all) and seals it again in the same class; any
 request that names a path, or comes from a child given no file,
 answers `Denied`. `shout`, an allowed program, tries another path, then
@@ -590,18 +596,23 @@ checksum before it trusts a byte, and drops IPv4 fragments.
 - **DNS.** Names of up to 253 bytes resolve to an IPv4 address (A records)
   through the server the DHCP lease names, which `set /net/dns` can replace.
 
-**Sockets.** `net` serves the socket protocol (6) to any program the shell
-hands a network channel, one request and one answer at a time; a program opens
-a lane on that channel (`app::Network`) so payloads skip the kernel, while the
-shell's own calls and handle moves stay on the channel: `listen`,
-`accept`, `connect`, `read`, `write` and `close` for TCP, and `bind`,
-`receive from` and `send to` for UDP. Every port and connection belongs to the
-client that claimed or opened it: another client cannot listen or bind on the
-same port, accept on it, or read, write or close the connection, and gets the
-same answer as for one that does not exist. A connection is named
-by its slot and a generation number, so a stale name never reaches a newer
-connection. Nothing is pushed to the client: it asks, and an empty answer
-means nothing is waiting yet.
+**Sockets.** `net` serves the socket protocol of `idl/socket.adl` to any
+program the shell hands a network channel, one request and one answer at a
+time, and answers `hello` and bad requests instead of stopping. A program
+opens a lane on that channel (`app::Network`) so payloads skip the kernel; the
+lane carries every call but `open` and `network`, which lend channels, while
+the shell's own calls stay on the channel: `listen`, `accept`, `connect`,
+`read`, `write`, `writable` and `close` for TCP, `bind`, `receive_from` and
+`send_to` for UDP, and `resolve` and `server` for names. Failures are typed
+(`refused`, `closed`, `unreachable`, `not_found`, `timed_out`). Every port and
+connection belongs to the client that claimed or opened it: another client
+cannot listen or bind on the same port, accept on it, or read, write or close
+the connection, and gets the same answer as for one that does not exist. A
+connection is named by its slot and a generation number, so a stale name never
+reaches a newer connection. Nothing is pushed to the client: it asks, and an
+empty answer means nothing is waiting yet; `connect`, `read`, `writable` and
+`resolve` take a patience in milliseconds (at most 30 s) and `net` answers them
+once something happens or the patience runs out.
 
 The `echo` program is the first client. It listens on TCP and UDP port 7 and
 sends every byte back. `net` reports `net ok mac=... ip=... mask=...

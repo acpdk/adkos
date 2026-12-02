@@ -2,9 +2,7 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
-use adkos_user::{
-    Error, FOREVER, Header, clock, input, port_in, port_out, send_message, sleep, wait_any,
-};
+use adkos_user::{FOREVER, clock, input, port_in, port_out, sleep, wait_any};
 
 adkos_user::entry!(main);
 
@@ -117,21 +115,13 @@ fn main(argument: u64) -> u64 {
     if count > 0 && enable_keyboard_interrupt().is_none() {
         return 2;
     }
-    let header = Header {
-        protocol: input::PROTOCOL,
-        method: input::KEY,
-    };
     let mut shifted = false;
     loop {
         let mut idle = true;
         for key in [keyboard(&mut shifted), serial()].into_iter().flatten() {
             idle = false;
-            loop {
-                match send_message(OUTPUT, header, &[key], None) {
-                    Ok(_) => break,
-                    Err(Error::WouldBlock) => sleep(1),
-                    Err(_) => return 1,
-                }
+            if input::send(OUTPUT, key).is_err() {
+                return 1;
             }
         }
         if idle && waiting() {

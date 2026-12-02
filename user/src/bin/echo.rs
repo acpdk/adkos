@@ -2,7 +2,9 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
-use adkos_user::{Error, Header, MAX_MESSAGE, call_message, sleep, socket, write};
+use adkos_user::socket::{self, Failure, Fault, Request};
+use adkos_user::{Error, sleep, write};
+use adkos_wire::{Bytes, MAX_MESSAGE, Wire};
 
 adkos_user::entry!(main);
 
@@ -12,49 +14,48 @@ const PORT: u16 = 7;
 const CONNECTIONS: usize = 4;
 const PAUSE: u64 = 10;
 
-fn call<'a>(
-    method: u32,
-    payload: &[u8],
-    reply: &'a mut [u8; MAX_MESSAGE],
-) -> Result<&'a [u8], Error> {
-    let header = Header {
-        protocol: socket::PROTOCOL,
-        method,
-    };
-    match call_message(NET, header, payload, reply)? {
-        (socket::DONE, answer) => Ok(answer),
-        _ => Err(Error::NotFound),
+fn call<'b, T: Wire<'b>>(
+    request: &Request<'_>,
+    buffer: &'b mut [u8; MAX_MESSAGE],
+    slot: &'b mut u64,
+) -> Result<T, Fault> {
+    socket::call(NET, request, buffer, slot)
+}
+
+/// Whether the call failed because the connection is gone, or an error that ends echo.
+fn gone(fault: Fault) -> Result<(), Error> {
+    match fault {
+        Fault::Failed(Failure::Closed) => Ok(()),
+        fault => Err(socket::error(fault)),
     }
 }
 
-fn with_id(id: u16, data: &[u8], request: &mut [u8; MAX_MESSAGE]) -> usize {
-    request[..2].copy_from_slice(&id.to_le_bytes());
-    request[2..2 + data.len()].copy_from_slice(data);
-    2 + data.len()
-}
-
-fn echo(id: u16, reply: &mut [u8; MAX_MESSAGE]) -> Result<Option<usize>, Error> {
-    let mut data = [0; MAX_MESSAGE];
-    let len = match call(socket::READ, &id.to_le_bytes(), reply) {
-        Ok(bytes) => {
-            data[..bytes.len()].copy_from_slice(bytes);
-            bytes.len()
+/// Echoes what arrived on `id`: how many bytes, or `None` once it closed.
+fn echo(id: u16) -> Result<Option<usize>, Error> {
+    let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
+    let mut data = [0; socket::MAX_DATA];
+    let read = Request::Read(socket::ReadRequest { id, patience: 0 });
+    let len = match call::<socket::ReadResponse<'_>>(&read, &mut buffer, &mut slot) {
+        Ok(read) => {
+            data[..read.data.0.len()].copy_from_slice(read.data.0);
+            read.data.0.len()
         }
-        Err(Error::NotFound) => {
-            call(socket::CLOSE, &id.to_le_bytes(), reply)?;
+        Err(fault) => {
+            gone(fault)?;
+            let close = Request::Close(socket::CloseRequest { id });
+            call::<socket::CloseResponse>(&close, &mut buffer, &mut slot).map_err(socket::error)?;
             return Ok(None);
         }
-        Err(error) => return Err(error),
     };
     let mut sent = 0;
-    let mut request = [0; MAX_MESSAGE];
     while sent < len {
-        let size = with_id(id, &data[sent..len], &mut request);
-        match call(socket::WRITE, &request[..size], reply) {
-            Ok(&[low, high]) => sent += usize::from(u16::from_le_bytes([low, high])),
-            Ok(_) => return Err(Error::BadAddress),
-            Err(Error::NotFound) => return Ok(None),
-            Err(error) => return Err(error),
+        let write = Request::Write(socket::WriteRequest {
+            id,
+            data: Bytes(&data[sent..len]),
+        });
+        match call::<socket::WriteResponse>(&write, &mut buffer, &mut slot) {
+            Ok(written) => sent += usize::from(written.written),
+            Err(fault) => return gone(fault).map(|()| None),
         }
         if sent < len {
             sleep(1);
@@ -64,26 +65,38 @@ fn echo(id: u16, reply: &mut [u8; MAX_MESSAGE]) -> Result<Option<usize>, Error> 
 }
 
 fn run() -> Result<(), Error> {
-    let mut reply = [0; MAX_MESSAGE];
-    call(socket::LISTEN, &PORT.to_le_bytes(), &mut reply)?;
-    call(socket::BIND, &PORT.to_le_bytes(), &mut reply)?;
+    let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
+    let listen = Request::Listen(socket::ListenRequest { port: PORT });
+    call::<socket::ListenResponse>(&listen, &mut buffer, &mut slot).map_err(socket::error)?;
+    let bind = Request::Bind(socket::BindRequest { port: PORT });
+    call::<socket::BindResponse>(&bind, &mut buffer, &mut slot).map_err(socket::error)?;
     write(CONSOLE, b"echo listening on tcp and udp port 7")?;
     let mut open = [None; CONNECTIONS];
-    let mut request = [0; MAX_MESSAGE];
     loop {
         let mut busy = false;
-        if let Ok(&[low, high, ..]) = call(socket::ACCEPT, &PORT.to_le_bytes(), &mut reply)
-            && let Some(slot) = open.iter_mut().find(|slot| slot.is_none())
+        let accept = Request::Accept(socket::AcceptRequest { port: PORT });
+        if let Ok(socket::AcceptResponse {
+            connection: Some(connection),
+        }) = call(&accept, &mut buffer, &mut slot)
+            && let Some(free) = open.iter_mut().find(|free| free.is_none())
         {
-            *slot = Some(u16::from_le_bytes([low, high]));
+            *free = Some(connection.id);
             busy = true;
         }
-        let datagram = call(socket::RECEIVE_FROM, &PORT.to_le_bytes(), &mut reply)?;
-        if datagram.len() >= 6 {
+        let receive = Request::ReceiveFrom(socket::ReceiveFromRequest { port: PORT });
+        let received: socket::ReceiveFromResponse<'_> =
+            call(&receive, &mut buffer, &mut slot).map_err(socket::error)?;
+        if let Some(datagram) = received.datagram {
             busy = true;
-            let size = with_id(PORT, datagram, &mut request);
+            let send = Request::SendTo(socket::SendToRequest {
+                port: PORT,
+                address: datagram.address,
+                remote: datagram.port,
+                data: datagram.data,
+            });
+            let (mut answer, mut moved) = ([0; MAX_MESSAGE], 0);
             for _ in 0..4 {
-                if call(socket::SEND_TO, &request[..size], &mut reply).is_ok() {
+                if call::<socket::SendToResponse>(&send, &mut answer, &mut moved).is_ok() {
                     break;
                 }
                 sleep(1);
@@ -91,7 +104,7 @@ fn run() -> Result<(), Error> {
         }
         for slot in &mut open {
             if let Some(id) = *slot {
-                match echo(id, &mut reply)? {
+                match echo(id)? {
                     Some(0) => {}
                     Some(_) => busy = true,
                     None => *slot = None,
