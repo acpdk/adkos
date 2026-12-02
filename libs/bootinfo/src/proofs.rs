@@ -1,4 +1,4 @@
-use super::covers;
+use super::{covers, slide};
 
 #[kani::proof]
 #[kani::unwind(5)]
@@ -12,4 +12,12 @@ fn covered_bytes_lie_inside_a_range() {
     {
         assert!(ranges.iter().any(|range| range.contains(&address)));
     }
+}
+
+#[kani::proof]
+fn slides_are_aligned_and_stay_inside_the_room() {
+    let (random, room, align): (Option<u64>, u64, u64) = kani::any();
+    let moved = slide(random, room, align);
+    assert!(moved <= room);
+    assert!(align == 0 || moved % align == 0);
 }

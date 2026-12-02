@@ -125,6 +125,12 @@ pub fn spawn(work: Work) -> bool {
     true
 }
 
+/// Moves the start of the kernel stacks by up to half their span, before the first thread.
+pub fn place_stacks(random: Option<u64>) {
+    STACKS.lock().next =
+        STACKS_START + adkos_bootinfo::slide(random, (STACKS_END - STACKS_START) / 2, arch::LARGE);
+}
+
 fn allocate_stack() -> Option<u64> {
     let mut stacks = STACKS.lock();
     if let Some(top) = stacks.free.pop() {

@@ -75,6 +75,7 @@ pub struct UserRun {
 }
 
 const KERNEL_ADDRESS: u64 = 0xffff_8000_0000_0000;
+const PAGE_PRESENT: u64 = 0x1;
 const PAGE_FAULT_USER_READ: u64 = 0x5;
 const PAGE_FAULT_USER_WRITE: u64 = 0x7;
 
@@ -360,7 +361,11 @@ impl Expected {
                     code,
                     address,
                 }),
-            ) => fault == name && code == expected && address == at,
+            ) => {
+                fault == name
+                    && (code == expected || name == "page-fault" && code | PAGE_PRESENT == expected)
+                    && address == at
+            }
             (
                 Self::CodeWrite,
                 Some(UserOutcome::Killed {

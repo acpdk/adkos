@@ -107,18 +107,23 @@ pub fn share_kernel_half(mut allocate: impl FnMut() -> Option<u64>) -> bool {
         })
 }
 
-pub fn random() -> u64 {
-    if HAS_RDRAND.load(Ordering::Relaxed) {
-        for _ in 0..16 {
-            let (value, ok): (u64, u8);
-            // SAFETY: RDRAND is reported by CPUID and only writes its output registers.
-            unsafe {
-                asm!("rdrand {}", "setc {}", out(reg) value, out(reg_byte) ok, options(nomem, nostack));
-            }
-            if ok != 0 && value != 0 && value != u64::MAX {
-                return value;
-            }
+pub fn hardware_random() -> Option<u64> {
+    if !HAS_RDRAND.load(Ordering::Relaxed) {
+        return None;
+    }
+    (0..16).find_map(|_| {
+        let (value, ok): (u64, u8);
+        // SAFETY: RDRAND is reported by CPUID and only writes its output registers.
+        unsafe {
+            asm!("rdrand {}", "setc {}", out(reg) value, out(reg_byte) ok, options(nomem, nostack));
         }
+        (ok != 0 && value != 0 && value != u64::MAX).then_some(value)
+    })
+}
+
+pub fn random() -> u64 {
+    if let Some(value) = hardware_random() {
+        return value;
     }
     // SAFETY: RDTSC exists on every x86_64 CPU and has no side effects.
     let mut value = unsafe { core::arch::x86_64::_rdtsc() };

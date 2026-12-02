@@ -204,8 +204,11 @@ fn clock() -> u64 {
 
 const TIMER_HZ: u32 = 100;
 const PAGE: u64 = 4096;
-const REGISTERS_END: u64 = 0xffff_f000_0010_0000;
-static REGISTER_PAGES: AtomicU64 = AtomicU64::new(0xffff_f000_0000_0000);
+const REGISTERS_START: u64 = 0xffff_f000_0000_0000;
+const REGISTERS_ROOM: u64 = 1 << 43;
+const REGISTER_PAGES: u64 = 256;
+static REGISTERS: AtomicU64 = AtomicU64::new(REGISTERS_START);
+static REGISTERS_USED: AtomicU64 = AtomicU64::new(0);
 static ROUTING: sync::SpinLock<Option<Topology>> = sync::SpinLock::new(None);
 const SELECT: usize = 0;
 const WINDOW: usize = 4;
@@ -215,8 +218,9 @@ const LOW_ACTIVE: u32 = 1 << 13;
 const LEVEL: u32 = 1 << 15;
 
 fn map_page(physical: u64) -> Option<u64> {
-    let page = REGISTER_PAGES.fetch_add(PAGE, Ordering::Relaxed);
-    (page < REGISTERS_END && arch::map_registers(page, physical & !(PAGE - 1), allocate_frame))
+    let used = REGISTERS_USED.fetch_add(1, Ordering::Relaxed);
+    let page = REGISTERS.load(Ordering::Relaxed) + used * PAGE;
+    (used < REGISTER_PAGES && arch::map_registers(page, physical & !(PAGE - 1), allocate_frame))
         .then_some(page + physical % PAGE)
 }
 
@@ -382,6 +386,10 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         halt()
     };
     arch::init(info.physical_offset);
+    heap::place(arch::hardware_random());
+    scheduler::place_stacks(arch::hardware_random());
+    let registers = adkos_bootinfo::slide(arch::hardware_random(), REGISTERS_ROOM, arch::LARGE);
+    REGISTERS.store(REGISTERS_START + registers, Ordering::Relaxed);
     let mut machine = Machine {
         serial,
         line: [0; LINE],

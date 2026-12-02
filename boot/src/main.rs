@@ -239,14 +239,12 @@ fn load_kernel(firmware: &Firmware, file: &'static [u8]) -> Result<Kernel, BootE
     let (start, end) = executable.span();
     let base = start - start % PAGE_SIZE as u64;
     let pages = to_usize(end - base)?.div_ceil(PAGE_SIZE);
-    let slots = KASLR_SPAN
+    let room = KASLR_SPAN
         .checked_sub((end - base).next_multiple_of(KASLR_ALIGN))
         .filter(|_| base == KERNEL_BASE)
-        .ok_or(BootError::KernelInvalid(adkos_elf::Error::SegmentOverflow))?
-        / KASLR_ALIGN
-        + 1;
+        .ok_or(BootError::KernelInvalid(adkos_elf::Error::SegmentOverflow))?;
     let random = x86_64::random();
-    let slide = random.map_or(0, |value| value % slots * KASLR_ALIGN);
+    let slide = adkos_bootinfo::slide(random, room, KASLR_ALIGN);
     let image = firmware.allocate_pages(MemoryType::Kernel, pages)?;
     image.fill(0);
     for segment in executable.segments() {

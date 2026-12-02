@@ -8,6 +8,8 @@ pub const VERSION: u32 = 5;
 pub const PAGE_SIZE: u64 = 4096;
 pub const PHYSICAL_OFFSET: u64 = 0xffff_8000_0000_0000;
 pub const MINIMUM_PHYSICAL_WINDOW: u64 = 1 << 32;
+/// The loader places the physical window at a random gibibyte inside this span above `PHYSICAL_OFFSET`.
+pub const PHYSICAL_WINDOW_AREA: u64 = 1 << 46;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,6 +177,15 @@ pub fn covers(ranges: &(impl Iterator<Item = Range<u64>> + Clone), wanted: &Rang
     true
 }
 
+/// A random multiple of `align` no larger than `room`, or zero without randomness.
+#[must_use]
+pub const fn slide(random: Option<u64>, room: u64, align: u64) -> u64 {
+    match random {
+        Some(value) if align > 0 => value % (room / align + 1) * align,
+        _ => 0,
+    }
+}
+
 #[cfg(kani)]
 mod proofs;
 
@@ -265,5 +276,15 @@ mod tests {
         assert!(!covers(0x7fff..0x8001));
         assert!(!covers(0x8000..0x8001));
         assert!(!super::covers(&core::iter::empty(), &(0..1)));
+    }
+
+    #[test]
+    fn slides_are_aligned_and_stay_inside_the_room() {
+        assert_eq!(slide(None, 1 << 30, 1 << 21), 0);
+        assert_eq!(slide(Some(7), 1 << 30, 0), 0);
+        assert_eq!(slide(Some(3), 1 << 30, 1 << 21), 3 << 21);
+        assert_eq!(slide(Some(512), 1 << 30, 1 << 21), 1 << 30);
+        assert_eq!(slide(Some(513), 1 << 30, 1 << 21), 0);
+        assert_eq!(slide(Some(u64::MAX), 0, 1 << 30), 0);
     }
 }
