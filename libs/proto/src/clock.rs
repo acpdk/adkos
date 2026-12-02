@@ -9,6 +9,7 @@ pub const PROTOCOL: u32 = 14;
 pub const SINCE: u32 = 0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Failure {
     #[default]
     ReadOnly,
@@ -50,6 +51,17 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Failure {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true]) {
+            1 => Self::Denied,
+            2 => Self::Gone,
+            _ => Self::ReadOnly,
+        }
+    }
+}
+
 /// Nanoseconds since 1970-01-01 UTC, and whether the clock was set from a
 /// trusted source since it started.
 ///
@@ -58,6 +70,7 @@ pub const NOW: u32 = 1;
 
 /// The request of [`NOW`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct NowRequest;
 
 impl wire::Wire<'_> for NowRequest {
@@ -70,11 +83,35 @@ impl wire::Wire<'_> for NowRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for NowRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 /// The response to [`NOW`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct NowResponse {
     pub nanoseconds: u64,
     pub synchronized: bool,
+}
+
+impl NowResponse {
+    /// Sets `nanoseconds`.
+    #[must_use]
+    pub const fn with_nanoseconds(mut self, nanoseconds: u64) -> Self {
+        self.nanoseconds = nanoseconds;
+        self
+    }
+
+    /// Sets `synchronized`.
+    #[must_use]
+    pub const fn with_synchronized(mut self, synchronized: bool) -> Self {
+        self.synchronized = synchronized;
+        self
+    }
 }
 
 impl wire::Wire<'_> for NowResponse {
@@ -92,14 +129,34 @@ impl wire::Wire<'_> for NowResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for NowResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            nanoseconds: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            synchronized: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 ///
 /// Fails with [`Failure`].
 pub const SET: u32 = 2;
 
 /// The request of [`SET`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct SetRequest {
     pub nanoseconds: u64,
+}
+
+impl SetRequest {
+    /// Sets `nanoseconds`.
+    #[must_use]
+    pub const fn with_nanoseconds(mut self, nanoseconds: u64) -> Self {
+        self.nanoseconds = nanoseconds;
+        self
+    }
 }
 
 impl wire::Wire<'_> for SetRequest {
@@ -115,8 +172,18 @@ impl wire::Wire<'_> for SetRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for SetRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            nanoseconds: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`SET`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct SetResponse;
 
 impl wire::Wire<'_> for SetResponse {
@@ -129,13 +196,30 @@ impl wire::Wire<'_> for SetResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for SetResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 /// The clock jumped, by being set or by a source it follows.
 pub const CHANGED: u32 = 3;
 
 /// The event of [`CHANGED`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ChangedEvent {
     pub nanoseconds: u64,
+}
+
+impl ChangedEvent {
+    /// Sets `nanoseconds`.
+    #[must_use]
+    pub const fn with_nanoseconds(mut self, nanoseconds: u64) -> Self {
+        self.nanoseconds = nanoseconds;
+        self
+    }
 }
 
 impl wire::Wire<'_> for ChangedEvent {
@@ -151,8 +235,18 @@ impl wire::Wire<'_> for ChangedEvent {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for ChangedEvent {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            nanoseconds: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request {
     Now(NowRequest),
     Set(SetRequest),
@@ -206,8 +300,19 @@ impl Request {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Request {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        match source.pick(&[true, true]) {
+            1 => Self::Set(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Now(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        }
+    }
+}
+
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Event {
     Changed(ChangedEvent),
 }
@@ -253,6 +358,13 @@ impl Event {
         match self {
             Self::Changed(body) => wire::message(header, body, level, bytes, handles),
         }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Event {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self::Changed(wire::arbitrary::Arbitrary::arbitrary(source, level))
     }
 }
 
@@ -358,5 +470,23 @@ mod tests {
                 Err(wire::Error::Header)
             );
         }
+    }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            NowResponse::default()
+                .with_nanoseconds(<u64>::default())
+                .with_synchronized(<bool>::default()),
+            NowResponse::default()
+        );
+        assert_eq!(
+            SetRequest::default().with_nanoseconds(<u64>::default()),
+            SetRequest::default()
+        );
+        assert_eq!(
+            ChangedEvent::default().with_nanoseconds(<u64>::default()),
+            ChangedEvent::default()
+        );
     }
 }

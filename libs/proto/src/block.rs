@@ -20,6 +20,7 @@ pub const MAX_SECTORS: usize = 8;
 pub const MAX_DATA: usize = 3584;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Failure {
     /// A count outside 1 to `MAX_SECTORS`, or more than fit in `data`
     /// without a buffer; data that is not `count` sectors; sectors past
@@ -62,6 +63,16 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Failure {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true]) {
+            1 => Self::Failed,
+            _ => Self::Refused,
+        }
+    }
+}
+
 /// Lends one page, shared with the driver, that `read` fills and `write`
 /// takes from its start instead of `data`; sent at most once.
 ///
@@ -70,8 +81,18 @@ pub const BUFFER: u32 = 0;
 
 /// The request of [`BUFFER`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct BufferRequest {
     pub memory: wire::Handle,
+}
+
+impl BufferRequest {
+    /// Sets `memory`.
+    #[must_use]
+    pub const fn with_memory(mut self, memory: wire::Handle) -> Self {
+        self.memory = memory;
+        self
+    }
 }
 
 impl wire::Wire<'_> for BufferRequest {
@@ -87,8 +108,18 @@ impl wire::Wire<'_> for BufferRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for BufferRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            memory: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`BUFFER`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct BufferResponse;
 
 impl wire::Wire<'_> for BufferResponse {
@@ -101,6 +132,13 @@ impl wire::Wire<'_> for BufferResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for BufferResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 /// How many sectors the disk holds.
 ///
 /// Fails with [`Failure`].
@@ -108,6 +146,7 @@ pub const SIZE: u32 = 1;
 
 /// The request of [`SIZE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct SizeRequest;
 
 impl wire::Wire<'_> for SizeRequest {
@@ -120,10 +159,27 @@ impl wire::Wire<'_> for SizeRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for SizeRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 /// The response to [`SIZE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct SizeResponse {
     pub sectors: u64,
+}
+
+impl SizeResponse {
+    /// Sets `sectors`.
+    #[must_use]
+    pub const fn with_sectors(mut self, sectors: u64) -> Self {
+        self.sectors = sectors;
+        self
+    }
 }
 
 impl wire::Wire<'_> for SizeResponse {
@@ -139,6 +195,15 @@ impl wire::Wire<'_> for SizeResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for SizeResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            sectors: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Reads `count` sectors from `sector`, in `data` or, with a buffer,
 /// into it, leaving `data` empty.
 ///
@@ -147,9 +212,26 @@ pub const READ: u32 = 2;
 
 /// The request of [`READ`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ReadRequest {
     pub sector: u64,
     pub count: u8,
+}
+
+impl ReadRequest {
+    /// Sets `sector`.
+    #[must_use]
+    pub const fn with_sector(mut self, sector: u64) -> Self {
+        self.sector = sector;
+        self
+    }
+
+    /// Sets `count`.
+    #[must_use]
+    pub const fn with_count(mut self, count: u8) -> Self {
+        self.count = count;
+        self
+    }
 }
 
 impl wire::Wire<'_> for ReadRequest {
@@ -167,10 +249,30 @@ impl wire::Wire<'_> for ReadRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for ReadRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            sector: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            count: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`READ`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ReadResponse<'a> {
     pub data: wire::Bytes<'a, MAX_DATA>,
+}
+
+impl<'a> ReadResponse<'a> {
+    /// Sets `data`.
+    #[must_use]
+    pub const fn with_data(mut self, data: wire::Bytes<'a, MAX_DATA>) -> Self {
+        self.data = data;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for ReadResponse<'a> {
@@ -186,6 +288,15 @@ impl<'a> wire::Wire<'a> for ReadResponse<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for ReadResponse<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Writes `count` sectors at `sector`, from `data` or, with a buffer,
 /// from it, with `data` empty.
 ///
@@ -194,10 +305,34 @@ pub const WRITE: u32 = 3;
 
 /// The request of [`WRITE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct WriteRequest<'a> {
     pub sector: u64,
     pub count: u8,
     pub data: wire::Bytes<'a, MAX_DATA>,
+}
+
+impl<'a> WriteRequest<'a> {
+    /// Sets `sector`.
+    #[must_use]
+    pub const fn with_sector(mut self, sector: u64) -> Self {
+        self.sector = sector;
+        self
+    }
+
+    /// Sets `count`.
+    #[must_use]
+    pub const fn with_count(mut self, count: u8) -> Self {
+        self.count = count;
+        self
+    }
+
+    /// Sets `data`.
+    #[must_use]
+    pub const fn with_data(mut self, data: wire::Bytes<'a, MAX_DATA>) -> Self {
+        self.data = data;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for WriteRequest<'a> {
@@ -217,8 +352,20 @@ impl<'a> wire::Wire<'a> for WriteRequest<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for WriteRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            sector: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            count: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`WRITE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct WriteResponse;
 
 impl wire::Wire<'_> for WriteResponse {
@@ -228,6 +375,13 @@ impl wire::Wire<'_> for WriteResponse {
 
     fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Ok(Self)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for WriteResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
     }
 }
 
@@ -241,6 +395,7 @@ pub const fn on_lane(method: u32) -> bool {
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request<'a> {
     Buffer(BufferRequest),
     Size(SizeRequest),
@@ -298,6 +453,18 @@ impl<'a> Request<'a> {
             Self::Size(body) => wire::message(header, body, level, bytes, handles),
             Self::Read(body) => wire::message(header, body, level, bytes, handles),
             Self::Write(body) => wire::message(header, body, level, bytes, handles),
+        }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        match source.pick(&[true, true, true, true]) {
+            1 => Self::Size(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            2 => Self::Read(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            3 => Self::Write(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Buffer(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }
@@ -379,5 +546,34 @@ mod tests {
                 Err(wire::Error::Header)
             );
         }
+    }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            BufferRequest::default().with_memory(<wire::Handle>::default()),
+            BufferRequest::default()
+        );
+        assert_eq!(
+            SizeResponse::default().with_sectors(<u64>::default()),
+            SizeResponse::default()
+        );
+        assert_eq!(
+            ReadRequest::default()
+                .with_sector(<u64>::default())
+                .with_count(<u8>::default()),
+            ReadRequest::default()
+        );
+        assert_eq!(
+            ReadResponse::default().with_data(<wire::Bytes<'_, MAX_DATA>>::default()),
+            ReadResponse::default()
+        );
+        assert_eq!(
+            WriteRequest::default()
+                .with_sector(<u64>::default())
+                .with_count(<u8>::default())
+                .with_data(<wire::Bytes<'_, MAX_DATA>>::default()),
+            WriteRequest::default()
+        );
     }
 }

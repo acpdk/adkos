@@ -15,6 +15,7 @@ pub const MAX_NAME: usize = 64;
 pub const MAX_QUEUES: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Engine {
     #[default]
     Compute,
@@ -56,6 +57,18 @@ impl wire::Wire<'_> for Engine {
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         let value = Self::from_value(wire::Wire::decode(decoder)?).ok_or(wire::Error::Enum)?;
         Ok(value)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Engine {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true, true]) {
+            1 => Self::Graphics,
+            2 => Self::Copy,
+            3 => Self::Video,
+            _ => Self::Compute,
+        }
     }
 }
 
@@ -106,10 +119,38 @@ impl wire::Wire<'_> for Features {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Features {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self(
+            <u32 as wire::arbitrary::Arbitrary>::arbitrary(source, level)
+                & Self::ALL.0
+                & !Self::later(level).0,
+        )
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct Queue {
     pub engine: Engine,
     pub count: u8,
+}
+
+impl Queue {
+    /// Sets `engine`.
+    #[must_use]
+    pub const fn with_engine(mut self, engine: Engine) -> Self {
+        self.engine = engine;
+        self
+    }
+
+    /// Sets `count`.
+    #[must_use]
+    pub const fn with_count(mut self, count: u8) -> Self {
+        self.count = count;
+        self
+    }
 }
 
 impl wire::Wire<'_> for Queue {
@@ -127,12 +168,53 @@ impl wire::Wire<'_> for Queue {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Queue {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            engine: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            count: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct Capabilities<'a> {
     pub name: wire::Text<'a, MAX_NAME>,
     pub memory: u64,
     pub features: Features,
     pub queues: wire::List<Queue, MAX_QUEUES>,
+}
+
+impl<'a> Capabilities<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets `memory`.
+    #[must_use]
+    pub const fn with_memory(mut self, memory: u64) -> Self {
+        self.memory = memory;
+        self
+    }
+
+    /// Sets `features`.
+    #[must_use]
+    pub const fn with_features(mut self, features: Features) -> Self {
+        self.features = features;
+        self
+    }
+
+    /// Sets `queues`.
+    #[must_use]
+    pub const fn with_queues(mut self, queues: wire::List<Queue, MAX_QUEUES>) -> Self {
+        self.queues = queues;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for Capabilities<'a> {
@@ -154,7 +236,20 @@ impl<'a> wire::Wire<'a> for Capabilities<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Capabilities<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            memory: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            features: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            queues: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Failure {
     #[default]
     NoMemory,
@@ -199,10 +294,23 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Failure {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true, true]) {
+            1 => Self::Unsupported,
+            2 => Self::Busy,
+            3 => Self::Gone,
+            _ => Self::NoMemory,
+        }
+    }
+}
+
 pub const CAPABILITIES: u32 = 1;
 
 /// The request of [`CAPABILITIES`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct CapabilitiesRequest;
 
 impl wire::Wire<'_> for CapabilitiesRequest {
@@ -215,10 +323,27 @@ impl wire::Wire<'_> for CapabilitiesRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for CapabilitiesRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 /// The response to [`CAPABILITIES`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct CapabilitiesResponse<'a> {
     pub capabilities: Capabilities<'a>,
+}
+
+impl<'a> CapabilitiesResponse<'a> {
+    /// Sets `capabilities`.
+    #[must_use]
+    pub const fn with_capabilities(mut self, capabilities: Capabilities<'a>) -> Self {
+        self.capabilities = capabilities;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for CapabilitiesResponse<'a> {
@@ -234,6 +359,15 @@ impl<'a> wire::Wire<'a> for CapabilitiesResponse<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for CapabilitiesResponse<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            capabilities: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Device memory of `bytes`, as shared memory to map and to pass around.
 ///
 /// Fails with [`Failure`].
@@ -241,8 +375,18 @@ pub const ALLOCATE: u32 = 2;
 
 /// The request of [`ALLOCATE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct AllocateRequest {
     pub bytes: u64,
+}
+
+impl AllocateRequest {
+    /// Sets `bytes`.
+    #[must_use]
+    pub const fn with_bytes(mut self, bytes: u64) -> Self {
+        self.bytes = bytes;
+        self
+    }
 }
 
 impl wire::Wire<'_> for AllocateRequest {
@@ -258,10 +402,29 @@ impl wire::Wire<'_> for AllocateRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for AllocateRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            bytes: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`ALLOCATE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct AllocateResponse {
     pub buffer: wire::Handle,
+}
+
+impl AllocateResponse {
+    /// Sets `buffer`.
+    #[must_use]
+    pub const fn with_buffer(mut self, buffer: wire::Handle) -> Self {
+        self.buffer = buffer;
+        self
+    }
 }
 
 impl wire::Wire<'_> for AllocateResponse {
@@ -277,6 +440,15 @@ impl wire::Wire<'_> for AllocateResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for AllocateResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            buffer: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// A queue on `engine`, as a channel of its own.
 ///
 /// Fails with [`Failure`].
@@ -284,8 +456,18 @@ pub const OPEN_QUEUE: u32 = 3;
 
 /// The request of [`OPEN_QUEUE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct OpenQueueRequest {
     pub engine: Engine,
+}
+
+impl OpenQueueRequest {
+    /// Sets `engine`.
+    #[must_use]
+    pub const fn with_engine(mut self, engine: Engine) -> Self {
+        self.engine = engine;
+        self
+    }
 }
 
 impl wire::Wire<'_> for OpenQueueRequest {
@@ -301,10 +483,29 @@ impl wire::Wire<'_> for OpenQueueRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for OpenQueueRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            engine: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`OPEN_QUEUE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct OpenQueueResponse {
     pub queue: wire::Handle,
+}
+
+impl OpenQueueResponse {
+    /// Sets `queue`.
+    #[must_use]
+    pub const fn with_queue(mut self, queue: wire::Handle) -> Self {
+        self.queue = queue;
+        self
+    }
 }
 
 impl wire::Wire<'_> for OpenQueueResponse {
@@ -320,6 +521,15 @@ impl wire::Wire<'_> for OpenQueueResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for OpenQueueResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            queue: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Runs the commands in `commands` on queue `queue`; the fence reaches
 /// `fence` when they finish.
 ///
@@ -328,10 +538,34 @@ pub const SUBMIT: u32 = 4;
 
 /// The request of [`SUBMIT`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct SubmitRequest {
     pub queue: u32,
     pub commands: wire::Handle,
     pub fence: u64,
+}
+
+impl SubmitRequest {
+    /// Sets `queue`.
+    #[must_use]
+    pub const fn with_queue(mut self, queue: u32) -> Self {
+        self.queue = queue;
+        self
+    }
+
+    /// Sets `commands`.
+    #[must_use]
+    pub const fn with_commands(mut self, commands: wire::Handle) -> Self {
+        self.commands = commands;
+        self
+    }
+
+    /// Sets `fence`.
+    #[must_use]
+    pub const fn with_fence(mut self, fence: u64) -> Self {
+        self.fence = fence;
+        self
+    }
 }
 
 impl wire::Wire<'_> for SubmitRequest {
@@ -351,8 +585,20 @@ impl wire::Wire<'_> for SubmitRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for SubmitRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            queue: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            commands: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            fence: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`SUBMIT`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct SubmitResponse;
 
 impl wire::Wire<'_> for SubmitResponse {
@@ -365,13 +611,37 @@ impl wire::Wire<'_> for SubmitResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for SubmitResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 pub const SIGNALED: u32 = 5;
 
 /// The event of [`SIGNALED`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct SignaledEvent {
     pub queue: u32,
     pub fence: u64,
+}
+
+impl SignaledEvent {
+    /// Sets `queue`.
+    #[must_use]
+    pub const fn with_queue(mut self, queue: u32) -> Self {
+        self.queue = queue;
+        self
+    }
+
+    /// Sets `fence`.
+    #[must_use]
+    pub const fn with_fence(mut self, fence: u64) -> Self {
+        self.fence = fence;
+        self
+    }
 }
 
 impl wire::Wire<'_> for SignaledEvent {
@@ -389,8 +659,19 @@ impl wire::Wire<'_> for SignaledEvent {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for SignaledEvent {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            queue: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            fence: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request {
     Capabilities(CapabilitiesRequest),
     Allocate(AllocateRequest),
@@ -452,8 +733,21 @@ impl Request {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Request {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        match source.pick(&[true, true, true, true]) {
+            1 => Self::Allocate(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            2 => Self::OpenQueue(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            3 => Self::Submit(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Capabilities(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        }
+    }
+}
+
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Event {
     Signaled(SignaledEvent),
 }
@@ -499,6 +793,13 @@ impl Event {
         match self {
             Self::Signaled(body) => wire::message(header, body, level, bytes, handles),
         }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Event {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self::Signaled(wire::arbitrary::Arbitrary::arbitrary(source, level))
     }
 }
 
@@ -628,5 +929,60 @@ mod tests {
                 Err(wire::Error::Header)
             );
         }
+    }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            Queue::default()
+                .with_engine(<Engine>::default())
+                .with_count(<u8>::default()),
+            Queue::default()
+        );
+        assert_eq!(
+            Capabilities::default()
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_memory(<u64>::default())
+                .with_features(<Features>::default())
+                .with_queues(<wire::List<Queue, MAX_QUEUES>>::default()),
+            Capabilities::default()
+        );
+        assert_eq!(
+            CapabilitiesResponse::default().with_capabilities(<Capabilities<'_>>::default()),
+            CapabilitiesResponse::default()
+        );
+        assert_eq!(
+            AllocateRequest::default().with_bytes(<u64>::default()),
+            AllocateRequest::default()
+        );
+        assert_eq!(
+            AllocateResponse::default().with_buffer(<wire::Handle>::default()),
+            AllocateResponse::default()
+        );
+        assert_eq!(
+            OpenQueueRequest::default().with_engine(<Engine>::default()),
+            OpenQueueRequest::default()
+        );
+        assert_eq!(
+            OpenQueueResponse::default().with_queue(<wire::Handle>::default()),
+            OpenQueueResponse::default()
+        );
+        assert_eq!(
+            SubmitRequest::default()
+                .with_queue(<u32>::default())
+                .with_commands(<wire::Handle>::default())
+                .with_fence(<u64>::default()),
+            SubmitRequest::default()
+        );
+    }
+
+    #[test]
+    fn setters_build_values_1() {
+        assert_eq!(
+            SignaledEvent::default()
+                .with_queue(<u32>::default())
+                .with_fence(<u64>::default()),
+            SignaledEvent::default()
+        );
     }
 }

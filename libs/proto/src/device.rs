@@ -16,6 +16,7 @@ pub const MAX_PROTOCOLS: usize = 16;
 
 /// What a device does, whoever made it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Class {
     #[default]
     Other,
@@ -81,8 +82,30 @@ impl wire::Wire<'_> for Class {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Class {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[
+            true, true, true, true, true, true, true, true, true, true, true,
+        ]) {
+            1 => Self::Block,
+            2 => Self::Network,
+            3 => Self::Display,
+            4 => Self::Input,
+            5 => Self::Audio,
+            6 => Self::Serial,
+            7 => Self::Clock,
+            8 => Self::PowerSource,
+            9 => Self::Sensor,
+            10 => Self::Compute,
+            _ => Self::Other,
+        }
+    }
+}
+
 /// The bus the device was found on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Bus {
     #[default]
     Platform,
@@ -127,13 +150,56 @@ impl wire::Wire<'_> for Bus {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Bus {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true, true]) {
+            1 => Self::Pci,
+            2 => Self::Usb,
+            3 => Self::Virtio,
+            _ => Self::Platform,
+        }
+    }
+}
+
 /// Descriptive text only: nothing grants or matches on it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct Identity<'a> {
     pub class: Class,
     pub bus: Bus,
     pub vendor: wire::Text<'a, MAX_TEXT>,
     pub model: wire::Text<'a, MAX_TEXT>,
+}
+
+impl<'a> Identity<'a> {
+    /// Sets `class`.
+    #[must_use]
+    pub const fn with_class(mut self, class: Class) -> Self {
+        self.class = class;
+        self
+    }
+
+    /// Sets `bus`.
+    #[must_use]
+    pub const fn with_bus(mut self, bus: Bus) -> Self {
+        self.bus = bus;
+        self
+    }
+
+    /// Sets `vendor`.
+    #[must_use]
+    pub const fn with_vendor(mut self, vendor: wire::Text<'a, MAX_TEXT>) -> Self {
+        self.vendor = vendor;
+        self
+    }
+
+    /// Sets `model`.
+    #[must_use]
+    pub const fn with_model(mut self, model: wire::Text<'a, MAX_TEXT>) -> Self {
+        self.model = model;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for Identity<'a> {
@@ -155,12 +221,48 @@ impl<'a> wire::Wire<'a> for Identity<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Identity<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            class: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            bus: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            vendor: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            model: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// A protocol the device serves, with the levels it speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct Served {
     pub protocol: u32,
     pub min: u32,
     pub max: u32,
+}
+
+impl Served {
+    /// Sets `protocol`.
+    #[must_use]
+    pub const fn with_protocol(mut self, protocol: u32) -> Self {
+        self.protocol = protocol;
+        self
+    }
+
+    /// Sets `min`.
+    #[must_use]
+    pub const fn with_min(mut self, min: u32) -> Self {
+        self.min = min;
+        self
+    }
+
+    /// Sets `max`.
+    #[must_use]
+    pub const fn with_max(mut self, max: u32) -> Self {
+        self.max = max;
+        self
+    }
 }
 
 impl wire::Wire<'_> for Served {
@@ -180,7 +282,19 @@ impl wire::Wire<'_> for Served {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Served {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            protocol: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            min: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            max: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Failure {
     #[default]
     NotServed,
@@ -222,10 +336,22 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Failure {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true]) {
+            1 => Self::Busy,
+            2 => Self::Gone,
+            _ => Self::NotServed,
+        }
+    }
+}
+
 pub const IDENTIFY: u32 = 1;
 
 /// The request of [`IDENTIFY`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct IdentifyRequest;
 
 impl wire::Wire<'_> for IdentifyRequest {
@@ -238,10 +364,27 @@ impl wire::Wire<'_> for IdentifyRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for IdentifyRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 /// The response to [`IDENTIFY`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct IdentifyResponse<'a> {
     pub identity: Identity<'a>,
+}
+
+impl<'a> IdentifyResponse<'a> {
+    /// Sets `identity`.
+    #[must_use]
+    pub const fn with_identity(mut self, identity: Identity<'a>) -> Self {
+        self.identity = identity;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for IdentifyResponse<'a> {
@@ -257,10 +400,20 @@ impl<'a> wire::Wire<'a> for IdentifyResponse<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for IdentifyResponse<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            identity: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 pub const PROTOCOLS: u32 = 2;
 
 /// The request of [`PROTOCOLS`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ProtocolsRequest;
 
 impl wire::Wire<'_> for ProtocolsRequest {
@@ -273,10 +426,27 @@ impl wire::Wire<'_> for ProtocolsRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for ProtocolsRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 /// The response to [`PROTOCOLS`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ProtocolsResponse {
     pub served: wire::List<Served, MAX_PROTOCOLS>,
+}
+
+impl ProtocolsResponse {
+    /// Sets `served`.
+    #[must_use]
+    pub const fn with_served(mut self, served: wire::List<Served, MAX_PROTOCOLS>) -> Self {
+        self.served = served;
+        self
+    }
 }
 
 impl wire::Wire<'_> for ProtocolsResponse {
@@ -292,6 +462,15 @@ impl wire::Wire<'_> for ProtocolsResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for ProtocolsResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            served: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// A new channel that speaks `protocol`, one of `protocols`.
 ///
 /// Fails with [`Failure`].
@@ -299,8 +478,18 @@ pub const OPEN: u32 = 3;
 
 /// The request of [`OPEN`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct OpenRequest {
     pub protocol: u32,
+}
+
+impl OpenRequest {
+    /// Sets `protocol`.
+    #[must_use]
+    pub const fn with_protocol(mut self, protocol: u32) -> Self {
+        self.protocol = protocol;
+        self
+    }
 }
 
 impl wire::Wire<'_> for OpenRequest {
@@ -316,10 +505,29 @@ impl wire::Wire<'_> for OpenRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for OpenRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            protocol: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`OPEN`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct OpenResponse {
     pub channel: wire::Handle,
+}
+
+impl OpenResponse {
+    /// Sets `channel`.
+    #[must_use]
+    pub const fn with_channel(mut self, channel: wire::Handle) -> Self {
+        self.channel = channel;
+        self
+    }
 }
 
 impl wire::Wire<'_> for OpenResponse {
@@ -335,13 +543,32 @@ impl wire::Wire<'_> for OpenResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for OpenResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            channel: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The device was removed, or came back after a driver restart.
 pub const PRESENT: u32 = 4;
 
 /// The event of [`PRESENT`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct PresentEvent {
     pub present: bool,
+}
+
+impl PresentEvent {
+    /// Sets `present`.
+    #[must_use]
+    pub const fn with_present(mut self, present: bool) -> Self {
+        self.present = present;
+        self
+    }
 }
 
 impl wire::Wire<'_> for PresentEvent {
@@ -357,8 +584,18 @@ impl wire::Wire<'_> for PresentEvent {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for PresentEvent {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            present: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request {
     Identify(IdentifyRequest),
     Protocols(ProtocolsRequest),
@@ -416,8 +653,20 @@ impl Request {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Request {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        match source.pick(&[true, true, true]) {
+            1 => Self::Protocols(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            2 => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Identify(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        }
+    }
+}
+
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Event {
     Present(PresentEvent),
 }
@@ -463,6 +712,13 @@ impl Event {
         match self {
             Self::Present(body) => wire::message(header, body, level, bytes, handles),
         }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Event {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self::Present(wire::arbitrary::Arbitrary::arbitrary(source, level))
     }
 }
 
@@ -598,5 +854,45 @@ mod tests {
                 Err(wire::Error::Header)
             );
         }
+    }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            Identity::default()
+                .with_class(<Class>::default())
+                .with_bus(<Bus>::default())
+                .with_vendor(<wire::Text<'_, MAX_TEXT>>::default())
+                .with_model(<wire::Text<'_, MAX_TEXT>>::default()),
+            Identity::default()
+        );
+        assert_eq!(
+            Served::default()
+                .with_protocol(<u32>::default())
+                .with_min(<u32>::default())
+                .with_max(<u32>::default()),
+            Served::default()
+        );
+        assert_eq!(
+            IdentifyResponse::default().with_identity(<Identity<'_>>::default()),
+            IdentifyResponse::default()
+        );
+        assert_eq!(
+            ProtocolsResponse::default()
+                .with_served(<wire::List<Served, MAX_PROTOCOLS>>::default()),
+            ProtocolsResponse::default()
+        );
+        assert_eq!(
+            OpenRequest::default().with_protocol(<u32>::default()),
+            OpenRequest::default()
+        );
+        assert_eq!(
+            OpenResponse::default().with_channel(<wire::Handle>::default()),
+            OpenResponse::default()
+        );
+        assert_eq!(
+            PresentEvent::default().with_present(<bool>::default()),
+            PresentEvent::default()
+        );
     }
 }

@@ -7,7 +7,7 @@ cache) lives in `.github/actions/setup`.
 
 | Workflow  | When                                     | Runs                   | Approximate time   |
 |-----------|------------------------------------------|------------------------|--------------------|
-| `ci-fast` | every pull request to `main`             | `cargo xtask ci-fast`  | a few minutes      |
+| `ci-fast` | every pull request to `main`             | `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |
 | `ci-full` | every pull request, every merge to `main` and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs | ~7 min |
 | `nightly` | every night at 03:17 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
 
@@ -59,7 +59,7 @@ rustup toolchain install nightly --profile minimal -c miri,rust-src
 rustup component add llvm-tools-preview --toolchain 1.97.0
 
 # Cargo tools
-cargo install --locked cargo-deny cargo-llvm-cov cargo-mutants cargo-fuzz kani-verifier
+cargo install --locked cargo-deny cargo-semver-checks cargo-llvm-cov cargo-mutants cargo-fuzz kani-verifier
 cargo kani setup
 ```
 
