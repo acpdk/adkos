@@ -319,7 +319,7 @@ pub mod input {
     /// Sends `key`, waiting while the channel is full.
     pub fn send(channel: u64, key: u8) -> Result<(), Error> {
         protocol::send_waiting(channel, |bytes, handles| {
-            Event::Key(KeyEvent { key }).encode(SINCE, bytes, handles)
+            Event::Key(KeyEvent::default().with_key(key)).encode(SINCE, bytes, handles)
         })
     }
 
@@ -332,8 +332,8 @@ pub mod input {
             return Err(Error::WrongObject);
         }
         match Event::decode(&header, body, &[], SINCE) {
-            Ok(Event::Key(KeyEvent { key })) => Ok(key),
-            Err(_) => Err(Error::WrongObject),
+            Ok(Event::Key(KeyEvent { key, .. })) => Ok(key),
+            Ok(_) | Err(_) => Err(Error::WrongObject),
         }
     }
 }
@@ -812,8 +812,10 @@ pub mod lane {
             match Request::decode(&header, body, handles, SINCE).ok()? {
                 Request::Open(OpenRequest {
                     memory: Handle(memory),
+                    ..
                 }) => Some(Self::Open(memory)),
-                Request::Kick(KickRequest) => Some(Self::Kick),
+                Request::Kick(_) => Some(Self::Kick),
+                _ => None,
             }
         }
     }
@@ -832,9 +834,7 @@ pub mod lane {
                 server: false,
             };
             lane.rings().ok_or(Error::NoMemory)?;
-            let open = Request::Open(OpenRequest {
-                memory: Handle(memory),
-            });
+            let open = Request::Open(OpenRequest::default().with_memory(Handle(memory)));
             protocol::send_with(channel, |bytes, handles| {
                 open.encode(0, SINCE, bytes, handles)
             })?;
@@ -872,7 +872,7 @@ pub mod lane {
             if message.len() > MESSAGE || !outgoing.push(message) {
                 return Err(Error::WouldBlock);
             }
-            let kick = Request::Kick(KickRequest);
+            let kick = Request::Kick(KickRequest::default());
             protocol::send_with(channel, |bytes, handles| {
                 kick.encode(0, SINCE, bytes, handles)
             })
@@ -958,9 +958,7 @@ pub mod block {
 
         fn lend(channel: u64) -> Option<Shared> {
             let (memory, buffer) = Shared::create(1).ok()?;
-            let request = Request::Buffer(BufferRequest {
-                memory: Handle(memory),
-            });
+            let request = Request::Buffer(BufferRequest::default().with_memory(Handle(memory)));
             let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
             protocol::ask::<BufferResponse, _>(
                 channel,
@@ -990,7 +988,8 @@ pub mod block {
         #[must_use]
         pub fn sectors(&self) -> Option<u64> {
             let mut reply = [0; MESSAGE];
-            let size = self.call::<SizeResponse>(&Request::Size(SizeRequest), &mut reply);
+            let size =
+                self.call::<SizeResponse>(&Request::Size(SizeRequest::default()), &mut reply);
             size.ok().map(|size| size.sectors)
         }
 
@@ -1023,19 +1022,29 @@ pub mod block {
                     None => data,
                 };
                 let data = Bytes(inline);
-                let request = Request::Write(WriteRequest {
-                    sector,
-                    count,
-                    data,
-                });
+                let request = Request::Write(
+                    WriteRequest::default()
+                        .with_sector(sector)
+                        .with_count(count)
+                        .with_data(data),
+                );
                 return self.call::<WriteResponse>(&request, &mut reply).is_ok();
             }
-            let request = Request::Read(ReadRequest { sector, count });
+            let request =
+                Request::Read(ReadRequest::default().with_sector(sector).with_count(count));
             match (self.call::<ReadResponse<'_>>(&request, &mut reply), buffer) {
-                (Ok(ReadResponse { data: Bytes([]) }), Some(buffer)) => {
-                    buffer.read_bytes(0, data) == data.len()
-                }
-                (Ok(ReadResponse { data: Bytes(read) }), None) if read.len() == data.len() => {
+                (
+                    Ok(ReadResponse {
+                        data: Bytes([]), ..
+                    }),
+                    Some(buffer),
+                ) => buffer.read_bytes(0, data) == data.len(),
+                (
+                    Ok(ReadResponse {
+                        data: Bytes(read), ..
+                    }),
+                    None,
+                ) if read.len() == data.len() => {
                     data.copy_from_slice(read);
                     true
                 }
@@ -1108,17 +1117,28 @@ pub mod block {
                 &mut data,
             ) {
                 Answer::Lend(memory) => match self.lend(memory) {
-                    Ok(()) => self.reply(header, carried, Ok(&BufferResponse)),
+                    Ok(()) => self.reply(header, carried, Ok(&BufferResponse::default())),
                     Err(failure) => self.reply::<u32>(header, carried, failed(failure)),
                 },
                 Answer::Size(sectors) => {
-                    self.reply(header, carried, Ok(&SizeResponse { sectors }));
+                    self.reply(
+                        header,
+                        carried,
+                        Ok(&SizeResponse::default().with_sectors(sectors)),
+                    );
                 }
                 Answer::Read(read) => {
-                    self.reply(header, carried, Ok(&ReadResponse { data: Bytes(read) }));
+                    self.reply(
+                        header,
+                        carried,
+                        Ok(&ReadResponse::default().with_data(Bytes(read))),
+                    );
                 }
-                Answer::Written => self.reply(header, carried, Ok(&WriteResponse)),
+                Answer::Written => self.reply(header, carried, Ok(&WriteResponse::default())),
                 Answer::Failed(failure) => self.reply::<u32>(header, carried, failed(failure)),
+                Answer::Unknown => {
+                    self.reply::<u32>(header, carried, Err(status::UNKNOWN_METHOD));
+                }
             }
         }
     }
@@ -1322,10 +1342,7 @@ pub mod file {
         mut each: impl FnMut(&Entry<'_>),
     ) -> Result<bool, Fault> {
         let mut buffer = [0; MAX_MESSAGE];
-        let request = Request::List(ListRequest {
-            path: text(at),
-            start,
-        });
+        let request = Request::List(ListRequest::default().with_path(text(at)).with_start(start));
         let mut slot = 0;
         let page = call::<ListResponse<'_>>(channel, &request, &mut buffer, &mut slot)?;
         page.entries.as_slice().iter().for_each(&mut each);
@@ -1341,10 +1358,11 @@ pub mod file {
         out: &mut alloc::vec::Vec<u8>,
     ) -> Result<usize, Fault> {
         let mut buffer = [0; MAX_MESSAGE];
-        let request = Request::Get(GetRequest {
-            path: text(at),
-            offset,
-        });
+        let request = Request::Get(
+            GetRequest::default()
+                .with_path(text(at))
+                .with_offset(offset),
+        );
         let mut slot = 0;
         let data = call::<GetResponse<'_>>(channel, &request, &mut buffer, &mut slot)?
             .data
@@ -1356,9 +1374,9 @@ pub mod file {
     /// Creates an empty file, or a directory.
     pub fn new(channel: u64, at: &str, directory: bool) -> Result<(), Fault> {
         let request = if directory {
-            Request::NewDirectory(NewDirectoryRequest { path: text(at) })
+            Request::NewDirectory(NewDirectoryRequest::default().with_path(text(at)))
         } else {
-            Request::New(NewRequest { path: text(at) })
+            Request::New(NewRequest::default().with_path(text(at)))
         };
         done(channel, &request)
     }
@@ -1368,10 +1386,7 @@ pub mod file {
         let data = Bytes(data);
         done(
             channel,
-            &Request::Set(SetRequest {
-                path: text(at),
-                data,
-            }),
+            &Request::Set(SetRequest::default().with_path(text(at)).with_data(data)),
         )
     }
 
@@ -1380,32 +1395,37 @@ pub mod file {
         let data = Bytes(data);
         done(
             channel,
-            &Request::Write(WriteRequest {
-                path: text(at),
-                offset,
-                data,
-            }),
+            &Request::Write(
+                WriteRequest::default()
+                    .with_path(text(at))
+                    .with_offset(offset)
+                    .with_data(data),
+            ),
         )
     }
 
     /// Removes a file or an empty directory.
     pub fn remove(channel: u64, at: &str) -> Result<(), Fault> {
-        done(channel, &Request::Remove(RemoveRequest { path: text(at) }))
+        done(
+            channel,
+            &Request::Remove(RemoveRequest::default().with_path(text(at))),
+        )
     }
 
     /// Moves `at` to `to`.
     pub fn rename(channel: u64, at: &str, to: &str) -> Result<(), Fault> {
-        let request = Request::Rename(RenameRequest {
-            path: text(at),
-            to: text(to),
-        });
+        let request = Request::Rename(
+            RenameRequest::default()
+                .with_path(text(at))
+                .with_to(text(to)),
+        );
         done(channel, &request)
     }
 
     /// The file's size and a read-only shared-memory handle holding a copy of it.
     pub fn map(channel: u64, at: &str) -> Result<(u64, u64), Fault> {
         let mut buffer = [0; MAX_MESSAGE];
-        let request = Request::Map(MapRequest { path: text(at) });
+        let request = Request::Map(MapRequest::default().with_path(text(at)));
         let mapped = call::<MapResponse>(channel, &request, &mut buffer, &mut 0)?;
         Ok((mapped.size, mapped.copy.0))
     }
@@ -1490,6 +1510,7 @@ pub mod account {
             Failure::StorageCorrupt => "storage corrupt",
             Failure::NoStorage => "no storage",
             Failure::Unavailable => "unavailable",
+            _ => "unknown failure",
         }
     }
 }
@@ -1507,7 +1528,8 @@ pub mod screen {
     /// Sends `data` to draw, waiting while the channel is full.
     pub fn text(channel: u64, data: &[u8]) -> Result<(), Error> {
         protocol::send_waiting(channel, |bytes, handles| {
-            Request::Text(TextRequest { data: Bytes(data) }).encode(0, SINCE, bytes, handles)
+            Request::Text(TextRequest::default().with_data(Bytes(data)))
+                .encode(0, SINCE, bytes, handles)
         })
     }
 }
@@ -1563,7 +1585,7 @@ pub mod socket {
             Fault::Failed(Failure::TimedOut | Failure::Unreachable) => Error::TimedOut,
             Fault::Failed(Failure::Closed) => Error::PeerClosed,
             Fault::Failed(Failure::Refused) => Error::AccessDenied,
-            Fault::Failed(Failure::NotFound) | Fault::Status(_) => Error::NotFound,
+            Fault::Failed(_) | Fault::Status(_) => Error::NotFound,
         }
     }
 }

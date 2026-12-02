@@ -19,6 +19,7 @@ pub const MAX_ITEM: usize = 256;
 
 /// Why a request failed; the shell prints each as a short reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Failure {
     #[default]
     BadRequest,
@@ -137,9 +138,26 @@ pub const CREATE: u32 = 0;
 
 /// The request of [`CREATE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct CreateRequest<'a> {
     pub name: wire::Text<'a, MAX_NAME>,
     pub password: wire::Text<'a, MAX_SECRET>,
+}
+
+impl<'a> CreateRequest<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets `password`.
+    #[must_use]
+    pub const fn with_password(mut self, password: wire::Text<'a, MAX_SECRET>) -> Self {
+        self.password = password;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for CreateRequest<'a> {
@@ -169,8 +187,18 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for CreateRequest<'a> {
 
 /// The response to [`CREATE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct CreateResponse<'a> {
     pub recovery: wire::Text<'a, MAX_CODE>,
+}
+
+impl<'a> CreateResponse<'a> {
+    /// Sets `recovery`.
+    #[must_use]
+    pub const fn with_recovery(mut self, recovery: wire::Text<'a, MAX_CODE>) -> Self {
+        self.recovery = recovery;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for CreateResponse<'a> {
@@ -201,9 +229,26 @@ pub const UNLOCK: u32 = 1;
 
 /// The request of [`UNLOCK`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct UnlockRequest<'a> {
     pub name: wire::Text<'a, MAX_NAME>,
     pub password: wire::Text<'a, MAX_SECRET>,
+}
+
+impl<'a> UnlockRequest<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets `password`.
+    #[must_use]
+    pub const fn with_password(mut self, password: wire::Text<'a, MAX_SECRET>) -> Self {
+        self.password = password;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for UnlockRequest<'a> {
@@ -233,6 +278,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for UnlockRequest<'a> {
 
 /// The response to [`UNLOCK`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct UnlockResponse;
 
 impl wire::Wire<'_> for UnlockResponse {
@@ -258,8 +304,18 @@ pub const LOCK: u32 = 2;
 
 /// The request of [`LOCK`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct LockRequest<'a> {
     pub name: wire::Text<'a, MAX_NAME>,
+}
+
+impl<'a> LockRequest<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for LockRequest<'a> {
@@ -286,6 +342,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for LockRequest<'a> {
 
 /// The response to [`LOCK`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct LockResponse;
 
 impl wire::Wire<'_> for LockResponse {
@@ -312,9 +369,26 @@ pub const GET: u32 = 3;
 
 /// The request of [`GET`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct GetRequest<'a> {
     pub name: wire::Text<'a, MAX_NAME>,
     pub item: wire::Text<'a, MAX_NAME>,
+}
+
+impl<'a> GetRequest<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets `item`.
+    #[must_use]
+    pub const fn with_item(mut self, item: wire::Text<'a, MAX_NAME>) -> Self {
+        self.item = item;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for GetRequest<'a> {
@@ -344,8 +418,18 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for GetRequest<'a> {
 
 /// The response to [`GET`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct GetResponse<'a> {
     pub data: wire::Bytes<'a, MAX_ITEM>,
+}
+
+impl<'a> GetResponse<'a> {
+    /// Sets `data`.
+    #[must_use]
+    pub const fn with_data(mut self, data: wire::Bytes<'a, MAX_ITEM>) -> Self {
+        self.data = data;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for GetResponse<'a> {
@@ -378,10 +462,34 @@ pub const SET: u32 = 4;
 
 /// The request of [`SET`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct SetRequest<'a> {
     pub name: wire::Text<'a, MAX_NAME>,
     pub item: wire::Text<'a, MAX_NAME>,
     pub text: wire::Text<'a, MAX_ITEM>,
+}
+
+impl<'a> SetRequest<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets `item`.
+    #[must_use]
+    pub const fn with_item(mut self, item: wire::Text<'a, MAX_NAME>) -> Self {
+        self.item = item;
+        self
+    }
+
+    /// Sets `text`.
+    #[must_use]
+    pub const fn with_text(mut self, text: wire::Text<'a, MAX_ITEM>) -> Self {
+        self.text = text;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for SetRequest<'a> {
@@ -414,8 +522,18 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for SetRequest<'a> {
 
 /// The response to [`SET`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct SetResponse {
     pub sealed: u32,
+}
+
+impl SetResponse {
+    /// Sets `sealed`.
+    #[must_use]
+    pub const fn with_sealed(mut self, sealed: u32) -> Self {
+        self.sealed = sealed;
+        self
+    }
 }
 
 impl wire::Wire<'_> for SetResponse {
@@ -446,10 +564,34 @@ pub const PASSWORD: u32 = 7;
 
 /// The request of [`PASSWORD`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct PasswordRequest<'a> {
     pub name: wire::Text<'a, MAX_NAME>,
     pub old: wire::Text<'a, MAX_SECRET>,
     pub new: wire::Text<'a, MAX_SECRET>,
+}
+
+impl<'a> PasswordRequest<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets `old`.
+    #[must_use]
+    pub const fn with_old(mut self, old: wire::Text<'a, MAX_SECRET>) -> Self {
+        self.old = old;
+        self
+    }
+
+    /// Sets `new`.
+    #[must_use]
+    pub const fn with_new(mut self, new: wire::Text<'a, MAX_SECRET>) -> Self {
+        self.new = new;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for PasswordRequest<'a> {
@@ -482,6 +624,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for PasswordRequest<'a> {
 
 /// The response to [`PASSWORD`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct PasswordResponse;
 
 impl wire::Wire<'_> for PasswordResponse {
@@ -508,8 +651,18 @@ pub const REMOVE: u32 = 8;
 
 /// The request of [`REMOVE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct RemoveRequest<'a> {
     pub name: wire::Text<'a, MAX_NAME>,
+}
+
+impl<'a> RemoveRequest<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for RemoveRequest<'a> {
@@ -536,6 +689,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for RemoveRequest<'a> {
 
 /// The response to [`REMOVE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct RemoveResponse;
 
 impl wire::Wire<'_> for RemoveResponse {
@@ -561,9 +715,26 @@ pub const ERASE: u32 = 9;
 
 /// The request of [`ERASE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct EraseRequest<'a> {
     pub name: wire::Text<'a, MAX_NAME>,
     pub item: wire::Text<'a, MAX_NAME>,
+}
+
+impl<'a> EraseRequest<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets `item`.
+    #[must_use]
+    pub const fn with_item(mut self, item: wire::Text<'a, MAX_NAME>) -> Self {
+        self.item = item;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for EraseRequest<'a> {
@@ -593,6 +764,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for EraseRequest<'a> {
 
 /// The response to [`ERASE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct EraseResponse;
 
 impl wire::Wire<'_> for EraseResponse {
@@ -619,10 +791,34 @@ pub const KEEP: u32 = 10;
 
 /// The request of [`KEEP`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct KeepRequest<'a> {
     pub name: wire::Text<'a, MAX_NAME>,
     pub item: wire::Text<'a, MAX_NAME>,
     pub text: wire::Text<'a, MAX_ITEM>,
+}
+
+impl<'a> KeepRequest<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets `item`.
+    #[must_use]
+    pub const fn with_item(mut self, item: wire::Text<'a, MAX_NAME>) -> Self {
+        self.item = item;
+        self
+    }
+
+    /// Sets `text`.
+    #[must_use]
+    pub const fn with_text(mut self, text: wire::Text<'a, MAX_ITEM>) -> Self {
+        self.text = text;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for KeepRequest<'a> {
@@ -655,8 +851,18 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for KeepRequest<'a> {
 
 /// The response to [`KEEP`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct KeepResponse {
     pub sealed: u32,
+}
+
+impl KeepResponse {
+    /// Sets `sealed`.
+    #[must_use]
+    pub const fn with_sealed(mut self, sealed: u32) -> Self {
+        self.sealed = sealed;
+        self
+    }
 }
 
 impl wire::Wire<'_> for KeepResponse {
@@ -688,10 +894,34 @@ pub const RECOVER: u32 = 11;
 
 /// The request of [`RECOVER`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct RecoverRequest<'a> {
     pub name: wire::Text<'a, MAX_NAME>,
     pub code: wire::Text<'a, MAX_CODE>,
     pub new: wire::Text<'a, MAX_SECRET>,
+}
+
+impl<'a> RecoverRequest<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets `code`.
+    #[must_use]
+    pub const fn with_code(mut self, code: wire::Text<'a, MAX_CODE>) -> Self {
+        self.code = code;
+        self
+    }
+
+    /// Sets `new`.
+    #[must_use]
+    pub const fn with_new(mut self, new: wire::Text<'a, MAX_SECRET>) -> Self {
+        self.new = new;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for RecoverRequest<'a> {
@@ -724,6 +954,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for RecoverRequest<'a> {
 
 /// The response to [`RECOVER`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct RecoverResponse;
 
 impl wire::Wire<'_> for RecoverResponse {
@@ -750,11 +981,42 @@ pub const WRITE: u32 = 12;
 
 /// The request of [`WRITE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct WriteRequest<'a> {
     pub name: wire::Text<'a, MAX_NAME>,
     pub item: wire::Text<'a, MAX_NAME>,
     pub offset: u64,
     pub text: wire::Text<'a, MAX_ITEM>,
+}
+
+impl<'a> WriteRequest<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets `item`.
+    #[must_use]
+    pub const fn with_item(mut self, item: wire::Text<'a, MAX_NAME>) -> Self {
+        self.item = item;
+        self
+    }
+
+    /// Sets `offset`.
+    #[must_use]
+    pub const fn with_offset(mut self, offset: u64) -> Self {
+        self.offset = offset;
+        self
+    }
+
+    /// Sets `text`.
+    #[must_use]
+    pub const fn with_text(mut self, text: wire::Text<'a, MAX_ITEM>) -> Self {
+        self.text = text;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for WriteRequest<'a> {
@@ -790,8 +1052,18 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for WriteRequest<'a> {
 
 /// The response to [`WRITE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct WriteResponse {
     pub sealed: u32,
+}
+
+impl WriteResponse {
+    /// Sets `sealed`.
+    #[must_use]
+    pub const fn with_sealed(mut self, sealed: u32) -> Self {
+        self.sealed = sealed;
+        self
+    }
 }
 
 impl wire::Wire<'_> for WriteResponse {
@@ -818,6 +1090,7 @@ impl wire::arbitrary::Arbitrary<'_> for WriteResponse {
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request<'a> {
     Create(CreateRequest<'a>),
     Unlock(UnlockRequest<'a>),

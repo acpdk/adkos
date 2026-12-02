@@ -55,15 +55,20 @@ impl Page for Lent {
 }
 
 fn read(sector: u64, count: u8) -> block::Request<'static> {
-    block::Request::Read(block::ReadRequest { sector, count })
+    block::Request::Read(
+        block::ReadRequest::default()
+            .with_sector(sector)
+            .with_count(count),
+    )
 }
 
 fn write(sector: u64, count: u8, data: &[u8]) -> block::Request<'_> {
-    block::Request::Write(block::WriteRequest {
-        sector,
-        count,
-        data: Bytes(data),
-    })
+    block::Request::Write(
+        block::WriteRequest::default()
+            .with_sector(sector)
+            .with_count(count)
+            .with_data(Bytes(data)),
+    )
 }
 
 #[test]
@@ -76,12 +81,12 @@ fn blocks_move_inline_or_through_the_page_and_only_inside_the_disk() {
     assert_eq!(answer, Answer::Written);
     let answer = crate::block::answer(&mut disk, none, true, read(3, 1), &mut data);
     assert_eq!(answer, Answer::Read(&sector[..]));
-    let size = block::Request::Size(block::SizeRequest);
+    let size = block::Request::Size(block::SizeRequest::default());
     assert_eq!(
         crate::block::answer(&mut disk, none, true, size, &mut data),
         Answer::Size(16)
     );
-    let lend = block::Request::Buffer(block::BufferRequest { memory: Handle(9) });
+    let lend = block::Request::Buffer(block::BufferRequest::default().with_memory(Handle(9)));
     assert_eq!(
         crate::block::answer(&mut disk, none, false, lend, &mut data),
         Answer::Lend(9)
@@ -185,41 +190,46 @@ fn files_keep_the_private_tree_to_its_owner_and_answer_every_call() {
         std::format!("{reply:?}")
     };
     let denied = std::format!("{:?}", Reply::Failed(file::Failure::Denied));
-    let new_dir = |at| file::Request::NewDirectory(file::NewDirectoryRequest { path: path(at) });
+    let new_dir =
+        |at| file::Request::NewDirectory(file::NewDirectoryRequest::default().with_path(path(at)));
     assert_eq!(ask(false, new_dir("/users")), denied);
     assert_eq!(ask(true, new_dir("/users")), "Done");
     assert_eq!(ask(true, new_dir("/docs")), denied);
     assert_eq!(ask(false, new_dir("/docs")), "Done");
     let set = |at, data| {
-        file::Request::Set(file::SetRequest {
-            path: path(at),
-            data: Bytes(data),
-        })
+        file::Request::Set(
+            file::SetRequest::default()
+                .with_path(path(at))
+                .with_data(Bytes(data)),
+        )
     };
     assert_eq!(ask(false, set("/docs/a", b"hello")), "Done");
     let rename = |from, to| {
-        file::Request::Rename(file::RenameRequest {
-            path: path(from),
-            to: path(to),
-        })
+        file::Request::Rename(
+            file::RenameRequest::default()
+                .with_path(path(from))
+                .with_to(path(to)),
+        )
     };
     assert_eq!(ask(false, rename("/docs/a", "/users/a")), denied);
     let write = |at, offset, data| {
-        file::Request::Write(file::WriteRequest {
-            path: path(at),
-            offset,
-            data: Bytes(data),
-        })
+        file::Request::Write(
+            file::WriteRequest::default()
+                .with_path(path(at))
+                .with_offset(offset)
+                .with_data(Bytes(data)),
+        )
     };
     assert_eq!(ask(false, write("/docs/a", 5, b" world")), "Done");
     assert_eq!(ask(false, write("/docs/a", 99, b"!")), "Failed(TooLarge)");
     assert_eq!(ask(false, write("/docs", 0, b"!")), "Failed(IsDirectory)");
     assert_eq!(ask(false, write("/docs/b", 0, b"!")), "Failed(NotFound)");
     let get = |at, offset| {
-        file::Request::Get(file::GetRequest {
-            path: path(at),
-            offset,
-        })
+        file::Request::Get(
+            file::GetRequest::default()
+                .with_path(path(at))
+                .with_offset(offset),
+        )
     };
     assert_eq!(
         ask(false, get("/docs/a", 6)),
@@ -227,23 +237,24 @@ fn files_keep_the_private_tree_to_its_owner_and_answer_every_call() {
     );
     assert_eq!(ask(false, get("/docs/a", 12)), "Failed(TooLarge)");
     assert_eq!(ask(false, get("/docs", 0)), "Failed(IsDirectory)");
-    let map = |at| file::Request::Map(file::MapRequest { path: path(at) });
+    let map = |at| file::Request::Map(file::MapRequest::default().with_path(path(at)));
     assert_eq!(ask(false, map("/docs/a")), "Map(11, 1)");
     for at in 0..14 {
         let name = std::format!("/docs/{at:02}");
         assert_eq!(
             ask(
                 false,
-                file::Request::New(file::NewRequest { path: path(&name) })
+                file::Request::New(file::NewRequest::default().with_path(path(&name)))
             ),
             "Done"
         );
     }
     let list = |at, start| {
-        file::Request::List(file::ListRequest {
-            path: path(at),
-            start,
-        })
+        file::Request::List(
+            file::ListRequest::default()
+                .with_path(path(at))
+                .with_start(start),
+        )
     };
     assert!(ask(false, list("/docs", 0)).ends_with(", true)"));
     assert!(ask(false, list("/docs", 12)).ends_with(", false)"));
@@ -253,7 +264,7 @@ fn files_keep_the_private_tree_to_its_owner_and_answer_every_call() {
     );
     assert_eq!(ask(false, list("/nowhere", 0)), "Failed(NotFound)");
     assert_eq!(ask(false, rename("/docs/a", "/docs/c")), "Done");
-    let remove = |at| file::Request::Remove(file::RemoveRequest { path: path(at) });
+    let remove = |at| file::Request::Remove(file::RemoveRequest::default().with_path(path(at)));
     assert_eq!(ask(false, remove("/docs")), "Failed(NotEmpty)");
     assert_eq!(ask(false, set("/docs/00/x", b"")), "Failed(NotDirectory)");
     assert_eq!(ask(false, new_dir("/docs/c")), "Failed(Exists)");
@@ -288,56 +299,72 @@ fn sockets_answer_on_the_stack_and_encode_every_outcome() {
         std::format!("{answer:?}")
     };
     assert_eq!(
-        ask(socket::Request::Bind(socket::BindRequest { port: 53 })),
+        ask(socket::Request::Bind(
+            socket::BindRequest::default().with_port(53)
+        )),
         "Ok(Done)"
     );
     assert_eq!(
-        ask(socket::Request::Listen(socket::ListenRequest { port: 80 })),
+        ask(socket::Request::Listen(
+            socket::ListenRequest::default().with_port(80)
+        )),
         "Ok(Done)"
     );
     assert_eq!(
-        ask(socket::Request::Accept(socket::AcceptRequest { port: 80 })),
+        ask(socket::Request::Accept(
+            socket::AcceptRequest::default().with_port(80)
+        )),
         "Ok(Accepted(None))"
     );
-    let read = socket::Request::Read(socket::ReadRequest { id: 9, patience: 5 });
+    let read = socket::Request::Read(socket::ReadRequest::default().with_id(9).with_patience(5));
     assert_eq!(ask(read), "Err(Closed)");
     assert_eq!(
-        ask(socket::Request::Writable(socket::WritableRequest {
-            id: 9,
-            patience: 0
-        })),
+        ask(socket::Request::Writable(
+            socket::WritableRequest::default()
+                .with_id(9)
+                .with_patience(0)
+        )),
         "Err(Closed)"
     );
-    let write = socket::Request::Write(socket::WriteRequest {
-        id: 9,
-        data: Bytes(b"x"),
-    });
+    let write = socket::Request::Write(
+        socket::WriteRequest::default()
+            .with_id(9)
+            .with_data(Bytes(b"x")),
+    );
     assert_eq!(ask(write), "Err(Closed)");
     assert_eq!(
-        ask(socket::Request::Close(socket::CloseRequest { id: 9 })),
+        ask(socket::Request::Close(
+            socket::CloseRequest::default().with_id(9)
+        )),
         "Ok(Done)"
     );
-    let receive = socket::Request::ReceiveFrom(socket::ReceiveFromRequest { port: 53 });
+    let receive = socket::Request::ReceiveFrom(socket::ReceiveFromRequest::default().with_port(53));
     assert_eq!(ask(receive), "Ok(Datagram(None))");
-    let send = socket::Request::SendTo(socket::SendToRequest {
-        port: 53,
-        address: 0x0100_007f,
-        remote: 53,
-        data: Bytes(b"x"),
-    });
+    let send = socket::Request::SendTo(
+        socket::SendToRequest::default()
+            .with_port(53)
+            .with_address(0x0100_007f)
+            .with_remote(53)
+            .with_data(Bytes(b"x")),
+    );
     assert_eq!(ask(send), "Err(Refused)");
-    let connect = socket::Request::Connect(socket::ConnectRequest {
-        address: 0x0100_007f,
-        port: 80,
-        patience: 7,
-    });
+    let connect = socket::Request::Connect(
+        socket::ConnectRequest::default()
+            .with_address(0x0100_007f)
+            .with_port(80)
+            .with_patience(7),
+    );
     assert_eq!(ask(connect), "Err(Unreachable)");
     assert_eq!(patience(&connect), 7);
     assert_eq!(patience(&read), 5);
     assert_eq!(
-        ask(socket::Request::Network(socket::NetworkRequest)),
+        ask(socket::Request::Network(socket::NetworkRequest::default())),
         "Err(Refused)"
     );
+}
+
+#[test]
+fn every_socket_outcome_encodes() {
     let header = Header {
         kind: adkos_wire::Kind::Request,
         protocol: socket::PROTOCOL,

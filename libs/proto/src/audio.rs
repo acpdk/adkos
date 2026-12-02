@@ -12,6 +12,7 @@ pub const SINCE: u32 = 0;
 pub const MAX_FORMATS: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Direction {
     #[default]
     Output,
@@ -61,6 +62,7 @@ impl wire::arbitrary::Arbitrary<'_> for Direction {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Sample {
     #[default]
     S16,
@@ -118,11 +120,42 @@ impl wire::arbitrary::Arbitrary<'_> for Sample {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct Format {
     pub direction: Direction,
     pub sample: Sample,
     pub rate: u32,
     pub channels: u8,
+}
+
+impl Format {
+    /// Sets `direction`.
+    #[must_use]
+    pub const fn with_direction(mut self, direction: Direction) -> Self {
+        self.direction = direction;
+        self
+    }
+
+    /// Sets `sample`.
+    #[must_use]
+    pub const fn with_sample(mut self, sample: Sample) -> Self {
+        self.sample = sample;
+        self
+    }
+
+    /// Sets `rate`.
+    #[must_use]
+    pub const fn with_rate(mut self, rate: u32) -> Self {
+        self.rate = rate;
+        self
+    }
+
+    /// Sets `channels`.
+    #[must_use]
+    pub const fn with_channels(mut self, channels: u8) -> Self {
+        self.channels = channels;
+        self
+    }
 }
 
 impl wire::Wire<'_> for Format {
@@ -157,6 +190,7 @@ impl wire::arbitrary::Arbitrary<'_> for Format {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Failure {
     #[default]
     Unsupported,
@@ -213,6 +247,7 @@ pub const FORMATS: u32 = 1;
 
 /// The request of [`FORMATS`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct FormatsRequest;
 
 impl wire::Wire<'_> for FormatsRequest {
@@ -234,8 +269,18 @@ impl wire::arbitrary::Arbitrary<'_> for FormatsRequest {
 
 /// The response to [`FORMATS`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct FormatsResponse {
     pub formats: wire::List<Format, MAX_FORMATS>,
+}
+
+impl FormatsResponse {
+    /// Sets `formats`.
+    #[must_use]
+    pub const fn with_formats(mut self, formats: wire::List<Format, MAX_FORMATS>) -> Self {
+        self.formats = formats;
+        self
+    }
 }
 
 impl wire::Wire<'_> for FormatsResponse {
@@ -268,9 +313,26 @@ pub const START: u32 = 2;
 
 /// The request of [`START`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct StartRequest {
     pub format: Format,
     pub frames: u32,
+}
+
+impl StartRequest {
+    /// Sets `format`.
+    #[must_use]
+    pub const fn with_format(mut self, format: Format) -> Self {
+        self.format = format;
+        self
+    }
+
+    /// Sets `frames`.
+    #[must_use]
+    pub const fn with_frames(mut self, frames: u32) -> Self {
+        self.frames = frames;
+        self
+    }
 }
 
 impl wire::Wire<'_> for StartRequest {
@@ -300,8 +362,18 @@ impl wire::arbitrary::Arbitrary<'_> for StartRequest {
 
 /// The response to [`START`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct StartResponse {
     pub ring: wire::Handle,
+}
+
+impl StartResponse {
+    /// Sets `ring`.
+    #[must_use]
+    pub const fn with_ring(mut self, ring: wire::Handle) -> Self {
+        self.ring = ring;
+        self
+    }
 }
 
 impl wire::Wire<'_> for StartResponse {
@@ -330,8 +402,18 @@ pub const STOP: u32 = 3;
 
 /// The request of [`STOP`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct StopRequest {
     pub direction: Direction,
+}
+
+impl StopRequest {
+    /// Sets `direction`.
+    #[must_use]
+    pub const fn with_direction(mut self, direction: Direction) -> Self {
+        self.direction = direction;
+        self
+    }
 }
 
 impl wire::Wire<'_> for StopRequest {
@@ -363,9 +445,26 @@ pub const VOLUME: u32 = 4;
 
 /// The request of [`VOLUME`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct VolumeRequest {
     pub direction: Direction,
     pub volume: u16,
+}
+
+impl VolumeRequest {
+    /// Sets `direction`.
+    #[must_use]
+    pub const fn with_direction(mut self, direction: Direction) -> Self {
+        self.direction = direction;
+        self
+    }
+
+    /// Sets `volume`.
+    #[must_use]
+    pub const fn with_volume(mut self, volume: u16) -> Self {
+        self.volume = volume;
+        self
+    }
 }
 
 impl wire::Wire<'_> for VolumeRequest {
@@ -395,6 +494,7 @@ impl wire::arbitrary::Arbitrary<'_> for VolumeRequest {
 
 /// The response to [`VOLUME`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct VolumeResponse;
 
 impl wire::Wire<'_> for VolumeResponse {
@@ -419,9 +519,26 @@ pub const POSITION: u32 = 5;
 
 /// The event of [`POSITION`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct PositionEvent {
     pub direction: Direction,
     pub frames: u64,
+}
+
+impl PositionEvent {
+    /// Sets `direction`.
+    #[must_use]
+    pub const fn with_direction(mut self, direction: Direction) -> Self {
+        self.direction = direction;
+        self
+    }
+
+    /// Sets `frames`.
+    #[must_use]
+    pub const fn with_frames(mut self, frames: u64) -> Self {
+        self.frames = frames;
+        self
+    }
 }
 
 impl wire::Wire<'_> for PositionEvent {
@@ -451,6 +568,7 @@ impl wire::arbitrary::Arbitrary<'_> for PositionEvent {
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request {
     Formats(FormatsRequest),
     Start(StartRequest),
@@ -526,6 +644,7 @@ impl wire::arbitrary::Arbitrary<'_> for Request {
 
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Event {
     Position(PositionEvent),
 }

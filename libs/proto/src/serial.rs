@@ -11,6 +11,7 @@ pub const SINCE: u32 = 0;
 pub const MAX_DATA: usize = 2048;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Parity {
     #[default]
     None,
@@ -64,11 +65,42 @@ impl wire::arbitrary::Arbitrary<'_> for Parity {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct Settings {
     pub baud: u32,
     pub data_bits: u8,
     pub parity: Parity,
     pub stop_bits: u8,
+}
+
+impl Settings {
+    /// Sets `baud`.
+    #[must_use]
+    pub const fn with_baud(mut self, baud: u32) -> Self {
+        self.baud = baud;
+        self
+    }
+
+    /// Sets `data_bits`.
+    #[must_use]
+    pub const fn with_data_bits(mut self, data_bits: u8) -> Self {
+        self.data_bits = data_bits;
+        self
+    }
+
+    /// Sets `parity`.
+    #[must_use]
+    pub const fn with_parity(mut self, parity: Parity) -> Self {
+        self.parity = parity;
+        self
+    }
+
+    /// Sets `stop_bits`.
+    #[must_use]
+    pub const fn with_stop_bits(mut self, stop_bits: u8) -> Self {
+        self.stop_bits = stop_bits;
+        self
+    }
 }
 
 impl wire::Wire<'_> for Settings {
@@ -103,6 +135,7 @@ impl wire::arbitrary::Arbitrary<'_> for Settings {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Failure {
     #[default]
     Unsupported,
@@ -157,8 +190,18 @@ pub const CONFIGURE: u32 = 1;
 
 /// The request of [`CONFIGURE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ConfigureRequest {
     pub settings: Settings,
+}
+
+impl ConfigureRequest {
+    /// Sets `settings`.
+    #[must_use]
+    pub const fn with_settings(mut self, settings: Settings) -> Self {
+        self.settings = settings;
+        self
+    }
 }
 
 impl wire::Wire<'_> for ConfigureRequest {
@@ -185,6 +228,7 @@ impl wire::arbitrary::Arbitrary<'_> for ConfigureRequest {
 
 /// The response to [`CONFIGURE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ConfigureResponse;
 
 impl wire::Wire<'_> for ConfigureResponse {
@@ -211,8 +255,18 @@ pub const WRITE: u32 = 2;
 
 /// The request of [`WRITE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct WriteRequest<'a> {
     pub data: wire::Bytes<'a, MAX_DATA>,
+}
+
+impl<'a> WriteRequest<'a> {
+    /// Sets `data`.
+    #[must_use]
+    pub const fn with_data(mut self, data: wire::Bytes<'a, MAX_DATA>) -> Self {
+        self.data = data;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for WriteRequest<'a> {
@@ -239,8 +293,18 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for WriteRequest<'a> {
 
 /// The response to [`WRITE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct WriteResponse {
     pub written: u32,
+}
+
+impl WriteResponse {
+    /// Sets `written`.
+    #[must_use]
+    pub const fn with_written(mut self, written: u32) -> Self {
+        self.written = written;
+        self
+    }
 }
 
 impl wire::Wire<'_> for WriteResponse {
@@ -272,8 +336,18 @@ pub const READ: u32 = 3;
 
 /// The request of [`READ`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ReadRequest {
     pub max: u32,
+}
+
+impl ReadRequest {
+    /// Sets `max`.
+    #[must_use]
+    pub const fn with_max(mut self, max: u32) -> Self {
+        self.max = max;
+        self
+    }
 }
 
 impl wire::Wire<'_> for ReadRequest {
@@ -300,8 +374,18 @@ impl wire::arbitrary::Arbitrary<'_> for ReadRequest {
 
 /// The response to [`READ`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ReadResponse<'a> {
     pub data: wire::Bytes<'a, MAX_DATA>,
+}
+
+impl<'a> ReadResponse<'a> {
+    /// Sets `data`.
+    #[must_use]
+    pub const fn with_data(mut self, data: wire::Bytes<'a, MAX_DATA>) -> Self {
+        self.data = data;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for ReadResponse<'a> {
@@ -331,6 +415,7 @@ pub const READABLE: u32 = 4;
 
 /// The event of [`READABLE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ReadableEvent;
 
 impl wire::Wire<'_> for ReadableEvent {
@@ -352,6 +437,7 @@ impl wire::arbitrary::Arbitrary<'_> for ReadableEvent {
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request<'a> {
     Configure(ConfigureRequest),
     Write(WriteRequest<'a>),
@@ -422,6 +508,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
 
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Event {
     Readable(ReadableEvent),
 }

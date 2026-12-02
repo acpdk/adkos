@@ -82,7 +82,12 @@ fuzz_target!(|data: &[u8]| {
                 let request = Request::arbitrary(&mut source, SINCE);
                 let mut data = [0; socket::MAX_DATA];
                 let mut frame = 0;
-                let answer = handle((&mut stack, owner), &request, &mut data, (&mut out, &mut frame));
+                let answer = handle(
+                    (&mut stack, owner),
+                    &request,
+                    &mut data,
+                    (&mut out, &mut frame),
+                );
                 assert!(frame <= FRAME);
                 let _ = ready(&answer);
                 let header = Header {
@@ -93,7 +98,10 @@ fuzz_target!(|data: &[u8]| {
                 };
                 let mut bytes = [0; MAX_MESSAGE];
                 let answer = answer.map_err(socket::Failure::value);
-                assert!(encode(&header, answer, &mut bytes).is_ok(), "{request:?} answered {answer:?}");
+                assert!(
+                    encode(&header, answer, &mut bytes).is_ok(),
+                    "{request:?} answered {answer:?}"
+                );
             }
         }
     }

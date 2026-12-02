@@ -161,7 +161,7 @@ Each module also gets generated tests: every type, value and message round-trips
 
 With the `arbitrary` feature, which only the fuzzers enable, every type, request and event also implements `adkos_wire::arbitrary::Arbitrary`: it builds a value valid at a given level from fuzzer input, picking only the members, variants, methods and fields that level has. The `protocols` fuzzer round-trips every message built this way, and the `serve_*` fuzzers send runs of them to the code of the services in `libs/serve`.
 
-`adkos-proto` and `adkos-user` have versions of their own: `cargo xtask semver` (cargo-semver-checks) fails a pull request that breaks their public API without a new version. Before 1.0 a break needs a new minor version, so a change to a protocol that adds a method, a field or a member also bumps `adkos-proto`; that is what lets apps built against an older version know.
+Every generated struct and enum is `#[non_exhaustive]`, so adding a method, an event, a field, a member or a union variant does not break code built against an older version: outside `adkos-proto` a struct is built from `default()` and its `with_<field>` setters, read with `..` in patterns, and a `match` on an enum has a `_` arm (a service answers a method it does not know with `UNKNOWN_METHOD`). Only removing or changing something is a break. `adkos-proto` and `adkos-user` have versions of their own, and `cargo xtask semver` (cargo-semver-checks) fails a pull request that breaks their public API without a new version (a new minor version before 1.0).
 
 Programs send and receive these messages with `adkos_user::protocol`:
 `send_with` sends whatever an encoder writes, and `wait_message` returns the

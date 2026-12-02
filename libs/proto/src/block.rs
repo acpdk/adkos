@@ -20,6 +20,7 @@ pub const MAX_SECTORS: usize = 8;
 pub const MAX_DATA: usize = 3584;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Failure {
     /// A count outside 1 to `MAX_SECTORS`, or more than fit in `data`
     /// without a buffer; data that is not `count` sectors; sectors past
@@ -80,8 +81,18 @@ pub const BUFFER: u32 = 0;
 
 /// The request of [`BUFFER`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct BufferRequest {
     pub memory: wire::Handle,
+}
+
+impl BufferRequest {
+    /// Sets `memory`.
+    #[must_use]
+    pub const fn with_memory(mut self, memory: wire::Handle) -> Self {
+        self.memory = memory;
+        self
+    }
 }
 
 impl wire::Wire<'_> for BufferRequest {
@@ -108,6 +119,7 @@ impl wire::arbitrary::Arbitrary<'_> for BufferRequest {
 
 /// The response to [`BUFFER`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct BufferResponse;
 
 impl wire::Wire<'_> for BufferResponse {
@@ -134,6 +146,7 @@ pub const SIZE: u32 = 1;
 
 /// The request of [`SIZE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct SizeRequest;
 
 impl wire::Wire<'_> for SizeRequest {
@@ -155,8 +168,18 @@ impl wire::arbitrary::Arbitrary<'_> for SizeRequest {
 
 /// The response to [`SIZE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct SizeResponse {
     pub sectors: u64,
+}
+
+impl SizeResponse {
+    /// Sets `sectors`.
+    #[must_use]
+    pub const fn with_sectors(mut self, sectors: u64) -> Self {
+        self.sectors = sectors;
+        self
+    }
 }
 
 impl wire::Wire<'_> for SizeResponse {
@@ -189,9 +212,26 @@ pub const READ: u32 = 2;
 
 /// The request of [`READ`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ReadRequest {
     pub sector: u64,
     pub count: u8,
+}
+
+impl ReadRequest {
+    /// Sets `sector`.
+    #[must_use]
+    pub const fn with_sector(mut self, sector: u64) -> Self {
+        self.sector = sector;
+        self
+    }
+
+    /// Sets `count`.
+    #[must_use]
+    pub const fn with_count(mut self, count: u8) -> Self {
+        self.count = count;
+        self
+    }
 }
 
 impl wire::Wire<'_> for ReadRequest {
@@ -221,8 +261,18 @@ impl wire::arbitrary::Arbitrary<'_> for ReadRequest {
 
 /// The response to [`READ`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ReadResponse<'a> {
     pub data: wire::Bytes<'a, MAX_DATA>,
+}
+
+impl<'a> ReadResponse<'a> {
+    /// Sets `data`.
+    #[must_use]
+    pub const fn with_data(mut self, data: wire::Bytes<'a, MAX_DATA>) -> Self {
+        self.data = data;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for ReadResponse<'a> {
@@ -255,10 +305,34 @@ pub const WRITE: u32 = 3;
 
 /// The request of [`WRITE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct WriteRequest<'a> {
     pub sector: u64,
     pub count: u8,
     pub data: wire::Bytes<'a, MAX_DATA>,
+}
+
+impl<'a> WriteRequest<'a> {
+    /// Sets `sector`.
+    #[must_use]
+    pub const fn with_sector(mut self, sector: u64) -> Self {
+        self.sector = sector;
+        self
+    }
+
+    /// Sets `count`.
+    #[must_use]
+    pub const fn with_count(mut self, count: u8) -> Self {
+        self.count = count;
+        self
+    }
+
+    /// Sets `data`.
+    #[must_use]
+    pub const fn with_data(mut self, data: wire::Bytes<'a, MAX_DATA>) -> Self {
+        self.data = data;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for WriteRequest<'a> {
@@ -291,6 +365,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for WriteRequest<'a> {
 
 /// The response to [`WRITE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct WriteResponse;
 
 impl wire::Wire<'_> for WriteResponse {
@@ -320,6 +395,7 @@ pub const fn on_lane(method: u32) -> bool {
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request<'a> {
     Buffer(BufferRequest),
     Size(SizeRequest),

@@ -16,9 +16,26 @@ pub const LEND: u32 = 0;
 
 /// The request of [`LEND`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct LendRequest<'a> {
     pub label: wire::Text<'a, MAX_LABEL>,
     pub handle: wire::Handle,
+}
+
+impl<'a> LendRequest<'a> {
+    /// Sets `label`.
+    #[must_use]
+    pub const fn with_label(mut self, label: wire::Text<'a, MAX_LABEL>) -> Self {
+        self.label = label;
+        self
+    }
+
+    /// Sets `handle`.
+    #[must_use]
+    pub const fn with_handle(mut self, handle: wire::Handle) -> Self {
+        self.handle = handle;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for LendRequest<'a> {
@@ -51,8 +68,18 @@ pub const PING: u32 = 1;
 
 /// The request of [`PING`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct PingRequest {
     pub round: u64,
+}
+
+impl PingRequest {
+    /// Sets `round`.
+    #[must_use]
+    pub const fn with_round(mut self, round: u64) -> Self {
+        self.round = round;
+        self
+    }
 }
 
 impl wire::Wire<'_> for PingRequest {
@@ -79,8 +106,18 @@ impl wire::arbitrary::Arbitrary<'_> for PingRequest {
 
 /// The response to [`PING`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct PingResponse {
     pub round: u64,
+}
+
+impl PingResponse {
+    /// Sets `round`.
+    #[must_use]
+    pub const fn with_round(mut self, round: u64) -> Self {
+        self.round = round;
+        self
+    }
 }
 
 impl wire::Wire<'_> for PingResponse {
@@ -107,6 +144,7 @@ impl wire::arbitrary::Arbitrary<'_> for PingResponse {
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request<'a> {
     Lend(LendRequest<'a>),
     Ping(PingRequest),

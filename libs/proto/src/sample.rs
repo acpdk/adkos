@@ -14,6 +14,7 @@ pub const MAX_ITEMS: usize = 3;
 
 /// What an entry is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Kind {
     #[default]
     File,
@@ -133,6 +134,7 @@ impl wire::arbitrary::Arbitrary<'_> for Flags {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Failure {
     #[default]
     Missing,
@@ -182,9 +184,26 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct Point {
     pub x: i32,
     pub y: i32,
+}
+
+impl Point {
+    /// Sets `x`.
+    #[must_use]
+    pub const fn with_x(mut self, x: i32) -> Self {
+        self.x = x;
+        self
+    }
+
+    /// Sets `y`.
+    #[must_use]
+    pub const fn with_y(mut self, y: i32) -> Self {
+        self.y = y;
+        self
+    }
 }
 
 impl wire::Wire<'_> for Point {
@@ -213,6 +232,7 @@ impl wire::arbitrary::Arbitrary<'_> for Point {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct Entry<'a> {
     pub name: wire::Text<'a, MAX_NAME>,
     pub kind: Kind,
@@ -221,6 +241,50 @@ pub struct Entry<'a> {
     /// Added at level 2.
     pub weight: f32,
     pub origin: Option<Point>,
+}
+
+impl<'a> Entry<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets `kind`.
+    #[must_use]
+    pub const fn with_kind(mut self, kind: Kind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    /// Sets `flags`.
+    #[must_use]
+    pub const fn with_flags(mut self, flags: Flags) -> Self {
+        self.flags = flags;
+        self
+    }
+
+    /// Sets `size`.
+    #[must_use]
+    pub const fn with_size(mut self, size: u64) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Sets `weight`.
+    #[must_use]
+    pub const fn with_weight(mut self, weight: f32) -> Self {
+        self.weight = weight;
+        self
+    }
+
+    /// Sets `origin`.
+    #[must_use]
+    pub const fn with_origin(mut self, origin: Option<Point>) -> Self {
+        self.origin = origin;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for Entry<'a> {
@@ -281,6 +345,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Entry<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Target<'a> {
     Point(Point),
     Name(wire::Text<'a, MAX_NAME>),
@@ -334,6 +399,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Target<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Shape {
     Dot(u8),
 }
@@ -375,9 +441,26 @@ pub const LIST: u32 = 1;
 
 /// The request of [`LIST`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ListRequest<'a> {
     pub path: wire::Text<'a, MAX_NAME>,
     pub limit: u8,
+}
+
+impl<'a> ListRequest<'a> {
+    /// Sets `path`.
+    #[must_use]
+    pub const fn with_path(mut self, path: wire::Text<'a, MAX_NAME>) -> Self {
+        self.path = path;
+        self
+    }
+
+    /// Sets `limit`.
+    #[must_use]
+    pub const fn with_limit(mut self, limit: u8) -> Self {
+        self.limit = limit;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for ListRequest<'a> {
@@ -407,8 +490,18 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for ListRequest<'a> {
 
 /// The response to [`LIST`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ListResponse<'a> {
     pub entries: wire::List<Entry<'a>, MAX_ITEMS>,
+}
+
+impl<'a> ListResponse<'a> {
+    /// Sets `entries`.
+    #[must_use]
+    pub const fn with_entries(mut self, entries: wire::List<Entry<'a>, MAX_ITEMS>) -> Self {
+        self.entries = entries;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for ListResponse<'a> {
@@ -437,9 +530,26 @@ pub const LEND: u32 = 2;
 
 /// The request of [`LEND`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct LendRequest {
     pub memory: wire::Handle,
     pub spare: Option<wire::Handle>,
+}
+
+impl LendRequest {
+    /// Sets `memory`.
+    #[must_use]
+    pub const fn with_memory(mut self, memory: wire::Handle) -> Self {
+        self.memory = memory;
+        self
+    }
+
+    /// Sets `spare`.
+    #[must_use]
+    pub const fn with_spare(mut self, spare: Option<wire::Handle>) -> Self {
+        self.spare = spare;
+        self
+    }
 }
 
 impl wire::Wire<'_> for LendRequest {
@@ -471,6 +581,7 @@ pub const CLOSE: u32 = 3;
 
 /// The request of [`CLOSE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct CloseRequest;
 
 impl wire::Wire<'_> for CloseRequest {
@@ -494,6 +605,7 @@ pub const AIM: u32 = 4;
 
 /// The request of [`AIM`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct AimRequest<'a> {
     pub target: Target<'a>,
     pub shape: Shape,
@@ -503,6 +615,64 @@ pub struct AimRequest<'a> {
     pub mid: i16,
     pub big: i64,
     pub tiny: u16,
+}
+
+impl<'a> AimRequest<'a> {
+    /// Sets `target`.
+    #[must_use]
+    pub const fn with_target(mut self, target: Target<'a>) -> Self {
+        self.target = target;
+        self
+    }
+
+    /// Sets `shape`.
+    #[must_use]
+    pub const fn with_shape(mut self, shape: Shape) -> Self {
+        self.shape = shape;
+        self
+    }
+
+    /// Sets `scale`.
+    #[must_use]
+    pub const fn with_scale(mut self, scale: f64) -> Self {
+        self.scale = scale;
+        self
+    }
+
+    /// Sets `ok`.
+    #[must_use]
+    pub const fn with_ok(mut self, ok: bool) -> Self {
+        self.ok = ok;
+        self
+    }
+
+    /// Sets `small`.
+    #[must_use]
+    pub const fn with_small(mut self, small: i8) -> Self {
+        self.small = small;
+        self
+    }
+
+    /// Sets `mid`.
+    #[must_use]
+    pub const fn with_mid(mut self, mid: i16) -> Self {
+        self.mid = mid;
+        self
+    }
+
+    /// Sets `big`.
+    #[must_use]
+    pub const fn with_big(mut self, big: i64) -> Self {
+        self.big = big;
+        self
+    }
+
+    /// Sets `tiny`.
+    #[must_use]
+    pub const fn with_tiny(mut self, tiny: u16) -> Self {
+        self.tiny = tiny;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for AimRequest<'a> {
@@ -550,6 +720,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for AimRequest<'a> {
 
 /// The response to [`AIM`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct AimResponse;
 
 impl wire::Wire<'_> for AimResponse {
@@ -573,8 +744,18 @@ pub const MOVED: u32 = 5;
 
 /// The event of [`MOVED`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct MovedEvent {
     pub to: Point,
+}
+
+impl MovedEvent {
+    /// Sets `to`.
+    #[must_use]
+    pub const fn with_to(mut self, to: Point) -> Self {
+        self.to = to;
+        self
+    }
 }
 
 impl wire::Wire<'_> for MovedEvent {
@@ -603,8 +784,18 @@ pub const RENAMED: u32 = 6;
 
 /// The event of [`RENAMED`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct RenamedEvent<'a> {
     pub name: wire::Text<'a, MAX_NAME>,
+}
+
+impl<'a> RenamedEvent<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for RenamedEvent<'a> {
@@ -631,6 +822,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for RenamedEvent<'a> {
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request<'a> {
     List(ListRequest<'a>),
     Lend(LendRequest),
@@ -711,6 +903,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
 
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Event<'a> {
     Moved(MovedEvent),
     Renamed(RenamedEvent<'a>),

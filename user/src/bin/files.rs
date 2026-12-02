@@ -123,6 +123,7 @@ fn ask(users: u64, request: &volume::Request<'_>) -> Option<([u8; KEY], Vec<u8>)
             );
             return None;
         }
+        _ => return None,
     };
     Some((key.try_into().ok()?, Vec::from(sealed)))
 }
@@ -133,7 +134,10 @@ fn no_failure(_: u32) -> Option<()> {
 
 /// Tells users that no volume is encrypted.
 fn tell_none(users: u64) {
-    let _ = ask(users, &volume::Request::None(volume::NoneRequest));
+    let _ = ask(
+        users,
+        &volume::Request::None(volume::NoneRequest::default()),
+    );
 }
 
 fn open(users: u64, disk: Disk, first: &[u8; BLOCK], sectors: u64) -> Option<Fs<Volume>> {
@@ -146,11 +150,11 @@ fn open(users: u64, disk: Disk, first: &[u8; BLOCK], sectors: u64) -> Option<Fs<
         })
         .filter(|_| !fresh);
     let request = if fresh {
-        volume::Request::New(volume::NewRequest)
+        volume::Request::New(volume::NewRequest::default())
     } else {
-        volume::Request::Open(volume::OpenRequest {
-            sealed: Bytes(blob.unwrap_or_default()),
-        })
+        volume::Request::Open(
+            volume::OpenRequest::default().with_sealed(Bytes(blob.unwrap_or_default())),
+        )
     };
     let (key, sealed) = ask(users, &request)?;
     let key = &key;
@@ -365,31 +369,31 @@ fn serve(mut fs: Fs<Volume>, clients: [u64; 2]) -> u64 {
 fn send(client: u64, header: &wire::Header, reply: Reply<'_>) -> Result<u64, adkos_user::Error> {
     let level = file::SINCE;
     match reply {
-        Reply::Done => protocol::answer(client, header, Ok(&file::NewResponse), level),
+        Reply::Done => protocol::answer(client, header, Ok(&file::NewResponse::default()), level),
         Reply::List(listed, more) => {
             let mut entries = wire::List::default();
             for (name, kind, size) in listed {
-                let entry = file::Entry {
-                    name: wire::Text(name),
-                    kind: *kind,
-                    size: *size,
-                };
+                let entry = file::Entry::default()
+                    .with_name(wire::Text(name))
+                    .with_kind(*kind)
+                    .with_size(*size);
                 if entries.push(entry).is_err() {
                     break;
                 }
             }
-            let response = file::ListResponse { entries, more };
+            let response = file::ListResponse::default()
+                .with_entries(entries)
+                .with_more(more);
             protocol::answer(client, header, Ok(&response), level)
         }
         Reply::Get(data) => {
-            let response = file::GetResponse { data: Bytes(data) };
+            let response = file::GetResponse::default().with_data(Bytes(data));
             protocol::answer(client, header, Ok(&response), level)
         }
         Reply::Map(size, copy) => {
-            let response = file::MapResponse {
-                size,
-                copy: wire::Handle(copy),
-            };
+            let response = file::MapResponse::default()
+                .with_size(size)
+                .with_copy(wire::Handle(copy));
             let sent = protocol::answer(client, header, Ok(&response), level);
             if sent.is_err() {
                 let _ = close(copy);
@@ -398,6 +402,9 @@ fn send(client: u64, header: &wire::Header, reply: Reply<'_>) -> Result<u64, adk
         }
         Reply::Failed(failure) => {
             protocol::answer::<u32>(client, header, Err(failure.value()), level)
+        }
+        Reply::Unknown => {
+            protocol::answer::<u32>(client, header, Err(status::UNKNOWN_METHOD), level)
         }
     }
 }

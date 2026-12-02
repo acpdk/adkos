@@ -195,7 +195,7 @@ impl Writer<'_> {
         let impl_params = if borrows { "<'a>" } else { "" };
         let _ = write!(
             self.out,
-            "#[derive(Debug, Clone, Copy, PartialEq, Default)]\npub struct {name}{params}"
+            "#[derive(Debug, Clone, Copy, PartialEq, Default)]\n#[non_exhaustive]\npub struct {name}{params}"
         );
         if fields.is_empty() {
             self.out.push_str(";\n\n");
@@ -206,6 +206,7 @@ impl Writer<'_> {
                 let _ = writeln!(self.out, "    pub {}: {},", field.name, self.ty(&field.ty));
             }
             self.out.push_str("}\n\n");
+            self.setters(name, fields, borrows);
         }
         let (encoder, decoder) = if fields.is_empty() {
             ("_encoder", "_decoder")
@@ -272,6 +273,24 @@ impl Writer<'_> {
         self.out.push_str("    }\n}\n\n");
     }
 
+    /// `with_<field>` for each field: built from `default()` and these, a
+    /// value keeps compiling when a later level adds a field.
+    fn setters(&mut self, name: &str, fields: &[Field], borrows: bool) {
+        let (params, _) = Self::lifetime(borrows);
+        let impl_params = if borrows { "<'a>" } else { "" };
+        let _ = writeln!(self.out, "impl{impl_params} {name}{params} {{");
+        for (index, field) in fields.iter().enumerate() {
+            let separator = if index == 0 { "" } else { "\n" };
+            let _ = writeln!(
+                self.out,
+                "{separator}    /// Sets `{0}`.\n    #[must_use]\n    pub const fn with_{0}(mut self, {0}: {1}) -> Self {{\n        self.{0} = {0};\n        self\n    }}",
+                field.name,
+                self.ty(&field.ty)
+            );
+        }
+        self.out.push_str("}\n\n");
+    }
+
     /// The start of an `Arbitrary` impl for `name`, up to its body.
     fn arbitrary_header(&mut self, name: &str, borrows: bool, (source, level): (bool, bool)) {
         let (params, life) = Self::lifetime(borrows);
@@ -336,7 +355,7 @@ impl Writer<'_> {
         let base = base.rust();
         let _ = writeln!(
             self.out,
-            "#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]\npub enum {name} {{"
+            "#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]\n#[non_exhaustive]\npub enum {name} {{"
         );
         for (index, member) in members.iter().enumerate() {
             docs(&mut self.out, &member.docs, "    /// ");
@@ -475,7 +494,7 @@ impl Writer<'_> {
         let (params, life) = Self::lifetime(borrows);
         let _ = writeln!(
             self.out,
-            "#[derive(Debug, Clone, Copy, PartialEq)]\npub enum {name}{params} {{"
+            "#[derive(Debug, Clone, Copy, PartialEq)]\n#[non_exhaustive]\npub enum {name}{params} {{"
         );
         for variant in variants {
             docs(&mut self.out, &variant.docs, "    /// ");
@@ -581,7 +600,7 @@ impl Writer<'_> {
         let kind = if name == "Event" { "Event" } else { "Request" };
         let _ = writeln!(
             self.out,
-            "/// Every {} of this protocol.\n#[derive(Debug, Clone, Copy, PartialEq)]\npub enum {name}{params} {{",
+            "/// Every {} of this protocol.\n#[derive(Debug, Clone, Copy, PartialEq)]\n#[non_exhaustive]\npub enum {name}{params} {{",
             name.to_lowercase()
         );
         for method in methods {

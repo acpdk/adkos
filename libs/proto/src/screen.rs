@@ -17,8 +17,18 @@ pub const TEXT: u32 = 0;
 
 /// The request of [`TEXT`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct TextRequest<'a> {
     pub data: wire::Bytes<'a, MAX_TEXT>,
+}
+
+impl<'a> TextRequest<'a> {
+    /// Sets `data`.
+    #[must_use]
+    pub const fn with_data(mut self, data: wire::Bytes<'a, MAX_TEXT>) -> Self {
+        self.data = data;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for TextRequest<'a> {
@@ -45,6 +55,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for TextRequest<'a> {
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request<'a> {
     Text(TextRequest<'a>),
 }

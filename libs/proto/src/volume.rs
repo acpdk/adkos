@@ -14,6 +14,7 @@ pub const KEY: usize = 64;
 pub const MAX_SEALED: usize = 498;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Failure {
     #[default]
     Refused,
@@ -63,6 +64,7 @@ pub const NONE: u32 = 0;
 
 /// The request of [`NONE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct NoneRequest;
 
 impl wire::Wire<'_> for NoneRequest {
@@ -84,6 +86,7 @@ impl wire::arbitrary::Arbitrary<'_> for NoneRequest {
 
 /// The response to [`NONE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct NoneResponse;
 
 impl wire::Wire<'_> for NoneResponse {
@@ -110,6 +113,7 @@ pub const NEW: u32 = 1;
 
 /// The request of [`NEW`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct NewRequest;
 
 impl wire::Wire<'_> for NewRequest {
@@ -131,9 +135,26 @@ impl wire::arbitrary::Arbitrary<'_> for NewRequest {
 
 /// The response to [`NEW`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct NewResponse<'a> {
     pub key: wire::Bytes<'a, KEY>,
     pub sealed: wire::Bytes<'a, MAX_SEALED>,
+}
+
+impl<'a> NewResponse<'a> {
+    /// Sets `key`.
+    #[must_use]
+    pub const fn with_key(mut self, key: wire::Bytes<'a, KEY>) -> Self {
+        self.key = key;
+        self
+    }
+
+    /// Sets `sealed`.
+    #[must_use]
+    pub const fn with_sealed(mut self, sealed: wire::Bytes<'a, MAX_SEALED>) -> Self {
+        self.sealed = sealed;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for NewResponse<'a> {
@@ -168,8 +189,18 @@ pub const OPEN: u32 = 2;
 
 /// The request of [`OPEN`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct OpenRequest<'a> {
     pub sealed: wire::Bytes<'a, MAX_SEALED>,
+}
+
+impl<'a> OpenRequest<'a> {
+    /// Sets `sealed`.
+    #[must_use]
+    pub const fn with_sealed(mut self, sealed: wire::Bytes<'a, MAX_SEALED>) -> Self {
+        self.sealed = sealed;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for OpenRequest<'a> {
@@ -196,8 +227,18 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for OpenRequest<'a> {
 
 /// The response to [`OPEN`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct OpenResponse<'a> {
     pub key: wire::Bytes<'a, KEY>,
+}
+
+impl<'a> OpenResponse<'a> {
+    /// Sets `key`.
+    #[must_use]
+    pub const fn with_key(mut self, key: wire::Bytes<'a, KEY>) -> Self {
+        self.key = key;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for OpenResponse<'a> {
@@ -224,6 +265,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for OpenResponse<'a> {
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request<'a> {
     None(NoneRequest),
     New(NewRequest),

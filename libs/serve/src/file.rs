@@ -12,19 +12,21 @@ use adkos_proto::file::{
 /// The users service's private tree, which only its own channel reaches.
 pub const PRIVATE: &str = "users";
 
-/// The path every request names first.
+/// The path every request names first; empty for a method of a later
+/// level that this code does not know.
 #[must_use]
 pub fn path<'r>(request: &Request<'r>) -> &'r str {
     match *request {
         Request::List(ListRequest { path, .. })
         | Request::Get(GetRequest { path, .. })
-        | Request::New(NewRequest { path })
-        | Request::NewDirectory(NewDirectoryRequest { path })
+        | Request::New(NewRequest { path, .. })
+        | Request::NewDirectory(NewDirectoryRequest { path, .. })
         | Request::Set(SetRequest { path, .. })
-        | Request::Remove(RemoveRequest { path })
+        | Request::Remove(RemoveRequest { path, .. })
         | Request::Rename(RenameRequest { path, .. })
         | Request::Write(WriteRequest { path, .. })
-        | Request::Map(MapRequest { path }) => path.0,
+        | Request::Map(MapRequest { path, .. }) => path.0,
+        _ => "",
     }
 }
 
@@ -48,6 +50,8 @@ pub enum Reply<'a> {
     /// The size of a copy and the handle to it.
     Map(u64, u64),
     Failed(Failure),
+    /// A method of a later level that this code does not serve.
+    Unknown,
 }
 
 /// Answers `request`; `owner` says it came from the users service.
@@ -87,6 +91,7 @@ pub fn answer<'a, D: Device>(
         }
         Request::Remove(_) => fs.remove(path).map(|()| Reply::Done),
         Request::Rename(rename) => fs.rename(path, rename.to.0).map(|()| Reply::Done),
+        _ => Ok(Reply::Unknown),
     };
     result.unwrap_or_else(|error| Reply::Failed(failure(error)))
 }

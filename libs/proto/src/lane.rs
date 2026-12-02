@@ -16,8 +16,18 @@ pub const OPEN: u32 = 0;
 
 /// The request of [`OPEN`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct OpenRequest {
     pub memory: wire::Handle,
+}
+
+impl OpenRequest {
+    /// Sets `memory`.
+    #[must_use]
+    pub const fn with_memory(mut self, memory: wire::Handle) -> Self {
+        self.memory = memory;
+        self
+    }
 }
 
 impl wire::Wire<'_> for OpenRequest {
@@ -47,6 +57,7 @@ pub const KICK: u32 = 1;
 
 /// The request of [`KICK`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct KickRequest;
 
 impl wire::Wire<'_> for KickRequest {
@@ -68,6 +79,7 @@ impl wire::arbitrary::Arbitrary<'_> for KickRequest {
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request {
     Open(OpenRequest),
     Kick(KickRequest),

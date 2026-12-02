@@ -9,6 +9,7 @@ pub const PROTOCOL: u32 = 14;
 pub const SINCE: u32 = 0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Failure {
     #[default]
     ReadOnly,
@@ -69,6 +70,7 @@ pub const NOW: u32 = 1;
 
 /// The request of [`NOW`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct NowRequest;
 
 impl wire::Wire<'_> for NowRequest {
@@ -90,9 +92,26 @@ impl wire::arbitrary::Arbitrary<'_> for NowRequest {
 
 /// The response to [`NOW`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct NowResponse {
     pub nanoseconds: u64,
     pub synchronized: bool,
+}
+
+impl NowResponse {
+    /// Sets `nanoseconds`.
+    #[must_use]
+    pub const fn with_nanoseconds(mut self, nanoseconds: u64) -> Self {
+        self.nanoseconds = nanoseconds;
+        self
+    }
+
+    /// Sets `synchronized`.
+    #[must_use]
+    pub const fn with_synchronized(mut self, synchronized: bool) -> Self {
+        self.synchronized = synchronized;
+        self
+    }
 }
 
 impl wire::Wire<'_> for NowResponse {
@@ -126,8 +145,18 @@ pub const SET: u32 = 2;
 
 /// The request of [`SET`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct SetRequest {
     pub nanoseconds: u64,
+}
+
+impl SetRequest {
+    /// Sets `nanoseconds`.
+    #[must_use]
+    pub const fn with_nanoseconds(mut self, nanoseconds: u64) -> Self {
+        self.nanoseconds = nanoseconds;
+        self
+    }
 }
 
 impl wire::Wire<'_> for SetRequest {
@@ -154,6 +183,7 @@ impl wire::arbitrary::Arbitrary<'_> for SetRequest {
 
 /// The response to [`SET`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct SetResponse;
 
 impl wire::Wire<'_> for SetResponse {
@@ -178,8 +208,18 @@ pub const CHANGED: u32 = 3;
 
 /// The event of [`CHANGED`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ChangedEvent {
     pub nanoseconds: u64,
+}
+
+impl ChangedEvent {
+    /// Sets `nanoseconds`.
+    #[must_use]
+    pub const fn with_nanoseconds(mut self, nanoseconds: u64) -> Self {
+        self.nanoseconds = nanoseconds;
+        self
+    }
 }
 
 impl wire::Wire<'_> for ChangedEvent {
@@ -206,6 +246,7 @@ impl wire::arbitrary::Arbitrary<'_> for ChangedEvent {
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request {
     Now(NowRequest),
     Set(SetRequest),
@@ -271,6 +312,7 @@ impl wire::arbitrary::Arbitrary<'_> for Request {
 
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Event {
     Changed(ChangedEvent),
 }

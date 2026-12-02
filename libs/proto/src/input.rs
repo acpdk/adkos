@@ -15,8 +15,18 @@ pub const KEY: u32 = 0;
 
 /// The event of [`KEY`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct KeyEvent {
     pub key: u8,
+}
+
+impl KeyEvent {
+    /// Sets `key`.
+    #[must_use]
+    pub const fn with_key(mut self, key: u8) -> Self {
+        self.key = key;
+        self
+    }
 }
 
 impl wire::Wire<'_> for KeyEvent {
@@ -43,6 +53,7 @@ impl wire::arbitrary::Arbitrary<'_> for KeyEvent {
 
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Event {
     Key(KeyEvent),
 }

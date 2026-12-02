@@ -121,38 +121,73 @@ pub fn encode(
         let header = Header { kind, ..*request };
         message(header, value, socket::SINCE, bytes, &mut []).map(|(len, _)| len)
     }
-    let connection = |(id, address, port): (u16, Address, u16)| Connection {
-        id,
-        address: u32::from_le_bytes(address),
-        port,
+    let connection = |(id, address, port): (u16, Address, u16)| {
+        Connection::default()
+            .with_id(id)
+            .with_address(u32::from_le_bytes(address))
+            .with_port(port)
     };
     let response = Kind::Response;
     match answer {
-        Ok(Outcome::Done) => reply(request, response, &CloseResponse, bytes),
-        Ok(Outcome::Id(id)) => reply(request, response, &ConnectResponse { id }, bytes),
+        Ok(Outcome::Done) => reply(request, response, &CloseResponse::default(), bytes),
+        Ok(Outcome::Id(id)) => reply(
+            request,
+            response,
+            &ConnectResponse::default().with_id(id),
+            bytes,
+        ),
         Ok(Outcome::Accepted(accepted)) => {
             let connection = accepted.map(connection);
-            reply(request, response, &AcceptResponse { connection }, bytes)
+            reply(
+                request,
+                response,
+                &AcceptResponse::default().with_connection(connection),
+                bytes,
+            )
         }
         Ok(Outcome::Data(data)) => {
             let data = Bytes(data);
-            reply(request, response, &ReadResponse { data }, bytes)
+            reply(
+                request,
+                response,
+                &ReadResponse::default().with_data(data),
+                bytes,
+            )
         }
-        Ok(Outcome::Written(written)) => {
-            reply(request, response, &WriteResponse { written }, bytes)
-        }
-        Ok(Outcome::Room(room)) => reply(request, response, &WritableResponse { room }, bytes),
+        Ok(Outcome::Written(written)) => reply(
+            request,
+            response,
+            &WriteResponse::default().with_written(written),
+            bytes,
+        ),
+        Ok(Outcome::Room(room)) => reply(
+            request,
+            response,
+            &WritableResponse::default().with_room(room),
+            bytes,
+        ),
         Ok(Outcome::Datagram(received)) => {
-            let datagram = received.map(|(address, port, data)| Datagram {
-                address: u32::from_le_bytes(address),
-                port,
-                data: Bytes(data),
+            let datagram = received.map(|(address, port, data)| {
+                Datagram::default()
+                    .with_address(u32::from_le_bytes(address))
+                    .with_port(port)
+                    .with_data(Bytes(data))
             });
-            reply(request, response, &ReceiveFromResponse { datagram }, bytes)
+            reply(
+                request,
+                response,
+                &ReceiveFromResponse::default().with_datagram(datagram),
+                bytes,
+            )
         }
         Ok(Outcome::Address(address)) => {
             let address = u32::from_le_bytes(address);
-            reply(request, response, &ResolveResponse { address }, bytes)
+            reply(
+                request,
+                response,
+                &ResolveResponse::default().with_address(address),
+                bytes,
+            )
         }
         Err(code) => reply(request, Kind::Error, &code, bytes),
     }

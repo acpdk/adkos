@@ -70,8 +70,24 @@ fuzz_target!(|data: &[u8]| {
     let level = u32::try_from(source.below(3)).unwrap_or(0);
     let chosen = source.below(32);
     let requests = requests!(
-        &mut source, level, chosen, account, audio, block, clock, compute, device, echo, file,
-        lane, power_source, screen, sensor, serial, socket, volume
+        &mut source,
+        level,
+        chosen,
+        account,
+        audio,
+        block,
+        clock,
+        compute,
+        device,
+        echo,
+        file,
+        lane,
+        power_source,
+        screen,
+        sensor,
+        serial,
+        socket,
+        volume
     );
     if let Some(chosen) = chosen.checked_sub(requests) {
         events!(

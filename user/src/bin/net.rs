@@ -459,6 +459,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
             connections,
             ports,
             channel: adkos_wire::Handle(moved),
+            ..
         }) => {
             let child = fresh(clients, net.issued);
             net.stack.lend(owner, child, Limit::new(connections, ports));

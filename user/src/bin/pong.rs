@@ -89,6 +89,7 @@ fn main(_: u64) -> u64 {
         Request::Lend(LendRequest {
             label: Text("console"),
             handle: Handle(console),
+            ..
         }),
     )) = next(&mut buffer, &mut [0], level)
     else {
@@ -106,6 +107,7 @@ fn main(_: u64) -> u64 {
                 Request::Lend(LendRequest {
                     label: Text("ring"),
                     handle: Handle(memory),
+                    ..
                 }),
             )) if rounds == ROUNDS => return drain(memory, console),
             _ => return 3,
@@ -116,7 +118,13 @@ fn main(_: u64) -> u64 {
             ..header
         };
         let sent = protocol::send_with(CHANNEL, |bytes, handles| {
-            message(answer, &PingResponse { round }, level, bytes, handles)
+            message(
+                answer,
+                &PingResponse::default().with_round(round),
+                level,
+                bytes,
+                handles,
+            )
         });
         if sent.is_err() {
             return 4;

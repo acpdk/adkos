@@ -15,6 +15,7 @@ pub const MAX_NAME: usize = 64;
 pub const MAX_QUEUES: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Engine {
     #[default]
     Compute,
@@ -130,9 +131,26 @@ impl wire::arbitrary::Arbitrary<'_> for Features {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct Queue {
     pub engine: Engine,
     pub count: u8,
+}
+
+impl Queue {
+    /// Sets `engine`.
+    #[must_use]
+    pub const fn with_engine(mut self, engine: Engine) -> Self {
+        self.engine = engine;
+        self
+    }
+
+    /// Sets `count`.
+    #[must_use]
+    pub const fn with_count(mut self, count: u8) -> Self {
+        self.count = count;
+        self
+    }
 }
 
 impl wire::Wire<'_> for Queue {
@@ -161,11 +179,42 @@ impl wire::arbitrary::Arbitrary<'_> for Queue {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct Capabilities<'a> {
     pub name: wire::Text<'a, MAX_NAME>,
     pub memory: u64,
     pub features: Features,
     pub queues: wire::List<Queue, MAX_QUEUES>,
+}
+
+impl<'a> Capabilities<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets `memory`.
+    #[must_use]
+    pub const fn with_memory(mut self, memory: u64) -> Self {
+        self.memory = memory;
+        self
+    }
+
+    /// Sets `features`.
+    #[must_use]
+    pub const fn with_features(mut self, features: Features) -> Self {
+        self.features = features;
+        self
+    }
+
+    /// Sets `queues`.
+    #[must_use]
+    pub const fn with_queues(mut self, queues: wire::List<Queue, MAX_QUEUES>) -> Self {
+        self.queues = queues;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for Capabilities<'a> {
@@ -200,6 +249,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Capabilities<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Failure {
     #[default]
     NoMemory,
@@ -260,6 +310,7 @@ pub const CAPABILITIES: u32 = 1;
 
 /// The request of [`CAPABILITIES`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct CapabilitiesRequest;
 
 impl wire::Wire<'_> for CapabilitiesRequest {
@@ -281,8 +332,18 @@ impl wire::arbitrary::Arbitrary<'_> for CapabilitiesRequest {
 
 /// The response to [`CAPABILITIES`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct CapabilitiesResponse<'a> {
     pub capabilities: Capabilities<'a>,
+}
+
+impl<'a> CapabilitiesResponse<'a> {
+    /// Sets `capabilities`.
+    #[must_use]
+    pub const fn with_capabilities(mut self, capabilities: Capabilities<'a>) -> Self {
+        self.capabilities = capabilities;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for CapabilitiesResponse<'a> {
@@ -314,8 +375,18 @@ pub const ALLOCATE: u32 = 2;
 
 /// The request of [`ALLOCATE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct AllocateRequest {
     pub bytes: u64,
+}
+
+impl AllocateRequest {
+    /// Sets `bytes`.
+    #[must_use]
+    pub const fn with_bytes(mut self, bytes: u64) -> Self {
+        self.bytes = bytes;
+        self
+    }
 }
 
 impl wire::Wire<'_> for AllocateRequest {
@@ -342,8 +413,18 @@ impl wire::arbitrary::Arbitrary<'_> for AllocateRequest {
 
 /// The response to [`ALLOCATE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct AllocateResponse {
     pub buffer: wire::Handle,
+}
+
+impl AllocateResponse {
+    /// Sets `buffer`.
+    #[must_use]
+    pub const fn with_buffer(mut self, buffer: wire::Handle) -> Self {
+        self.buffer = buffer;
+        self
+    }
 }
 
 impl wire::Wire<'_> for AllocateResponse {
@@ -375,8 +456,18 @@ pub const OPEN_QUEUE: u32 = 3;
 
 /// The request of [`OPEN_QUEUE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct OpenQueueRequest {
     pub engine: Engine,
+}
+
+impl OpenQueueRequest {
+    /// Sets `engine`.
+    #[must_use]
+    pub const fn with_engine(mut self, engine: Engine) -> Self {
+        self.engine = engine;
+        self
+    }
 }
 
 impl wire::Wire<'_> for OpenQueueRequest {
@@ -403,8 +494,18 @@ impl wire::arbitrary::Arbitrary<'_> for OpenQueueRequest {
 
 /// The response to [`OPEN_QUEUE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct OpenQueueResponse {
     pub queue: wire::Handle,
+}
+
+impl OpenQueueResponse {
+    /// Sets `queue`.
+    #[must_use]
+    pub const fn with_queue(mut self, queue: wire::Handle) -> Self {
+        self.queue = queue;
+        self
+    }
 }
 
 impl wire::Wire<'_> for OpenQueueResponse {
@@ -437,10 +538,34 @@ pub const SUBMIT: u32 = 4;
 
 /// The request of [`SUBMIT`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct SubmitRequest {
     pub queue: u32,
     pub commands: wire::Handle,
     pub fence: u64,
+}
+
+impl SubmitRequest {
+    /// Sets `queue`.
+    #[must_use]
+    pub const fn with_queue(mut self, queue: u32) -> Self {
+        self.queue = queue;
+        self
+    }
+
+    /// Sets `commands`.
+    #[must_use]
+    pub const fn with_commands(mut self, commands: wire::Handle) -> Self {
+        self.commands = commands;
+        self
+    }
+
+    /// Sets `fence`.
+    #[must_use]
+    pub const fn with_fence(mut self, fence: u64) -> Self {
+        self.fence = fence;
+        self
+    }
 }
 
 impl wire::Wire<'_> for SubmitRequest {
@@ -473,6 +598,7 @@ impl wire::arbitrary::Arbitrary<'_> for SubmitRequest {
 
 /// The response to [`SUBMIT`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct SubmitResponse;
 
 impl wire::Wire<'_> for SubmitResponse {
@@ -496,9 +622,26 @@ pub const SIGNALED: u32 = 5;
 
 /// The event of [`SIGNALED`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct SignaledEvent {
     pub queue: u32,
     pub fence: u64,
+}
+
+impl SignaledEvent {
+    /// Sets `queue`.
+    #[must_use]
+    pub const fn with_queue(mut self, queue: u32) -> Self {
+        self.queue = queue;
+        self
+    }
+
+    /// Sets `fence`.
+    #[must_use]
+    pub const fn with_fence(mut self, fence: u64) -> Self {
+        self.fence = fence;
+        self
+    }
 }
 
 impl wire::Wire<'_> for SignaledEvent {
@@ -528,6 +671,7 @@ impl wire::arbitrary::Arbitrary<'_> for SignaledEvent {
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request {
     Capabilities(CapabilitiesRequest),
     Allocate(AllocateRequest),
@@ -603,6 +747,7 @@ impl wire::arbitrary::Arbitrary<'_> for Request {
 
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Event {
     Signaled(SignaledEvent),
 }

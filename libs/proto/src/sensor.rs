@@ -13,6 +13,7 @@ pub const MAX_NAME: usize = 32;
 pub const MAX_SENSORS: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Quantity {
     /// Kelvin.
     #[default]
@@ -94,12 +95,50 @@ impl wire::arbitrary::Arbitrary<'_> for Quantity {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct Info<'a> {
     pub index: u16,
     pub quantity: Quantity,
     pub name: wire::Text<'a, MAX_NAME>,
     pub minimum: f64,
     pub maximum: f64,
+}
+
+impl<'a> Info<'a> {
+    /// Sets `index`.
+    #[must_use]
+    pub const fn with_index(mut self, index: u16) -> Self {
+        self.index = index;
+        self
+    }
+
+    /// Sets `quantity`.
+    #[must_use]
+    pub const fn with_quantity(mut self, quantity: Quantity) -> Self {
+        self.quantity = quantity;
+        self
+    }
+
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets `minimum`.
+    #[must_use]
+    pub const fn with_minimum(mut self, minimum: f64) -> Self {
+        self.minimum = minimum;
+        self
+    }
+
+    /// Sets `maximum`.
+    #[must_use]
+    pub const fn with_maximum(mut self, maximum: f64) -> Self {
+        self.maximum = maximum;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for Info<'a> {
@@ -137,6 +176,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Info<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Failure {
     #[default]
     Unknown,
@@ -189,6 +229,7 @@ pub const LIST: u32 = 1;
 
 /// The request of [`LIST`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ListRequest;
 
 impl wire::Wire<'_> for ListRequest {
@@ -210,8 +251,18 @@ impl wire::arbitrary::Arbitrary<'_> for ListRequest {
 
 /// The response to [`LIST`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ListResponse<'a> {
     pub sensors: wire::List<Info<'a>, MAX_SENSORS>,
+}
+
+impl<'a> ListResponse<'a> {
+    /// Sets `sensors`.
+    #[must_use]
+    pub const fn with_sensors(mut self, sensors: wire::List<Info<'a>, MAX_SENSORS>) -> Self {
+        self.sensors = sensors;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for ListResponse<'a> {
@@ -242,8 +293,18 @@ pub const READ: u32 = 2;
 
 /// The request of [`READ`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ReadRequest {
     pub index: u16,
+}
+
+impl ReadRequest {
+    /// Sets `index`.
+    #[must_use]
+    pub const fn with_index(mut self, index: u16) -> Self {
+        self.index = index;
+        self
+    }
 }
 
 impl wire::Wire<'_> for ReadRequest {
@@ -270,8 +331,18 @@ impl wire::arbitrary::Arbitrary<'_> for ReadRequest {
 
 /// The response to [`READ`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ReadResponse {
     pub value: f64,
+}
+
+impl ReadResponse {
+    /// Sets `value`.
+    #[must_use]
+    pub const fn with_value(mut self, value: f64) -> Self {
+        self.value = value;
+        self
+    }
 }
 
 impl wire::Wire<'_> for ReadResponse {
@@ -303,10 +374,34 @@ pub const WATCH: u32 = 3;
 
 /// The request of [`WATCH`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct WatchRequest {
     pub index: u16,
     pub low: f64,
     pub high: f64,
+}
+
+impl WatchRequest {
+    /// Sets `index`.
+    #[must_use]
+    pub const fn with_index(mut self, index: u16) -> Self {
+        self.index = index;
+        self
+    }
+
+    /// Sets `low`.
+    #[must_use]
+    pub const fn with_low(mut self, low: f64) -> Self {
+        self.low = low;
+        self
+    }
+
+    /// Sets `high`.
+    #[must_use]
+    pub const fn with_high(mut self, high: f64) -> Self {
+        self.high = high;
+        self
+    }
 }
 
 impl wire::Wire<'_> for WatchRequest {
@@ -339,6 +434,7 @@ impl wire::arbitrary::Arbitrary<'_> for WatchRequest {
 
 /// The response to [`WATCH`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct WatchResponse;
 
 impl wire::Wire<'_> for WatchResponse {
@@ -362,9 +458,26 @@ pub const CROSSED: u32 = 4;
 
 /// The event of [`CROSSED`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct CrossedEvent {
     pub index: u16,
     pub value: f64,
+}
+
+impl CrossedEvent {
+    /// Sets `index`.
+    #[must_use]
+    pub const fn with_index(mut self, index: u16) -> Self {
+        self.index = index;
+        self
+    }
+
+    /// Sets `value`.
+    #[must_use]
+    pub const fn with_value(mut self, value: f64) -> Self {
+        self.value = value;
+        self
+    }
 }
 
 impl wire::Wire<'_> for CrossedEvent {
@@ -394,6 +507,7 @@ impl wire::arbitrary::Arbitrary<'_> for CrossedEvent {
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request {
     List(ListRequest),
     Read(ReadRequest),
@@ -464,6 +578,7 @@ impl wire::arbitrary::Arbitrary<'_> for Request {
 
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Event {
     Crossed(CrossedEvent),
 }

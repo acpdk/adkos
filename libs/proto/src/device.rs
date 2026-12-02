@@ -16,6 +16,7 @@ pub const MAX_PROTOCOLS: usize = 16;
 
 /// What a device does, whoever made it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Class {
     #[default]
     Other,
@@ -104,6 +105,7 @@ impl wire::arbitrary::Arbitrary<'_> for Class {
 
 /// The bus the device was found on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Bus {
     #[default]
     Platform,
@@ -162,11 +164,42 @@ impl wire::arbitrary::Arbitrary<'_> for Bus {
 
 /// Descriptive text only: nothing grants or matches on it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct Identity<'a> {
     pub class: Class,
     pub bus: Bus,
     pub vendor: wire::Text<'a, MAX_TEXT>,
     pub model: wire::Text<'a, MAX_TEXT>,
+}
+
+impl<'a> Identity<'a> {
+    /// Sets `class`.
+    #[must_use]
+    pub const fn with_class(mut self, class: Class) -> Self {
+        self.class = class;
+        self
+    }
+
+    /// Sets `bus`.
+    #[must_use]
+    pub const fn with_bus(mut self, bus: Bus) -> Self {
+        self.bus = bus;
+        self
+    }
+
+    /// Sets `vendor`.
+    #[must_use]
+    pub const fn with_vendor(mut self, vendor: wire::Text<'a, MAX_TEXT>) -> Self {
+        self.vendor = vendor;
+        self
+    }
+
+    /// Sets `model`.
+    #[must_use]
+    pub const fn with_model(mut self, model: wire::Text<'a, MAX_TEXT>) -> Self {
+        self.model = model;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for Identity<'a> {
@@ -202,10 +235,34 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for Identity<'a> {
 
 /// A protocol the device serves, with the levels it speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct Served {
     pub protocol: u32,
     pub min: u32,
     pub max: u32,
+}
+
+impl Served {
+    /// Sets `protocol`.
+    #[must_use]
+    pub const fn with_protocol(mut self, protocol: u32) -> Self {
+        self.protocol = protocol;
+        self
+    }
+
+    /// Sets `min`.
+    #[must_use]
+    pub const fn with_min(mut self, min: u32) -> Self {
+        self.min = min;
+        self
+    }
+
+    /// Sets `max`.
+    #[must_use]
+    pub const fn with_max(mut self, max: u32) -> Self {
+        self.max = max;
+        self
+    }
 }
 
 impl wire::Wire<'_> for Served {
@@ -237,6 +294,7 @@ impl wire::arbitrary::Arbitrary<'_> for Served {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Failure {
     #[default]
     NotServed,
@@ -293,6 +351,7 @@ pub const IDENTIFY: u32 = 1;
 
 /// The request of [`IDENTIFY`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct IdentifyRequest;
 
 impl wire::Wire<'_> for IdentifyRequest {
@@ -314,8 +373,18 @@ impl wire::arbitrary::Arbitrary<'_> for IdentifyRequest {
 
 /// The response to [`IDENTIFY`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct IdentifyResponse<'a> {
     pub identity: Identity<'a>,
+}
+
+impl<'a> IdentifyResponse<'a> {
+    /// Sets `identity`.
+    #[must_use]
+    pub const fn with_identity(mut self, identity: Identity<'a>) -> Self {
+        self.identity = identity;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for IdentifyResponse<'a> {
@@ -344,6 +413,7 @@ pub const PROTOCOLS: u32 = 2;
 
 /// The request of [`PROTOCOLS`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ProtocolsRequest;
 
 impl wire::Wire<'_> for ProtocolsRequest {
@@ -365,8 +435,18 @@ impl wire::arbitrary::Arbitrary<'_> for ProtocolsRequest {
 
 /// The response to [`PROTOCOLS`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ProtocolsResponse {
     pub served: wire::List<Served, MAX_PROTOCOLS>,
+}
+
+impl ProtocolsResponse {
+    /// Sets `served`.
+    #[must_use]
+    pub const fn with_served(mut self, served: wire::List<Served, MAX_PROTOCOLS>) -> Self {
+        self.served = served;
+        self
+    }
 }
 
 impl wire::Wire<'_> for ProtocolsResponse {
@@ -398,8 +478,18 @@ pub const OPEN: u32 = 3;
 
 /// The request of [`OPEN`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct OpenRequest {
     pub protocol: u32,
+}
+
+impl OpenRequest {
+    /// Sets `protocol`.
+    #[must_use]
+    pub const fn with_protocol(mut self, protocol: u32) -> Self {
+        self.protocol = protocol;
+        self
+    }
 }
 
 impl wire::Wire<'_> for OpenRequest {
@@ -426,8 +516,18 @@ impl wire::arbitrary::Arbitrary<'_> for OpenRequest {
 
 /// The response to [`OPEN`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct OpenResponse {
     pub channel: wire::Handle,
+}
+
+impl OpenResponse {
+    /// Sets `channel`.
+    #[must_use]
+    pub const fn with_channel(mut self, channel: wire::Handle) -> Self {
+        self.channel = channel;
+        self
+    }
 }
 
 impl wire::Wire<'_> for OpenResponse {
@@ -457,8 +557,18 @@ pub const PRESENT: u32 = 4;
 
 /// The event of [`PRESENT`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct PresentEvent {
     pub present: bool,
+}
+
+impl PresentEvent {
+    /// Sets `present`.
+    #[must_use]
+    pub const fn with_present(mut self, present: bool) -> Self {
+        self.present = present;
+        self
+    }
 }
 
 impl wire::Wire<'_> for PresentEvent {
@@ -485,6 +595,7 @@ impl wire::arbitrary::Arbitrary<'_> for PresentEvent {
 
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request {
     Identify(IdentifyRequest),
     Protocols(ProtocolsRequest),
@@ -555,6 +666,7 @@ impl wire::arbitrary::Arbitrary<'_> for Request {
 
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Event {
     Present(PresentEvent),
 }

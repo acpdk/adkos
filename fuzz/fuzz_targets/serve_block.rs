@@ -83,11 +83,14 @@ fuzz_target!(|data: &[u8]| {
         let answer = answer(&mut disk, page.as_ref(), carried, request, &mut data);
         let fits = |sector: u64, count: u8, most: usize| {
             (1..=most).contains(&usize::from(count))
-                && sector.checked_add(u64::from(count)).is_some_and(|end| end <= model.len() as u64)
+                && sector
+                    .checked_add(u64::from(count))
+                    .is_some_and(|end| end <= model.len() as u64)
         };
         let most = if page.is_some() { 8 } else { 7 };
         match (request, answer) {
-            (_, Answer::Failed(Failure::Refused)) if carried && !adkos_proto::block::on_lane(request.method()) => {}
+            (_, Answer::Failed(Failure::Refused))
+                if carried && !adkos_proto::block::on_lane(request.method()) => {}
             (Request::Buffer(buffer), Answer::Lend(memory)) => {
                 assert!(!carried && memory == buffer.memory.0);
                 if !std::mem::replace(&mut lent, true) {
@@ -102,7 +105,10 @@ fuzz_target!(|data: &[u8]| {
                 match &before {
                     Some(_) => {
                         assert!(got.is_empty());
-                        let page = page.as_ref().map(|page| *page.0.borrow()).unwrap_or([0; 4096]);
+                        let page = page
+                            .as_ref()
+                            .map(|page| *page.0.borrow())
+                            .unwrap_or([0; 4096]);
                         assert_eq!(page[..expected.len()], expected[..]);
                     }
                     None => assert_eq!(got, &expected[..]),
@@ -147,16 +153,42 @@ fuzz_target!(|data: &[u8]| {
         };
         let mut bytes = [0; MAX_MESSAGE];
         let encoded = match answer {
-            Answer::Lend(_) => message(header, &BufferResponse, SINCE, &mut bytes, &mut []),
-            Answer::Size(sectors) => message(header, &SizeResponse { sectors }, SINCE, &mut bytes, &mut []),
-            Answer::Read(read) => {
-                message(header, &ReadResponse { data: Bytes(read) }, SINCE, &mut bytes, &mut [])
-            }
-            Answer::Written => message(header, &WriteResponse, SINCE, &mut bytes, &mut []),
+            Answer::Lend(_) => message(
+                header,
+                &BufferResponse::default(),
+                SINCE,
+                &mut bytes,
+                &mut [],
+            ),
+            Answer::Size(sectors) => message(
+                header,
+                &SizeResponse::default().with_sectors(sectors),
+                SINCE,
+                &mut bytes,
+                &mut [],
+            ),
+            Answer::Read(read) => message(
+                header,
+                &ReadResponse::default().with_data(Bytes(read)),
+                SINCE,
+                &mut bytes,
+                &mut [],
+            ),
+            Answer::Written => message(
+                header,
+                &WriteResponse::default(),
+                SINCE,
+                &mut bytes,
+                &mut [],
+            ),
             Answer::Failed(failure) => {
-                let header = Header { kind: Kind::Error, ..header };
+                let header = Header {
+                    kind: Kind::Error,
+                    ..header
+                };
                 message(header, &failure.value(), SINCE, &mut bytes, &mut [])
             }
+            Answer::Unknown => unreachable!("every generated request is known"),
         };
         assert!(encoded.is_ok(), "{answer:?} does not encode");
     }

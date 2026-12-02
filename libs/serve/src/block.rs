@@ -33,6 +33,8 @@ pub enum Answer<'d> {
     Read(&'d [u8]),
     Written,
     Failed(Failure),
+    /// A method of a later level that this code does not serve.
+    Unknown,
 }
 
 /// Answers `request` from the client that lent `page`, if any; `carried`
@@ -46,16 +48,18 @@ pub fn answer<'d>(
 ) -> Answer<'d> {
     let answer = match request {
         request if carried && !on_lane(request.method()) => Err(Failure::Refused),
-        Request::Buffer(BufferRequest { memory }) => return Answer::Lend(memory.0),
+        Request::Buffer(BufferRequest { memory, .. }) => return Answer::Lend(memory.0),
         Request::Size(_) => return Answer::Size(disk.sectors()),
-        Request::Read(ReadRequest { sector, count }) => {
+        Request::Read(ReadRequest { sector, count, .. }) => {
             transfer(disk, page, (false, sector, count), &[], data).map(Answer::Read)
         }
         Request::Write(WriteRequest {
             sector,
             count,
             data: inline,
+            ..
         }) => transfer(disk, page, (true, sector, count), inline.0, data).map(|_| Answer::Written),
+        _ => return Answer::Unknown,
     };
     answer.unwrap_or_else(Answer::Failed)
 }
