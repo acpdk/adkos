@@ -34,6 +34,7 @@ common codes below. A decoder refuses any other header version or kind.
 | `0xFFFF_0000` | the method does not exist at the negotiated level |
 | `0xFFFF_0001` | the request did not decode                      |
 | `0xFFFF_0002` | the two ends share no level                     |
+| `0xFFFF_0003` | a `hello` came after the channel's level was fixed |
 
 ## Body
 
@@ -78,6 +79,11 @@ public release; from then on a level never changes once released.
   The server answers with the highest level both support (one `u32`), or with
   error `0xFFFF_0002`. Both ends then use that level for the life of the
   channel. A client that sends no `hello` speaks the protocol's first level.
+  The first request fixes the level for good: a `hello` that comes after it,
+  or a second one, gets error `0xFFFF_0003`, and a `hello` that fails fixes
+  nothing. Servers keep the level of each channel in
+  `adkos_wire::control::Session`, which the user runtime's
+  `protocol::accept` uses.
 - **Layout by level.** Fields are only ever added at the end of a struct or a
   parameter list, with a higher `@since`. At level L a field from a later
   level is left out when encoding and takes its default value when decoding.
@@ -158,7 +164,8 @@ header, the body and the handle that came with it. `user/src/bin/ping.rs` and
 `pong.rs` show a whole exchange: `hello`, one-way requests that lend handles,
 and calls answered by transaction. `call` sends a request and waits for its
 answer, `ask` also decodes the answer or its typed failure, `answer`
-replies to a request, and `welcome` answers a `hello`. `adkos_user::file`
+replies to a request, and `accept` answers a `hello` or returns the level
+of the channel a request is served at. `adkos_user::file`
 wraps the `file` protocol in one function per method,
 `adkos_user::account` gives `account` calls their failure reasons, and
 `adkos_user::socket` calls `socket` on the channel or, with `ask_lane`

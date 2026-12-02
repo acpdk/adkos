@@ -60,3 +60,26 @@ fn hostile_bytes_never_break_the_decoder() {
 fn hostile_lists_never_break_the_decoder() {
     hostile!(List<Option<u8>, 2>);
 }
+
+#[kani::proof]
+#[kani::unwind(10)]
+fn a_channel_level_never_changes_once_fixed() {
+    let mut session = super::control::Session::default();
+    let (min, max): (u32, u32) = (kani::any(), kani::any());
+    let body: [u8; 8] = kani::any();
+    let first = session.accept(kani::any(), &body, min, max);
+    let fixed = match first {
+        super::control::Accepted::Serve(level) => level,
+        super::control::Accepted::Hello(Ok(welcome)) => welcome.level,
+        super::control::Accepted::Hello(Err(_)) => return,
+    };
+    assert!(fixed >= min && (fixed <= max || fixed == min));
+    let again: [u8; 8] = kani::any();
+    match session.accept(kani::any(), &again, min, max) {
+        super::control::Accepted::Serve(level) => assert_eq!(level, fixed),
+        super::control::Accepted::Hello(answer) => {
+            assert_eq!(answer, Err(super::status::LATE_HELLO));
+        }
+    }
+    assert_eq!(session.speak(kani::any()), fixed);
+}

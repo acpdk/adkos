@@ -133,11 +133,13 @@ pub mod status {
     pub const BAD_MESSAGE: u32 = super::CONTROL + 1;
     /// No level is common to both ends.
     pub const UNSUPPORTED: u32 = super::CONTROL + 2;
+    /// A `hello` came after the channel's level was fixed.
+    pub const LATE_HELLO: u32 = super::CONTROL + 3;
 }
 
 /// Control methods that every protocol answers.
 pub mod control {
-    use super::{Decoder, Encoder, Error, Wire};
+    use super::{Decoder, Encoder, Error, Wire, decode, status};
 
     /// The first message on a channel: `Hello` in, `Welcome` back.
     pub const HELLO: u32 = super::CONTROL;
@@ -161,6 +163,46 @@ pub mod control {
         pub fn agree(self, min: u32, max: u32) -> Option<Welcome> {
             let level = self.max.min(max);
             (level >= self.min.max(min)).then_some(Welcome { level })
+        }
+    }
+
+    /// The level of one channel, which its first request fixes for good:
+    /// `hello` negotiates it, any other request speaks the server's lowest
+    /// level. A `hello` that fails fixes nothing.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub struct Session {
+        level: Option<u32>,
+    }
+
+    /// What a server does with a request, as [`Session::accept`] decides.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Accepted {
+        /// Answer the `hello` with this level or error code.
+        Hello(Result<Welcome, u32>),
+        /// Serve the request at this level.
+        Serve(u32),
+    }
+
+    impl Session {
+        /// Decides what to do with a request for `method` with `body`, from a
+        /// server that speaks the levels `min` to `max`.
+        pub fn accept(&mut self, method: u32, body: &[u8], min: u32, max: u32) -> Accepted {
+            if method != HELLO {
+                return Accepted::Serve(self.speak(min));
+            }
+            if self.level.is_some() {
+                return Accepted::Hello(Err(status::LATE_HELLO));
+            }
+            let agreed = decode::<Hello>(body, &[], 0)
+                .map_err(|_| status::BAD_MESSAGE)
+                .and_then(|hello| hello.agree(min, max).ok_or(status::UNSUPPORTED));
+            self.level = agreed.ok().map(|welcome| welcome.level);
+            Accepted::Hello(agreed)
+        }
+
+        /// The channel's level, fixing it at `min` if no request came yet.
+        pub fn speak(&mut self, min: u32) -> u32 {
+            *self.level.get_or_insert(min)
         }
     }
 

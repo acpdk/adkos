@@ -913,7 +913,6 @@ pub mod block {
     use core::fmt::Write;
 
     pub use adkos_proto::block::*;
-    use adkos_wire::control::HELLO;
     use adkos_wire::{Bytes, Handle, Header, Kind, MAX_MESSAGE, Wire, message, status};
 
     use super::{
@@ -1216,6 +1215,7 @@ pub mod block {
             opened: false,
             lent: false,
         };
+        let mut session = protocol::Session::default();
         let mut received = [0; MAX_MESSAGE];
         let mut taken = [0; MESSAGE];
         loop {
@@ -1249,11 +1249,19 @@ pub mod block {
                 }
                 continue;
             };
-            if header.method == HELLO && !carried {
-                let _ = protocol::welcome(client, &header, body, SINCE, SINCE);
+            let level = if carried {
+                Some(session.speak(SINCE))
+            } else {
+                protocol::accept(client, &mut session, &header, body, (SINCE, SINCE))
+                    .unwrap_or(None)
+            };
+            let Some(level) = level else {
+                if let Some(moved) = moved {
+                    let _ = close(moved);
+                }
                 continue;
-            }
-            match Request::decode(&header, body, moved.as_slice(), SINCE) {
+            };
+            match Request::decode(&header, body, moved.as_slice(), level) {
                 Ok(request) => peer.answer(disk, &header, carried, request),
                 Err(failed) => {
                     if let Some(moved) = moved {
@@ -1634,8 +1642,9 @@ pub mod socket {
 /// Messages in the IDL wire format (`docs/wire.md`), whose types `adkos_proto`
 /// generates. The kernel moves at most one handle per message for now.
 pub mod protocol {
-    use adkos_wire::control::{Hello, Welcome};
-    use adkos_wire::{Header, Kind, MAX_MESSAGE, Wire, decode, message, status};
+    pub use adkos_wire::control::Session;
+    use adkos_wire::control::{Accepted, Welcome};
+    use adkos_wire::{Header, Kind, MAX_MESSAGE, Wire, message};
 
     use super::lane::{self, Lane};
     use super::{ARGUMENTS, Error, close, send, wait};
@@ -1787,20 +1796,22 @@ pub mod protocol {
         }
     }
 
-    /// Answers the `hello` in `body` with the highest level both ends
-    /// support, from `min` to `max`, and returns it.
-    pub fn welcome(
+    /// Answers a `hello` through `session`, the level of `channel`, or
+    /// returns the level to serve `request` at.
+    pub fn accept(
         channel: u64,
+        session: &mut Session,
         request: &Header,
         body: &[u8],
-        min: u32,
-        max: u32,
+        (min, max): (u32, u32),
     ) -> Result<Option<u32>, Error> {
-        let agreed = decode::<Hello>(body, &[], 0)
-            .map_err(|_| status::BAD_MESSAGE)
-            .and_then(|hello| hello.agree(min, max).ok_or(status::UNSUPPORTED));
-        answer::<Welcome>(channel, request, agreed.as_ref().map_err(|&code| code), 0)?;
-        Ok(agreed.ok().map(|welcome| welcome.level))
+        match session.accept(request.method, body, min, max) {
+            Accepted::Serve(level) => Ok(Some(level)),
+            Accepted::Hello(agreed) => {
+                answer::<Welcome>(channel, request, agreed.as_ref().map_err(|code| *code), 0)
+                    .map(|_| None)
+            }
+        }
     }
 }
 

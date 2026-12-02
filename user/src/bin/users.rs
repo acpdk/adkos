@@ -16,7 +16,6 @@ use adkos_user::{
 use adkos_vault::{
     AFTER_FIRST_UNLOCK, COST, FILE_RANDOM, KEY, Key, RECOVERY, UNLOCKED, WRAP_RANDOM,
 };
-use adkos_wire::control::HELLO;
 use adkos_wire::{self as wire, Kind, status};
 
 adkos_user::entry!(main);
@@ -820,6 +819,7 @@ fn main(tpm: u64) -> u64 {
 
 fn serve(service: &mut Service) -> u64 {
     let mut buffer = [0; MAX_MESSAGE];
+    let mut session = protocol::Session::default();
     loop {
         let Ok((header, body, handle)) = protocol::wait_message(SHELL, &mut buffer) else {
             return 0;
@@ -830,10 +830,13 @@ fn serve(service: &mut Service) -> u64 {
         if header.kind != Kind::Request {
             continue;
         }
-        let sent = match Request::decode(&header, body, &[], account::SINCE) {
-            Err(_) if header.method == HELLO => {
-                protocol::welcome(SHELL, &header, body, account::SINCE, account::SINCE).map(drop)
-            }
+        let levels = (account::SINCE, account::SINCE);
+        let level = match protocol::accept(SHELL, &mut session, &header, body, levels) {
+            Ok(Some(level)) => level,
+            Ok(None) => continue,
+            Err(_) => return 0,
+        };
+        let sent = match Request::decode(&header, body, &[], level) {
             Ok(request) => {
                 let answer = service.handle(&request);
                 if header.transaction == 0 {

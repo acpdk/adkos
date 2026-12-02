@@ -15,7 +15,6 @@ use adkos_user::{
     FOREVER, MAX_MESSAGE, MAX_SHARED_PAGES, Shared, Text, block, close, duplicate, protocol,
     rights, volume, wait_any, write,
 };
-use adkos_wire::control::HELLO;
 use adkos_wire::{self as wire, Bytes, status};
 
 adkos_user::entry!(main);
@@ -325,13 +324,15 @@ fn serve(mut fs: Fs<Volume>, clients: [u64; 2]) -> u64 {
     let mut data = [0; file::MAX_DATA];
     let mut listed = Vec::new();
     let mut copies = Copies::default();
+    let mut sessions = [protocol::Session::default(); 2];
     loop {
-        let Some(&client) = wait_any(&clients, FOREVER)
+        let Some(ready) = wait_any(&clients, FOREVER)
             .ok()
-            .and_then(|ready| clients.get(ready))
+            .filter(|&ready| ready < clients.len())
         else {
             return 0;
         };
+        let client = clients[ready];
         let Ok((header, body, handle)) = protocol::wait_message(client, &mut request) else {
             return 0;
         };
@@ -341,10 +342,13 @@ fn serve(mut fs: Fs<Volume>, clients: [u64; 2]) -> u64 {
         if header.kind != wire::Kind::Request {
             continue;
         }
-        let sent = match Request::decode(&header, body, &[], file::SINCE) {
-            Err(_) if header.method == HELLO => {
-                protocol::welcome(client, &header, body, file::SINCE, file::SINCE).map(|_| 0)
-            }
+        let levels = (file::SINCE, file::SINCE);
+        let level = match protocol::accept(client, &mut sessions[ready], &header, body, levels) {
+            Ok(Some(level)) => level,
+            Ok(None) => continue,
+            Err(_) => return 0,
+        };
+        let sent = match Request::decode(&header, body, &[], level) {
             Ok(request) => {
                 let owner = client == clients[1];
                 let reply = answer(

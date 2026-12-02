@@ -9,7 +9,6 @@ use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use adkos_proto::file::Request as FileRequest;
-use adkos_wire::control::HELLO;
 use adkos_wire::{self as wire, Bytes, Text, status};
 
 use adkos_shell::{
@@ -154,6 +153,7 @@ fn run(launched: &Launch<'_>, reply: &mut [u8; MAX_MESSAGE], console: &mut Conso
             return writeln!(console, "error: {error:?}");
         }
     };
+    let (mut files, mut sockets) = (protocol::Session::default(), protocol::Session::default());
     let ended = loop {
         match wait_any(&[child.process, child.channel], FOREVER) {
             Ok(0) => {
@@ -176,10 +176,19 @@ fn run(launched: &Launch<'_>, reply: &mut [u8; MAX_MESSAGE], console: &mut Conso
             && header.kind == wire::Kind::Request
         {
             let body = Vec::from(body);
-            match header.protocol {
-                file::PROTOCOL => granted(child.channel, launched.grant, &header, &body),
-                socket::PROTOCOL => lend(child.channel, launched.grant, &header, &body),
-                _ => {}
+            let (session, levels) = match header.protocol {
+                file::PROTOCOL => (&mut files, (file::SINCE, file::SINCE)),
+                socket::PROTOCOL => (&mut sockets, (socket::SINCE, socket::SINCE)),
+                _ => continue,
+            };
+            let Ok(Some(level)) = protocol::accept(child.channel, session, &header, &body, levels)
+            else {
+                continue;
+            };
+            if header.protocol == file::PROTOCOL {
+                granted(child.channel, launched.grant, &header, (&body, level));
+            } else {
+                lend(child.channel, launched.grant, &header, (&body, level));
             }
         }
     };
@@ -197,13 +206,9 @@ fn run(launched: &Launch<'_>, reply: &mut [u8; MAX_MESSAGE], console: &mut Conso
 
 /// Answers a child's file request on the file its launch lent it, if any:
 /// `/user/<name>/<item>` through the users service, `/file<path>` through files.
-fn granted(child: u64, grant: Option<&str>, header: &wire::Header, body: &[u8]) {
-    if header.method == HELLO {
-        let _ = protocol::welcome(child, header, body, file::SINCE, file::SINCE);
-        return;
-    }
+fn granted(child: u64, grant: Option<&str>, header: &wire::Header, (body, level): (&[u8], u32)) {
     let mut reply = [0; MAX_MESSAGE];
-    let request = FileRequest::decode(header, body, &[], file::SINCE);
+    let request = FileRequest::decode(header, body, &[], level);
     let forwarded = match (grant, request) {
         (Some(grant), Ok(request)) if file::path(&request).is_empty() => {
             if let Some(rest) = grant.strip_prefix("/user/") {
@@ -329,12 +334,8 @@ fn forward(
 
 /// Answers a child's `socket` request: `network` gets a channel of its own
 /// to the network service when the child was granted `/net`.
-fn lend(child: u64, grant: Option<&str>, header: &wire::Header, body: &[u8]) {
-    if header.method == HELLO {
-        let _ = protocol::welcome(child, header, body, socket::SINCE, socket::SINCE);
-        return;
-    }
-    let answer = match socket::Request::decode(header, body, &[], socket::SINCE) {
+fn lend(child: u64, grant: Option<&str>, header: &wire::Header, (body, level): (&[u8], u32)) {
+    let answer = match socket::Request::decode(header, body, &[], level) {
         Ok(socket::Request::Network(_)) if grant == Some("/net") => {
             network().ok_or(socket::Failure::Refused.value())
         }
