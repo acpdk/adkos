@@ -437,9 +437,9 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
   request summarizes what it found. The audit looks for bugs, design flaws and
   bad practices and fixes them; looks for ways to make the code smaller and
   easier to read, and for performance and security improvements, and applies
-  them; and removes comments. It applies only what is viable and adds value to
-  the project, and does not repeat passes in a loop. The `// SAFETY:` comments
-  are not removed by this audit.
+  them; and removes every comment except the `// SAFETY:` comments that
+  `unsafe` code really needs, kept short. It applies only what is viable and
+  adds value to the project, and does not repeat passes in a loop.
 
 ## Known debt
 
@@ -491,13 +491,15 @@ After the known debt and the base items below, in this order:
 - **Objects and user mode**: handles with audited rights that can be narrowed and given an expiry, revoked with their objects released when it passes, even while queued in a message, channels that move handles, blocking waits, system calls through a per-process submission and completion queue, quotas of pages, handles, messages and programs lent by the parent, memory pressure handles that wake a process or its parent as memory tightens, read-only file snapshots shared between readers through `map` in `files`, lanes (two shared-memory rings per client) for block and socket traffic, shared memory with reference-counted frames and multi-producer rings, user mode, position-independent ELF programs from the initrd with ASLR.
 - **Drivers in user space**: supervisor that restarts crashed drivers and stops their DMA while they are down; Intel VT-d with one DMA domain per driver across several remapping units, with endpoint and bridge scopes and requester IDs aliased by conventional PCI bridges, queued invalidation and interrupt remapping that checks each interrupt's source; AMD-Vi with one DMA domain per driver from the IVRS device ranges; PCI enumeration; display, PS/2 and serial input, virtio block and net, NVMe, AHCI with MSI, xHCI with USB 2 hubs, a USB keyboard and bulk-only mass storage probing.
 - **Storage and network**: `adkfs` v2 with a write-ahead journal, 64-bit block numbers, names up to 255 bytes, directories indexed by a hash trie, atomic `rename` (`mv`), replacing writes of any size spread over several transactions and swapped in atomically, a cache of 64 pages of 4 KiB, each filled with one disk request, and crash-safe removal of large files, and the `files` service, which programs can also write at an offset; Ethernet, ARP, IPv4, ICMP, UDP, DHCP, TCP, DNS and a socket service open to any program, with outgoing connections.
-- **Verification**: Kani proofs for rings and parsers, fuzzing of system calls (with unreachable channels freed), a user library for writing programs.
+- **Verification**: Kani proofs for rings, parsers, handles and shared memory release, an exhaustive test of channel collection, fuzzing of system calls (with unreachable channels freed), Miri on the shared libraries including the cryptography at reduced sizes, a 96 % line coverage floor and mutation testing.
+- **Protocols**: the IDL in `idl/`, its stable wire format ([wire.md](wire.md)) with a 4080-byte body as an invariant, the runtime `libs/wire` and the generated `libs/proto`, used by most system protocols.
+- **Libraries**: a user library for writing programs.
 - **Security**: hybrid Ed25519 + ML-DSA-65 image signatures verified at boot, key rotation and revocation, measured boot, KASLR for the kernel image, TPM through the FIFO and CRB interfaces, encrypted users bound to the TPM, disk encryption, password attempt limits, sessions, powerbox and trusted confirmation.
 
 ### Base, pending
 
 1. Bulk driver traffic: lanes already carry block and socket traffic, disk requests move up to a page, and `files` caches whole pages; batched system calls in the user runtime, several requests in flight per client and multiple queues per device remain. NVMe queues per CPU wait for threads in user space, since today one single-threaded driver serves one client.
-2. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later. (started: the format in [wire.md](wire.md), its runtime `libs/wire`, and `cargo xtask idl`, which generates `libs/proto` and is checked by `ci-fast`; `echo` runs on it, and `device` and the unserved device classes are defined; the other protocols move to it one at a time.)
+2. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later. (started: the format in [wire.md](wire.md), its runtime `libs/wire`, and `cargo xtask idl`, which generates `libs/proto` and is checked by `ci-fast`; `echo`, `file`, `account`, `volume`, `screen`, `input`, `socket` and `lane` run on it, each channel keeps the level its `hello` chose, and `device` and the unserved device classes are defined; the block protocol and the rest move to it one at a time.)
 3. Memory: a quota granted as a capability for every process, including the services started at boot, large pages for DMA buffers and huge pages reserved at boot, and file mappings backed by the page cache itself rather than a copy.
 4. `adkfs` on top of the page cache.
 5. Complete DMA and address isolation: AMD-Vi interrupt remapping, and KASLR for the physical window, heap and stacks.

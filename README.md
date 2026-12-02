@@ -79,6 +79,25 @@ What that means for you:
 Bug reports are welcome, especially security ones. So is criticism of the
 code: finding out where LLM-written code falls short is part of the point.
 
+## History
+
+adkos was built in public pull requests, each one ending with an audit:
+
+1. **Phases 1 to 27** ([#1](https://github.com/acpdk/adkos/pull/1) to
+   [#39](https://github.com/acpdk/adkos/pull/39)): our own UEFI loader,
+   memory, SMP, a preemptive scheduler, user mode with handles, drivers in user
+   space, `adkfs`, TCP/IP, VT-d, NVMe and AHCI.
+2. **Security and direction** (#40 to #69): signed and measured boot, users
+   encrypted with the TPM, the powerbox, the native app model, the first Kani
+   proofs, and the rule of solidity before features.
+3. **Going public** (#70 to #79): the quality tools and CI tiers, this README
+   and an open repository. The git history starts at #70; earlier work is in
+   the [closed pull requests](https://github.com/acpdk/adkos/pulls?q=is%3Apr+is%3Aclosed).
+4. **Hardening and the base** (#76 onwards): the known debt paid phase by
+   phase (quotas lent as capabilities, queued system calls, rings and lanes,
+   large pages, IOMMU and KASLR), then the IDL that every system protocol is
+   moving to.
+
 ## Build and run
 
 You need `rustup` (the toolchain is pinned in `rust-toolchain.toml` and
@@ -103,14 +122,16 @@ lacks are still skipped. Run
 
 ## Continuous integration
 
-CI runs in three tiers on a self-hosted runner, set up as described in
-[docs/runner.md](docs/runner.md).
+CI runs in three tiers on GitHub-hosted runners; [docs/runner.md](docs/runner.md)
+describes them and an optional self-hosted runner.
 
-| Tier      | When                | What it runs                                                      |
-|-----------|---------------------|-------------------------------------------------------------------|
-| `ci-fast` | every pull request  | generated protocol code, lint, dependency checks, host unit tests |
-| `ci-full` | every merge         | `ci-fast`, boot scenarios, coverage, Miri, short fuzzing and Kani |
-| `nightly` | every night         | long fuzzing and mutation testing                                 |
+| Tier      | When                                   | What it runs                                                      |
+|-----------|----------------------------------------|-------------------------------------------------------------------|
+| `ci-fast` | every pull request                     | generated protocol code, lint, dependency checks, host unit tests |
+| `ci-full` | every pull request, merge and night    | boot scenarios, coverage, Miri, short fuzzing and Kani, as parallel jobs |
+| `nightly` | every night                            | long fuzzing and mutation testing                                 |
+
+Both `ci-fast` and `ci-full` must pass before a pull request is merged.
 
 Each tier is a single command, `cargo xtask <tier>`, so any run can be
 reproduced locally.
