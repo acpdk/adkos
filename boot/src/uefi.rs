@@ -674,8 +674,9 @@ impl Firmware {
         };
         handles.iter().filter_map(|&handle| {
             let io: *mut BlockIo = self.protocol(handle, &BLOCK_IO).ok()?;
-            // SAFETY: `io` is a block protocol returned by the firmware, with valid media.
-            let media = unsafe { (*io).media.as_ref()? };
+            // SAFETY: `io` is null or a block protocol returned by the firmware, whose media
+            // pointer is null or valid.
+            let media = unsafe { io.as_ref()?.media.as_ref()? };
             let whole = media.present != 0
                 && media.logical_partition == 0
                 && media.block_size as usize == adkos_gpt::BLOCK
