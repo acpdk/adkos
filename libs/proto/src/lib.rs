@@ -11,12 +11,14 @@ pub mod device;
 pub mod echo;
 pub mod file;
 pub mod input;
+pub mod lane;
 pub mod power_source;
 #[cfg(test)]
 pub mod sample;
 pub mod screen;
 pub mod sensor;
 pub mod serial;
+pub mod socket;
 pub mod volume;
 
 #[cfg(test)]

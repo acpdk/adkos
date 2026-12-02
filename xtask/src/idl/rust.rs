@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use super::check::Context;
-use super::parse::{Decl, Field, Method, Protocol, Scalar, Size, Type, Variant};
+use super::parse::{Decl, Field, Method, Position, Protocol, Scalar, Size, Type, Variant};
 
 /// A number as Rust source: decimal when short, else hex in groups of four.
 pub fn literal(value: u64) -> String {
@@ -154,6 +154,9 @@ impl Writer<'_> {
                     self.union(name, variants);
                 }
                 Decl::Method(method) => self.method(method),
+                Decl::Lane {
+                    docs: d, methods, ..
+                } => self.lane(d, methods),
             }
         }
         let calls: Vec<&Method> = methods(protocol).filter(|method| !method.event).collect();
@@ -165,6 +168,21 @@ impl Writer<'_> {
             self.dispatch("Event", "Event", &events);
         }
         self.tests();
+    }
+
+    fn lane(&mut self, d: &[String], methods: &[(String, Position)]) {
+        let names: Vec<String> = methods
+            .iter()
+            .map(|(name, _)| name.to_uppercase())
+            .collect();
+        docs(&mut self.out, d, "/// ");
+        let _ = writeln!(
+            self.out,
+            "pub const LANE: [u32; {}] = [{}];\n\n/// Whether calls with this ordinal may travel on the lane.\n#[must_use]\npub const fn on_lane(method: u32) -> bool {{\n    matches!(method, {})\n}}\n",
+            names.len(),
+            names.join(", "),
+            names.join(" | "),
+        );
     }
 
     fn lifetime(borrows: bool) -> (&'static str, &'static str) {
@@ -564,7 +582,7 @@ impl Writer<'_> {
                     let fields = method.params.iter().chain(method.reply.iter().flatten());
                     levels.extend(fields.map(|field| field.since));
                 }
-                Decl::Const { .. } => {}
+                Decl::Const { .. } | Decl::Lane { .. } => {}
             }
         }
         levels
@@ -690,7 +708,7 @@ impl Writer<'_> {
                     );
                 }
             }
-            Decl::Const { .. } => {}
+            Decl::Const { .. } | Decl::Lane { .. } => {}
         }
     }
 

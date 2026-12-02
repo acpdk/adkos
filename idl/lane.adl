@@ -1,0 +1,10 @@
+/// Lanes: two rings in memory shared by a client and a service, one each
+/// way (`libs/ring`), that carry whole messages of the protocol the channel
+/// serves, without handles. The channel then carries `kick`, a doorbell that
+/// says the sender pushed into its ring, beside that protocol's own messages.
+protocol lane = 10 @since(0) {
+    /// Lends the memory that holds both rings, the client's first; sent once.
+    @0 open(memory: handle);
+    /// The sender pushed at least one message into its ring.
+    @1 kick();
+}
