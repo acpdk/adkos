@@ -1442,8 +1442,9 @@ pub mod socket {
 /// Messages in the IDL wire format (`docs/wire.md`), whose types `adkos_proto`
 /// generates. The kernel moves at most one handle per message for now.
 pub mod protocol {
-    use adkos_wire::control::{Hello, Welcome};
-    use adkos_wire::{Header, Kind, MAX_MESSAGE, Wire, decode, message, status};
+    pub use adkos_wire::control::Session;
+    use adkos_wire::control::{Accepted, Welcome};
+    use adkos_wire::{Header, Kind, MAX_MESSAGE, Wire, message};
 
     use super::lane::{self, Lane};
     use super::{ARGUMENTS, Error, close, send, wait};
@@ -1595,20 +1596,22 @@ pub mod protocol {
         }
     }
 
-    /// Answers the `hello` in `body` with the highest level both ends
-    /// support, from `min` to `max`, and returns it.
-    pub fn welcome(
+    /// Answers a `hello` through `session`, the level of `channel`, or
+    /// returns the level to serve `request` at.
+    pub fn accept(
         channel: u64,
+        session: &mut Session,
         request: &Header,
         body: &[u8],
-        min: u32,
-        max: u32,
+        (min, max): (u32, u32),
     ) -> Result<Option<u32>, Error> {
-        let agreed = decode::<Hello>(body, &[], 0)
-            .map_err(|_| status::BAD_MESSAGE)
-            .and_then(|hello| hello.agree(min, max).ok_or(status::UNSUPPORTED));
-        answer::<Welcome>(channel, request, agreed.as_ref().map_err(|&code| code), 0)?;
-        Ok(agreed.ok().map(|welcome| welcome.level))
+        match session.accept(request.method, body, min, max) {
+            Accepted::Serve(level) => Ok(Some(level)),
+            Accepted::Hello(agreed) => {
+                answer::<Welcome>(channel, request, agreed.as_ref().map_err(|code| *code), 0)
+                    .map(|_| None)
+            }
+        }
     }
 }
 
