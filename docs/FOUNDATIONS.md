@@ -127,7 +127,7 @@ instead of crashing it.
 ### Architectures and boot
 
 - Our own UEFI loader, written in Rust.
-- The loader is designed for A/B system images with automatic rollback: it boots the image marked good, tries a new one a limited number of times, and falls back when it does not confirm a healthy boot. Images are verified by signature before they run.
+- The loader is designed for A/B system images with automatic rollback: it boots the image marked good, tries a new one a limited number of times, and falls back when it does not confirm a healthy boot. Images are verified by signature before they run. The full update design, for the base and for packages, is in [updates](updates.md).
 - Secure Boot, a chain of trust from firmware to every component, signed transactional updates and automatic recovery build on the signed, measured boot already in place.
 - Phase 1: `x86_64`. Phase 2: `aarch64`, with the Raspberry Pi 4 and 5 as the first boards. Phase 3: `riscv64`. Phases 2 and 3 are deferred until the base below is complete on `x86_64`.
 - Architecture-specific code lives only under `core/arch/<arch>`.
@@ -425,7 +425,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 - **Apps declare what they need** in a manifest, and the user grants it through the powerbox, never by category.
 - **Mobile lifecycle from day one.** The system can suspend or stop an app at any time and the app restores its state. Background work runs only as tasks the system schedules, so battery and memory stay under control. Actions between apps, such as share or open with, go through the system.
 - **One official UI toolkit in Rust**, declarative and adaptive, with touch, accessibility and localization from the start. The compositor isolates windows: no app sees another's screen contents or input.
-- **Signed, self-contained packages** installed atomically with rollback and delta updates, each with its own storage. Several signed sources and sideloading with a warning, not one mandatory store.
+- **Signed, self-contained packages** installed atomically with rollback and delta updates (blobs addressed by hash), each with its own storage; an update never gains a capability without asking the user ([updates](updates.md)). Several signed sources and sideloading with a warning, not one mandatory store.
 - **One minimal tool, `adk`**, built on cargo rather than replacing it: `new`, `build`, `run` (in QEMU) and `sign`.
 - **Left out on purpose**: a POSIX or C ABI as the native base, `fork` and signals, environment variables as global configuration, root and setuid, shared global libraries, a global registry, global screen and input access, unbounded background work, and `unsafe` in apps without justification.
 
@@ -513,7 +513,7 @@ Protocols such as HTTP are apps on top, never part of the base. The same service
 
 8. TLS in the base, as security rather than an application: links between nodes, updates and device sync.
 9. Signed, declarative configuration, the same on a headless server and a laptop; logs and metrics always on, and a remote console as an optional app.
-10. Atomic system updates with A/B images and rollback.
+10. Atomic system updates with A/B images and rollback, packages as blobs addressed by hash, TUF roles with threshold keys, a transparency log and staged rollout, as designed in [updates](updates.md).
 11. Power in the scheduler: CPUs put to sleep and woken on demand, and thermal limits; throughput is in the performance path.
 12. A node service whose encrypted channels serve both a server cluster and syncing a phone with a desktop.
 13. Fast boot for the cloud and for tests, through the PVH entry of [Servers and virtual machines](#servers-and-virtual-machines).
