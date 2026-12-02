@@ -16,7 +16,9 @@ const COMMAND_LINE_PATH: &str = "\\adkos\\cmdline";
 const INITRD_PATH: &str = "\\adkos\\initrd";
 const SIGNATURE_PATH: &str = "\\adkos\\signature";
 const KEYS_PATH: &str = "\\adkos\\keys";
-const BOOT_DOMAIN: &[u8] = b"adkos-boot-1\0";
+const RELEASE_PATH: &str = "\\adkos\\release";
+const BOOT_DOMAIN: &[u8] = b"adkos-boot-2\0";
+const RELEASE: usize = 16;
 const MEASURED_PCR: u32 = 12;
 const PUBLIC_KEY: &[u8; adkos_sign::PUBLIC_KEY] = include_bytes!(env!("ADKOS_PUBLIC_KEY"));
 const KERNEL_BASE: u64 = 0xffff_ffff_8000_0000;
@@ -34,6 +36,9 @@ enum BootError {
     KeysUnreadable(Status),
     KeysInvalid,
     KeysRolledBack(u32, u32),
+    ReleaseUnreadable(Status),
+    ReleaseInvalid,
+    BelowFloor(u64, u64),
     Firmware(Status),
 }
 
@@ -60,6 +65,14 @@ impl fmt::Display for BootError {
                 formatter,
                 "key list version {version} is older than version {seen} seen before"
             ),
+            Self::ReleaseUnreadable(status) => {
+                write!(formatter, "cannot read {RELEASE_PATH} ({status})")
+            }
+            Self::ReleaseInvalid => write!(formatter, "release record is invalid"),
+            Self::BelowFloor(version, floor) => write!(
+                formatter,
+                "base version {version} is below the security floor {floor}"
+            ),
             Self::Firmware(status) => write!(formatter, "firmware call failed ({status})"),
         }
     }
@@ -73,11 +86,14 @@ impl BootError {
             | Self::InitrdUnreadable(status)
             | Self::SignatureUnreadable(status)
             | Self::KeysUnreadable(status)
+            | Self::ReleaseUnreadable(status)
             | Self::Firmware(status) => *status,
             Self::KernelInvalid(_) => Status::LOAD_ERROR,
-            Self::SignatureInvalid | Self::KeysInvalid | Self::KeysRolledBack(..) => {
-                Status::SECURITY_VIOLATION
-            }
+            Self::SignatureInvalid
+            | Self::KeysInvalid
+            | Self::KeysRolledBack(..)
+            | Self::ReleaseInvalid
+            | Self::BelowFloor(..) => Status::SECURITY_VIOLATION,
         }
     }
 }
@@ -161,13 +177,42 @@ fn verified(firmware: &Firmware) -> Result<Verified, BootError> {
     let signature = signature
         .try_into()
         .map_err(|_| BootError::SignatureInvalid)?;
-    let mut message = [0; BOOT_DOMAIN.len() + 128];
-    message[..BOOT_DOMAIN.len()].copy_from_slice(BOOT_DOMAIN);
-    message[BOOT_DOMAIN.len()..][..64].copy_from_slice(&adkos_sign::sha512(kernel));
-    message[BOOT_DOMAIN.len() + 64..].copy_from_slice(&adkos_sign::sha512(initrd));
+    let release: &[u8; RELEASE] = firmware
+        .read_file(RELEASE_PATH)
+        .map_err(BootError::ReleaseUnreadable)?
+        .try_into()
+        .map_err(|_| BootError::ReleaseInvalid)?;
+    let mut message = [0; BOOT_DOMAIN.len() + RELEASE + 128];
+    let (domain, rest) = message.split_at_mut(BOOT_DOMAIN.len());
+    let (record, hashes) = rest.split_at_mut(RELEASE);
+    domain.copy_from_slice(BOOT_DOMAIN);
+    record.copy_from_slice(release);
+    hashes[..64].copy_from_slice(&adkos_sign::sha512(kernel));
+    hashes[64..].copy_from_slice(&adkos_sign::sha512(initrd));
     if !list.accepts(adkos_keys::BOOT, &message, signature) {
         return Err(BootError::SignatureInvalid);
     }
+    let (version, floor) = release.split_at(8);
+    let version = u64::from_le_bytes(version.try_into().map_err(|_| BootError::ReleaseInvalid)?);
+    let floor = u64::from_le_bytes(floor.try_into().map_err(|_| BootError::ReleaseInvalid)?);
+    if floor > version {
+        return Err(BootError::ReleaseInvalid);
+    }
+    let seen = firmware.base_floor().unwrap_or(0);
+    if version < seen {
+        return Err(BootError::BelowFloor(version, seen));
+    }
+    if floor > seen && !firmware.set_base_floor(floor) {
+        let _ = writeln!(
+            Console(firmware),
+            "adkos-boot: cannot record the security floor"
+        );
+    }
+    let _ = writeln!(
+        Console(firmware),
+        "adkos-boot: base version={version} floor={}",
+        floor.max(seen)
+    );
     let _ = writeln!(
         Console(firmware),
         "adkos-boot: kernel and initrd signatures verified (ed25519 + ml-dsa-65)"

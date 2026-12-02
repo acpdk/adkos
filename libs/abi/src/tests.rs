@@ -73,3 +73,10 @@ fn launch_options_and_start_words_round_trip() {
     assert_eq!(Start::decode(start.word()), start);
     assert_eq!(start.word(), 2 | 9 << 32);
 }
+
+#[test]
+fn the_queue_layout_is_fixed() {
+    use super::queue;
+    assert_eq!(queue::COMPLETIONS, 200);
+    assert!(queue::COMPLETIONS + 2 * queue::SLOTS <= u64::try_from(queue::WORDS).unwrap());
+}

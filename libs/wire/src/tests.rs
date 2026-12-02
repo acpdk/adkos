@@ -332,4 +332,7 @@ fn messages_put_the_header_first_and_replies_tell_errors_apart() {
     }
     assert_eq!(status::UNKNOWN_METHOD, CONTROL);
     assert_eq!(status::BAD_MESSAGE, CONTROL + 1);
+    assert_eq!(status::UNSUPPORTED, CONTROL + 2);
+    assert_eq!(status::LATE_HELLO, CONTROL + 3);
+    assert_eq!(MAX_BODY, 4080);
 }
