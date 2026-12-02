@@ -77,7 +77,7 @@ public release; from then on a level never changes once released.
   `hello` (ordinal `0xFFFF_0000`, body: lowest and highest level, both `u32`).
   The server answers with the highest level both support (one `u32`), or with
   error `0xFFFF_0002`. Both ends then use that level for the life of the
-  channel.
+  channel. A client that sends no `hello` speaks the protocol's first level.
 - **Layout by level.** Fields are only ever added at the end of a struct or a
   parameter list, with a higher `@since`. At level L a field from a later
   level is left out when encoding and takes its default value when decoding.
@@ -141,4 +141,7 @@ Programs send and receive these messages with `adkos_user::protocol`:
 `send_with` sends whatever an encoder writes, and `wait_message` returns the
 header, the body and the handle that came with it. `user/src/bin/ping.rs` and
 `pong.rs` show a whole exchange: `hello`, one-way requests that lend handles,
-and calls answered by transaction.
+and calls answered by transaction. `call` sends a request and waits for its
+answer, `answer` replies to one, and `welcome` answers a `hello`.
+`adkos_user::file` wraps the `file` protocol in one function per method, as
+`files`, the shell and `users` use it.

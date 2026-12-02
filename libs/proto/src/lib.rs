@@ -8,6 +8,7 @@ pub mod clock;
 pub mod compute;
 pub mod device;
 pub mod echo;
+pub mod file;
 pub mod power_source;
 #[cfg(test)]
 pub mod sample;

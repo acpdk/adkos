@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use crate::{
-    Error, Header, MAX_MESSAGE, Shared, call_message, call_message_handle, close, file as files,
+    Error, Header, MAX_MESSAGE, Shared, close, file as files,
     lane::{self, Lane},
     send_message, socket, wait_message, write,
 };
@@ -43,48 +43,39 @@ impl Drop for Handle {
     }
 }
 
-fn ask(handle: u64, protocol: u32, method: u32, payload: &[u8]) -> Result<Vec<u8>, Error> {
-    let mut reply = [0; MAX_MESSAGE];
-    let header = Header { protocol, method };
-    let (answer, bytes) = call_message(handle, header, payload, &mut reply)?;
-    let done = match protocol {
-        files::PROTOCOL => files::DONE,
-        _ => socket::DONE,
-    };
-    if answer == done {
-        Ok(Vec::from(bytes))
-    } else {
-        Err(Error::NotFound)
-    }
-}
-
 pub mod file {
-    use super::{
-        Error, Handle, Header, MAX_MESSAGE, PARENT, Shared, Vec, ask, call_message_handle, files,
-    };
+    use super::{Error, Handle, PARENT, Shared, Vec, files};
 
     const PIECE: usize = 2048;
 
+    fn fault(fault: files::Fault) -> Error {
+        match fault {
+            files::Fault::Channel(error) => error,
+            files::Fault::Failed(files::Failure::Denied) => Error::AccessDenied,
+            files::Fault::Failed(_) | files::Fault::Status(_) => Error::NotFound,
+        }
+    }
+
+    /// The first piece of the lent file, at most [`files::MAX_DATA`] bytes.
     pub fn read() -> Result<Vec<u8>, Error> {
-        ask(PARENT, files::PROTOCOL, files::GET, &[0])
+        read_at(0)
     }
 
     pub fn write(bytes: &[u8]) -> Result<(), Error> {
-        let request = [&[0], bytes].concat();
-        ask(PARENT, files::PROTOCOL, files::SET, &request).map(drop)
+        files::set(PARENT, "", bytes).map_err(fault)
     }
 
     pub fn read_at(offset: u64) -> Result<Vec<u8>, Error> {
-        let request = [&[0], &offset.to_le_bytes()[..]].concat();
-        ask(PARENT, files::PROTOCOL, files::GET, &request)
+        let mut bytes = Vec::new();
+        files::get(PARENT, "", offset, &mut bytes).map_err(fault)?;
+        Ok(bytes)
     }
 
     /// Writes in pieces at `offset`, which may be at most the file's size; a
     /// failure leaves the pieces already written.
     pub fn write_at(offset: u64, bytes: &[u8]) -> Result<(), Error> {
         for (at, piece) in (offset..).step_by(PIECE).zip(bytes.chunks(PIECE)) {
-            let request = [&[0], &at.to_le_bytes()[..], piece].concat();
-            ask(PARENT, files::PROTOCOL, files::WRITE, &request)?;
+            files::write(PARENT, "", at, piece).map_err(fault)?;
         }
         Ok(())
     }
@@ -92,19 +83,8 @@ pub mod file {
     /// Maps a read-only copy of the lent file and returns it with the file's size. Writes to the
     /// file after the call do not change the copy; storing into it faults.
     pub fn map() -> Result<(Shared, usize), Error> {
-        let mut reply = [0; MAX_MESSAGE];
-        let header = Header {
-            protocol: files::PROTOCOL,
-            method: files::MAP,
-        };
-        let (answer, bytes, handle) = call_message_handle(PARENT, header, &[0], &mut reply)?;
-        let handle = handle.map(Handle).ok_or(Error::AccessDenied)?;
-        let size = bytes
-            .try_into()
-            .ok()
-            .filter(|_| answer == files::DONE)
-            .map(u64::from_le_bytes)
-            .ok_or(Error::NotFound)?;
+        let (size, handle) = files::map(PARENT, "").map_err(fault)?;
+        let handle = Handle(handle);
         let shared = Shared::map(handle.raw())?;
         Ok((
             shared,
@@ -112,9 +92,11 @@ pub mod file {
         ))
     }
 
+    /// Asks for a file by its path, which only works when the parent lends one.
     pub fn read_path(path: &str) -> Result<Vec<u8>, Error> {
-        let request = [path.as_bytes(), &[0]].concat();
-        ask(PARENT, files::PROTOCOL, files::GET, &request)
+        let mut bytes = Vec::new();
+        files::get(PARENT, path, 0, &mut bytes).map_err(fault)?;
+        Ok(bytes)
     }
 }
 
