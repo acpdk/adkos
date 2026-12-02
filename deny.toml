@@ -1,8 +1,11 @@
 # cargo deny policy, checked by `cargo xtask deny` and `cargo xtask ci`.
-# The workspace has no external crates today; this keeps any new one honest.
+# The workspace has no external crates; fuzz/ and loom/ are host tooling in
+# workspaces of their own. This keeps any new one honest.
 
 [graph]
 all-features = true
+# Host tooling (fuzz/, loom/) is only built on Linux x86-64, as in CI.
+targets = ["x86_64-unknown-linux-gnu"]
 
 [advisories]
 yanked = "deny"

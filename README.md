@@ -27,8 +27,8 @@ programs, without changing the kernel.
 - **Rust, with `unsafe` fenced in.** `unsafe` code lives in a few small,
   audited places, and every block carries a `// SAFETY:` comment.
 - **Verified where it matters.** The pieces that guard isolation (handle rights,
-  rings, parsers) are checked with Kani proofs, fuzzing, Miri and mutation
-  testing.
+  rings, parsers) are checked with Kani proofs, fuzzing, Miri, Loom,
+  sanitizers and mutation testing.
 - **Solidity before features.** Every shortcut and fixed limit is recorded as
   known debt, and that list is emptied before new features are added.
 
@@ -64,8 +64,8 @@ How the work is done:
   every pull request and decides what is merged, but has not checked every
   line by hand.
 - **Tools check what review cannot.** Every change goes through the tests,
-  boot scenarios in QEMU, Clippy, Miri, fuzzing, Kani proofs and mutation
-  testing described below. They catch many mistakes, but not all.
+  boot scenarios in QEMU, Clippy, Miri, Loom, sanitizers, fuzzing, Kani proofs
+  and mutation testing described below. They catch many mistakes, but not all.
 
 What that means for you:
 
@@ -99,18 +99,18 @@ swtpm the TPM scenarios are skipped; `ADKOS_REQUIRE_TOOLS=1`, which CI sets,
 makes a missing tool fail instead. Scenarios that need a CPU feature the host
 lacks are still skipped. Run
 `cargo xtask` with no command to list them all, including `lint`, `verify`
-(Kani), `deny`, `miri`, `coverage`, `fuzz` and `mutants`.
+(Kani), `deny`, `miri`, `loom`, `sanitize`, `coverage`, `fuzz` and `mutants`.
 
 ## Continuous integration
 
 CI runs in three tiers on a self-hosted runner, set up as described in
 [docs/runner.md](docs/runner.md).
 
-| Tier      | When                | What it runs                                                      |
-|-----------|---------------------|-------------------------------------------------------------------|
-| `ci-fast` | every pull request  | generated protocol code, lint, dependency checks, host unit tests |
-| `ci-full` | every merge         | `ci-fast`, boot scenarios, coverage, Miri, short fuzzing and Kani |
-| `nightly` | every night         | long fuzzing and mutation testing                                 |
+| Tier      | When               | What it runs                                                            |
+|-----------|--------------------|-------------------------------------------------------------------------|
+| `ci-fast` | every pull request | generated protocol code, lint, dependency checks, host unit tests       |
+| `ci-full` | every merge        | `ci-fast`, boot scenarios, coverage, Miri, Loom, short fuzzing and Kani |
+| `nightly` | every night        | long fuzzing, ASan and TSan on host tests, mutation testing             |
 
 Each tier is a single command, `cargo xtask <tier>`, so any run can be
 reproduced locally.
