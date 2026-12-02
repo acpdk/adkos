@@ -111,7 +111,7 @@ fn framebuffer_draws_and_scrolls_inside_its_rows() {
     assert_eq!(screen.get(1, 1), Some(21));
     screen.scroll(5);
     assert!((0..3).all(|y| (0..3).all(|x| screen.get(x, y) == Some(0))));
-    assert_eq!(pixels[3], 7);
+    assert!([3, 7, 11].iter().all(|&index| pixels[index] == 7));
 }
 
 #[test]
@@ -159,7 +159,11 @@ fn allocator_gives_each_thread_its_own_blocks() {
             let heap = &heap;
             scope.spawn(move || {
                 for round in 0..rounds {
-                    let layout = Layout::from_size_align(8 + round % 5 * 24, 8).unwrap();
+                    let layout = if round == 0 {
+                        Layout::from_size_align(2 * 4096, 4096).unwrap()
+                    } else {
+                        Layout::from_size_align(8 + round % 5 * 24, 8).unwrap()
+                    };
                     // SAFETY: the layout is not empty.
                     let block = unsafe { heap.alloc(layout) };
                     assert!(!block.is_null());

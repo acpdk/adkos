@@ -661,7 +661,6 @@ pub mod virtio {
 }
 
 #[cfg(not(test))]
-#[derive(Debug)]
 struct Kernel;
 
 #[cfg(not(test))]
