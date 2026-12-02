@@ -67,6 +67,12 @@ impl<'a> FrameAllocator<'a> {
         usize::try_from(words_for(regions)).unwrap_or(usize::MAX)
     }
 
+    /// Gives the free map back, so host tests can keep it without leaking.
+    #[cfg(test)]
+    pub(crate) fn into_map(self) -> &'a mut [u64] {
+        self.free_map
+    }
+
     pub fn new(regions: &[MemoryRegion], free_map: &'a mut [u64], storage: &Range<u64>) -> Self {
         free_map.fill(0);
         let mut allocator = Self {

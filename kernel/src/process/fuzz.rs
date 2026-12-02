@@ -5,7 +5,7 @@ use std::vec::Vec;
 
 use super::*;
 
-const ROUNDS: usize = 200_000;
+const ROUNDS: usize = if cfg!(miri) { 1_000 } else { 200_000 };
 const LARGEST_READ: usize = 1 << 20;
 
 const QUEUE_AT: u64 = 0x6000_0000;
