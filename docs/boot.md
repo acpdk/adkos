@@ -370,12 +370,13 @@ multi-function devices) and lists each function under `/dev` as
 - **Driver.** `block` sets up one virtqueue and sends each request as one
   descriptor chain, polling the used ring. It reads the first page, reports the
   size and the start of sector 0, then serves the `block` protocol of
-  `idl/block.adl` (`adkos_user::block`): the client lends one shared page
-  with `buffer` on the channel, then `size`, `read` and `write` of 1 to 8
-  sectors travel on a lane (`user::lane`, the `lane` protocol of
-  `idl/lane.adl`: two 8 KiB shared-memory rings per client with `kick` on the
-  channel as the doorbell) while the sectors themselves move through that
-  page. The driver answers `hello` too. A client that sends what does not
+  `idl/block.adl` (`adkos_user::block`): `size`, `read` and `write` travel
+  on a lane (`user::lane`, the `lane` protocol of `idl/lane.adl`: two 8 KiB
+  shared-memory rings per client with `kick` on the channel as the
+  doorbell). Sectors travel inside the messages, up to 7 per call, so the
+  protocol works with copies alone; a local client such as `files` lends one
+  shared page with `buffer` on the channel, and then up to 8 sectors per call
+  move through that page instead. The driver answers `hello` too. A client that sends what does not
   decode gets an error, and one that stops reading its answers only loses
   them: the driver keeps serving. `nvme` and `ahci` serve the same protocol
   and move each request in one command. The device
