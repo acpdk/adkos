@@ -35,8 +35,8 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
 (RFC 8032) and ML-DSA-65 (FIPS 204), checked against the RFC vectors and
 against keys and signatures made by OpenSSL. The loader embeds one hybrid
 public key (32 bytes of Ed25519 and 1952 of ML-DSA-65). The signed message is
-`adkos-boot-1`, a zero byte, the SHA-512 of the kernel and the SHA-512 of the
-initrd; `\adkos\signature` holds the Ed25519 signature followed by the
+`adkos-boot-2`, a zero byte, the release record, the SHA-512 of the kernel and
+the SHA-512 of the initrd; `\adkos\signature` holds the Ed25519 signature followed by the
 ML-DSA-65 signature (context `adkos`, 3373 bytes in all). Both must verify, so
 the images stay protected if either algorithm is broken. Any change to the
 kernel, the initrd or the signature stops the boot with `kernel or initrd
@@ -54,6 +54,23 @@ version N is older than version M seen before`, and a newer one raises the
 stored version. The kernel and initrd must then be signed by a boot key in
 the list that is not revoked. The verified list goes to the kernel in the boot
 information, and programs must be signed by one of its program keys.
+
+`\adkos\release` is the release record: the version of the base and its
+security floor, two little-endian `u64`, signed with the images. The loader
+refuses a record whose floor is above its version, and a version below the
+highest floor it has recorded, kept in the `AdkosBaseFloor` UEFI variable
+(boot services only, like the key list version), with `base version N is below
+the security floor M`; a higher floor raises it. The floor is not the version:
+a release that fixes nothing urgent keeps the old floor, so the previous
+release can still boot, and one that closes a vulnerability raises it so no
+earlier release ever runs again ([updates](updates.md)). Both variables are
+trusted only with exactly the boot-only attributes and their size; a variable
+of the same name created from the running system with other attributes is
+deleted and treated as absent, so it cannot block the loader from recording
+the real value. `cargo xtask` writes version 1 with floor 0, and the
+`enforces_the_base_security_floor` scenario boots version 3 with floor 2,
+version 2 (allowed by the floor), version 1 (refused), a record whose floor is
+above its version (refused) and a record edited after signing (refused).
 
 Rotating a signing key is publishing a new list, with a higher version, that
 adds the new key and revokes the old one; the root key stays offline.
@@ -430,8 +447,10 @@ free-block bitmap and the inode table. An inode takes 128 bytes and maps its
 data with extents, five inline and the rest in chained extent blocks. A
 directory is a hash trie of 16-way nodes over leaves of names up to 255 bytes,
 indexed by SipHash-2-4 of the name under the volume's key (`files` draws it from `entropy`;
-`Fs::format` uses an all-zero key); the root is inode 0. Format 5 is not
-compatible with format 4, whose hash had no key: older volumes are refused. Writing replaces the whole content, spread over several
+`Fs::format` uses an all-zero key); the root is inode 0. A format 4
+volume, whose hash had no key, still mounts and keeps hashing names with
+unkeyed FNV-1a, so it stays readable by both releases; it is never converted
+in place, and only new volumes get a key. Older formats are refused. Writing replaces the whole content, spread over several
 transactions and swapped in atomically; writing at an offset extends or
 changes part of a file; `rename` is atomic; removing a directory needs it
 empty, and large removals survive a crash through an orphan list. A cache of

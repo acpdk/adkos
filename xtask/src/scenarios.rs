@@ -28,7 +28,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 23] = [
+const SCENARIOS: [(&str, Check); 24] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -127,6 +127,10 @@ const SCENARIOS: [(&str, Check); 23] = [
     (
         "rotates_and_revokes_signing_keys",
         rotates_and_revokes_signing_keys,
+    ),
+    (
+        "enforces_the_base_security_floor",
+        enforces_the_base_security_floor,
     ),
     ("reports_missing_kernel", reports_missing_kernel),
     (
@@ -977,6 +981,37 @@ fn rotates_and_revokes_signing_keys(esp: &Path) -> Result {
     build::sign_images(esp)?;
     let mut session = boot(esp, 128)?;
     session.expect("adkos-boot: error: key list is not signed by the root key")?;
+    session.reject("adkos: hello")
+}
+
+fn enforces_the_base_security_floor(esp: &Path) -> Result {
+    let seed = build::signing_seed()?;
+    let attempts: [(u64, u64, &str); 4] = [
+        (3, 2, "adkos-boot: base version=3 floor=2"),
+        (2, 0, "adkos-boot: base version=2 floor=2"),
+        (
+            1,
+            0,
+            "adkos-boot: error: base version 1 is below the security floor 2",
+        ),
+        (4, 5, "adkos-boot: error: release record is invalid"),
+    ];
+    for (version, floor, expected) in attempts {
+        build::sign_release(esp, &seed, (version, floor))?;
+        let mut session = boot(esp, 128)?;
+        session.expect(expected)?;
+        if expected.contains("error") {
+            session.reject("adkos: hello")?;
+        } else {
+            session.expect("adkos: drivers started")?;
+        }
+    }
+    build::sign_release(esp, &seed, (3, 2))?;
+    let mut release = fs::read(esp.join(build::RELEASE_PATH))?;
+    release[0] = 9;
+    fs::write(esp.join(build::RELEASE_PATH), release)?;
+    let mut session = boot(esp, 128)?;
+    session.expect("adkos-boot: error: kernel or initrd signature is invalid")?;
     session.reject("adkos: hello")
 }
 
