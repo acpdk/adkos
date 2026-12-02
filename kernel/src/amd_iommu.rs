@@ -36,7 +36,8 @@ const INTERRUPTS_CHECKED: u64 = 1;
 const INTERRUPTS_256: u64 = 8 << 1;
 const INTERRUPTS_REMAPPED: u64 = 2 << 60;
 const REMAP: u32 = 1;
-const SPINS: u32 = 1_000_000;
+/// Polls before a unit counts as hung; fewer under Miri, where each is slow.
+const SPINS: u32 = if cfg!(miri) { 1_000 } else { 1_000_000 };
 
 #[derive(Debug)]
 struct Domain {
