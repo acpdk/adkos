@@ -312,11 +312,12 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   access, so no process gets I/O privilege. `input` gets the PS/2 controller
   (read and write) and the serial port (read only, the kernel still writes
   logs there), sleeps until one of them interrupts, translates PS/2 scancodes (set 1, US layout with
-  shift) and sends each key over a channel to the shell.
+  shift) and sends each key to the shell as a `key` event of
+  the `input` protocol (`idl/input.adl`).
 
 - **Text on screen.** After its self-test, `display` clears the framebuffer
-  and becomes the text console: it receives lines over a channel (screen
-  protocol) and draws them with an 8x8 font (`libs/console`, scaled 2x from
+  and becomes the text console: it receives lines over a one-way channel (the
+  `screen` protocol, `idl/screen.adl`) and draws them with an 8x8 font (`libs/console`, scaled 2x from
   1024 pixels wide), wrapping long lines and scrolling. Scrolling moves the pixels up one text
   row in a single copy and clears the last row, instead of redrawing glyphs. The shell sends every line it prints to the screen
   as well as to the serial port.

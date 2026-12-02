@@ -308,9 +308,34 @@ pub fn pause(line: Option<u64>, milliseconds: u64) {
     }
 }
 
+/// Keys over the `input` protocol, at its first level. The channel runs one
+/// way, from the drivers to the shell.
 pub mod input {
-    pub const PROTOCOL: u32 = 2;
-    pub const KEY: u32 = 0;
+    pub use adkos_proto::input::*;
+    use adkos_wire::MAX_MESSAGE;
+
+    use super::{Error, protocol};
+
+    /// Sends `key`, waiting while the channel is full.
+    pub fn send(channel: u64, key: u8) -> Result<(), Error> {
+        protocol::send_waiting(channel, |bytes, handles| {
+            Event::Key(KeyEvent { key }).encode(SINCE, bytes, handles)
+        })
+    }
+
+    /// Waits for the next key. Any other message is [`Error::WrongObject`].
+    pub fn receive(channel: u64) -> Result<u8, Error> {
+        let mut buffer = [0; MAX_MESSAGE];
+        let (header, body, handle) = protocol::wait_message(channel, &mut buffer)?;
+        if let Some(handle) = handle {
+            let _ = super::close(handle);
+            return Err(Error::WrongObject);
+        }
+        match Event::decode(&header, body, &[], SINCE) {
+            Ok(Event::Key(KeyEvent { key })) => Ok(key),
+            Err(_) => Err(Error::WrongObject),
+        }
+    }
 }
 
 pub fn port_in(handle: u64, offset: u64) -> Result<u8, Error> {
@@ -1310,9 +1335,20 @@ pub mod account {
 
 pub use adkos_proto::volume;
 
+/// Text for the display over the `screen` protocol, at its first level. The
+/// channel runs one way, so nothing answers.
 pub mod screen {
-    pub const PROTOCOL: u32 = 3;
-    pub const TEXT: u32 = 0;
+    pub use adkos_proto::screen::*;
+    use adkos_wire::Bytes;
+
+    use super::{Error, protocol};
+
+    /// Sends `data` to draw, waiting while the channel is full.
+    pub fn text(channel: u64, data: &[u8]) -> Result<(), Error> {
+        protocol::send_waiting(channel, |bytes, handles| {
+            Request::Text(TextRequest { data: Bytes(data) }).encode(0, SINCE, bytes, handles)
+        })
+    }
 }
 
 pub mod socket {
@@ -1355,6 +1391,19 @@ pub mod protocol {
         let mut handles = [0; 1];
         let (len, count) = encode(&mut bytes, &mut handles).map_err(|_| Error::BadCall)?;
         send(channel, &bytes[..len], (count == 1).then_some(handles[0]))
+    }
+
+    /// Sends like [`send_with`] on a one-way channel, waiting while it is full.
+    pub fn send_waiting(
+        channel: u64,
+        encode: impl Fn(&mut [u8], &mut [u64]) -> Result<(usize, usize), adkos_wire::Error>,
+    ) -> Result<(), Error> {
+        loop {
+            match send_with(channel, &encode) {
+                Err(Error::WouldBlock) => super::sleep(1),
+                result => return result.map(|_| ()),
+            }
+        }
     }
 
     /// Waits for the next message, skipping the arguments a parent sends,
