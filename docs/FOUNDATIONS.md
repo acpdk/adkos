@@ -227,8 +227,10 @@ HID and mass storage, the GOP framebuffer, the documented Ethernet families
 above, ACPI, the IOMMU and the TPM. The rest of the table, chip-specific
 drivers (accelerated GPUs, Wi-Fi) and any closed or undocumented device are
 built on top, as isolated driver processes behind the same class protocols, so
-nothing in the base or above them changes. The order of this work is in
-[Priorities](#priorities).
+nothing in the base or above them changes. A third party may publish a native
+adkos driver the same way, as a signed capsule in user space behind the IOMMU
+([capsules](capsules.md#drivers-as-capsules)); drivers of other systems are
+still never run. The order of this work is in [Priorities](#priorities).
 
 ### Servers and virtual machines
 
@@ -422,7 +424,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 
 - **The app-system boundary is IPC, not libraries.** Rust has no stable ABI, so apps link their dependencies statically and talk to the system only through protocols defined in an IDL, versioned by API level as on Android. An app built today keeps running years later, and there are no shared system libraries to break.
 - **Other languages come from the wire format, not a runtime.** Every protocol has a documented, stable binary encoding; any language that reads and writes it can talk to the system. Rust is the only official SDK; SDKs for other languages can be generated later from the same IDL, and WebAssembly can run as an ordinary app, never as part of the base.
-- **Apps declare what they need** in a manifest, and the user grants it through the powerbox, never by category.
+- **Apps declare what they need** in a manifest, and the user grants it through the powerbox, never by category. Apps, desktops, services and drivers are all capsules, and a signed profile decides which run and what each may reach; a kiosk is a profile with one capsule ([capsules](capsules.md)).
 - **Mobile lifecycle from day one.** The system can suspend or stop an app at any time and the app restores its state. Background work runs only as tasks the system schedules, so battery and memory stay under control. Actions between apps, such as share or open with, go through the system.
 - **One official UI toolkit in Rust**, declarative and adaptive, with touch, accessibility and localization from the start. The compositor isolates windows: no app sees another's screen contents or input.
 - **Signed, self-contained packages** installed atomically with rollback and delta updates (blobs addressed by hash), each with its own storage; an update never gains a capability without asking the user ([updates](updates.md)). Several signed sources and sideloading with a warning, not one mandatory store.
@@ -515,7 +517,7 @@ After the known debt and the base items below, in this order:
 Protocols such as HTTP are apps on top, never part of the base. The same services serve servers, clusters, desktop and mobile.
 
 8. TLS in the base, as security rather than an application: links between nodes, updates and device sync.
-9. Signed, declarative configuration, the same on a headless server and a laptop; logs and metrics always on, and a remote console as an optional app.
+9. Signed, declarative configuration, the same on a headless server and a laptop (the profile of [capsules](capsules.md)); logs and metrics always on, and a remote console as an optional app.
 10. Atomic system updates with A/B images and rollback, packages as blobs addressed by hash, TUF roles with threshold keys, a transparency log and staged rollout, as designed in [updates](updates.md). (started: images are signed with a base version and a security floor that the loader enforces.)
 11. Power in the scheduler: CPUs put to sleep and woken on demand, and thermal limits; throughput is in the performance path.
 12. A node service whose encrypted channels serve both a server cluster and syncing a phone with a desktop.
@@ -523,8 +525,8 @@ Protocols such as HTTP are apps on top, never part of the base. The same service
 
 ### Native apps
 
-14. The `adk` tool on cargo (`new`, `build`, `run`, `sign`), the app manifest and lifecycle, system-scheduled background tasks, signed packages with atomic install and per-app storage.
-15. The official Rust UI toolkit and a compositor that isolates windows and input.
+14. The `adk` tool on cargo (`new`, `build`, `run`, `sign`), the capsule manifest and lifecycle ([capsules](capsules.md)), system-scheduled background tasks, signed packages with atomic install and per-app storage.
+15. The official Rust UI toolkit and a compositor that isolates windows and input ([capsules](capsules.md#compositor-and-input)).
 
 ### Later
 
