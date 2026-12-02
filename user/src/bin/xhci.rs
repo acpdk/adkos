@@ -15,10 +15,7 @@ use adkos_hid::{
     BLOCK, HUB, Keyboard, REPORT, STATUS as BULK_STATUS, Storage, capacity, command_block,
     command_status, find_keyboard, find_storage, hub_ports, port_speed, pressed, read_command,
 };
-use adkos_user::{
-    Dma, Error, Header, Registers, Text, barrier, clock, input, send_message, sleep, wait_any,
-    write,
-};
+use adkos_user::{Dma, Error, Registers, Text, barrier, clock, input, sleep, wait_any, write};
 
 adkos_user::entry!(main);
 
@@ -847,10 +844,6 @@ impl Controller {
     }
 
     fn serve(&mut self, device: usize, target: u32) -> Result<(), Error> {
-        let header = Header {
-            protocol: input::PROTOCOL,
-            method: input::KEY,
-        };
         let slot = self.devices[device].slot;
         let mut previous = [0; REPORT];
         let mut typed = false;
@@ -877,13 +870,7 @@ impl Controller {
                         typed = true;
                         say(format_args!("xhci first key"));
                     }
-                    while let Err(error) = send_message(KEYS, header, &[key], None) {
-                        if error != Error::WouldBlock {
-                            failed = true;
-                            break;
-                        }
-                        sleep(1);
-                    }
+                    failed = failed || input::send(KEYS, key).is_err();
                 });
                 if failed {
                     return Err(Error::PeerClosed);

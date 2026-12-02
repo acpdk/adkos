@@ -146,3 +146,5 @@ answer, `ask` also decodes the answer or its typed failure, `answer`
 replies to a request, and `welcome` answers a `hello`. `adkos_user::file`
 wraps the `file` protocol in one function per method, and
 `adkos_user::account` gives `account` calls their failure reasons.
+`adkos_user::screen` and `adkos_user::input` send and receive on the one-way
+channels of the text console, waiting while a channel is full.
