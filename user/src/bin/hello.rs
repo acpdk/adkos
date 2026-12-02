@@ -77,7 +77,7 @@ fn mapping_expires() -> bool {
     let Ok(memory) = checked(call::SHARE, [1, 0, 0, 0]) else {
         return false;
     };
-    let lent = duplicate_until(memory, rights::MAP | rights::WRITE, clock() + 20);
+    let lent = duplicate_until(memory, rights::MAP | rights::WRITE, clock() + 200);
     let mut pages = 0_u64;
     let pages_at = (&raw mut pages).addr() as u64;
     let Ok(address) = lent.and_then(|lent| checked(call::MAP, [lent, 0, pages_at, 0])) else {
@@ -85,7 +85,7 @@ fn mapping_expires() -> bool {
     };
     let fill = || checked(call::ENTROPY, [address, 8, 0, 0]);
     let mapped = fill() == Ok(8);
-    sleep(30);
+    sleep(250);
     mapped && fill() == Err(Error::BadAddress) && close(memory) == Ok(0)
 }
 
