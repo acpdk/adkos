@@ -161,3 +161,45 @@ fn missing_memory_and_hangs_are_errors() {
     fake.stuck = true;
     assert_eq!(iommu.enable(&mut fake), Err(Error::Timeout));
 }
+
+#[test]
+fn only_remapped_vectors_reach_the_processor() {
+    let mut fake = Fake::new();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    assert_eq!(
+        iommu.remap(&mut fake, 0x18, 0x40, 0),
+        Err(Error::Unsupported)
+    );
+    assert_eq!(
+        iommu.start_remapping(&mut fake, 0x100),
+        Err(Error::Unsupported)
+    );
+    iommu.start_remapping(&mut fake, 0).unwrap();
+    assert!(iommu.remapping() && iommu.enabled());
+    iommu.start_remapping(&mut fake, 0).unwrap();
+    let (frame, index) = iommu.entry(0xffff);
+    assert_eq!(fake.table(frame)[index + 2], INTERRUPTS_CHECKED);
+    iommu.remap(&mut fake, 0x18, 0x41, 3).unwrap();
+    iommu.remap(&mut fake, 0x18, 0x42, 3).unwrap();
+    assert_eq!(fake.commands, [1, 2, 1, 5, 1, 5, 1]);
+    let (frame, index) = iommu.entry(0x18);
+    let control = fake.table(frame)[index + 2];
+    assert_eq!(
+        control & !ADDRESS,
+        INTERRUPTS_CHECKED | INTERRUPTS_256 | INTERRUPTS_REMAPPED
+    );
+    let table = control & ADDRESS;
+    assert_eq!(fake.table(table)[0x20], 0x0041_0301 << 32);
+    assert_eq!(fake.table(table)[0x21], 0x0042_0301);
+    iommu.remap(&mut fake, 0x18, 0x42, 2).unwrap();
+    assert_eq!(fake.table(table)[0x21], 0x0042_0201);
+    assert_eq!(fake.tables.len(), 512 + 3 + 1);
+    assert_eq!(
+        iommu.remap(&mut fake, 0x18, 0x43, 0x100),
+        Err(Error::Unsupported)
+    );
+    let mut fake = Fake::new();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    assert_eq!(iommu.start_remapping(&mut fake, 0), Err(Error::Unsupported));
+}

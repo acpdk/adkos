@@ -29,7 +29,12 @@ const WAIT: u64 = 1 << 60 | 1;
 const INVALIDATE_DEVICE: u64 = 2 << 60;
 const INVALIDATE_PAGES: u64 = 3 << 60;
 const ALL_PAGES: u64 = 0x7fff_ffff_ffff_f000 | 0b11;
+const INVALIDATE_INTERRUPTS: u64 = 5 << 60;
 const PAGE_FAULT: u64 = 2;
+const INTERRUPTS_CHECKED: u64 = 1;
+const INTERRUPTS_256: u64 = 8 << 1;
+const INTERRUPTS_REMAPPED: u64 = 2 << 60;
+const REMAP: u32 = 1;
 const SPINS: u32 = 1_000_000;
 
 #[derive(Debug)]
@@ -48,6 +53,7 @@ pub struct AmdIommu {
     command_tail: u64,
     event_head: u64,
     domains: Vec<Domain>,
+    interrupts: Option<Vec<(u16, u64)>>,
     enabled: bool,
 }
 
@@ -79,6 +85,7 @@ impl AmdIommu {
             command_tail: 0,
             event_head: 0,
             domains: Vec::new(),
+            interrupts: None,
             enabled: false,
         })
     }
@@ -124,6 +131,67 @@ impl AmdIommu {
                 ],
             )
         })
+    }
+
+    #[must_use]
+    pub const fn remapping(&self) -> bool {
+        self.interrupts.is_some()
+    }
+
+    /// Blocks every interrupt from a device without its own interrupt table and turns
+    /// the unit on. Entries hold eight-bit destinations, so the processor that takes
+    /// interrupts must have an APIC ID below 256.
+    pub fn start_remapping(
+        &mut self,
+        hardware: &mut impl Hardware,
+        destination: u32,
+    ) -> Result<(), Error> {
+        if self.interrupts.is_some() {
+            return Ok(());
+        }
+        if self.enabled || destination > 0xff {
+            return Err(Error::Unsupported);
+        }
+        for page in 0..u64::from(DEVICE_PAGES) {
+            let table = hardware.table(self.devices + page * PAGE);
+            for entry in table.chunks_exact_mut(4) {
+                entry[2] = INTERRUPTS_CHECKED;
+            }
+            hardware.flush(self.devices + page * PAGE);
+        }
+        self.interrupts = Some(Vec::new());
+        self.enable(hardware)
+    }
+
+    /// Lets `source` raise `vector` on the processor `destination`. The vector is also
+    /// the index into the device's table, so the message keeps its usual format.
+    pub fn remap(
+        &mut self,
+        hardware: &mut impl Hardware,
+        source: u16,
+        vector: u8,
+        destination: u32,
+    ) -> Result<(), Error> {
+        let destination = u8::try_from(destination).map_err(|_| Error::Unsupported)?;
+        let tables = self.interrupts.as_mut().ok_or(Error::Unsupported)?;
+        let table = if let Some(&(_, table)) = tables.iter().find(|&&(owner, _)| owner == source) {
+            table
+        } else {
+            let table = hardware.allocate().ok_or(Error::NoMemory)?;
+            tables.push((source, table));
+            let (frame, index) = self.entry(source);
+            hardware.table(frame)[index + 2] =
+                INTERRUPTS_CHECKED | INTERRUPTS_256 | table | INTERRUPTS_REMAPPED;
+            hardware.flush(frame);
+            self.submit(hardware, &[[INVALIDATE_DEVICE | u64::from(source), 0]])?;
+            table
+        };
+        let entry = REMAP | u32::from(destination) << 8 | u32::from(vector) << 16;
+        let slot = &mut hardware.table(table)[usize::from(vector / 2)];
+        let shift = u32::from(vector % 2) * 32;
+        *slot = *slot & !(0xffff_ffff << shift) | u64::from(entry) << shift;
+        hardware.flush(table);
+        self.submit(hardware, &[[INVALIDATE_INTERRUPTS | u64::from(source), 0]])
     }
 
     pub fn attach(&mut self, hardware: &mut impl Hardware, source: u16) -> Result<(), Error> {
