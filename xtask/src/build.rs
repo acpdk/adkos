@@ -23,6 +23,7 @@ pub const HOST_PACKAGES: [&str; 22] = [
     "adkos-net",
     "adkos-proto",
     "adkos-ring",
+    "adkos-serve",
     "adkos-shell",
     "adkos-sign",
     "adkos-tpm",
