@@ -33,6 +33,15 @@ impl wire::Wire<'_> for OpenRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for OpenRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            memory: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The sender pushed at least one message into its ring.
 pub const KICK: u32 = 1;
 
@@ -47,6 +56,13 @@ impl wire::Wire<'_> for KickRequest {
 
     fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Ok(Self)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for KickRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
     }
 }
 
@@ -101,6 +117,16 @@ impl Request {
         match self {
             Self::Open(body) => wire::message(header, body, level, bytes, handles),
             Self::Kick(body) => wire::message(header, body, level, bytes, handles),
+        }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Request {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        match source.pick(&[true, true]) {
+            1 => Self::Kick(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }

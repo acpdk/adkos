@@ -158,6 +158,10 @@ inline, so nothing allocates. The generated files are committed: `cargo xtask
 idl` writes them, and `cargo xtask ci-fast` fails if they differ from the IDL.
 Each module also gets generated tests: every type, value and message round-trips at the protocol's first and latest level, what an earlier level lacks is refused there, and every message decodes back by its ordinal. `libs/proto/sample.adl` uses every feature and is compiled only for tests.
 
+With the `arbitrary` feature, which only the fuzzers enable, every type, request and event also implements `adkos_wire::arbitrary::Arbitrary`: it builds a value valid at a given level from fuzzer input, picking only the members, variants, methods and fields that level has. The `protocols` fuzzer round-trips every message built this way, and the `serve_*` fuzzers send runs of them to the code of the services in `libs/serve`.
+
+`adkos-proto` and `adkos-user` have versions of their own: `cargo xtask semver` (cargo-semver-checks) fails a pull request that breaks their public API without a new version. Before 1.0 a break needs a new minor version, so a change to a protocol that adds a method, a field or a member also bumps `adkos-proto`; that is what lets apps built against an older version know.
+
 Programs send and receive these messages with `adkos_user::protocol`:
 `send_with` sends whatever an encoder writes, and `wait_message` returns the
 header, the body and the handle that came with it. `user/src/bin/ping.rs` and

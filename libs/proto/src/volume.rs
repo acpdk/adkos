@@ -49,6 +49,13 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Failure {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self::Refused
+    }
+}
+
 /// No volume is encrypted.
 ///
 /// Fails with [`Failure`].
@@ -68,6 +75,13 @@ impl wire::Wire<'_> for NoneRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for NoneRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 /// The response to [`NONE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct NoneResponse;
@@ -79,6 +93,13 @@ impl wire::Wire<'_> for NoneResponse {
 
     fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Ok(Self)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for NoneResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
     }
 }
 
@@ -101,6 +122,13 @@ impl wire::Wire<'_> for NewRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for NewRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 /// The response to [`NEW`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct NewResponse<'a> {
@@ -120,6 +148,16 @@ impl<'a> wire::Wire<'a> for NewResponse<'a> {
             key: wire::Wire::decode(decoder)?,
             sealed: wire::Wire::decode(decoder)?,
         })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for NewResponse<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            key: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            sealed: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
@@ -147,6 +185,15 @@ impl<'a> wire::Wire<'a> for OpenRequest<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for OpenRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            sealed: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`OPEN`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct OpenResponse<'a> {
@@ -163,6 +210,15 @@ impl<'a> wire::Wire<'a> for OpenResponse<'a> {
         Ok(Self {
             key: wire::Wire::decode(decoder)?,
         })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for OpenResponse<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            key: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
@@ -221,6 +277,17 @@ impl<'a> Request<'a> {
             Self::None(body) => wire::message(header, body, level, bytes, handles),
             Self::New(body) => wire::message(header, body, level, bytes, handles),
             Self::Open(body) => wire::message(header, body, level, bytes, handles),
+        }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        match source.pick(&[true, true, true]) {
+            1 => Self::New(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            2 => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::None(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }

@@ -921,16 +921,20 @@ pub mod block {
         protocol, send, wait,
     };
 
-    /// The most bytes one call moves.
-    pub const MAX_BYTES: usize = SECTOR * MAX_SECTORS;
+    use adkos_serve::block::{Answer, Page};
+    pub use adkos_serve::block::{Disk, MAX_BYTES};
 
     /// Why a call did not succeed.
     pub type Fault = protocol::Fault<Failure>;
 
-    pub trait Disk {
-        fn sectors(&self) -> u64;
-        /// `data` holds 1 to `MAX_SECTORS` whole sectors.
-        fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error>;
+    impl Page for Shared {
+        fn read_bytes(&self, offset: usize, out: &mut [u8]) -> usize {
+            Shared::read_bytes(self, offset, out)
+        }
+
+        fn write_bytes(&self, offset: usize, bytes: &[u8]) -> usize {
+            Shared::write_bytes(self, offset, bytes)
+        }
     }
 
     #[derive(Debug)]
@@ -1040,50 +1044,6 @@ pub mod block {
         }
     }
 
-    /// Moves `count` sectors between the disk and the client's buffer or,
-    /// without one, `inline`; returns the sectors read that go back inline.
-    fn transfer<'d>(
-        disk: &mut impl Disk,
-        buffer: Option<&Shared>,
-        (write, sector, count): (bool, u64, u8),
-        inline: &[u8],
-        data: &'d mut [u8; MAX_BYTES],
-    ) -> Result<&'d [u8], Failure> {
-        let count = usize::from(count);
-        let most = if buffer.is_some() {
-            MAX_SECTORS
-        } else {
-            MAX_DATA / SECTOR
-        };
-        let inside = sector
-            .checked_add(count as u64)
-            .is_some_and(|end| end <= disk.sectors());
-        if !inside || !(1..=most).contains(&count) {
-            return Err(Failure::Refused);
-        }
-        let data = &mut data[..count * SECTOR];
-        let taken = match (write, buffer) {
-            (false, _) => inline.is_empty(),
-            (true, Some(buffer)) => inline.is_empty() && buffer.read_bytes(0, data) == data.len(),
-            (true, None) if inline.len() == data.len() => {
-                data.copy_from_slice(inline);
-                true
-            }
-            (true, None) => false,
-        };
-        if !taken {
-            return Err(Failure::Refused);
-        }
-        disk.transfer(write, sector, data)
-            .map_err(|_| Failure::Failed)?;
-        match buffer {
-            _ if write => Ok(&[]),
-            Some(buffer) if buffer.write_bytes(0, data) == data.len() => Ok(&[]),
-            Some(_) => Err(Failure::Refused),
-            None => Ok(data),
-        }
-    }
-
     /// What a driver holds for its client.
     struct Peer {
         channel: u64,
@@ -1139,43 +1099,26 @@ pub mod block {
             request: Request<'_>,
         ) {
             let failed = |failure: Failure| Err(failure.value());
-            match request {
-                request if carried && !on_lane(request.method()) => {
-                    self.reply::<u32>(header, carried, failed(Failure::Refused));
-                }
-                Request::Buffer(BufferRequest {
-                    memory: Handle(memory),
-                }) => match self.lend(memory) {
+            let mut data = [0; MAX_BYTES];
+            match adkos_serve::block::answer(
+                disk,
+                self.buffer.as_ref(),
+                carried,
+                request,
+                &mut data,
+            ) {
+                Answer::Lend(memory) => match self.lend(memory) {
                     Ok(()) => self.reply(header, carried, Ok(&BufferResponse)),
                     Err(failure) => self.reply::<u32>(header, carried, failed(failure)),
                 },
-                Request::Size(SizeRequest) => {
-                    let sectors = disk.sectors();
+                Answer::Size(sectors) => {
                     self.reply(header, carried, Ok(&SizeResponse { sectors }));
                 }
-                Request::Read(ReadRequest { sector, count }) => {
-                    let mut data = [0; MAX_BYTES];
-                    let buffer = self.buffer.as_ref();
-                    match transfer(disk, buffer, (false, sector, count), &[], &mut data) {
-                        Ok(read) => {
-                            let read = ReadResponse { data: Bytes(read) };
-                            self.reply(header, carried, Ok(&read));
-                        }
-                        Err(failure) => self.reply::<u32>(header, carried, failed(failure)),
-                    }
+                Answer::Read(read) => {
+                    self.reply(header, carried, Ok(&ReadResponse { data: Bytes(read) }));
                 }
-                Request::Write(WriteRequest {
-                    sector,
-                    count,
-                    data: Bytes(inline),
-                }) => {
-                    let mut data = [0; MAX_BYTES];
-                    let buffer = self.buffer.as_ref();
-                    match transfer(disk, buffer, (true, sector, count), inline, &mut data) {
-                        Ok(_) => self.reply(header, carried, Ok(&WriteResponse)),
-                        Err(failure) => self.reply::<u32>(header, carried, failed(failure)),
-                    }
-                }
+                Answer::Written => self.reply(header, carried, Ok(&WriteResponse)),
+                Answer::Failed(failure) => self.reply::<u32>(header, carried, failed(failure)),
             }
         }
     }
@@ -1368,21 +1311,7 @@ pub mod file {
         Text(path)
     }
 
-    /// The path every request names first.
-    #[must_use]
-    pub fn path<'r>(request: &Request<'r>) -> &'r str {
-        match *request {
-            Request::List(ListRequest { path, .. })
-            | Request::Get(GetRequest { path, .. })
-            | Request::New(NewRequest { path })
-            | Request::NewDirectory(NewDirectoryRequest { path })
-            | Request::Set(SetRequest { path, .. })
-            | Request::Remove(RemoveRequest { path })
-            | Request::Rename(RenameRequest { path, .. })
-            | Request::Write(WriteRequest { path, .. })
-            | Request::Map(MapRequest { path }) => path.0,
-        }
-    }
+    pub use adkos_serve::file::path;
 
     /// Calls `each` with the entries of `path` from the `start`th on, one
     /// page at most, and says whether more follow. A file lists as itself.

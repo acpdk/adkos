@@ -36,6 +36,16 @@ impl<'a> wire::Wire<'a> for LendRequest<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for LendRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            label: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            handle: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Asks the peer to send `round` back.
 pub const PING: u32 = 1;
 
@@ -58,6 +68,15 @@ impl wire::Wire<'_> for PingRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for PingRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            round: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`PING`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PingResponse {
@@ -74,6 +93,15 @@ impl wire::Wire<'_> for PingResponse {
         Ok(Self {
             round: wire::Wire::decode(decoder)?,
         })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for PingResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            round: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
@@ -128,6 +156,16 @@ impl<'a> Request<'a> {
         match self {
             Self::Lend(body) => wire::message(header, body, level, bytes, handles),
             Self::Ping(body) => wire::message(header, body, level, bytes, handles),
+        }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        match source.pick(&[true, true]) {
+            1 => Self::Ping(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Lend(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }

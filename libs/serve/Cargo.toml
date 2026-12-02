@@ -1,0 +1,16 @@
+[package]
+name = "adkos-serve"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+adkos-abi.workspace = true
+adkos-fs.workspace = true
+adkos-net.workspace = true
+adkos-proto.workspace = true
+adkos-wire.workspace = true
+
+[lints]
+workspace = true

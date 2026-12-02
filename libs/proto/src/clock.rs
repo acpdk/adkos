@@ -50,6 +50,17 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Failure {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true]) {
+            1 => Self::Denied,
+            2 => Self::Gone,
+            _ => Self::ReadOnly,
+        }
+    }
+}
+
 /// Nanoseconds since 1970-01-01 UTC, and whether the clock was set from a
 /// trusted source since it started.
 ///
@@ -67,6 +78,13 @@ impl wire::Wire<'_> for NowRequest {
 
     fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Ok(Self)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for NowRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
     }
 }
 
@@ -89,6 +107,16 @@ impl wire::Wire<'_> for NowResponse {
             nanoseconds: wire::Wire::decode(decoder)?,
             synchronized: wire::Wire::decode(decoder)?,
         })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for NowResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            nanoseconds: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            synchronized: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
@@ -115,6 +143,15 @@ impl wire::Wire<'_> for SetRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for SetRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            nanoseconds: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`SET`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SetResponse;
@@ -126,6 +163,13 @@ impl wire::Wire<'_> for SetResponse {
 
     fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Ok(Self)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for SetResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
     }
 }
 
@@ -148,6 +192,15 @@ impl wire::Wire<'_> for ChangedEvent {
         Ok(Self {
             nanoseconds: wire::Wire::decode(decoder)?,
         })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for ChangedEvent {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            nanoseconds: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
@@ -206,6 +259,16 @@ impl Request {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Request {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        match source.pick(&[true, true]) {
+            1 => Self::Set(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Now(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        }
+    }
+}
+
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
@@ -253,6 +316,13 @@ impl Event {
         match self {
             Self::Changed(body) => wire::message(header, body, level, bytes, handles),
         }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Event {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self::Changed(wire::arbitrary::Arbitrary::arbitrary(source, level))
     }
 }
 

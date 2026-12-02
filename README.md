@@ -99,7 +99,7 @@ swtpm the TPM scenarios are skipped; `ADKOS_REQUIRE_TOOLS=1`, which CI sets,
 makes a missing tool fail instead. Scenarios that need a CPU feature the host
 lacks are still skipped. Run
 `cargo xtask` with no command to list them all, including `lint`, `verify`
-(Kani), `deny`, `miri`, `coverage`, `fuzz` and `mutants`.
+(Kani), `deny`, `miri`, `coverage`, `fuzz`, `mutants` and `semver`.
 
 ## Continuous integration
 
@@ -108,9 +108,9 @@ CI runs in three tiers on a self-hosted runner, set up as described in
 
 | Tier      | When                | What it runs                                                      |
 |-----------|---------------------|-------------------------------------------------------------------|
-| `ci-fast` | every pull request  | generated protocol code, lint, dependency checks, host unit tests |
+| `ci-fast` | every pull request  | generated protocol code, lint, dependency checks, host unit tests, public API check (`semver`) |
 | `ci-full` | every merge         | `ci-fast`, boot scenarios, coverage, Miri, short fuzzing and Kani |
-| `nightly` | every night         | long fuzzing and mutation testing                                 |
+| `nightly` | every night         | long fuzzing, long property tests and mutation testing           |
 
 Each tier is a single command, `cargo xtask <tier>`, so any run can be
 reproduced locally.

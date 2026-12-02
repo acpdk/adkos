@@ -59,6 +59,18 @@ impl wire::Wire<'_> for Engine {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Engine {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true, true]) {
+            1 => Self::Graphics,
+            2 => Self::Copy,
+            3 => Self::Video,
+            _ => Self::Compute,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Features(pub u32);
 
@@ -106,6 +118,17 @@ impl wire::Wire<'_> for Features {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Features {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self(
+            <u32 as wire::arbitrary::Arbitrary>::arbitrary(source, level)
+                & Self::ALL.0
+                & !Self::later(level).0,
+        )
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Queue {
     pub engine: Engine,
@@ -124,6 +147,16 @@ impl wire::Wire<'_> for Queue {
             engine: wire::Wire::decode(decoder)?,
             count: wire::Wire::decode(decoder)?,
         })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Queue {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            engine: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            count: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
@@ -151,6 +184,18 @@ impl<'a> wire::Wire<'a> for Capabilities<'a> {
             features: wire::Wire::decode(decoder)?,
             queues: wire::Wire::decode(decoder)?,
         })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Capabilities<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            memory: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            features: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            queues: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
@@ -199,6 +244,18 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Failure {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true, true]) {
+            1 => Self::Unsupported,
+            2 => Self::Busy,
+            3 => Self::Gone,
+            _ => Self::NoMemory,
+        }
+    }
+}
+
 pub const CAPABILITIES: u32 = 1;
 
 /// The request of [`CAPABILITIES`].
@@ -212,6 +269,13 @@ impl wire::Wire<'_> for CapabilitiesRequest {
 
     fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Ok(Self)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for CapabilitiesRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
     }
 }
 
@@ -231,6 +295,15 @@ impl<'a> wire::Wire<'a> for CapabilitiesResponse<'a> {
         Ok(Self {
             capabilities: wire::Wire::decode(decoder)?,
         })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for CapabilitiesResponse<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            capabilities: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
@@ -258,6 +331,15 @@ impl wire::Wire<'_> for AllocateRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for AllocateRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            bytes: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`ALLOCATE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct AllocateResponse {
@@ -274,6 +356,15 @@ impl wire::Wire<'_> for AllocateResponse {
         Ok(Self {
             buffer: wire::Wire::decode(decoder)?,
         })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for AllocateResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            buffer: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
@@ -301,6 +392,15 @@ impl wire::Wire<'_> for OpenQueueRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for OpenQueueRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            engine: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`OPEN_QUEUE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct OpenQueueResponse {
@@ -317,6 +417,15 @@ impl wire::Wire<'_> for OpenQueueResponse {
         Ok(Self {
             queue: wire::Wire::decode(decoder)?,
         })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for OpenQueueResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            queue: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
@@ -351,6 +460,17 @@ impl wire::Wire<'_> for SubmitRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for SubmitRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            queue: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            commands: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            fence: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`SUBMIT`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SubmitResponse;
@@ -362,6 +482,13 @@ impl wire::Wire<'_> for SubmitResponse {
 
     fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Ok(Self)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for SubmitResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
     }
 }
 
@@ -386,6 +513,16 @@ impl wire::Wire<'_> for SignaledEvent {
             queue: wire::Wire::decode(decoder)?,
             fence: wire::Wire::decode(decoder)?,
         })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for SignaledEvent {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            queue: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            fence: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
@@ -452,6 +589,18 @@ impl Request {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Request {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        match source.pick(&[true, true, true, true]) {
+            1 => Self::Allocate(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            2 => Self::OpenQueue(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            3 => Self::Submit(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Capabilities(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        }
+    }
+}
+
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
@@ -499,6 +648,13 @@ impl Event {
         match self {
             Self::Signaled(body) => wire::message(header, body, level, bytes, handles),
         }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Event {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self::Signaled(wire::arbitrary::Arbitrary::arbitrary(source, level))
     }
 }
 

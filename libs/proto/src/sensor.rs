@@ -77,6 +77,22 @@ impl wire::Wire<'_> for Quantity {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Quantity {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true, true, true, true, true, true]) {
+            1 => Self::Voltage,
+            2 => Self::Current,
+            3 => Self::Power,
+            4 => Self::Fan,
+            5 => Self::Humidity,
+            6 => Self::Light,
+            7 => Self::Acceleration,
+            _ => Self::Temperature,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Info<'a> {
     pub index: u16,
@@ -104,6 +120,19 @@ impl<'a> wire::Wire<'a> for Info<'a> {
             minimum: wire::Wire::decode(decoder)?,
             maximum: wire::Wire::decode(decoder)?,
         })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Info<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            index: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            quantity: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            minimum: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            maximum: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
@@ -146,6 +175,16 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Failure {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true]) {
+            1 => Self::Gone,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 pub const LIST: u32 = 1;
 
 /// The request of [`LIST`].
@@ -159,6 +198,13 @@ impl wire::Wire<'_> for ListRequest {
 
     fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Ok(Self)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for ListRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
     }
 }
 
@@ -178,6 +224,15 @@ impl<'a> wire::Wire<'a> for ListResponse<'a> {
         Ok(Self {
             sensors: wire::Wire::decode(decoder)?,
         })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for ListResponse<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            sensors: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
@@ -204,6 +259,15 @@ impl wire::Wire<'_> for ReadRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for ReadRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            index: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`READ`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ReadResponse {
@@ -220,6 +284,15 @@ impl wire::Wire<'_> for ReadResponse {
         Ok(Self {
             value: wire::Wire::decode(decoder)?,
         })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for ReadResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            value: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
@@ -253,6 +326,17 @@ impl wire::Wire<'_> for WatchRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for WatchRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            index: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            low: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            high: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`WATCH`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct WatchResponse;
@@ -264,6 +348,13 @@ impl wire::Wire<'_> for WatchResponse {
 
     fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Ok(Self)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for WatchResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
     }
 }
 
@@ -288,6 +379,16 @@ impl wire::Wire<'_> for CrossedEvent {
             index: wire::Wire::decode(decoder)?,
             value: wire::Wire::decode(decoder)?,
         })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for CrossedEvent {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            index: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            value: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
@@ -350,6 +451,17 @@ impl Request {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Request {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        match source.pick(&[true, true, true]) {
+            1 => Self::Read(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            2 => Self::Watch(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::List(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        }
+    }
+}
+
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
@@ -397,6 +509,13 @@ impl Event {
         match self {
             Self::Crossed(body) => wire::message(header, body, level, bytes, handles),
         }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Event {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self::Crossed(wire::arbitrary::Arbitrary::arbitrary(source, level))
     }
 }
 

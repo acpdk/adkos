@@ -81,6 +81,27 @@ impl wire::Wire<'_> for Class {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Class {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[
+            true, true, true, true, true, true, true, true, true, true, true,
+        ]) {
+            1 => Self::Block,
+            2 => Self::Network,
+            3 => Self::Display,
+            4 => Self::Input,
+            5 => Self::Audio,
+            6 => Self::Serial,
+            7 => Self::Clock,
+            8 => Self::PowerSource,
+            9 => Self::Sensor,
+            10 => Self::Compute,
+            _ => Self::Other,
+        }
+    }
+}
+
 /// The bus the device was found on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Bus {
@@ -127,6 +148,18 @@ impl wire::Wire<'_> for Bus {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Bus {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true, true]) {
+            1 => Self::Pci,
+            2 => Self::Usb,
+            3 => Self::Virtio,
+            _ => Self::Platform,
+        }
+    }
+}
+
 /// Descriptive text only: nothing grants or matches on it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Identity<'a> {
@@ -155,6 +188,18 @@ impl<'a> wire::Wire<'a> for Identity<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Identity<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            class: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            bus: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            vendor: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            model: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// A protocol the device serves, with the levels it speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Served {
@@ -177,6 +222,17 @@ impl wire::Wire<'_> for Served {
             min: wire::Wire::decode(decoder)?,
             max: wire::Wire::decode(decoder)?,
         })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Served {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            protocol: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            min: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            max: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
@@ -222,6 +278,17 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Failure {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true]) {
+            1 => Self::Busy,
+            2 => Self::Gone,
+            _ => Self::NotServed,
+        }
+    }
+}
+
 pub const IDENTIFY: u32 = 1;
 
 /// The request of [`IDENTIFY`].
@@ -235,6 +302,13 @@ impl wire::Wire<'_> for IdentifyRequest {
 
     fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Ok(Self)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for IdentifyRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
     }
 }
 
@@ -257,6 +331,15 @@ impl<'a> wire::Wire<'a> for IdentifyResponse<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for IdentifyResponse<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            identity: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 pub const PROTOCOLS: u32 = 2;
 
 /// The request of [`PROTOCOLS`].
@@ -270,6 +353,13 @@ impl wire::Wire<'_> for ProtocolsRequest {
 
     fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Ok(Self)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for ProtocolsRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
     }
 }
 
@@ -289,6 +379,15 @@ impl wire::Wire<'_> for ProtocolsResponse {
         Ok(Self {
             served: wire::Wire::decode(decoder)?,
         })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for ProtocolsResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            served: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
@@ -316,6 +415,15 @@ impl wire::Wire<'_> for OpenRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for OpenRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            protocol: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`OPEN`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct OpenResponse {
@@ -332,6 +440,15 @@ impl wire::Wire<'_> for OpenResponse {
         Ok(Self {
             channel: wire::Wire::decode(decoder)?,
         })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for OpenResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            channel: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
@@ -354,6 +471,15 @@ impl wire::Wire<'_> for PresentEvent {
         Ok(Self {
             present: wire::Wire::decode(decoder)?,
         })
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for PresentEvent {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            present: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
     }
 }
 
@@ -416,6 +542,17 @@ impl Request {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Request {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        match source.pick(&[true, true, true]) {
+            1 => Self::Protocols(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            2 => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Identify(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        }
+    }
+}
+
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
@@ -463,6 +600,13 @@ impl Event {
         match self {
             Self::Present(body) => wire::message(header, body, level, bytes, handles),
         }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Event {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self::Present(wire::arbitrary::Arbitrary::arbitrary(source, level))
     }
 }
 

@@ -251,6 +251,68 @@ impl Writer<'_> {
             self.out.push_str("        })\n");
         }
         self.out.push_str("    }\n}\n\n");
+        self.arbitrary_header(name, borrows, (!fields.is_empty(), !fields.is_empty()));
+        if fields.is_empty() {
+            self.out.push_str("        Self\n");
+        } else {
+            self.out.push_str("        Self {\n");
+            for field in fields {
+                let value = "wire::arbitrary::Arbitrary::arbitrary(source, level)";
+                let value = match self.later(field.since) {
+                    Some(since) => format!(
+                        "if level >= {since} {{ {value} }} else {{ <{}>::default() }}",
+                        self.ty(&field.ty)
+                    ),
+                    None => value.to_owned(),
+                };
+                let _ = writeln!(self.out, "            {}: {value},", field.name);
+            }
+            self.out.push_str("        }\n");
+        }
+        self.out.push_str("    }\n}\n\n");
+    }
+
+    /// The start of an `Arbitrary` impl for `name`, up to its body.
+    fn arbitrary_header(&mut self, name: &str, borrows: bool, (source, level): (bool, bool)) {
+        let (params, life) = Self::lifetime(borrows);
+        let impl_params = if borrows { "<'a>" } else { "" };
+        let source = if source { "source" } else { "_source" };
+        let level = if level { "level" } else { "_level" };
+        let _ = writeln!(
+            self.out,
+            "#[cfg(feature = \"arbitrary\")]\nimpl{impl_params} wire::arbitrary::Arbitrary<{life}> for {name}{params} {{\n    fn arbitrary({source}: &mut wire::arbitrary::Source<{life}>, {level}: u32) -> Self {{"
+        );
+    }
+
+    /// The body of an `Arbitrary` impl that picks one of `choices`, each a
+    /// value and the level it needs, among those `level` has.
+    fn arbitrary_choice(&mut self, choices: &[(String, Option<u64>)]) {
+        if let [(only, _)] = choices {
+            let _ = writeln!(self.out, "        {only}\n    }}\n}}\n");
+            return;
+        }
+        let available: Vec<String> = choices
+            .iter()
+            .map(|(_, since)| match self.later(*since) {
+                Some(since) => format!("level >= {since}"),
+                None => "true".to_owned(),
+            })
+            .collect();
+        let _ = writeln!(
+            self.out,
+            "        match source.pick(&[{}]) {{",
+            available.join(", ")
+        );
+        for (index, (value, _)) in choices.iter().enumerate().skip(1) {
+            let _ = writeln!(self.out, "            {index} => {value},");
+        }
+        let first = choices
+            .first()
+            .map_or("Self::default()", |(value, _)| value);
+        let _ = writeln!(
+            self.out,
+            "            _ => {first},\n        }}\n    }}\n}}\n"
+        );
     }
 
     /// Members added after the protocol, grouped by level in order.
@@ -342,6 +404,15 @@ impl Writer<'_> {
             );
         }
         self.out.push_str("        Ok(value)\n    }\n}\n\n");
+        let later = members
+            .iter()
+            .any(|member| self.later(member.since).is_some());
+        self.arbitrary_header(name, false, (members.len() > 1, later));
+        let choices: Vec<(String, Option<u64>)> = members
+            .iter()
+            .map(|member| (format!("Self::{}", camel(&member.name)), member.since))
+            .collect();
+        self.arbitrary_choice(&choices);
     }
 
     fn bits(&mut self, name: &str, base: Scalar, members: &[super::parse::Member]) {
@@ -389,6 +460,11 @@ impl Writer<'_> {
             self.out,
             "        Self({})\n    }}\n\n    fn check(self, level: u32) -> Result<Self, wire::Error> {{\n        if self.0 & !Self::ALL.0 != 0 || self.0 & Self::later(level).0 != 0 {{\n            return Err(wire::Error::Enum);\n        }}\n        Ok(self)\n    }}\n}}\n\nimpl wire::Wire<'_> for {name} {{\n    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {{\n        wire::Wire::encode(&self.check(encoder.level())?.0, encoder)\n    }}\n\n    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {{\n        Self(wire::Wire::decode(decoder)?).check(decoder.level())\n    }}\n}}\n",
             if groups.is_empty() { "0" } else { "later" }
+        );
+        self.arbitrary_header(name, false, (true, true));
+        let _ = writeln!(
+            self.out,
+            "        Self(<{base} as wire::arbitrary::Arbitrary>::arbitrary(source, level) & Self::ALL.0 & !Self::later(level).0)\n    }}\n}}\n"
         );
     }
 
@@ -460,6 +536,18 @@ impl Writer<'_> {
         }
         self.out
             .push_str("            _ => Err(wire::Error::Tag),\n        }\n    }\n}\n\n");
+        self.arbitrary_header(name, borrows, (true, true));
+        let choices: Vec<(String, Option<u64>)> = variants
+            .iter()
+            .map(|variant| {
+                let value = format!(
+                    "Self::{}(wire::arbitrary::Arbitrary::arbitrary(source, level))",
+                    camel(&variant.name)
+                );
+                (value, variant.since)
+            })
+            .collect();
+        self.arbitrary_choice(&choices);
     }
 
     fn method(&mut self, method: &Method) {
@@ -556,6 +644,18 @@ impl Writer<'_> {
             );
         }
         self.out.push_str("        }\n    }\n}\n\n");
+        self.arbitrary_header(name, borrows, (true, true));
+        let choices: Vec<(String, Option<u64>)> = methods
+            .iter()
+            .map(|method| {
+                let value = format!(
+                    "Self::{}(wire::arbitrary::Arbitrary::arbitrary(source, level))",
+                    camel(&method.name)
+                );
+                (value, method.since)
+            })
+            .collect();
+        self.arbitrary_choice(&choices);
     }
 }
 
