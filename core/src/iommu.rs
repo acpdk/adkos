@@ -98,14 +98,14 @@ impl Engine {
     fn can_remap(&self, x2apic: bool) -> bool {
         match self {
             Self::Intel(iommu) => iommu.can_remap(x2apic),
-            Self::Amd(_) => AmdIommu::can_remap(arch::apic_id()),
+            Self::Amd(_) => AmdIommu::can_remap(arch::initial_apic_id()),
         }
     }
 
     fn start_remapping(&mut self, unit: &mut Unit, x2apic: bool) -> Result<(), Error> {
         match self {
             Self::Intel(iommu) => iommu.start_remapping(unit, x2apic),
-            Self::Amd(iommu) => iommu.start_remapping(unit, arch::apic_id()),
+            Self::Amd(iommu) => iommu.start_remapping(unit, arch::initial_apic_id()),
         }
     }
 
