@@ -408,4 +408,22 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            NewResponse::default()
+                .with_key(<wire::Bytes<'_, KEY>>::default())
+                .with_sealed(<wire::Bytes<'_, MAX_SEALED>>::default()),
+            NewResponse::default()
+        );
+        assert_eq!(
+            OpenRequest::default().with_sealed(<wire::Bytes<'_, MAX_SEALED>>::default()),
+            OpenRequest::default()
+        );
+        assert_eq!(
+            OpenResponse::default().with_key(<wire::Bytes<'_, KEY>>::default()),
+            OpenResponse::default()
+        );
+    }
 }

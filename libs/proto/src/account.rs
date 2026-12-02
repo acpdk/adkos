@@ -1315,4 +1315,100 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            CreateRequest::default()
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_password(<wire::Text<'_, MAX_SECRET>>::default()),
+            CreateRequest::default()
+        );
+        assert_eq!(
+            CreateResponse::default().with_recovery(<wire::Text<'_, MAX_CODE>>::default()),
+            CreateResponse::default()
+        );
+        assert_eq!(
+            UnlockRequest::default()
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_password(<wire::Text<'_, MAX_SECRET>>::default()),
+            UnlockRequest::default()
+        );
+        assert_eq!(
+            LockRequest::default().with_name(<wire::Text<'_, MAX_NAME>>::default()),
+            LockRequest::default()
+        );
+        assert_eq!(
+            GetRequest::default()
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_item(<wire::Text<'_, MAX_NAME>>::default()),
+            GetRequest::default()
+        );
+        assert_eq!(
+            GetResponse::default().with_data(<wire::Bytes<'_, MAX_ITEM>>::default()),
+            GetResponse::default()
+        );
+        assert_eq!(
+            SetRequest::default()
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_item(<wire::Text<'_, MAX_NAME>>::default())
+                .with_text(<wire::Text<'_, MAX_ITEM>>::default()),
+            SetRequest::default()
+        );
+        assert_eq!(
+            SetResponse::default().with_sealed(<u32>::default()),
+            SetResponse::default()
+        );
+    }
+
+    #[test]
+    fn setters_build_values_1() {
+        assert_eq!(
+            PasswordRequest::default()
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_old(<wire::Text<'_, MAX_SECRET>>::default())
+                .with_new(<wire::Text<'_, MAX_SECRET>>::default()),
+            PasswordRequest::default()
+        );
+        assert_eq!(
+            RemoveRequest::default().with_name(<wire::Text<'_, MAX_NAME>>::default()),
+            RemoveRequest::default()
+        );
+        assert_eq!(
+            EraseRequest::default()
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_item(<wire::Text<'_, MAX_NAME>>::default()),
+            EraseRequest::default()
+        );
+        assert_eq!(
+            KeepRequest::default()
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_item(<wire::Text<'_, MAX_NAME>>::default())
+                .with_text(<wire::Text<'_, MAX_ITEM>>::default()),
+            KeepRequest::default()
+        );
+        assert_eq!(
+            KeepResponse::default().with_sealed(<u32>::default()),
+            KeepResponse::default()
+        );
+        assert_eq!(
+            RecoverRequest::default()
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_code(<wire::Text<'_, MAX_CODE>>::default())
+                .with_new(<wire::Text<'_, MAX_SECRET>>::default()),
+            RecoverRequest::default()
+        );
+        assert_eq!(
+            WriteRequest::default()
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_item(<wire::Text<'_, MAX_NAME>>::default())
+                .with_offset(<u64>::default())
+                .with_text(<wire::Text<'_, MAX_ITEM>>::default()),
+            WriteRequest::default()
+        );
+        assert_eq!(
+            WriteResponse::default().with_sealed(<u32>::default()),
+            WriteResponse::default()
+        );
+    }
 }

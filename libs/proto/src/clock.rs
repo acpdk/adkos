@@ -471,4 +471,22 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            NowResponse::default()
+                .with_nanoseconds(<u64>::default())
+                .with_synchronized(<bool>::default()),
+            NowResponse::default()
+        );
+        assert_eq!(
+            SetRequest::default().with_nanoseconds(<u64>::default()),
+            SetRequest::default()
+        );
+        assert_eq!(
+            ChangedEvent::default().with_nanoseconds(<u64>::default()),
+            ChangedEvent::default()
+        );
+    }
 }

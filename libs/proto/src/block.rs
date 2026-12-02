@@ -547,4 +547,33 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            BufferRequest::default().with_memory(<wire::Handle>::default()),
+            BufferRequest::default()
+        );
+        assert_eq!(
+            SizeResponse::default().with_sectors(<u64>::default()),
+            SizeResponse::default()
+        );
+        assert_eq!(
+            ReadRequest::default()
+                .with_sector(<u64>::default())
+                .with_count(<u8>::default()),
+            ReadRequest::default()
+        );
+        assert_eq!(
+            ReadResponse::default().with_data(<wire::Bytes<'_, MAX_DATA>>::default()),
+            ReadResponse::default()
+        );
+        assert_eq!(
+            WriteRequest::default()
+                .with_sector(<u64>::default())
+                .with_count(<u8>::default())
+                .with_data(<wire::Bytes<'_, MAX_DATA>>::default()),
+            WriteRequest::default()
+        );
+    }
 }

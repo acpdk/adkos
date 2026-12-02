@@ -753,4 +753,42 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            Info::default()
+                .with_index(<u16>::default())
+                .with_quantity(<Quantity>::default())
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_minimum(<f64>::default())
+                .with_maximum(<f64>::default()),
+            Info::default()
+        );
+        assert_eq!(
+            ListResponse::default().with_sensors(<wire::List<Info<'_>, MAX_SENSORS>>::default()),
+            ListResponse::default()
+        );
+        assert_eq!(
+            ReadRequest::default().with_index(<u16>::default()),
+            ReadRequest::default()
+        );
+        assert_eq!(
+            ReadResponse::default().with_value(<f64>::default()),
+            ReadResponse::default()
+        );
+        assert_eq!(
+            WatchRequest::default()
+                .with_index(<u16>::default())
+                .with_low(<f64>::default())
+                .with_high(<f64>::default()),
+            WatchRequest::default()
+        );
+        assert_eq!(
+            CrossedEvent::default()
+                .with_index(<u16>::default())
+                .with_value(<f64>::default()),
+            CrossedEvent::default()
+        );
+    }
 }

@@ -1146,4 +1146,82 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            Entry::default()
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_kind(<Kind>::default())
+                .with_size(<u64>::default()),
+            Entry::default()
+        );
+        assert_eq!(
+            ListRequest::default()
+                .with_path(<wire::Text<'_, MAX_PATH>>::default())
+                .with_start(<u32>::default()),
+            ListRequest::default()
+        );
+        assert_eq!(
+            ListResponse::default()
+                .with_entries(<wire::List<Entry<'_>, MAX_ENTRIES>>::default())
+                .with_more(<bool>::default()),
+            ListResponse::default()
+        );
+        assert_eq!(
+            GetRequest::default()
+                .with_path(<wire::Text<'_, MAX_PATH>>::default())
+                .with_offset(<u64>::default()),
+            GetRequest::default()
+        );
+        assert_eq!(
+            GetResponse::default().with_data(<wire::Bytes<'_, MAX_DATA>>::default()),
+            GetResponse::default()
+        );
+        assert_eq!(
+            NewRequest::default().with_path(<wire::Text<'_, MAX_PATH>>::default()),
+            NewRequest::default()
+        );
+        assert_eq!(
+            NewDirectoryRequest::default().with_path(<wire::Text<'_, MAX_PATH>>::default()),
+            NewDirectoryRequest::default()
+        );
+        assert_eq!(
+            SetRequest::default()
+                .with_path(<wire::Text<'_, MAX_PATH>>::default())
+                .with_data(<wire::Bytes<'_, MAX_DATA>>::default()),
+            SetRequest::default()
+        );
+    }
+
+    #[test]
+    fn setters_build_values_1() {
+        assert_eq!(
+            RemoveRequest::default().with_path(<wire::Text<'_, MAX_PATH>>::default()),
+            RemoveRequest::default()
+        );
+        assert_eq!(
+            RenameRequest::default()
+                .with_path(<wire::Text<'_, MAX_PATH>>::default())
+                .with_to(<wire::Text<'_, MAX_PATH>>::default()),
+            RenameRequest::default()
+        );
+        assert_eq!(
+            WriteRequest::default()
+                .with_path(<wire::Text<'_, MAX_PATH>>::default())
+                .with_offset(<u64>::default())
+                .with_data(<wire::Bytes<'_, MAX_DATA>>::default()),
+            WriteRequest::default()
+        );
+        assert_eq!(
+            MapRequest::default().with_path(<wire::Text<'_, MAX_PATH>>::default()),
+            MapRequest::default()
+        );
+        assert_eq!(
+            MapResponse::default()
+                .with_size(<u64>::default())
+                .with_copy(<wire::Handle>::default()),
+            MapResponse::default()
+        );
+    }
 }

@@ -268,4 +268,22 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            LendRequest::default()
+                .with_label(<wire::Text<'_, MAX_LABEL>>::default())
+                .with_handle(<wire::Handle>::default()),
+            LendRequest::default()
+        );
+        assert_eq!(
+            PingRequest::default().with_round(<u64>::default()),
+            PingRequest::default()
+        );
+        assert_eq!(
+            PingResponse::default().with_round(<u64>::default()),
+            PingResponse::default()
+        );
+    }
 }

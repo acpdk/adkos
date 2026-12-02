@@ -855,4 +855,44 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            Identity::default()
+                .with_class(<Class>::default())
+                .with_bus(<Bus>::default())
+                .with_vendor(<wire::Text<'_, MAX_TEXT>>::default())
+                .with_model(<wire::Text<'_, MAX_TEXT>>::default()),
+            Identity::default()
+        );
+        assert_eq!(
+            Served::default()
+                .with_protocol(<u32>::default())
+                .with_min(<u32>::default())
+                .with_max(<u32>::default()),
+            Served::default()
+        );
+        assert_eq!(
+            IdentifyResponse::default().with_identity(<Identity<'_>>::default()),
+            IdentifyResponse::default()
+        );
+        assert_eq!(
+            ProtocolsResponse::default()
+                .with_served(<wire::List<Served, MAX_PROTOCOLS>>::default()),
+            ProtocolsResponse::default()
+        );
+        assert_eq!(
+            OpenRequest::default().with_protocol(<u32>::default()),
+            OpenRequest::default()
+        );
+        assert_eq!(
+            OpenResponse::default().with_channel(<wire::Handle>::default()),
+            OpenResponse::default()
+        );
+        assert_eq!(
+            PresentEvent::default().with_present(<bool>::default()),
+            PresentEvent::default()
+        );
+    }
 }

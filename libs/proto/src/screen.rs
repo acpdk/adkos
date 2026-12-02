@@ -167,4 +167,12 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            TextRequest::default().with_data(<wire::Bytes<'_, MAX_TEXT>>::default()),
+            TextRequest::default()
+        );
+    }
 }

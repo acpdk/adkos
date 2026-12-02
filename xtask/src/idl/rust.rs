@@ -50,6 +50,8 @@ struct Writer<'p> {
     protocol: &'p Protocol,
     context: &'p Context,
     out: String,
+    /// One check per struct that its setters build what `default()` holds.
+    setters: Vec<String>,
 }
 
 /// The module for `protocol`, unformatted; `source` names the IDL file.
@@ -58,6 +60,7 @@ pub fn generate(protocol: &Protocol, context: &Context, source: &str) -> String 
         protocol,
         context,
         out: String::new(),
+        setters: Vec::new(),
     };
     writer.module(source);
     writer.out
@@ -278,6 +281,14 @@ impl Writer<'_> {
     fn setters(&mut self, name: &str, fields: &[Field], borrows: bool) {
         let (params, _) = Self::lifetime(borrows);
         let impl_params = if borrows { "<'a>" } else { "" };
+        let mut built = String::new();
+        for field in fields {
+            let ty = self.ty(&field.ty).replace("'a", "'_");
+            let _ = write!(built, ".with_{}(<{ty}>::default())", field.name);
+        }
+        self.setters.push(format!(
+            "        assert_eq!({name}::default(){built}, {name}::default());"
+        ));
         let _ = writeln!(self.out, "impl{impl_params} {name}{params} {{");
         for (index, field) in fields.iter().enumerate() {
             let separator = if index == 0 { "" } else { "\n" };
@@ -755,6 +766,14 @@ impl Writer<'_> {
             if !chosen.is_empty() {
                 self.dispatch_test(name, event, &chosen);
             }
+        }
+        // In groups, so that no test function grows past Clippy's limit.
+        for (index, group) in self.setters.chunks(8).enumerate() {
+            let _ = writeln!(
+                self.out,
+                "\n    #[test]\n    fn setters_build_values_{index}() {{\n{}\n    }}",
+                group.join("\n")
+            );
         }
         self.out.push_str("}\n");
     }

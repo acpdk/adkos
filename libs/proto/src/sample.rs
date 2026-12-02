@@ -1176,4 +1176,60 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            Point::default()
+                .with_x(<i32>::default())
+                .with_y(<i32>::default()),
+            Point::default()
+        );
+        assert_eq!(
+            Entry::default()
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_kind(<Kind>::default())
+                .with_flags(<Flags>::default())
+                .with_size(<u64>::default())
+                .with_weight(<f32>::default())
+                .with_origin(<Option<Point>>::default()),
+            Entry::default()
+        );
+        assert_eq!(
+            ListRequest::default()
+                .with_path(<wire::Text<'_, MAX_NAME>>::default())
+                .with_limit(<u8>::default()),
+            ListRequest::default()
+        );
+        assert_eq!(
+            ListResponse::default().with_entries(<wire::List<Entry<'_>, MAX_ITEMS>>::default()),
+            ListResponse::default()
+        );
+        assert_eq!(
+            LendRequest::default()
+                .with_memory(<wire::Handle>::default())
+                .with_spare(<Option<wire::Handle>>::default()),
+            LendRequest::default()
+        );
+        assert_eq!(
+            AimRequest::default()
+                .with_target(<Target<'_>>::default())
+                .with_shape(<Shape>::default())
+                .with_scale(<f64>::default())
+                .with_ok(<bool>::default())
+                .with_small(<i8>::default())
+                .with_mid(<i16>::default())
+                .with_big(<i64>::default())
+                .with_tiny(<u16>::default()),
+            AimRequest::default()
+        );
+        assert_eq!(
+            MovedEvent::default().with_to(<Point>::default()),
+            MovedEvent::default()
+        );
+        assert_eq!(
+            RenamedEvent::default().with_name(<wire::Text<'_, MAX_NAME>>::default()),
+            RenamedEvent::default()
+        );
+    }
 }

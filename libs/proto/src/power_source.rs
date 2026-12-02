@@ -463,4 +463,25 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            Status::default()
+                .with_kind(<Kind>::default())
+                .with_online(<bool>::default())
+                .with_charging(<bool>::default())
+                .with_percent(<Option<u8>>::default())
+                .with_minutes(<Option<u32>>::default()),
+            Status::default()
+        );
+        assert_eq!(
+            StatusResponse::default().with_status(<Status>::default()),
+            StatusResponse::default()
+        );
+        assert_eq!(
+            ChangedEvent::default().with_status(<Status>::default()),
+            ChangedEvent::default()
+        );
+    }
 }

@@ -825,4 +825,46 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            Format::default()
+                .with_direction(<Direction>::default())
+                .with_sample(<Sample>::default())
+                .with_rate(<u32>::default())
+                .with_channels(<u8>::default()),
+            Format::default()
+        );
+        assert_eq!(
+            FormatsResponse::default().with_formats(<wire::List<Format, MAX_FORMATS>>::default()),
+            FormatsResponse::default()
+        );
+        assert_eq!(
+            StartRequest::default()
+                .with_format(<Format>::default())
+                .with_frames(<u32>::default()),
+            StartRequest::default()
+        );
+        assert_eq!(
+            StartResponse::default().with_ring(<wire::Handle>::default()),
+            StartResponse::default()
+        );
+        assert_eq!(
+            StopRequest::default().with_direction(<Direction>::default()),
+            StopRequest::default()
+        );
+        assert_eq!(
+            VolumeRequest::default()
+                .with_direction(<Direction>::default())
+                .with_volume(<u16>::default()),
+            VolumeRequest::default()
+        );
+        assert_eq!(
+            PositionEvent::default()
+                .with_direction(<Direction>::default())
+                .with_frames(<u64>::default()),
+            PositionEvent::default()
+        );
+    }
 }

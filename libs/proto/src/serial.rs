@@ -678,4 +678,36 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            Settings::default()
+                .with_baud(<u32>::default())
+                .with_data_bits(<u8>::default())
+                .with_parity(<Parity>::default())
+                .with_stop_bits(<u8>::default()),
+            Settings::default()
+        );
+        assert_eq!(
+            ConfigureRequest::default().with_settings(<Settings>::default()),
+            ConfigureRequest::default()
+        );
+        assert_eq!(
+            WriteRequest::default().with_data(<wire::Bytes<'_, MAX_DATA>>::default()),
+            WriteRequest::default()
+        );
+        assert_eq!(
+            WriteResponse::default().with_written(<u32>::default()),
+            WriteResponse::default()
+        );
+        assert_eq!(
+            ReadRequest::default().with_max(<u32>::default()),
+            ReadRequest::default()
+        );
+        assert_eq!(
+            ReadResponse::default().with_data(<wire::Bytes<'_, MAX_DATA>>::default()),
+            ReadResponse::default()
+        );
+    }
 }

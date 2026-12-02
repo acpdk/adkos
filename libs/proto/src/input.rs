@@ -164,4 +164,12 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            KeyEvent::default().with_key(<u8>::default()),
+            KeyEvent::default()
+        );
+    }
 }

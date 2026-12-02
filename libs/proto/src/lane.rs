@@ -202,4 +202,12 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            OpenRequest::default().with_memory(<wire::Handle>::default()),
+            OpenRequest::default()
+        );
+    }
 }

@@ -1633,4 +1633,134 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            Connection::default()
+                .with_id(<u16>::default())
+                .with_address(<u32>::default())
+                .with_port(<u16>::default()),
+            Connection::default()
+        );
+        assert_eq!(
+            Datagram::default()
+                .with_address(<u32>::default())
+                .with_port(<u16>::default())
+                .with_data(<wire::Bytes<'_, MAX_DATAGRAM>>::default()),
+            Datagram::default()
+        );
+        assert_eq!(
+            OpenRequest::default()
+                .with_connections(<u8>::default())
+                .with_ports(<u8>::default())
+                .with_channel(<wire::Handle>::default()),
+            OpenRequest::default()
+        );
+        assert_eq!(
+            NetworkResponse::default().with_channel(<wire::Handle>::default()),
+            NetworkResponse::default()
+        );
+        assert_eq!(
+            ListenRequest::default().with_port(<u16>::default()),
+            ListenRequest::default()
+        );
+        assert_eq!(
+            BindRequest::default().with_port(<u16>::default()),
+            BindRequest::default()
+        );
+        assert_eq!(
+            ConnectRequest::default()
+                .with_address(<u32>::default())
+                .with_port(<u16>::default())
+                .with_patience(<u32>::default()),
+            ConnectRequest::default()
+        );
+        assert_eq!(
+            ConnectResponse::default().with_id(<u16>::default()),
+            ConnectResponse::default()
+        );
+    }
+
+    #[test]
+    fn setters_build_values_1() {
+        assert_eq!(
+            AcceptRequest::default().with_port(<u16>::default()),
+            AcceptRequest::default()
+        );
+        assert_eq!(
+            AcceptResponse::default().with_connection(<Option<Connection>>::default()),
+            AcceptResponse::default()
+        );
+        assert_eq!(
+            ReadRequest::default()
+                .with_id(<u16>::default())
+                .with_patience(<u32>::default()),
+            ReadRequest::default()
+        );
+        assert_eq!(
+            ReadResponse::default().with_data(<wire::Bytes<'_, MAX_DATA>>::default()),
+            ReadResponse::default()
+        );
+        assert_eq!(
+            WriteRequest::default()
+                .with_id(<u16>::default())
+                .with_data(<wire::Bytes<'_, MAX_DATA>>::default()),
+            WriteRequest::default()
+        );
+        assert_eq!(
+            WriteResponse::default().with_written(<u16>::default()),
+            WriteResponse::default()
+        );
+        assert_eq!(
+            WritableRequest::default()
+                .with_id(<u16>::default())
+                .with_patience(<u32>::default()),
+            WritableRequest::default()
+        );
+        assert_eq!(
+            WritableResponse::default().with_room(<u16>::default()),
+            WritableResponse::default()
+        );
+    }
+
+    #[test]
+    fn setters_build_values_2() {
+        assert_eq!(
+            CloseRequest::default().with_id(<u16>::default()),
+            CloseRequest::default()
+        );
+        assert_eq!(
+            ReceiveFromRequest::default().with_port(<u16>::default()),
+            ReceiveFromRequest::default()
+        );
+        assert_eq!(
+            ReceiveFromResponse::default().with_datagram(<Option<Datagram<'_>>>::default()),
+            ReceiveFromResponse::default()
+        );
+        assert_eq!(
+            SendToRequest::default()
+                .with_port(<u16>::default())
+                .with_address(<u32>::default())
+                .with_remote(<u16>::default())
+                .with_data(<wire::Bytes<'_, MAX_DATAGRAM>>::default()),
+            SendToRequest::default()
+        );
+        assert_eq!(
+            ResolveRequest::default()
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_patience(<u32>::default()),
+            ResolveRequest::default()
+        );
+        assert_eq!(
+            ResolveResponse::default().with_address(<u32>::default()),
+            ResolveResponse::default()
+        );
+        assert_eq!(
+            ServerRequest::default()
+                .with_address(<u32>::default())
+                .with_port(<u16>::default()),
+            ServerRequest::default()
+        );
+    }
 }

@@ -930,4 +930,59 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            Queue::default()
+                .with_engine(<Engine>::default())
+                .with_count(<u8>::default()),
+            Queue::default()
+        );
+        assert_eq!(
+            Capabilities::default()
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_memory(<u64>::default())
+                .with_features(<Features>::default())
+                .with_queues(<wire::List<Queue, MAX_QUEUES>>::default()),
+            Capabilities::default()
+        );
+        assert_eq!(
+            CapabilitiesResponse::default().with_capabilities(<Capabilities<'_>>::default()),
+            CapabilitiesResponse::default()
+        );
+        assert_eq!(
+            AllocateRequest::default().with_bytes(<u64>::default()),
+            AllocateRequest::default()
+        );
+        assert_eq!(
+            AllocateResponse::default().with_buffer(<wire::Handle>::default()),
+            AllocateResponse::default()
+        );
+        assert_eq!(
+            OpenQueueRequest::default().with_engine(<Engine>::default()),
+            OpenQueueRequest::default()
+        );
+        assert_eq!(
+            OpenQueueResponse::default().with_queue(<wire::Handle>::default()),
+            OpenQueueResponse::default()
+        );
+        assert_eq!(
+            SubmitRequest::default()
+                .with_queue(<u32>::default())
+                .with_commands(<wire::Handle>::default())
+                .with_fence(<u64>::default()),
+            SubmitRequest::default()
+        );
+    }
+
+    #[test]
+    fn setters_build_values_1() {
+        assert_eq!(
+            SignaledEvent::default()
+                .with_queue(<u32>::default())
+                .with_fence(<u64>::default()),
+            SignaledEvent::default()
+        );
+    }
 }
