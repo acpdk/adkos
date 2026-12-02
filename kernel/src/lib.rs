@@ -23,7 +23,8 @@ pub use memory::{FRAME_SIZE, Frame, FrameAllocator, LARGE_FRAMES, MemorySummary}
 
 const DMA_PROBE: (u16, u16) = (0x1234, 0x11e8);
 const CHECKED_FRAMES: usize = 8;
-const HEAP_CHECK_ITEMS: u64 = 65_536;
+/// Fewer under Miri, which runs the heap check on every simulated boot.
+const HEAP_CHECK_ITEMS: u64 = if cfg!(miri) { 4_096 } else { 65_536 };
 const IMPOSSIBLE_ALLOCATION: usize = 1 << 43;
 const THREADS: usize = 16;
 const THREAD_CHECK_SECONDS: u64 = 10;
@@ -821,9 +822,11 @@ fn check_heap(platform: &impl Platform) -> Result<usize, HeapCheckError> {
         return Err(HeapCheckError::Grew { before, after });
     }
     let frames = platform.free_frames();
-    if Vec::<u8>::new()
-        .try_reserve_exact(IMPOSSIBLE_ALLOCATION)
-        .is_ok()
+    // Miri stops on an allocation it cannot make instead of failing it.
+    if !cfg!(miri)
+        && Vec::<u8>::new()
+            .try_reserve_exact(IMPOSSIBLE_ALLOCATION)
+            .is_ok()
         || platform.free_frames() != frames
     {
         return Err(HeapCheckError::FailedAllocationKeptFrames);
@@ -889,7 +892,7 @@ mod tests {
         forgetful: bool,
         injected: Option<Fault>,
         ticks: u64,
-        frames: Option<FrameAllocator<'static>>,
+        frames: KeptFrames,
         growing_heap: bool,
         spawned: usize,
         heap_reads: std::cell::Cell<usize>,
@@ -919,12 +922,45 @@ mod tests {
         kind: MemoryKind::Usable,
     }];
 
+    /// Free maps of finished fakes, held by a static so Miri does not count
+    /// them as leaks: the allocator borrows its map for `'static`.
+    static KEPT: std::sync::Mutex<Vec<&'static mut [u64]>> = std::sync::Mutex::new(Vec::new());
+
+    #[derive(Default)]
+    struct KeptFrames(Option<FrameAllocator<'static>>);
+
+    impl Drop for KeptFrames {
+        fn drop(&mut self) {
+            if let Some(frames) = self.0.take() {
+                KEPT.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(frames.into_map());
+            }
+        }
+    }
+
+    /// Leaks `value` into a static, so it lives for `'static` without counting
+    /// as a leak under Miri.
+    pub(crate) fn keep(value: Vec<u8>) -> &'static [u8] {
+        static KEPT_BYTES: std::sync::Mutex<Vec<&'static [u8]>> = std::sync::Mutex::new(Vec::new());
+        let bytes: &'static [u8] = value.leak();
+        KEPT_BYTES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(bytes);
+        bytes
+    }
+
+    pub(crate) fn keep_str(value: String) -> &'static str {
+        core::str::from_utf8(keep(value.into_bytes())).unwrap()
+    }
+
     impl FakePlatform {
         fn with_memory(memory: &'static [MemoryRegion]) -> Self {
             let storage = FrameAllocator::storage(memory).unwrap();
             let words = vec![0; FrameAllocator::words(memory)].leak();
             Self {
-                frames: Some(FrameAllocator::new(memory, words, &storage)),
+                frames: KeptFrames(Some(FrameAllocator::new(memory, words, &storage))),
                 ..Self::default()
             }
         }
@@ -934,7 +970,7 @@ mod tests {
         }
 
         fn frames(&mut self) -> &mut FrameAllocator<'static> {
-            self.frames.as_mut().unwrap()
+            self.frames.0.as_mut().unwrap()
         }
     }
 
@@ -975,7 +1011,7 @@ mod tests {
         }
 
         fn free_frames(&self) -> usize {
-            self.frames.as_ref().unwrap().free_frames()
+            self.frames.0.as_ref().unwrap().free_frames()
         }
 
         fn heap_mapped(&self) -> usize {
@@ -1089,7 +1125,7 @@ mod tests {
         .into_iter()
         .map(|name| (name, name.as_bytes()))
         .collect();
-        adkos_initrd::archive(&files).leak()
+        keep(adkos_initrd::archive(&files))
     }
 
     fn boot(platform: &mut FakePlatform, command_line: &str) -> fmt::Result {
@@ -1197,7 +1233,7 @@ mod tests {
             Err(UserCheckError::Leftovers(1, 0))
         ));
         let mut platform = FakePlatform::new();
-        let missing = adkos_initrd::archive(&[("hello", b"x")]).leak();
+        let missing = keep(adkos_initrd::archive(&[("hello", b"x")]));
         assert!(matches!(
             check_user(&mut platform, missing, 10),
             Err(UserCheckError::MissingProgram("fault"))
