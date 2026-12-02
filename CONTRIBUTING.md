@@ -1,9 +1,9 @@
 # Contributing
 
-adkos is a personal experiment in building real, complex software with LLMs
-(see [About this experiment](README.md#about-this-experiment)). Most of the
-code is written by models and reviewed by the maintainer, so the most useful
-contributions are the ones that test that idea:
+adkos is a personal project built with LLMs (see
+[Why adkos](README.md#why-adkos)). Most of the code is written by models and
+reviewed by the maintainer, so the most useful contributions are the ones that
+test how well that works:
 
 - **Bug reports**, above all crashes, isolation breaks and security issues
   (report security issues privately, see [SECURITY.md](SECURITY.md)).

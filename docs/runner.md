@@ -8,15 +8,22 @@ cache) lives in `.github/actions/setup`.
 | Workflow  | When                                     | Runs                   | Approximate time   |
 |-----------|------------------------------------------|------------------------|--------------------|
 | `ci-fast` | every pull request to `main`             | `cargo xtask ci-fast`  | a few minutes      |
-| `ci-full` | every pull request, every merge to `main` and every night at 02:30 UTC | the stages of `cargo xtask ci-full` as parallel jobs | ~7 min |
-| `nightly` | every night at 03:00 UTC                 | `cargo xtask nightly`  | ~1 h               |
+| `ci-full` | every pull request, every merge to `main` and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs | ~7 min |
+| `nightly` | every night at 03:17 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
 
 `ci-fast` is the required check for merging into `main`. On pull requests,
 `ci-full` leaves lint and host tests to `ci-fast` and proves a crate with Kani
 only when something it builds from changed (`cargo xtask verify <crate> --since
-<rev>`); merges, the nightly run and manual runs prove every crate. `nightly` stays red
-while undetected mutants remain (see *Known debt* in `docs/FOUNDATIONS.md`);
-the report is kept as an artifact of the run.
+<rev>`); merges, the nightly run and manual runs prove every crate. `nightly` fuzzes each
+target for ten minutes, then runs cargo mutants over the files listed in
+`.cargo/mutants.toml`; it goes red on a fuzzer crash, an undetected mutant or a
+timeout. Equivalent mutants are excluded by file, column, function and
+mutation, not by line, so moving code keeps the run green; editing one of those
+lines turns it red until its entry is checked. Scheduled times sit off the hour
+because GitHub delays or drops scheduled runs at busy times; a run that never
+starts shows no entry at all, so check the Actions tab the morning after a
+change. The
+report is kept as an artifact of the run.
 
 ## Self-hosted runner (optional)
 
