@@ -131,14 +131,23 @@ no launcher.
   device's registers, interrupts and an IOMMU DMA domain, and only when the
   profile routes the device to it. A failed driver is restarted with its DMA
   stopped, as drivers already are.
-- It serves a class protocol from the [standards table](FOUNDATIONS.md#drivers-by-standard-not-by-product)
-  or a protocol of its own, which the profile routes only to who needs it: a
-  card reader only to the cash machine capsule.
-- The base still ships only its own drivers. A third party may publish a native
-  adkos driver as a signed capsule, so a bad one loses only its device; drivers
-  of other systems are never run ([policy](FOUNDATIONS.md#drivers-by-standard-not-by-product)).
-- Class protocols follow API levels, so a base update does not break a driver
-  built for an earlier level.
+- It serves only device classes defined in `idl/`, such as those of the
+  [standards table](FOUNDATIONS.md#drivers-by-standard-not-by-product); a new
+  kind of device, such as a card reader, first gets its class there. The
+  profile routes it only to who needs it: the card reader only to the cash
+  machine capsule. Class protocols follow API levels, so a base update does not
+  break a driver built for an earlier level.
+- Third-party drivers are allowed only under these conditions:
+  - never in the kernel or the base, which ships only its own drivers by
+    standard;
+  - only on machines with an IOMMU: without one they are not loaded;
+  - only through IDL device classes, with quotas, and restarted when they fail;
+  - signed, in the transparency log and rolled out in waves, like any package;
+  - installed explicitly by the device owner, through the profile.
+- "No foreign drivers" still means no code from other systems and no
+  compatibility layers ([policy](FOUNDATIONS.md#drivers-by-standard-not-by-product));
+  a native adkos driver from a third party is one more isolated capsule, and a
+  bad one loses only its device.
 
 ## Updates and stability
 

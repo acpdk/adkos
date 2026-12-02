@@ -227,10 +227,12 @@ HID and mass storage, the GOP framebuffer, the documented Ethernet families
 above, ACPI, the IOMMU and the TPM. The rest of the table, chip-specific
 drivers (accelerated GPUs, Wi-Fi) and any closed or undocumented device are
 built on top, as isolated driver processes behind the same class protocols, so
-nothing in the base or above them changes. A third party may publish a native
-adkos driver the same way, as a signed capsule in user space behind the IOMMU
-([capsules](capsules.md#drivers-as-capsules)); drivers of other systems are
-still never run. The order of this work is in [Priorities](#priorities).
+nothing in the base or above them changes. "No foreign drivers" means no code from
+other systems and no compatibility layers. A native adkos driver from a third
+party may run as a capsule, under strict conditions: never in the kernel or the
+base, only on machines with an IOMMU, only through IDL device classes with
+quotas and restarts, signed, in the transparency log and rolled out in waves,
+and installed explicitly by the device owner ([capsules](capsules.md#drivers-as-capsules)). The order of this work is in [Priorities](#priorities).
 
 ### Servers and virtual machines
 
