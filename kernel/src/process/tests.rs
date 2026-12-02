@@ -21,6 +21,7 @@ struct User {
     started: Vec<(u32, usize, u64)>,
     refuse: bool,
     free_kib: Option<u64>,
+    unmapped: Vec<(u64, u64)>,
 }
 
 impl UserAccess for User {
@@ -91,6 +92,11 @@ impl UserAccess for User {
     fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64> {
         self.shared.push((frames.len(), writable));
         Some(0x5000_0000)
+    }
+
+    fn unmap_shared(&mut self, address: u64, pages: u64) -> bool {
+        self.unmapped.push((address, pages));
+        !self.refuse
     }
 
     fn start(&mut self, id: u32, image: Image, argument: u64) -> bool {
@@ -2429,4 +2435,95 @@ fn an_exit_collects_exactly_the_channels_no_survivor_reaches() {
         system.remove(2);
         assert!(system.channels.iter().all(Option::is_none), "{places:?}");
     }
+}
+
+#[test]
+fn mappings_close_when_the_handle_they_came_from_expires() {
+    let (mut system, mut user) = connected();
+    let memory = call(&mut system, &mut user, A, call::SHARE, [2, 0, 0, 0]);
+    let all = Rights::ALL.0;
+    let lent = call(
+        &mut system,
+        &mut user,
+        A,
+        call::DUPLICATE,
+        [memory, all, 100, 0],
+    );
+    call(&mut system, &mut user, A, call::SEND, [1, 0x2000, 1, lent]);
+    call(
+        &mut system,
+        &mut user,
+        B,
+        call::RECEIVE,
+        [0, 0x2000, 8, 0x3000],
+    );
+    let received = u64::from_le_bytes(user.memory[&0x3000][..8].try_into().unwrap());
+    call(
+        &mut system,
+        &mut user,
+        B,
+        call::MAP,
+        [received, 0, 0x6000, 0],
+    );
+    call(&mut system, &mut user, A, call::MAP, [memory, 0, 0x6000, 0]);
+    assert_eq!(system.expiry, 100);
+    user.now = 10;
+    call(&mut system, &mut user, A, call::VERSION, [0; 4]);
+    assert!(user.unmapped.is_empty());
+    assert!(system.revoking());
+    system.unmap_expired(B, &mut user);
+    assert_eq!(user.unmapped, [(0x5000_0000, 2)]);
+    assert!(!system.revoking());
+    assert_eq!(system.processes[&A].mapped.len(), 1);
+    assert_eq!(system.expiry, FOREVER);
+    call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
+    assert!(system.freed().is_empty());
+    system.remove(A);
+    assert_eq!(system.freed(), [0x10_0000, 0x10_1000]);
+}
+
+#[test]
+fn an_expired_mapping_closes_at_the_next_call_of_its_process() {
+    let (mut system, mut user) = system();
+    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let lent = call(
+        &mut system,
+        &mut user,
+        A,
+        call::DUPLICATE,
+        [memory, Rights::ALL.0, 100, 0],
+    );
+    call(&mut system, &mut user, A, call::MAP, [lent, 0, 0x6000, 0]);
+    call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
+    user.now = 10;
+    call(&mut system, &mut user, A, call::VERSION, [0; 4]);
+    assert_eq!(user.unmapped, [(0x5000_0000, 1)]);
+    assert_eq!(system.freed(), [0x10_0000]);
+    assert!(system.processes[&A].mapped.is_empty());
+}
+
+#[test]
+fn a_mapping_that_cannot_be_closed_keeps_its_memory_until_exit() {
+    let (mut system, mut user) = system();
+    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let lent = call(
+        &mut system,
+        &mut user,
+        A,
+        call::DUPLICATE,
+        [memory, Rights::ALL.0, 100, 0],
+    );
+    call(&mut system, &mut user, A, call::MAP, [lent, 0, 0x6000, 0]);
+    call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
+    user.now = 10;
+    user.refuse = true;
+    call(&mut system, &mut user, A, call::VERSION, [0; 4]);
+    assert!(system.freed().is_empty());
+    assert_eq!(
+        user.audit.last().unwrap(),
+        "process 7 kept 1 expired mappings"
+    );
+    assert_eq!(system.processes[&A].mapped[0].until, FOREVER);
+    system.remove(A);
+    assert_eq!(system.freed(), [0x10_0000]);
 }

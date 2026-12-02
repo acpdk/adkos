@@ -80,6 +80,7 @@ pub extern "sysv64" fn tick(frame: *const u64) {
     // SAFETY: the timer stub passes the stack pointer below the nine registers it saved, so the code segment the CPU pushed is ten words above it.
     if unsafe { frame.add(10).read() } & 3 == 3 {
         crate::user::stop_if_killed();
+        crate::user::unmap_expired();
     }
 }
 
