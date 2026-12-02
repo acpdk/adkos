@@ -17,9 +17,10 @@ libfuzzer-sys = "0.4"
 adkos-abi = { path = "../libs/abi" }
 adkos-fs = { path = "../libs/fs" }
 adkos-net = { path = "../libs/net" }
-adkos-proto = { path = "../libs/proto" }
+adkos-proto = { path = "../libs/proto", features = ["arbitrary"] }
+adkos-serve = { path = "../libs/serve" }
 adkos-ring = { path = "../libs/ring" }
-adkos-wire = { path = "../libs/wire" }
+adkos-wire = { path = "../libs/wire", features = ["arbitrary"] }
 
 [profile.release]
 debug = 1
@@ -62,6 +63,34 @@ bench = false
 [[bin]]
 name = "ring_ops"
 path = "fuzz_targets/ring_ops.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "protocols"
+path = "fuzz_targets/protocols.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "serve_block"
+path = "fuzz_targets/serve_block.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "serve_file"
+path = "fuzz_targets/serve_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "serve_socket"
+path = "fuzz_targets/serve_socket.rs"
 test = false
 doc = false
 bench = false

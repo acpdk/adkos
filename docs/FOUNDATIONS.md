@@ -29,7 +29,7 @@ what works and where they fall short.
 
 - **Solidity before features.** No phase starts while the base has a known fragility. Every shortcut or fixed limit is recorded in [Known debt](#known-debt), and that list is emptied before new features are added. Work counts as done only with tests, boot scenarios and the phase audit; otherwise it is started.
 - **Maximum result with minimum code, well organized.** Every part must earn its place; one general mechanism beats many special cases.
-- **Own design, own code.** No third-party kernel code. External crates only for host tooling, and only when audited.
+- **Own design, own code.** No third-party kernel code. External crates only for host tooling, and only when audited (`cargo xtask deny`): today libfuzzer-sys for the fuzzers and proptest for the `adkfs` property tests.
 - **Capabilities, not ambient authority.** A process can only touch what it was explicitly handed.
 - **Small trusted core.** All `unsafe` lives in one kernel crate, the loader's firmware boundary and the user runtime's system call instruction; everything else is safe Rust.
 - **Faults stay contained.** Drivers and services run isolated and are restarted on failure; one crash never takes down the system.
@@ -390,7 +390,7 @@ adkos/
 ├── core/     unsafe core: arch, memory, interrupts, iommu; builds the kernel image
 ├── kernel/   safe kernel: objects, handles, scheduler, ipc, supervisor
 ├── user/     user runtime library and every user-space program: drivers, services, shell
-├── libs/     shared no_std crates (abi, acpi, fs, crypto, wire, proto, ...)
+├── libs/     shared no_std crates (abi, acpi, fs, crypto, wire, proto, serve, ...)
 ├── idl/      every system protocol in the IDL, and the registry of protocol identifiers
 ├── xtask/    build, image creation, run in QEMU, test, boot scenarios, IDL generator
 └── docs/
@@ -433,6 +433,9 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 
 - Unit tests on the host for pure logic; integration tests inside QEMU, both run locally with `cargo xtask test`.
 - Fuzzing of the system call layer, Kani proofs on rings, parsers and handles, an exhaustive test of channel collection over three channels, Miri on the kernel's, the shared libraries' and the user runtime's tests, a 96 % line coverage floor and mutation testing, in the CI tiers of the README. The plan for deeper proofs is roadmap item 6.
+- Fuzzing guided by the IDL: the generated code builds any valid message of every protocol from fuzzer input, and runs of them go to what the block, file and socket services answer (`libs/serve`, the services' code without system calls), checked against a model of the disk and the files.
+- Property tests of `adkfs` (proptest): random runs of operations against a model of the tree, and the same runs cut by a power loss at any write, whole or torn, after which the volume must mount with every operation whole and every block owned once. The model lets writes land in the order they are issued, since `block` has no flush yet (see Known debt). CI runs a few cases; the nightly run, hundreds of thousands.
+- `cargo xtask semver` (cargo-semver-checks) on every pull request: the public API of the app library and the protocols does not break without a new version.
 - Benchmarks for syscall latency, context switch and I/O, tracked over time.
 - Every phase ends with an audit in the same pull request, and the pull
   request summarizes what it found. The audit looks for bugs, design flaws and

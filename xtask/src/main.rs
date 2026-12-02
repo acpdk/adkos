@@ -15,6 +15,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 const USAGE: &str = "\
 usage: cargo xtask <command> [--release]
        cargo xtask verify [<crate> [--since <rev>]]
+       cargo xtask semver [--since <rev>]
 
 commands:
   build      build the loader and the kernel into an EFI system partition
@@ -33,11 +34,14 @@ commands:
   fuzz       fuzz the parsers, a minute each (needs cargo-fuzz and nightly)
   fuzz-short the short fuzz of ci-full: ten seconds per parser
   mutants    find parser and handle changes that no test notices (needs cargo-mutants)
+  semver     fail if the public API of the app library or the protocols breaks
+             without a new version, against where HEAD left <rev> (default
+             origin/main; needs cargo-semver-checks)
   ci-fast    idl --check, lint, deny and host unit tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug and release, coverage, miri,
              a short fuzz, then verify: for every merge
   ci         same as ci-full
-  nightly    ten minutes of fuzzing per target, then mutants";
+  nightly    ten minutes of fuzzing per target, long property tests, then mutants";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -58,7 +62,13 @@ fn execute(args: &[String]) -> Result {
     } else {
         let allowed =
             |arg: &str| arg == "--release" || (command == Some("idl") && arg == "--check");
-        if let Some(unknown) = args.iter().skip(1).find(|arg| !allowed(arg)) {
+        // `semver` checks its own options.
+        let options = if command == Some("semver") {
+            &[]
+        } else {
+            &args[1..]
+        };
+        if let Some(unknown) = options.iter().find(|arg| !allowed(arg)) {
             return Err(format!("unknown option {unknown}\n\n{USAGE}").into());
         }
         Proofs::default()
@@ -78,6 +88,7 @@ fn execute(args: &[String]) -> Result {
         Some("fuzz") => fuzz(60),
         Some("fuzz-short") => fuzz(SHORT_FUZZ_SECONDS),
         Some("mutants") => mutants(),
+        Some("semver") => semver(&args[1..]),
         Some("ci-fast") => ci_fast(),
         Some("ci" | "ci-full") => {
             ci_fast()?;
@@ -90,7 +101,8 @@ fn execute(args: &[String]) -> Result {
         }
         Some("nightly") => {
             let fuzzed = fuzz(600);
-            mutants().and(fuzzed)
+            let properties = long_properties();
+            mutants().and(fuzzed).and(properties)
         }
         _ => Err(USAGE.into()),
     }
@@ -288,7 +300,7 @@ fn lint() -> Result {
         .iter()
         .flat_map(|package| ["--package", package]);
     run(build::cargo()
-        .args(["clippy", "--all-targets"])
+        .args(["clippy", "--all-targets", "--all-features"])
         .args(host_packages)
         .args(["--", "-D", "warnings"]))?;
     for (package, target) in build::TARGET_PACKAGES {
@@ -315,7 +327,7 @@ fn deny() -> Result {
 }
 
 /// Libraries whose unit tests Miri interprets in seconds, run as one job.
-const MIRI_PACKAGES: [&str; 16] = [
+const MIRI_PACKAGES: [&str; 17] = [
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
@@ -328,6 +340,7 @@ const MIRI_PACKAGES: [&str; 16] = [
     "adkos-net",
     "adkos-proto",
     "adkos-ring",
+    "adkos-serve",
     "adkos-shell",
     "adkos-tpm",
     "adkos-user",
@@ -449,12 +462,16 @@ fn coverage() -> Result {
 
 /// Fuzz targets in `fuzz/`, each run for `seconds`. Crashes land in
 /// `fuzz/artifacts/<target>/`.
-const FUZZ_TARGETS: [&str; 6] = [
+const FUZZ_TARGETS: [&str; 10] = [
     "dns_answer",
     "fs_image",
     "message_header",
     "net_frames",
+    "protocols",
     "ring_ops",
+    "serve_block",
+    "serve_file",
+    "serve_socket",
     "wire_echo",
 ];
 
@@ -487,6 +504,51 @@ fn fuzz(seconds: u32) -> Result {
         })?;
     }
     Ok(())
+}
+
+/// Crates whose public API apps build against: the app library and the
+/// protocols generated from the IDL.
+const PUBLIC_API: [&str; 2] = ["adkos-user", "adkos-proto"];
+
+/// Compares the public API with the one at the merge base of HEAD and
+/// `--since` (default `origin/main`), with cargo-semver-checks. A break needs a
+/// new minor version of the crate (`0.x` rules).
+fn semver(options: &[String]) -> Result {
+    let since = match options {
+        [] => "origin/main",
+        [flag, revision] if flag == "--since" => revision,
+        _ => return Err(format!("semver takes only --since <rev>\n\n{USAGE}").into()),
+    };
+    let base = Command::new("git")
+        .args(["merge-base", "HEAD", since])
+        .output()?;
+    if !base.status.success() {
+        return Err(format!("no merge base of HEAD and {since}; fetch it first").into());
+    }
+    let base = String::from_utf8(base.stdout)?;
+    let mut check = build::cargo();
+    check.args([
+        "semver-checks",
+        "check-release",
+        "--baseline-rev",
+        base.trim(),
+    ]);
+    for package in PUBLIC_API {
+        check.args(["--package", package]);
+    }
+    run(&mut check).map_err(|error| {
+        format!(
+            "{error}\nsemver needs cargo-semver-checks: cargo install --locked cargo-semver-checks"
+        )
+        .into()
+    })
+}
+
+/// The property tests, with many more cases than the host tests run.
+fn long_properties() -> Result {
+    run(build::cargo()
+        .args(["test", "--release", "--package", "adkos-fs", "props::"])
+        .env("PROPTEST_CASES", "200000"))
 }
 
 /// Which files are mutated is set in `.cargo/mutants.toml`.
