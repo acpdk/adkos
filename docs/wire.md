@@ -6,8 +6,9 @@ Every system protocol is described once, in an `.adl` file under `idl/`, and
 language that reads and writes these bytes can talk to the system, without
 Rust and without a runtime of ours.
 
-Protocols move to this format one by one; until then the others still use the
-hand-written messages and the version 1 header of `libs/abi`
+`echo`, `file`, `account`, `volume`, `screen`, `input`, `socket`, `block` and
+`lane` already use this format. The others move to it one by one; until then they
+still use the hand-written messages and the version 1 header of `libs/abi`
 ([Known debt](FOUNDATIONS.md#known-debt)).
 
 ## Messages
