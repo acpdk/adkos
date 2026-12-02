@@ -13,7 +13,8 @@ on:
   pull_request:
     branches: [main]
   schedule:
-    - cron: "30 2 * * *"
+    # Off the hour: GitHub delays or drops scheduled runs at busy times.
+    - cron: "47 2 * * *"
   workflow_dispatch:
 
 permissions:

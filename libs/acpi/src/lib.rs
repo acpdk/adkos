@@ -317,24 +317,23 @@ pub struct Tpm {
 }
 
 pub fn tpm(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<Tpm>, Error> {
-    Ok(find(memory, rsdp, *b"TPM2")?.and_then(|(table, _)| {
-        if table.len() < TPM_START_METHOD + 4 {
-            return None;
-        }
-        match u32_at(table, TPM_START_METHOD) {
-            TPM_FIFO => Some(Tpm {
-                base: TPM_REGISTERS,
-                crb: false,
+    let Some((table, _)) = find(memory, rsdp, *b"TPM2")? else {
+        return Ok(None);
+    };
+    // A table too short for its start method reads 0 there, which is no interface.
+    Ok(match u32_at(table, TPM_START_METHOD) {
+        TPM_FIFO => Some(Tpm {
+            base: TPM_REGISTERS,
+            crb: false,
+        }),
+        TPM_CRB => Some(u64_at(table, TPM_CONTROL_AREA))
+            .filter(|&control| control == TPM_REGISTERS + CRB_CONTROL)
+            .map(|control| Tpm {
+                base: control - CRB_CONTROL,
+                crb: true,
             }),
-            TPM_CRB => Some(u64_at(table, TPM_CONTROL_AREA))
-                .filter(|&control| control == TPM_REGISTERS + CRB_CONTROL)
-                .map(|control| Tpm {
-                    base: control - CRB_CONTROL,
-                    crb: true,
-                }),
-            _ => None,
-        }
-    }))
+        _ => None,
+    })
 }
 
 fn find(
