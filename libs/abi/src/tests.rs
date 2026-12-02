@@ -118,3 +118,11 @@ fn block_requests_round_trip_and_stay_on_the_disk() {
         3 * SECTOR
     );
 }
+
+#[test]
+fn the_queue_and_block_layouts_are_fixed() {
+    use super::{block, queue};
+    assert_eq!(queue::COMPLETIONS, 200);
+    assert!(queue::COMPLETIONS + 2 * queue::SLOTS <= u64::try_from(queue::WORDS).unwrap());
+    assert_eq!(block::MAX_BYTES, 4096);
+}

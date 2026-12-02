@@ -2330,6 +2330,20 @@ fn pressure_handles_need_a_process_handle_and_room_for_the_level() {
         ),
         Error::AccessDenied.code()
     );
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::RECEIVE,
+            [own, 0x3000, 8, 0x10]
+        ),
+        Error::BadAddress.code()
+    );
     user.free_kib = Some((2 * RESERVE_PAGES - 1) * 4);
+    assert_eq!(
+        wait(&mut system, &mut user, A, &[own], FOREVER),
+        Outcome::Return(0)
+    );
     assert_eq!(level(&mut system, &mut user, A, own), pressure::CRITICAL);
 }

@@ -35,21 +35,22 @@ exclude_re = [
     "^libs/net/src/dns\\.rs:59:67: replace \\+ with - in skip$",
     "^libs/net/src/dns\\.rs:59:67: replace \\+ with \\* in skip$",
     # acpi: bus, device and function bits are disjoint in a valid PCI path.
-    "^libs/acpi/src/lib\\.rs:147:46: replace \\| with \\^ in scope$",
-    "^libs/acpi/src/lib\\.rs:147:72: replace \\| with \\^ in scope$",
-    # acpi: u32_at already gives 0 past the end and TPM_FIFO is not 0.
-    "^libs/acpi/src/lib\\.rs:170:45: replace \\+ with - in tpm$",
+    "^libs/acpi/src/lib\\.rs:189:44: replace \\| with \\^ in scope$",
+    "^libs/acpi/src/lib\\.rs:123:49: replace \\| with \\^ in DeviceScope::source$",
+    "^libs/acpi/src/lib\\.rs:125:34: replace \\| with \\^ in DeviceScope::source$",
     # Two handles or words packed as low | high << 32 share no bits.
-    "^libs/abi/src/lib\\.rs:165:32: replace \\| with \\^ in process::Start::word$",
-    "^kernel/src/process\\.rs:659:16: replace \\| with \\^ in System::pair$",
-    "^kernel/src/process\\.rs:1557:29: replace \\| with \\^ in System::launch$",
+    "^libs/abi/src/lib\\.rs:186:32: replace \\| with \\^ in process::Start::word$",
+    "^kernel/src/process\\.rs:685:16: replace \\| with \\^ in System::pair$",
+    "^kernel/src/process\\.rs:1663:29: replace \\| with \\^ in System::launch$",
+    # The completion ring fills after SLOTS entries, so done never passes SLOTS.
+    "^kernel/src/process\\.rs:474:20: replace < with <= in System::submit$",
     # The free-id search then runs through four billion ids: a hang, not a
     # silent change, which cargo mutants can only report as a timeout.
-    "^kernel/src/process\\.rs:1483:24: delete ! in System::launch$",
-    "^kernel/src/process\\.rs:1483:60: delete ! in System::launch$",
+    "^kernel/src/process\\.rs:1589:24: delete ! in System::launch$",
+    "^kernel/src/process\\.rs:1589:60: delete ! in System::launch$",
     # Expiry mutants that sweep on every call: the handle tests catch them
     # (checked with the fuzzer skipped), but the fuzzer then outlasts the timeout.
-    "^kernel/src/process\\.rs:634:9: replace System::next_expiry -> u64 with [01]$",
+    "^kernel/src/process\\.rs:660:9: replace System::next_expiry -> u64 with [01]$",
     "^kernel/src/process/handles\\.rs:122:57: replace <= with > in Table<T>::expire$",
     "^kernel/src/process/handles\\.rs:122:73: replace != with == in Table<T>::expire$",
     "^kernel/src/process/handles\\.rs:132:9: replace Table<T>::next_expiry -> u64 with [01]$",

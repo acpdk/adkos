@@ -9,14 +9,17 @@ cache) lives in `.github/actions/setup`.
 |-----------|------------------------------------------|------------------------|--------------------|
 | `ci-fast` | every pull request to `main`             | `cargo xtask ci-fast`  | a few minutes      |
 | `ci-full` | every pull request, every merge to `main` and every night at 02:30 UTC | the stages of `cargo xtask ci-full` as parallel jobs | ~7 min |
-| `nightly` | every night at 03:00 UTC                 | `cargo xtask nightly`  | ~1 h               |
+| `nightly` | every night at 03:00 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
 
 `ci-fast` is the required check for merging into `main`. On pull requests,
 `ci-full` leaves lint and host tests to `ci-fast` and proves a crate with Kani
 only when something it builds from changed (`cargo xtask verify <crate> --since
-<rev>`); merges, the nightly run and manual runs prove every crate. `nightly` stays red
-while undetected mutants remain (see *Known debt* in `docs/FOUNDATIONS.md`);
-the report is kept as an artifact of the run.
+<rev>`); merges, the nightly run and manual runs prove every crate. `nightly` fuzzes each
+target for ten minutes, then runs cargo mutants over the files listed in
+`.cargo/mutants.toml`; it goes red on a fuzzer crash, an undetected mutant or a
+timeout. Equivalent mutants are excluded by `line:column`, so an edit that
+moves one also turns the run red until its entry is checked and updated. The
+report is kept as an artifact of the run.
 
 ## Self-hosted runner (optional)
 
