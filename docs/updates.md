@@ -1,8 +1,8 @@
 # Updates
 
 How adkos updates itself and its apps. This is a design: nothing here is built
-yet beyond what [boot](boot.md) describes (signed images, the versioned key
-list with revocations, measured boot). It is base item 10 of the
+yet beyond what [boot](boot.md) describes (signed images with a base version
+and security floor, the versioned key list with revocations, measured boot). It is base item 10 of the
 [roadmap](FOUNDATIONS.md#roadmap).
 
 The goal is an update that is efficient, safe and boring: for the people who
@@ -34,9 +34,13 @@ Every rule below answers a real failure of another system; the
   confirmed, so going back is moving the pointer back.
 - **Data survives rollback**: a service reads the data format of the previous
   release, so returning to it never leaves data unreadable.
-- **Security floor**: rollback goes only to versions that are not revoked. The
-  highest version seen is kept in a boot-only UEFI variable today and in a TPM
-  NV counter later.
+- **Security floor**: every signed release carries its version and a floor,
+  the lowest version allowed to run after it. A release that closes a
+  vulnerability raises the floor; one that does not keeps it, so the previous
+  release can still boot. The loader refuses any version below the highest
+  floor it has seen, kept in a boot-only UEFI variable today and in a TPM NV
+  counter later. (started: the release record and the floor, see
+  [boot](boot.md#signed-images).)
 
 ## Signatures, keys and revocation
 

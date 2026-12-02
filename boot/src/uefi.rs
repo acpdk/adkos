@@ -140,6 +140,7 @@ const ADKOS_VARIABLES: Guid = Guid(
     [0x8a, 0x5d, 0x2f, 0x41, 0x6b, 0x65, 0x79, 0x73],
 );
 const KEY_VERSION: [u16; 16] = utf16(b"AdkosKeyVersion");
+const BASE_FLOOR: [u16; 15] = utf16(b"AdkosBaseFloor");
 const NON_VOLATILE_BOOT_ONLY: u32 = 0x1 | 0x2;
 
 const fn utf16<const N: usize>(text: &[u8]) -> [u16; N] {
@@ -418,31 +419,63 @@ impl Firmware {
     }
 
     pub fn key_version(&self) -> Option<u32> {
-        let runtime = self.runtime()?;
-        let mut value = [0u8; 4];
+        let mut value = [0; 4];
+        self.variable(&KEY_VERSION, &mut value)
+            .then(|| u32::from_le_bytes(value))
+    }
+
+    pub fn set_key_version(&self, version: u32) -> bool {
+        self.set_variable(&KEY_VERSION, &version.to_le_bytes())
+    }
+
+    pub fn base_floor(&self) -> Option<u64> {
+        let mut value = [0; 8];
+        self.variable(&BASE_FLOOR, &mut value)
+            .then(|| u64::from_le_bytes(value))
+    }
+
+    pub fn set_base_floor(&self, floor: u64) -> bool {
+        self.set_variable(&BASE_FLOOR, &floor.to_le_bytes())
+    }
+
+    fn variable(&self, name: &[u16], value: &mut [u8]) -> bool {
+        let Some(runtime) = self.runtime() else {
+            return false;
+        };
         let mut size = value.len();
-        // SAFETY: the name is null terminated UTF-16, the GUID is valid and `value` holds `size` bytes.
+        let mut attributes = 0;
+        // SAFETY: the name is null terminated UTF-16, the GUID is valid, `attributes` is a valid
+        // output location and `value` holds `size` bytes.
         let status = unsafe {
             (runtime.get_variable)(
-                KEY_VERSION.as_ptr(),
+                name.as_ptr(),
                 &ADKOS_VARIABLES,
-                ptr::null_mut(),
+                &raw mut attributes,
                 &raw mut size,
                 value.as_mut_ptr().cast(),
             )
         };
-        (status.result().is_ok() && size == value.len()).then(|| u32::from_le_bytes(value))
+        let found = status.result().is_ok();
+        if found && attributes == NON_VOLATILE_BOOT_ONLY && size == value.len() {
+            return true;
+        }
+        if found || status == Status::BUFFER_TOO_SMALL {
+            // SAFETY: the name is null terminated UTF-16 and the GUID is valid; size 0 deletes.
+            let _ = unsafe {
+                (runtime.set_variable)(name.as_ptr(), &ADKOS_VARIABLES, 0, 0, ptr::null())
+            };
+        }
+        false
     }
 
-    pub fn set_key_version(&self, version: u32) -> bool {
+    fn set_variable(&self, name: &[u16], value: &[u8]) -> bool {
         let Some(runtime) = self.runtime() else {
             return false;
         };
-        let value = version.to_le_bytes();
         // SAFETY: the name is null terminated UTF-16, the GUID is valid and `value` lives across the call.
         let status = unsafe {
             (runtime.set_variable)(
-                KEY_VERSION.as_ptr(),
+                name.as_ptr(),
                 &ADKOS_VARIABLES,
                 NON_VOLATILE_BOOT_ONLY,
                 value.len(),
