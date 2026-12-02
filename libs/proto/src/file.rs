@@ -19,6 +19,7 @@ pub const MAX_DATA: usize = 3072;
 pub const MAX_ENTRIES: usize = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Kind {
     #[default]
     File,
@@ -57,11 +58,45 @@ impl wire::Wire<'_> for Kind {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Kind {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true]) {
+            1 => Self::Directory,
+            _ => Self::File,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct Entry<'a> {
     pub name: wire::Text<'a, MAX_NAME>,
     pub kind: Kind,
     pub size: u64,
+}
+
+impl<'a> Entry<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets `kind`.
+    #[must_use]
+    pub const fn with_kind(mut self, kind: Kind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    /// Sets `size`.
+    #[must_use]
+    pub const fn with_size(mut self, size: u64) -> Self {
+        self.size = size;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for Entry<'a> {
@@ -81,8 +116,20 @@ impl<'a> wire::Wire<'a> for Entry<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Entry<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            kind: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            size: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Why a request failed, as the file system reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Failure {
     #[default]
     Device,
@@ -148,6 +195,27 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Failure {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[
+            true, true, true, true, true, true, true, true, true, true, true,
+        ]) {
+            1 => Self::Corrupt,
+            2 => Self::NotFound,
+            3 => Self::Exists,
+            4 => Self::NotEmpty,
+            5 => Self::Full,
+            6 => Self::BadName,
+            7 => Self::NotDirectory,
+            8 => Self::IsDirectory,
+            9 => Self::TooLarge,
+            10 => Self::Denied,
+            _ => Self::Device,
+        }
+    }
+}
+
 /// The entries of a directory from `start` on, and whether more follow;
 /// a file lists as itself.
 ///
@@ -156,9 +224,26 @@ pub const LIST: u32 = 0;
 
 /// The request of [`LIST`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ListRequest<'a> {
     pub path: wire::Text<'a, MAX_PATH>,
     pub start: u32,
+}
+
+impl<'a> ListRequest<'a> {
+    /// Sets `path`.
+    #[must_use]
+    pub const fn with_path(mut self, path: wire::Text<'a, MAX_PATH>) -> Self {
+        self.path = path;
+        self
+    }
+
+    /// Sets `start`.
+    #[must_use]
+    pub const fn with_start(mut self, start: u32) -> Self {
+        self.start = start;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for ListRequest<'a> {
@@ -176,11 +261,38 @@ impl<'a> wire::Wire<'a> for ListRequest<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for ListRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            path: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            start: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`LIST`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ListResponse<'a> {
     pub entries: wire::List<Entry<'a>, MAX_ENTRIES>,
     pub more: bool,
+}
+
+impl<'a> ListResponse<'a> {
+    /// Sets `entries`.
+    #[must_use]
+    pub const fn with_entries(mut self, entries: wire::List<Entry<'a>, MAX_ENTRIES>) -> Self {
+        self.entries = entries;
+        self
+    }
+
+    /// Sets `more`.
+    #[must_use]
+    pub const fn with_more(mut self, more: bool) -> Self {
+        self.more = more;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for ListResponse<'a> {
@@ -198,6 +310,16 @@ impl<'a> wire::Wire<'a> for ListResponse<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for ListResponse<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            entries: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            more: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Bytes from `offset`, as many as fit; none at the end of the file.
 ///
 /// Fails with [`Failure`].
@@ -205,9 +327,26 @@ pub const GET: u32 = 1;
 
 /// The request of [`GET`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct GetRequest<'a> {
     pub path: wire::Text<'a, MAX_PATH>,
     pub offset: u64,
+}
+
+impl<'a> GetRequest<'a> {
+    /// Sets `path`.
+    #[must_use]
+    pub const fn with_path(mut self, path: wire::Text<'a, MAX_PATH>) -> Self {
+        self.path = path;
+        self
+    }
+
+    /// Sets `offset`.
+    #[must_use]
+    pub const fn with_offset(mut self, offset: u64) -> Self {
+        self.offset = offset;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for GetRequest<'a> {
@@ -225,10 +364,30 @@ impl<'a> wire::Wire<'a> for GetRequest<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for GetRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            path: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            offset: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`GET`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct GetResponse<'a> {
     pub data: wire::Bytes<'a, MAX_DATA>,
+}
+
+impl<'a> GetResponse<'a> {
+    /// Sets `data`.
+    #[must_use]
+    pub const fn with_data(mut self, data: wire::Bytes<'a, MAX_DATA>) -> Self {
+        self.data = data;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for GetResponse<'a> {
@@ -244,14 +403,33 @@ impl<'a> wire::Wire<'a> for GetResponse<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for GetResponse<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 ///
 /// Fails with [`Failure`].
 pub const NEW: u32 = 2;
 
 /// The request of [`NEW`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct NewRequest<'a> {
     pub path: wire::Text<'a, MAX_PATH>,
+}
+
+impl<'a> NewRequest<'a> {
+    /// Sets `path`.
+    #[must_use]
+    pub const fn with_path(mut self, path: wire::Text<'a, MAX_PATH>) -> Self {
+        self.path = path;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for NewRequest<'a> {
@@ -267,8 +445,18 @@ impl<'a> wire::Wire<'a> for NewRequest<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for NewRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            path: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`NEW`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct NewResponse;
 
 impl wire::Wire<'_> for NewResponse {
@@ -281,14 +469,31 @@ impl wire::Wire<'_> for NewResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for NewResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 ///
 /// Fails with [`Failure`].
 pub const NEW_DIRECTORY: u32 = 3;
 
 /// The request of [`NEW_DIRECTORY`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct NewDirectoryRequest<'a> {
     pub path: wire::Text<'a, MAX_PATH>,
+}
+
+impl<'a> NewDirectoryRequest<'a> {
+    /// Sets `path`.
+    #[must_use]
+    pub const fn with_path(mut self, path: wire::Text<'a, MAX_PATH>) -> Self {
+        self.path = path;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for NewDirectoryRequest<'a> {
@@ -304,8 +509,18 @@ impl<'a> wire::Wire<'a> for NewDirectoryRequest<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for NewDirectoryRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            path: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`NEW_DIRECTORY`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct NewDirectoryResponse;
 
 impl wire::Wire<'_> for NewDirectoryResponse {
@@ -318,6 +533,13 @@ impl wire::Wire<'_> for NewDirectoryResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for NewDirectoryResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 /// Replaces the contents of a file, creating it if needed.
 ///
 /// Fails with [`Failure`].
@@ -325,9 +547,26 @@ pub const SET: u32 = 4;
 
 /// The request of [`SET`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct SetRequest<'a> {
     pub path: wire::Text<'a, MAX_PATH>,
     pub data: wire::Bytes<'a, MAX_DATA>,
+}
+
+impl<'a> SetRequest<'a> {
+    /// Sets `path`.
+    #[must_use]
+    pub const fn with_path(mut self, path: wire::Text<'a, MAX_PATH>) -> Self {
+        self.path = path;
+        self
+    }
+
+    /// Sets `data`.
+    #[must_use]
+    pub const fn with_data(mut self, data: wire::Bytes<'a, MAX_DATA>) -> Self {
+        self.data = data;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for SetRequest<'a> {
@@ -345,8 +584,19 @@ impl<'a> wire::Wire<'a> for SetRequest<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for SetRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            path: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`SET`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct SetResponse;
 
 impl wire::Wire<'_> for SetResponse {
@@ -359,14 +609,31 @@ impl wire::Wire<'_> for SetResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for SetResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 ///
 /// Fails with [`Failure`].
 pub const REMOVE: u32 = 5;
 
 /// The request of [`REMOVE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct RemoveRequest<'a> {
     pub path: wire::Text<'a, MAX_PATH>,
+}
+
+impl<'a> RemoveRequest<'a> {
+    /// Sets `path`.
+    #[must_use]
+    pub const fn with_path(mut self, path: wire::Text<'a, MAX_PATH>) -> Self {
+        self.path = path;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for RemoveRequest<'a> {
@@ -382,8 +649,18 @@ impl<'a> wire::Wire<'a> for RemoveRequest<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for RemoveRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            path: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`REMOVE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct RemoveResponse;
 
 impl wire::Wire<'_> for RemoveResponse {
@@ -396,15 +673,39 @@ impl wire::Wire<'_> for RemoveResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for RemoveResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 ///
 /// Fails with [`Failure`].
 pub const RENAME: u32 = 8;
 
 /// The request of [`RENAME`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct RenameRequest<'a> {
     pub path: wire::Text<'a, MAX_PATH>,
     pub to: wire::Text<'a, MAX_PATH>,
+}
+
+impl<'a> RenameRequest<'a> {
+    /// Sets `path`.
+    #[must_use]
+    pub const fn with_path(mut self, path: wire::Text<'a, MAX_PATH>) -> Self {
+        self.path = path;
+        self
+    }
+
+    /// Sets `to`.
+    #[must_use]
+    pub const fn with_to(mut self, to: wire::Text<'a, MAX_PATH>) -> Self {
+        self.to = to;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for RenameRequest<'a> {
@@ -422,8 +723,19 @@ impl<'a> wire::Wire<'a> for RenameRequest<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for RenameRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            path: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            to: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`RENAME`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct RenameResponse;
 
 impl wire::Wire<'_> for RenameResponse {
@@ -436,6 +748,13 @@ impl wire::Wire<'_> for RenameResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for RenameResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 /// Writes at `offset`, which may be at most the size of the file.
 ///
 /// Fails with [`Failure`].
@@ -443,10 +762,34 @@ pub const WRITE: u32 = 9;
 
 /// The request of [`WRITE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct WriteRequest<'a> {
     pub path: wire::Text<'a, MAX_PATH>,
     pub offset: u64,
     pub data: wire::Bytes<'a, MAX_DATA>,
+}
+
+impl<'a> WriteRequest<'a> {
+    /// Sets `path`.
+    #[must_use]
+    pub const fn with_path(mut self, path: wire::Text<'a, MAX_PATH>) -> Self {
+        self.path = path;
+        self
+    }
+
+    /// Sets `offset`.
+    #[must_use]
+    pub const fn with_offset(mut self, offset: u64) -> Self {
+        self.offset = offset;
+        self
+    }
+
+    /// Sets `data`.
+    #[must_use]
+    pub const fn with_data(mut self, data: wire::Bytes<'a, MAX_DATA>) -> Self {
+        self.data = data;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for WriteRequest<'a> {
@@ -466,8 +809,20 @@ impl<'a> wire::Wire<'a> for WriteRequest<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for WriteRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            path: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            offset: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`WRITE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct WriteResponse;
 
 impl wire::Wire<'_> for WriteResponse {
@@ -480,6 +835,13 @@ impl wire::Wire<'_> for WriteResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for WriteResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 /// A read-only shared-memory copy of the file, and its size. Writes made
 /// after the call do not change the copy.
 ///
@@ -488,8 +850,18 @@ pub const MAP: u32 = 10;
 
 /// The request of [`MAP`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct MapRequest<'a> {
     pub path: wire::Text<'a, MAX_PATH>,
+}
+
+impl<'a> MapRequest<'a> {
+    /// Sets `path`.
+    #[must_use]
+    pub const fn with_path(mut self, path: wire::Text<'a, MAX_PATH>) -> Self {
+        self.path = path;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for MapRequest<'a> {
@@ -505,11 +877,37 @@ impl<'a> wire::Wire<'a> for MapRequest<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for MapRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            path: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`MAP`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct MapResponse {
     pub size: u64,
     pub copy: wire::Handle,
+}
+
+impl MapResponse {
+    /// Sets `size`.
+    #[must_use]
+    pub const fn with_size(mut self, size: u64) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Sets `copy`.
+    #[must_use]
+    pub const fn with_copy(mut self, copy: wire::Handle) -> Self {
+        self.copy = copy;
+        self
+    }
 }
 
 impl wire::Wire<'_> for MapResponse {
@@ -527,8 +925,19 @@ impl wire::Wire<'_> for MapResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for MapResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            size: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            copy: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request<'a> {
     List(ListRequest<'a>),
     Get(GetRequest<'a>),
@@ -606,6 +1015,23 @@ impl<'a> Request<'a> {
             Self::Rename(body) => wire::message(header, body, level, bytes, handles),
             Self::Write(body) => wire::message(header, body, level, bytes, handles),
             Self::Map(body) => wire::message(header, body, level, bytes, handles),
+        }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        match source.pick(&[true, true, true, true, true, true, true, true, true]) {
+            1 => Self::Get(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            2 => Self::New(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            3 => Self::NewDirectory(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            4 => Self::Set(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            5 => Self::Remove(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            6 => Self::Rename(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            7 => Self::Write(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            8 => Self::Map(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::List(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }
@@ -719,5 +1145,83 @@ mod tests {
                 Err(wire::Error::Header)
             );
         }
+    }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            Entry::default()
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_kind(<Kind>::default())
+                .with_size(<u64>::default()),
+            Entry::default()
+        );
+        assert_eq!(
+            ListRequest::default()
+                .with_path(<wire::Text<'_, MAX_PATH>>::default())
+                .with_start(<u32>::default()),
+            ListRequest::default()
+        );
+        assert_eq!(
+            ListResponse::default()
+                .with_entries(<wire::List<Entry<'_>, MAX_ENTRIES>>::default())
+                .with_more(<bool>::default()),
+            ListResponse::default()
+        );
+        assert_eq!(
+            GetRequest::default()
+                .with_path(<wire::Text<'_, MAX_PATH>>::default())
+                .with_offset(<u64>::default()),
+            GetRequest::default()
+        );
+        assert_eq!(
+            GetResponse::default().with_data(<wire::Bytes<'_, MAX_DATA>>::default()),
+            GetResponse::default()
+        );
+        assert_eq!(
+            NewRequest::default().with_path(<wire::Text<'_, MAX_PATH>>::default()),
+            NewRequest::default()
+        );
+        assert_eq!(
+            NewDirectoryRequest::default().with_path(<wire::Text<'_, MAX_PATH>>::default()),
+            NewDirectoryRequest::default()
+        );
+        assert_eq!(
+            SetRequest::default()
+                .with_path(<wire::Text<'_, MAX_PATH>>::default())
+                .with_data(<wire::Bytes<'_, MAX_DATA>>::default()),
+            SetRequest::default()
+        );
+    }
+
+    #[test]
+    fn setters_build_values_1() {
+        assert_eq!(
+            RemoveRequest::default().with_path(<wire::Text<'_, MAX_PATH>>::default()),
+            RemoveRequest::default()
+        );
+        assert_eq!(
+            RenameRequest::default()
+                .with_path(<wire::Text<'_, MAX_PATH>>::default())
+                .with_to(<wire::Text<'_, MAX_PATH>>::default()),
+            RenameRequest::default()
+        );
+        assert_eq!(
+            WriteRequest::default()
+                .with_path(<wire::Text<'_, MAX_PATH>>::default())
+                .with_offset(<u64>::default())
+                .with_data(<wire::Bytes<'_, MAX_DATA>>::default()),
+            WriteRequest::default()
+        );
+        assert_eq!(
+            MapRequest::default().with_path(<wire::Text<'_, MAX_PATH>>::default()),
+            MapRequest::default()
+        );
+        assert_eq!(
+            MapResponse::default()
+                .with_size(<u64>::default())
+                .with_copy(<wire::Handle>::default()),
+            MapResponse::default()
+        );
     }
 }
