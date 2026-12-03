@@ -2,7 +2,7 @@
 
 How adkos updates itself and its apps. This is a design: nothing here is built
 yet beyond what [boot](boot.md) describes (signed images with a base version
-and security floor, the versioned key list with revocations, measured boot). It is base item 10 of the
+and security floor, the versioned key list with revocations, measured boot). It is item 10 of the
 [roadmap](FOUNDATIONS.md#roadmap).
 
 The goal is an update that is efficient, safe and boring: for the people who

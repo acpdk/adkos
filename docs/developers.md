@@ -2,7 +2,7 @@
 
 How a developer builds, tests, debugs and publishes a capsule. This is a
 design: nothing here is built yet beyond what [writing programs](programs.md)
-describes. It belongs to roadmap item 14 and builds on [capsules](capsules.md)
+describes. It belongs to roadmap item 13 and builds on [capsules](capsules.md)
 and [updates](updates.md).
 
 The goal is a first app in minutes without weakening any rule of the capsule
