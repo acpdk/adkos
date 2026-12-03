@@ -2,6 +2,7 @@ extern crate std;
 
 use std::vec::Vec;
 
+use super::ring::{DATA, HEAD, LOCK};
 use super::*;
 
 fn words(count: usize) -> Vec<AtomicU32> {
