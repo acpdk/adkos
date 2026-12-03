@@ -73,23 +73,22 @@ impl<S: Source> Heap<S> {
             // SAFETY: the caller hands back a block of this class, which is large enough for one pointer.
             unsafe { block.cast::<*mut u8>().write_unaligned(self.free[index]) };
             self.free[index] = block;
-            return;
+        } else if !self.give_back(block, layout) {
+            // SAFETY: the caller hands back a page-aligned run of whole pages, large enough for one `Run`.
+            unsafe {
+                block.cast::<Run>().write_unaligned(Run {
+                    next: self.runs,
+                    pages: layout.size().div_ceil(PAGE),
+                });
+            }
+            self.runs = block;
         }
+    }
+
+    fn give_back(&mut self, block: *mut u8, layout: Layout) -> bool {
         let pages = layout.size().div_ceil(PAGE);
-        if pages >= RETURN_PAGES
-            && let Some(whole) = NonNull::new(block)
-            && self.source.release(whole, pages)
-        {
-            return;
-        }
-        // SAFETY: the caller hands back a page-aligned run of whole pages, large enough for one `Run`.
-        unsafe {
-            block.cast::<Run>().write_unaligned(Run {
-                next: self.runs,
-                pages,
-            });
-        }
-        self.runs = block;
+        pages >= RETURN_PAGES
+            && NonNull::new(block).is_some_and(|whole| self.source.release(whole, pages))
     }
 
     fn refill(&mut self, index: usize) -> bool {
