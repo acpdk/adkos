@@ -442,10 +442,12 @@ multi-function devices) and lists each function under `/dev` as
   The boot check supervises the code-writing fault program with two restarts
   and expects `restarted 1 of 2`, `2 of 2` and then the final kill.
 - **Block driver.** For every legacy virtio block device (`1af4:1001`, up to
-  four) the kernel sizes its I/O BAR, turns on I/O decoding and bus mastering,
-  and starts a `block` process with a ports handle for that BAR, a DMA handle
-  and the console. Ports accept 1, 2 and 4 byte accesses, aligned and inside
-  the range.
+  four) the kernel sizes its I/O BAR, turns on I/O decoding and starts a
+  `block` process with a ports handle for that BAR, a DMA handle and the
+  console. Ports accept 1, 2 and 4 byte accesses, aligned and inside the range.
+- **Bus mastering.** A claimed device gets bus mastering, and so DMA, only
+  once the IOMMU has isolated it, or when the machine has no IOMMU. Otherwise
+  the kernel prints `dma refused` with its address and the driver gets no DMA.
 - **DMA memory.** `map` on a DMA handle allocates 1 to 16 physically
   contiguous frames, clears them, maps them writable and never executable at
   a random address, and returns their physical address too. They are freed

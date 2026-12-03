@@ -98,6 +98,7 @@ pub trait Platform: Write {
     fn message(&mut self, pci: &process::Pci, owner: u32) -> Option<(u64, u8)>;
     fn legacy_interrupt(&mut self, line: u8, owner: u32) -> Option<u8>;
     fn isolate(&mut self, pci: &process::Pci) -> bool;
+    fn allows_dma(&mut self, pci: &process::Pci) -> bool;
     fn probe_isolation(&mut self, pci: &process::Pci) -> Option<(bool, bool)>;
 }
 
@@ -653,10 +654,19 @@ fn protect(
     hardware: &[Driven],
     functions: &[process::Pci],
 ) -> (usize, Vec<(u32, u8)>) {
-    let isolated = hardware
-        .iter()
-        .filter(|(_, _, pci)| platform.isolate(pci))
-        .count();
+    let mut isolated = 0;
+    for (_, _, pci) in hardware {
+        isolated += usize::from(platform.isolate(pci));
+        if platform.allows_dma(pci) {
+            pci::allow_dma(platform, pci);
+        } else {
+            let _ = writeln!(
+                platform,
+                "adkos: dma refused for {:02x}:{:02x}.{}",
+                pci.bus, pci.device, pci.function
+            );
+        }
+    }
     probe_isolation(platform, functions);
     let mut interrupts: Vec<_> = hardware
         .iter()
@@ -915,6 +925,7 @@ mod tests {
         routed: bool,
         masks: HashMap<u32, u32>,
         launched: Vec<(u32, u64)>,
+        iommu: Option<Vec<u8>>,
     }
 
     #[derive(Clone, Copy, PartialEq)]
@@ -1094,8 +1105,14 @@ mod tests {
             }
         }
 
-        fn isolate(&mut self, _: &process::Pci) -> bool {
-            false
+        fn isolate(&mut self, pci: &process::Pci) -> bool {
+            self.iommu
+                .as_ref()
+                .is_some_and(|isolated| isolated.contains(&pci.device))
+        }
+
+        fn allows_dma(&mut self, pci: &process::Pci) -> bool {
+            self.iommu.is_none() || self.isolate(pci)
         }
 
         fn probe_isolation(&mut self, _: &process::Pci) -> Option<(bool, bool)> {
@@ -1426,7 +1443,7 @@ mod tests {
             pci::claim_memory(&mut platform, &pci, NVME_BAR),
             Some((0x1_febd_0000, 0x4000))
         );
-        assert_eq!(platform.config[&at(0x04)], 0x0000_0006);
+        assert_eq!(platform.config[&at(0x04)], 0x0000_0002);
         assert_eq!(platform.config[&at(0x10)], 0xfebd_0004);
         platform.config.insert(at(0x10), 0xc001);
         assert_eq!(pci::claim_memory(&mut platform, &pci, NVME_BAR), None);
@@ -1439,5 +1456,32 @@ mod tests {
             Some((0xfebd_5000, 0x1000))
         );
         assert_eq!(pci::claim_memory(&mut platform, &pci, 0x28), None);
+    }
+
+    #[test]
+    fn only_isolated_devices_or_machines_without_an_iommu_get_dma() {
+        let pci = process::Pci {
+            bus: 0,
+            device: 4,
+            function: 0,
+            vendor: 0x1b36,
+            id: 0x0010,
+            class: NVME_CLASS,
+        };
+        let command = 0x8000_2004;
+        let hardware = [(1, process::Object::Console, pci)];
+        for (iommu, allowed) in [(None, true), (Some(vec![4]), true), (Some(vec![5]), false)] {
+            let mut platform = FakePlatform {
+                iommu,
+                ..FakePlatform::new()
+            };
+            platform.config.insert(command, 0x0010_0002);
+            protect(&mut platform, &hardware, &[]);
+            assert_eq!(platform.config[&command] & 4 != 0, allowed);
+            assert_eq!(
+                platform.console.contains("dma refused for 00:04.0"),
+                !allowed
+            );
+        }
     }
 }

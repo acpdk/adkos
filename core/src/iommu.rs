@@ -140,12 +140,16 @@ struct State {
     units: Vec<Remapper>,
     lost: Lost,
     bridges: Option<Vec<Bridge>>,
+    present: bool,
+    isolated: Vec<u16>,
 }
 
 static IOMMU: SpinLock<State> = SpinLock::new(State {
     units: Vec::new(),
     lost: Lost::new(),
     bridges: None,
+    present: false,
+    isolated: Vec::new(),
 });
 
 fn config(source: u16, offset: u8) -> u32 {
@@ -254,7 +258,9 @@ fn usable(units: &[Remapper], segment: u16, base: u64, size: u64) -> bool {
 }
 
 pub fn start_amd(scope: &AmdUnit) -> bool {
-    let units = &mut IOMMU.lock().units;
+    let state = &mut *IOMMU.lock();
+    state.present = true;
+    let units = &mut state.units;
     if !usable(units, scope.segment, scope.base, AMD_REGISTERS) {
         return false;
     }
@@ -283,11 +289,17 @@ pub fn start_amd(scope: &AmdUnit) -> bool {
 pub fn start(scope: &RemappingUnit) -> bool {
     let (devices, io_apics, complete) = resolve(scope);
     let mut state = IOMMU.lock();
+    state.present = true;
     let Err(devices) = start_unit(&mut state.units, scope, devices, io_apics) else {
+        if !scope.complete {
+            state.lost.add(None);
+        }
         return true;
     };
     if scope.segment == 0 && !scope.all {
-        state.lost.add(complete.then_some(devices));
+        state
+            .lost
+            .add((complete && scope.complete).then_some(devices));
     }
     false
 }
@@ -409,6 +421,8 @@ pub fn isolate(pci: &Pci) -> bool {
         units,
         lost,
         bridges,
+        isolated,
+        ..
     } = &mut *IOMMU.lock();
     let source = source(pci);
     let Some(Remapper { engine, unit, .. }) = owner(units, lost, source) else {
@@ -418,13 +432,22 @@ pub fn isolate(pci: &Pci) -> bool {
         Engine::Intel(_) => topology::aliases(source, bridges.get_or_insert_with(self::bridges)),
         Engine::Amd(_) => Some(Vec::new()),
     };
-    aliases.is_some_and(|aliases| {
+    let done = aliases.is_some_and(|aliases| {
         engine.attach(unit, source).is_ok()
             && aliases
                 .into_iter()
                 .all(|alias| engine.alias(unit, source, alias).is_ok())
             && engine.enable(unit).is_ok()
-    })
+    });
+    if done && !isolated.contains(&source) {
+        isolated.push(source);
+    }
+    done
+}
+
+pub fn allows_dma(pci: &Pci) -> bool {
+    let state = IOMMU.lock();
+    !state.present || state.isolated.contains(&source(pci))
 }
 
 fn with_domain<T>(pci: &Pci, action: impl FnOnce(&mut Engine, &mut Unit) -> T) -> Option<T> {

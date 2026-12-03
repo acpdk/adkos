@@ -107,7 +107,7 @@ fn claim_io_sizes_the_port_range_and_enables_it() {
     ]);
     assert_eq!(pci::claim_io(&mut platform, &pci), Some((0xc040, 0x20)));
     assert_eq!(platform.config[&at(&pci, 0x10)], 0xc041);
-    assert_eq!(platform.config[&at(&pci, 0x04)], 0x0000_0005);
+    assert_eq!(platform.config[&at(&pci, 0x04)], 0x0000_0001);
     for (bar, mask) in [
         (0xfebd_0000, 0xffff_f000),
         (0x1_0001, 0xffff_ffe1),
@@ -135,7 +135,7 @@ fn claim_memory_rejects_odd_sizes_and_bars_out_of_range() {
         pci::claim_memory(&mut last, &pci, 0x24),
         Some((0xfebd_0000, 0x1000))
     );
-    assert_eq!(last.config[&at(&pci, 0x04)], 0x0000_0006);
+    assert_eq!(last.config[&at(&pci, 0x04)], 0x0000_0002);
 }
 
 #[test]

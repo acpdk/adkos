@@ -55,6 +55,11 @@ pub fn bus_master(
     );
 }
 
+pub fn allow_dma(platform: &mut impl Platform, pci: &Pci) {
+    let command = read(platform, pci, COMMAND) & 0xffff;
+    platform.pci_write(address(pci, COMMAND), command | BUS_MASTER);
+}
+
 fn read(platform: &mut impl Platform, pci: &Pci, offset: u8) -> u32 {
     platform.pci_read(address(pci, offset))
 }
@@ -105,7 +110,7 @@ pub fn claim_io(platform: &mut impl Platform, pci: &Pci) -> Option<(u16, u16)> {
         .ok()
         .filter(|&count| count > 0)?;
     let command = read(platform, pci, COMMAND) & 0xffff;
-    platform.pci_write(address(pci, COMMAND), command | IO_SPACE | BUS_MASTER);
+    platform.pci_write(address(pci, COMMAND), command | IO_SPACE);
     Some((base, count))
 }
 
@@ -133,7 +138,7 @@ pub fn claim_memory(platform: &mut impl Platform, pci: &Pci, bar: u8) -> Option<
         platform.pci_write(address(pci, COMMAND), command);
         return None;
     }
-    platform.pci_write(address(pci, COMMAND), command | MEMORY_SPACE | BUS_MASTER);
+    platform.pci_write(address(pci, COMMAND), command | MEMORY_SPACE);
     Some((base, size))
 }
 

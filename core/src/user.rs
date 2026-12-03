@@ -214,7 +214,9 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
             events.apply();
             if let Some((attempt, attempts)) = restart {
                 report(id, &run);
-                if let Some(pci) = SYSTEM.lock().device(id) {
+                if let Some(pci) = SYSTEM.lock().device(id)
+                    && crate::iommu::allows_dma(&pci)
+                {
                     bus_master(&pci, true);
                 }
                 let _guard = OUTPUT.lock();
