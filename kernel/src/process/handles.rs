@@ -27,7 +27,7 @@ impl<T: Copy> Table<T> {
     }
 
     pub fn entry(&self, index: u64) -> Option<Entry<T>> {
-        *self.slots.get(index_within(index, self.slots.len())?)?
+        self.slots[index_within(index, self.slots.len())?]
     }
 
     pub fn check(&self, index: u64, needed: Rights) -> Result<(T, Rights), Error> {

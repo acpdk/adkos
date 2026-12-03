@@ -191,10 +191,12 @@ fn branch_restriction(report: CpuReport, barrier: PredictorBarrier) -> BranchRes
 
 /// `value` if it is below `bound`, which may be at most `1 << 63`. A
 /// mispredicted bounds check cannot go past `bound` either (Spectre v1): the
-/// value is masked to zero without a branch, and the mask is hidden from the
-/// optimizer so it cannot be folded away.
+/// value is masked to zero without a branch, and the bound and the mask are
+/// hidden from the optimizer so a constant bound cannot fold the mask away.
 #[must_use]
 pub fn below(value: u64, bound: u64) -> Option<u64> {
+    debug_assert!(bound <= 1 << 63);
+    let bound = black_box(bound);
     if value >= bound {
         return None;
     }
@@ -231,6 +233,9 @@ mod tests {
         assert_eq!(index_within(7, 7), None);
         assert_eq!(index_within(u64::MAX, 7), None);
         assert_eq!(index_within(0, 0), None);
+        assert_eq!(below(25, 26), Some(25));
+        assert_eq!(below(26, 26), None);
+        assert_eq!(below((1 << 63) - 1, 1 << 63), Some((1 << 63) - 1));
     }
 
     #[test]
