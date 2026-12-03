@@ -82,6 +82,7 @@ pub fn boot(firmware: &Firmware, list: &List<'_>) -> Result<Option<Image>, BootE
                 let _ = writeln!(Console(firmware), "adkos-boot: tries left={}", slot.tries);
                 return Ok(Some(image));
             }
+            Err(BootError::FloorUnrecorded) => return Err(BootError::FloorUnrecorded),
             Err(error) => {
                 let _ = writeln!(
                     Console(firmware),
