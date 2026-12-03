@@ -119,12 +119,14 @@ confirmation unless `--force` is given, and support `--dry`.
 
 ## How it fits the kernel
 
-The shell is an ordinary user process. It holds handles, and every path it
-resolves becomes a handle that the owning service grants with some rights.
+The shell is an ordinary user process. Today it also acts as the session; in
+the [capsule model](capsules.md) it will become the first launcher, a text
+one. It holds handles, and every path it resolves becomes a handle that the
+owning service grants with some rights.
 
-- **Paths are names for handles.** Resolving `/svc/usb` asks the service
-  manager for a handle to that service. There is no global string lookup in the
-  kernel.
+- **Paths are names for handles.** Resolving `/svc/usb` asks for a handle to
+  that service; once profiles exist the session gives it only when the profile
+  routes it to the shell. There is no global string lookup in the kernel.
 - **Verbs are methods on handles.** Each verb is a versioned IPC message to the
   object's owner: `ls` enumerates, `get` and `set` read and write fields, `do`
   invokes a named method. Unknown methods or newer versions fail with a clear
@@ -132,7 +134,9 @@ resolves becomes a handle that the owning service grants with some rights.
 - **Rights travel with handles.** A handle carries rights, and duplicating it
   can only narrow them or give the copy an expiry. `run --cap /dev/usb backup` gives the new process a
   handle to `/dev/usb` and nothing else, so a compromised program cannot touch
-  the rest of the system.
+  the rest of the system. Naming the object on the command line is the
+  person's choice; as a launcher capsule the shell will pass that choice to the
+  session, as the powerbox does for graphical capsules.
 - **Everything is audited.** Denied operations and every use of `--force` are
   written to `/cap/audit`, which the shell reads like any other branch.
 - **Records are typed.** Objects describe their fields (name, type, unit,
