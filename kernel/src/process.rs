@@ -569,7 +569,14 @@ impl System {
             call::PRESSURE => self.pressure(&mut call, first),
             call::WAIT => match self.wait(&mut call, first, second, third) {
                 Ok(Some(index)) => Ok(index),
-                Ok(None) => return Outcome::Block(third),
+                Ok(None) => {
+                    let mapped = self
+                        .processes
+                        .get(&id)
+                        .into_iter()
+                        .flat_map(|process| process.mapped.iter().map(|mapping| mapping.until));
+                    return Outcome::Block(mapped.fold(third, u64::min));
+                }
                 Err(error) => Err(error),
             },
             _ => Err(Error::BadCall),
@@ -843,6 +850,7 @@ impl System {
             .processes
             .get(&call.id)
             .is_some_and(|process| !process.revoked.is_empty())
+            && !self.wakes.contains(&call.id)
         {
             self.wakes.push(call.id);
         }
