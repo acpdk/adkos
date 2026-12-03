@@ -31,7 +31,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 25] = [
+const SCENARIOS: [(&str, Check); 27] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -42,6 +42,15 @@ const SCENARIOS: [(&str, Check); 25] = [
         boots(
             Machine::new(esp.to_path_buf()).memory(512).cpus(4),
             "cpus=4 online=4 io-apics=1 apic=any clock=acpi-pm",
+        )
+    }),
+    ("keeps_smt_siblings_offline", |esp| {
+        boots(
+            Machine::new(esp.to_path_buf())
+                .memory(512)
+                .cpus(4)
+                .option("-smp", "4,sockets=1,cores=2,threads=2"),
+            "cpus=4 online=2 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
     ("uses_x2apic_when_the_cpu_has_it", |esp| {
@@ -123,6 +132,10 @@ const SCENARIOS: [(&str, Check); 25] = [
     (
         "keeps_users_encrypted_with_a_tpm",
         keeps_users_encrypted_with_a_tpm,
+    ),
+    (
+        "throttles_passwords_on_a_full_volume",
+        throttles_passwords_on_a_full_volume,
     ),
     (
         "keeps_users_sealed_with_a_crb_tpm",
@@ -958,6 +971,34 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path) -> Result {
     fs::remove_dir_all(other.tpm_state())?;
     let mut other = other.boot()?;
     other.sees("adkos: process 18 says users unavailable reason=tpm key changed")?;
+    Ok(())
+}
+
+/// Filling the volume must not stop failed passwords being counted.
+fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf()).boot()?;
+    session.sees("adkos: process 18 says users ok tpm=no")?;
+    session.sees("adkos: process 9 says shell ready")?;
+    session.type_serial("do /user/ana create hunter2\ryes\r")?;
+    session.expect("created ana")?;
+    for index in 0..200 {
+        session.type_serial(&format!("new /file/fill{index} dir\r"))?;
+    }
+    session.expect("adkos: process 9 says error: Full")?;
+    session.type_serial("help /dev\r")?;
+    session.expect("fields: name kind base count")?;
+    session.type_serial("do /user/ana unlock a\rdo /user/ana unlock b\rdo /user/ana unlock c\rdo /user/ana unlock d\r")?;
+    for line in [
+        "error: wrong password",
+        "error: wrong password",
+        "error: wrong password",
+        "error: too many attempts, wait",
+    ] {
+        session.expect(&format!("adkos: process 9 says {line}"))?;
+    }
+    thread::sleep(Duration::from_millis(1500));
+    session.type_serial("do /user/ana unlock hunter2\r")?;
+    session.expect("adkos: process 9 says unlocked ana")?;
     Ok(())
 }
 

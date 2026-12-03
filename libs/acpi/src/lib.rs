@@ -133,6 +133,7 @@ pub struct RemappingUnit {
     pub segment: u16,
     pub all: bool,
     pub scopes: [Option<DeviceScope>; MAX_SCOPE],
+    pub complete: bool,
 }
 
 pub fn remapping(
@@ -152,11 +153,13 @@ pub fn remapping(
             .filter(|_| len >= 4)
             .ok_or(Error::Truncated(address))?;
         if kind == HARDWARE_UNIT && len >= 16 {
+            let (scopes, complete) = scope(&entry[16..]);
             unit(RemappingUnit {
                 base: u64_at(entry, 8),
                 segment: u16::from_le_bytes([entry[6], entry[7]]),
                 all: entry[4] & INCLUDE_ALL != 0,
-                scopes: scope(&entry[16..]),
+                scopes,
+                complete,
             });
         }
         entries = &entries[len..];
@@ -164,8 +167,9 @@ pub fn remapping(
     Ok(true)
 }
 
-fn scope<const N: usize>(mut bytes: &[u8]) -> [Option<DeviceScope>; N] {
+fn scope<const N: usize>(mut bytes: &[u8]) -> ([Option<DeviceScope>; N], bool) {
     let mut scopes = [None; N];
+    let mut complete = true;
     let mut slots = scopes.iter_mut();
     while let [kind, len, _, _, id, bus, ..] = *bytes {
         let len = usize::from(len);
@@ -180,11 +184,16 @@ fn scope<const N: usize>(mut bytes: &[u8]) -> [Option<DeviceScope>; N] {
             _ => None,
         };
         let hops = entry[6..].chunks_exact(2);
-        if let Some(kind) = kind
-            && hops.remainder().is_empty()
-            && (1..=MAX_HOPS).contains(&hops.len())
-            && let Some(slot) = slots.next()
-        {
+        let valid = hops.remainder().is_empty() && (1..=MAX_HOPS).contains(&hops.len());
+        let Some(kind) = kind else {
+            bytes = &bytes[len..];
+            continue;
+        };
+        let slot = if valid { slots.next() } else { None };
+        if slot.is_none() && matches!(kind, ScopeKind::Endpoint | ScopeKind::Bridge) {
+            complete = false;
+        }
+        if let Some(slot) = slot {
             let mut path = [0; MAX_HOPS];
             for (at, hop) in path.iter_mut().zip(hops.clone()) {
                 *at = (hop[0] & 0x1f) << 3 | hop[1] & 7;
@@ -198,7 +207,7 @@ fn scope<const N: usize>(mut bytes: &[u8]) -> [Option<DeviceScope>; N] {
         }
         bytes = &bytes[len..];
     }
-    scopes
+    (scopes, complete && bytes.is_empty())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

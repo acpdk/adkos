@@ -293,6 +293,7 @@ fn remapping_units_list_their_registers_and_devices() {
         Some(0x0502)
     );
     assert!(units[0].scopes[4].is_none() && !units[0].all && units[1].all);
+    assert!(!units[0].complete && units[1].complete);
     let mut units = Vec::new();
     let memory = with_dmar(&[unit(0, 0, &[&io_apic, &[4, 8, 0, 0, 0, 0, 0xff, 7]])]);
     assert_eq!(remapping(&memory, RSDP, |unit| units.push(unit)), Ok(true));
@@ -304,6 +305,7 @@ fn remapping_units_list_their_registers_and_devices() {
         .collect();
     assert_eq!(kinds, [ScopeKind::IoApic(7), ScopeKind::Hpet(0)]);
     assert_eq!(units[0].scopes[1].unwrap().source(direct), Some(0x00ff));
+    assert!(units[0].complete);
     assert_eq!(
         remapping(&machine(2, standard_madt()), RSDP, |_| {}),
         Ok(false)
@@ -314,6 +316,28 @@ fn remapping_units_list_their_registers_and_devices() {
         remapping(&with_dmar(&[broken]), RSDP, |_| {}),
         Err(Error::Truncated(FADT))
     );
+}
+
+#[test]
+fn a_unit_whose_devices_do_not_all_fit_is_incomplete() {
+    let endpoint = [1, 8, 0, 0, 0, 0, 3, 0];
+    let namespace = [5, 8, 0, 0, 0, 0, 3, 0];
+    let complete = |scopes: &[&[u8]]| {
+        let mut units = Vec::new();
+        remapping(&with_dmar(&[unit(0, 0, scopes)]), RSDP, |unit| {
+            units.push(unit);
+        })
+        .unwrap();
+        units[0].complete
+    };
+    assert!(complete(&[&namespace, &endpoint]));
+    assert!(!complete(&[&[1, 6, 0, 0, 0, 0]]));
+    assert!(!complete(&[&[
+        2, 18, 0, 0, 0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0
+    ]]));
+    assert!(complete(&[&[3, 6, 0, 0, 0, 0]]));
+    assert!(complete(&[&endpoint[..]; 64]));
+    assert!(!complete(&[&endpoint[..]; 65]));
 }
 
 fn tpm2(method: u32, control: u64) -> Vec<u8> {
