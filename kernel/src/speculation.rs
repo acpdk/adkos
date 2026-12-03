@@ -63,12 +63,8 @@ pub struct Mitigations {
 impl Mitigations {
     #[must_use]
     pub fn for_cpu(report: CpuReport) -> Self {
-        let capabilities = if report.has_capabilities() {
-            report.capabilities
-        } else {
-            0
-        };
-        let branch_restriction = if capabilities & IBRS_ALL != 0 {
+        let branch_restriction = if report.has_capabilities() && report.capabilities & IBRS_ALL != 0
+        {
             BranchRestriction::Enhanced
         } else if report.extended_21_eax & AUTOMATIC_IBRS != 0 {
             BranchRestriction::Automatic

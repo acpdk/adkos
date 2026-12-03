@@ -94,32 +94,23 @@ pub(super) fn apply() {
     }
 }
 
-/// Keeps branch predictions made by one address space from steering the next.
-/// Called with interrupts disabled, right after another address space is loaded.
+/// Keeps branch predictions made by one address space from steering the next:
+/// IBPB, then 32 calls whose returns are never taken, since not every CPU
+/// clears return predictions on IBPB. Called with interrupts disabled, right
+/// after another address space is loaded.
 pub(super) fn barrier() {
     if !PREDICTOR_BARRIER.load(Ordering::Relaxed) {
         return;
     }
     write_msr(PRED_CMD, PRED_CMD_IBPB);
-    // Not every CPU clears return predictions on IBPB, so 32 calls whose
-    // returns are never taken overwrite them; each trap stops speculation.
     // SAFETY: the calls push 256 bytes below the stack pointer, which the final add removes, and no return address is used.
     unsafe {
         asm!(
-            "mov {count:e}, 16",
+            "mov {count:e}, 32",
             "2:",
             "call 3f",
-            "4:",
-            "pause",
-            "lfence",
-            "jmp 4b",
+            "int3",
             "3:",
-            "call 5f",
-            "6:",
-            "pause",
-            "lfence",
-            "jmp 6b",
-            "5:",
             "dec {count:e}",
             "jnz 2b",
             "add rsp, 256",
