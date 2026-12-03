@@ -804,6 +804,25 @@ fn a_full_handle_table_is_out_of_memory() {
 }
 
 #[test]
+fn a_dma_buffer_the_iommu_cannot_map_stays_charged() {
+    let (mut system, mut user) = system();
+    let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
+    for (pages, charged) in [(3, 3), (4, 3)] {
+        assert_eq!(
+            call(
+                &mut system,
+                &mut user,
+                A,
+                call::MAP,
+                [dma, pages, 0x2000, 0]
+            ),
+            Error::NoMemory.code()
+        );
+        assert_eq!(system.processes[&A].used, charged);
+    }
+}
+
+#[test]
 fn dma_memory_is_mapped_in_bounded_runs_and_ports_take_widths() {
     let (mut system, mut user) = system();
     let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
@@ -838,20 +857,6 @@ fn dma_memory_is_mapped_in_bounded_runs_and_ports_take_widths() {
         call(&mut system, &mut user, A, call::MAP, [dma, 1, 0, 0]),
         Error::BadAddress.code()
     );
-    let used = system.processes[&A].used;
-    for (pages, charged) in [(3, 3), (4, 3)] {
-        assert_eq!(
-            call(
-                &mut system,
-                &mut user,
-                A,
-                call::MAP,
-                [dma, pages, 0x2000, 0]
-            ),
-            Error::NoMemory.code()
-        );
-        assert_eq!(system.processes[&A].used, used + charged);
-    }
     assert_eq!(
         call(
             &mut system,
