@@ -581,8 +581,12 @@ other blocks and it follows the superblock in force (or is the one in force,
 when its own blocks had already landed), so an older journal put back is
 ignored while block 0 is intact; its blocks must also come in order, each
 once, as a commit writes them, and the key of the directory hash is taken from
-the superblock replay installs. When block 0 itself fails its tag, any genuine
-journal is replayed, older ones included. A whole volume put back to an older
+the superblock replay installs. When block 0 itself fails its tag but keeps
+its magic and the geometry of the journaled superblock, any genuine journal is
+replayed, older ones included; damage to those fields stops the mount before
+replay writes anything. A sealed volume needs a journal of at least twice the
+room its metadata and tree paths take, so it cannot be formatted on a few
+hundred blocks. A whole volume put back to an older
 state still mounts: the boot epoch is there for a TPM counter to catch it, and
 both cases wait for it. A block read once is checked once: the page cache marks
 it until a write replaces it. Volumes of format 4 and 5 mount unauthenticated,

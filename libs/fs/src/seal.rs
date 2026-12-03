@@ -263,6 +263,12 @@ impl<D: Device> Fs<D> {
             })
     }
 
+    /// Whether a sealed transaction has room for its metadata twice over, so every
+    /// step, the cleanup of orphans included, can make progress.
+    pub(crate) fn journal_fits_tree(&self) -> bool {
+        !self.sealed() || self.capacity() >= 2 * self.reserve()
+    }
+
     /// Room kept for metadata blocks, each with its path through the tree.
     pub(crate) fn reserve(&self) -> usize {
         super::RESERVE * (1 + self.seal.as_ref().map_or(0, Seal::depth))
@@ -381,6 +387,9 @@ impl<D: Device> Fs<D> {
         let Some((0, first)) = blocks.first().filter(|_| ordered) else {
             return false;
         };
+        // Geometry read from a damaged block 0 must agree before anything
+        // is written back.
+        let same = first[8..28] == seal.first[8..28];
         let sum = digest(
             blocks
                 .iter()
@@ -390,7 +399,7 @@ impl<D: Device> Fs<D> {
         let follows = !current
             || Seal::generation(first) == Seal::generation(&seal.first).wrapping_add(1)
             || *first == seal.first;
-        seal.genuine(first) && first[DIGEST_AT..DIGEST_AT + TAG] == sum && follows
+        seal.genuine(first) && first[DIGEST_AT..DIGEST_AT + TAG] == sum && follows && same
     }
 
     /// The boot epoch recorded in the superblock.

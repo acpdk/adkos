@@ -737,6 +737,7 @@ fn an_older_block_or_tree_node_fails_to_read() {
     let mut fs = Fs::mount_sealed(&mut disk, SEAL).unwrap();
     let (file, _, _) = fs.lookup("/f").unwrap();
     fs.write_at(file, 0, &[8; 3000]).unwrap();
+    let tree = usize::try_from(fs.tree_start()).unwrap()..usize::try_from(fs.tree_end()).unwrap();
     drop(fs);
     let changed: Vec<usize> = (1..disk.blocks.len())
         .filter(|&at| disk.blocks[at] != before[at])
@@ -750,8 +751,9 @@ fn an_older_block_or_tree_node_fails_to_read() {
             read == Err(Error::Corrupt) || read.as_deref() == Ok(&[8; 3000][..]),
             "block {at} put back gave {read:?}"
         );
-        if at == usize::try_from(block).unwrap() {
-            assert_eq!(read, Err(Error::Corrupt));
+        // The file's data and every changed tree node lie on its read path.
+        if at == usize::try_from(block).unwrap() || tree.contains(&at) {
+            assert_eq!(read, Err(Error::Corrupt), "block {at} put back");
         }
     }
 }
@@ -868,4 +870,80 @@ fn a_journal_with_a_second_superblock_is_not_replayed() {
     assert!(!fs.recovered());
     drop(fs);
     assert_ne!(disk.blocks[0], [0x77; BLOCK]);
+}
+
+#[test]
+fn checking_a_block_keeps_the_cache_true_to_the_disk() {
+    let mut disk = disk(2048);
+    let content: Vec<u8> = (0..700_000u32).map(|at| (at % 253) as u8).collect();
+    let mut fs = Fs::format_sealed(&mut disk, 2048, [1; 16], SEAL).unwrap();
+    let file = fs.create("/f", Kind::File).unwrap();
+    fs.write(file, &content).unwrap();
+    drop(fs);
+    let mut fs = Fs::mount_sealed(&mut disk, SEAL).unwrap();
+    for _ in 0..2 {
+        let mut data = std::vec![0; content.len()];
+        fs.read(file, 0, &mut data).unwrap();
+        assert_eq!(data, content);
+    }
+    // Checking a block reads its leaf, which can take the block's cache
+    // line; the cache must still hold what the disk holds.
+    let line = |block: u64| block / 8 % 64;
+    let leaves = fs.tree_start();
+    let block = (fs.data_start()..2048)
+        .find(|&block| line(block) == line(leaves + block / 32))
+        .unwrap();
+    fs.seal.as_mut().unwrap().forget();
+    fs.cache[usize::try_from(line(block)).unwrap()].first = u64::MAX;
+    let mut data = [0; BLOCK];
+    fs.get(block, &mut data).unwrap();
+    for page in &fs.cache {
+        let Ok(first) = usize::try_from(page.first) else {
+            continue;
+        };
+        for (at, block) in page.blocks.iter().enumerate() {
+            assert!(
+                *block == fs.device.blocks[first + at],
+                "block {}",
+                first + at
+            );
+        }
+    }
+}
+
+#[test]
+fn a_sealed_volume_too_small_for_its_tree_is_refused() {
+    let mut disk = disk(96);
+    assert_eq!(
+        Fs::format_sealed(&mut disk, 96, [1; 16], SEAL).err(),
+        Some(Error::Full)
+    );
+}
+
+#[test]
+fn a_damaged_geometry_stops_replay_before_it_writes() {
+    let mut disk = uncleared_journal();
+    disk.blocks[0][20] ^= 1;
+    let before = disk.blocks.clone();
+    assert_eq!(
+        Fs::mount_sealed(&mut disk, SEAL).err(),
+        Some(Error::Corrupt)
+    );
+    assert_eq!(disk.blocks, before);
+}
+
+#[test]
+fn a_commit_refused_by_a_damaged_tree_leaves_no_trace_in_reads() {
+    let (mut disk, block) = sealed_volume();
+    let mut fs = Fs::mount_sealed(&mut disk, SEAL).unwrap();
+    let (file, _, _) = fs.lookup("/f").unwrap();
+    let leaf = usize::try_from(fs.tree_start() + block / 32).unwrap();
+    fs.device.blocks[leaf][0] ^= 1;
+    fs.seal.as_mut().unwrap().forget();
+    for page in &mut fs.cache {
+        page.first = u64::MAX;
+    }
+    assert!(fs.write_at(file, 0, &[8; BLOCK]).is_err());
+    let mut data = [0; BLOCK];
+    assert!(fs.read(file, 0, &mut data).is_err() || data != [8; BLOCK]);
 }

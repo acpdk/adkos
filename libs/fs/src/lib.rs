@@ -272,7 +272,10 @@ impl<D: Device> Fs<D> {
         let mut fs = Self::new(device, blocks, inodes, journal, Some(key));
         fs.seal = seal.map(|seal| Seal::new(seal, fs.tree_start(), blocks));
         fs.journaling = false;
-        if journal < DESCRIPTORS + MIN_TRANSACTION || fs.data_start() + 1 >= blocks {
+        if journal < DESCRIPTORS + MIN_TRANSACTION
+            || fs.data_start() + 1 >= blocks
+            || !fs.journal_fits_tree()
+        {
             return Err(Error::Full);
         }
         let zero = [0; BLOCK];
@@ -352,7 +355,7 @@ impl<D: Device> Fs<D> {
         let key = keyed.then(|| [long(&first, KEY), long(&first, KEY + 8)]);
         let mut fs = Self::new(device, blocks, inodes, journal, key);
         fs.seal = seal.map(|seal| Seal::new(seal, fs.tree_start(), blocks));
-        if fs.data_start() >= blocks {
+        if fs.data_start() >= blocks || !fs.journal_fits_tree() {
             return Err(Error::Corrupt);
         }
         let current = match fs.seal.as_mut() {
@@ -440,6 +443,12 @@ impl<D: Device> Fs<D> {
             return Ok(());
         }
         if let Err(error) = self.seal_pending() {
+            // Nothing reached the device: drop the changes so reads do not
+            // see them.
+            self.pending.clear();
+            if let Some(seal) = self.seal.as_mut() {
+                seal.dirty.clear();
+            }
             self.failed = true;
             return Err(error);
         }
@@ -1281,8 +1290,9 @@ impl<D: Device> Fs<D> {
             return Ok(());
         }
         self.verify(block, data)?;
-        if cached {
-            let page = &mut self.cache[line(block)];
+        // Checking may have read tree nodes into the same cache line.
+        let page = &mut self.cache[line(block)];
+        if cached && page.first == block - block % PAGE_BLOCKS as u64 {
             page.blocks[within(block)] = *data;
             page.checked[within(block)] = true;
         }
