@@ -98,6 +98,23 @@ pub fn encode(
     Some(len)
 }
 
+/// An anti-rollback record that the firmware refused to raise.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unrecorded;
+
+/// Raises the anti-rollback record from `seen` to `found` when `found` is
+/// newer, writing it with `record`, and gives the value now in force. A write
+/// that fails is an error: booting on would leave the old value in force.
+pub fn raise(seen: u64, found: u64, record: impl FnOnce() -> bool) -> Result<u64, Unrecorded> {
+    if found <= seen {
+        Ok(seen)
+    } else if record() {
+        Ok(found)
+    } else {
+        Err(Unrecorded)
+    }
+}
+
 #[cfg(test)]
 mod tests;
 

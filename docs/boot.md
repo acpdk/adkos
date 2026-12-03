@@ -67,7 +67,11 @@ earlier release ever runs again ([updates](updates.md)). Both variables are
 trusted only with exactly the boot-only attributes and their size; a variable
 of the same name created from the running system with other attributes is
 deleted and treated as absent, so it cannot block the loader from recording
-the real value. `cargo xtask` writes version 1 with floor 0, and the
+the real value. When the firmware refuses to raise either variable the loader
+stops with `cannot record the key list version` or `cannot record the
+security floor` rather than boot with the old value in force. A variable store
+that is cleared still reads as a first boot; binding both values to the TPM
+closes that. `cargo xtask` writes version 1 with floor 0, and the
 `enforces_the_base_security_floor` scenario boots version 3 with floor 2,
 version 2 (allowed by the floor), version 1 (refused), a record whose floor is
 above its version (refused) and a record edited after signing (refused).

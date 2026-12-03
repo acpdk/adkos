@@ -64,3 +64,12 @@ fn keys_have_purposes_and_revoked_keys_never_count() {
     let (parsed, len) = List::parse(&bytes).unwrap();
     assert_eq!((parsed, len), (list, bytes.len() - adkos_sign::SIGNATURE));
 }
+
+#[test]
+fn raise_records_only_newer_values_and_fails_when_it_cannot() {
+    let unused = || panic!("nothing newer to record");
+    assert_eq!(raise(3, 2, unused), Ok(3));
+    assert_eq!(raise(3, 3, unused), Ok(3));
+    assert_eq!(raise(3, 4, || true), Ok(4));
+    assert_eq!(raise(3, 4, || false), Err(Unrecorded));
+}
