@@ -5,7 +5,7 @@ services and drivers. This is a design: nothing here is built yet beyond what
 [FOUNDATIONS](FOUNDATIONS.md) lists as done (handles with rights, quotas lent by
 the parent, the powerbox, the trusted confirmation, isolated drivers that
 restart). It covers the profile of roadmap item 9, the manifest and lifecycle
-of item 14, the compositor of item 15 and the device manager of the priorities.
+of item 13, the compositor of item 14 and the device manager of the priorities.
 
 adkos is a sealed base: one signed A/B image ([updates](updates.md)). Above it
 there are only **capsules**, and one signed **profile** decides which capsules
@@ -208,7 +208,7 @@ items; the device manager itself keeps its place in the
    profiles (item 9).
 2. The session applies a profile's routes and quotas to test capsules.
 3. The `launch` protocol, with the shell as the first launcher.
-4. The compositor with surfaces and focus (item 15), and the kiosk boot
+4. The compositor with surfaces and focus (item 14), and the kiosk boot
    scenario in CI.
 5. A first driver shipped as a separate signed capsule, through the device
    manager.
