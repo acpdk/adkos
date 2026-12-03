@@ -102,8 +102,8 @@ code: finding out where LLM-written code falls short is part of the point.
 
 adkos was built in public pull requests, each one ending with an audit:
 
-1. **Phases 1 to 27** ([#1](https://github.com/acpdk/adkos/pull/1) to
-   [#39](https://github.com/acpdk/adkos/pull/39)): our own UEFI loader,
+1. **Phases 1 to 27** ([#1](https://github.com/adkosdev/adkos/pull/1) to
+   [#39](https://github.com/adkosdev/adkos/pull/39)): our own UEFI loader,
    memory, SMP, a preemptive scheduler, user mode with handles, drivers in user
    space, `adkfs`, TCP/IP, VT-d, NVMe and AHCI.
 2. **Security and direction** (#40 to #69): signed and measured boot, users
@@ -111,7 +111,7 @@ adkos was built in public pull requests, each one ending with an audit:
    proofs, and the rule of solidity before features.
 3. **Going public** (#70 to #79): the quality tools and CI tiers, this README
    and an open repository. The git history starts at #70; earlier work is in
-   the [closed pull requests](https://github.com/acpdk/adkos/pulls?q=is%3Apr+is%3Aclosed).
+   the [closed pull requests](https://github.com/adkosdev/adkos/pulls?q=is%3Apr+is%3Aclosed).
 4. **Hardening and the base** (#76 onwards): the known debt paid phase by
    phase (quotas lent as capabilities, queued system calls, rings and lanes,
    large pages, IOMMU and KASLR), then the IDL that every system protocol is
