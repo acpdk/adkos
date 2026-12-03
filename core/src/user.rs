@@ -2,7 +2,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_elf::{Executable, Machine};
 use adkos_kernel::process::{Image, Outcome, Pci, Stats, System, UserAccess};
@@ -426,6 +426,7 @@ impl Events {
     fn take(system: &mut System) -> Self {
         KILLING.store(system.killing(), Ordering::Relaxed);
         REVOKING.store(system.revoking(), Ordering::Relaxed);
+        EXPIRY.store(system.expiry(), Ordering::Relaxed);
         Self {
             wakes: system.wakes(),
             freed: system.freed(),
@@ -450,9 +451,10 @@ const KILLED: UserOutcome = UserOutcome::Killed {
 
 static KILLING: AtomicBool = AtomicBool::new(false);
 static REVOKING: AtomicBool = AtomicBool::new(false);
+static EXPIRY: AtomicU64 = AtomicU64::new(u64::MAX);
 
 pub fn unmap_expired() {
-    if !REVOKING.load(Ordering::Relaxed) {
+    if !REVOKING.load(Ordering::Relaxed) && crate::clock() < EXPIRY.load(Ordering::Relaxed) {
         return;
     }
     if let Some(user) = scheduler::user() {
@@ -462,11 +464,12 @@ pub fn unmap_expired() {
             space: session.space,
             output: String::new(),
         };
-        let mut system = SYSTEM.lock();
-        system.unmap_expired(session.id, &mut access);
-        REVOKING.store(system.revoking(), Ordering::Relaxed);
-        KILLING.store(system.killing(), Ordering::Relaxed);
-        drop(system);
+        let events = {
+            let mut system = SYSTEM.lock();
+            system.tick(session.id, &mut access);
+            Events::take(&mut system)
+        };
+        events.apply();
         if !access.output.is_empty() {
             let _guard = OUTPUT.lock();
             let _ = Serial::attach().write_str(&access.output);

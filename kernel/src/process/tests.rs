@@ -2497,7 +2497,7 @@ fn mappings_close_when_the_handle_they_came_from_expires() {
     call(&mut system, &mut user, A, call::VERSION, [0; 4]);
     assert!(user.unmapped.is_empty());
     assert!(system.revoking());
-    system.unmap_expired(B, &mut user);
+    system.tick(B, &mut user);
     assert_eq!(user.unmapped, [(0x5000_0000, 2)]);
     assert!(!system.revoking());
     assert_eq!(system.processes[&A].mapped.len(), 1);
@@ -2523,6 +2523,8 @@ fn an_expired_mapping_closes_at_the_next_call_of_its_process() {
     call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
     user.now = 10;
     call(&mut system, &mut user, A, call::VERSION, [0; 4]);
+    assert!(user.unmapped.is_empty());
+    call(&mut system, &mut user, A, call::VERSION, [0; 4]);
     assert_eq!(user.unmapped, [(0x5000_0000, 1)]);
     assert_eq!(system.freed(), [0x10_0000]);
     assert!(system.processes[&A].mapped.is_empty());
@@ -2543,8 +2545,9 @@ fn a_process_whose_expired_mapping_cannot_close_is_killed() {
     call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
     user.now = 10;
     user.refuse = true;
+    call(&mut system, &mut user, A, call::VERSION, [0; 4]);
     assert_eq!(
-        system.run(A, &mut user, call::VERSION, [0; 4]),
+        system.syscall(A, &mut user, call::QUEUE, [QUEUE_AT, 0, 0, 0]),
         Outcome::Killed
     );
     assert!(system.doomed(A));
@@ -2593,4 +2596,70 @@ fn a_restart_drops_revoked_mappings_not_yet_closed() {
     assert!(!system.revoking());
     assert_eq!(system.freed(), [0x10_0000]);
     assert!(user.unmapped.is_empty());
+}
+
+#[test]
+fn a_timer_tick_expires_and_closes_a_mapping_without_any_call() {
+    let (mut system, mut user) = system();
+    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let lent = call(
+        &mut system,
+        &mut user,
+        A,
+        call::DUPLICATE,
+        [memory, Rights::ALL.0, 100, 0],
+    );
+    call(&mut system, &mut user, A, call::MAP, [lent, 0, 0x6000, 0]);
+    system.tick(A, &mut user);
+    assert!(user.unmapped.is_empty());
+    assert_eq!(system.expiry(), 100);
+    user.now = 10;
+    system.tick(A, &mut user);
+    assert_eq!(user.unmapped, [(0x5000_0000, 1)]);
+    assert_eq!(system.expiry(), FOREVER);
+}
+
+#[test]
+fn closed_mappings_keep_counting_against_the_limit_until_exit() {
+    let (mut system, mut user) = system();
+    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let lent = call(
+        &mut system,
+        &mut user,
+        A,
+        call::DUPLICATE,
+        [memory, Rights::ALL.0, 100, 0],
+    );
+    for _ in 0..MAX_MAPPINGS {
+        call(&mut system, &mut user, A, call::MAP, [lent, 0, 0x6000, 0]);
+    }
+    user.now = 10;
+    system.tick(A, &mut user);
+    assert_eq!(user.unmapped.len(), MAX_MAPPINGS);
+    assert_eq!(
+        call(&mut system, &mut user, A, call::MAP, [memory, 0, 0x6000, 0]),
+        Error::NoMemory.code()
+    );
+}
+
+#[test]
+fn a_blocked_process_wakes_to_close_its_expired_mapping() {
+    let (mut system, mut user) = expiring();
+    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let lent = call(
+        &mut system,
+        &mut user,
+        A,
+        call::DUPLICATE,
+        [memory, Rights::ALL.0, 100, 0],
+    );
+    call(&mut system, &mut user, A, call::MAP, [lent, 0, 0x6000, 0]);
+    call(&mut system, &mut user, A, call::CLOSE, [lent, 0, 0, 0]);
+    assert_eq!(
+        wait(&mut system, &mut user, A, &[1], FOREVER),
+        Outcome::Block(FOREVER)
+    );
+    user.now = 10;
+    call(&mut system, &mut user, B, call::VERSION, [0; 4]);
+    assert_eq!(system.wakes(), [A]);
 }
