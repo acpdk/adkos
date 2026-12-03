@@ -546,6 +546,19 @@ impl<const N: usize> core::fmt::Write for Text<N> {
     }
 }
 
+/// `NVMe` arithmetic on values the controller reports, kept here so the host tests reach it.
+pub mod nvme {
+    /// The entries a queue gets: the controller's maximum (`CAP.MQES`, a
+    /// count from zero) capped at `limit`, or `None` when the controller
+    /// reports fewer than the two entries a queue needs.
+    #[must_use]
+    pub fn queue_depth(capabilities: u64, limit: u16) -> Option<u16> {
+        let entries = (capabilities & 0xffff) + 1;
+        let depth = u16::try_from(entries).map_or(limit, |entries| entries.min(limit));
+        (depth >= 2).then_some(depth)
+    }
+}
+
 pub mod virtio {
     use super::{Dma, Error, barrier, port_read, port_write};
 
