@@ -9,6 +9,7 @@ mod memory;
 pub mod pci;
 pub mod process;
 mod random;
+pub mod speculation;
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
