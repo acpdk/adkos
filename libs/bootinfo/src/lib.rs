@@ -5,6 +5,10 @@ use core::ops::Range;
 
 pub const MAGIC: u64 = u64::from_le_bytes(*b"adkosBI\0");
 pub const VERSION: u32 = 6;
+/// From this version on fields are only appended, so a kernel accepts any
+/// later version and reads the fields it knows; a loader on the ESP can then
+/// boot every slot built since.
+pub const MINIMUM_VERSION: u32 = 6;
 pub const PAGE_SIZE: u64 = 4096;
 pub const PHYSICAL_OFFSET: u64 = 0xffff_8000_0000_0000;
 pub const MINIMUM_PHYSICAL_WINDOW: u64 = 1 << 32;
@@ -52,7 +56,7 @@ impl BootInfo {
 
     #[must_use]
     pub const fn is_compatible(&self) -> bool {
-        self.magic == MAGIC && self.version == VERSION
+        self.magic == MAGIC && self.version >= MINIMUM_VERSION
     }
 }
 
@@ -249,8 +253,15 @@ mod tests {
         );
         assert!(info.is_compatible());
         assert!(
-            !BootInfo {
+            BootInfo {
                 version: VERSION + 1,
+                ..info
+            }
+            .is_compatible()
+        );
+        assert!(
+            !BootInfo {
+                version: MINIMUM_VERSION - 1,
                 ..info
             }
             .is_compatible()

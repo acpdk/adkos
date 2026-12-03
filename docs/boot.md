@@ -180,12 +180,18 @@ All addresses are virtual, inside the physical memory window.
 
 | Field | Meaning |
 |---|---|
-| `magic`, `version` | Protocol identity; the kernel refuses anything else |
+| `magic`, `version` | Protocol identity; the kernel refuses another magic or a version below 6 |
 | `memory_map` | Sorted, merged `MemoryRegion` table |
 | `command_line` | UTF-8 boot options |
 | `physical_offset` | Base of the physical memory window |
 | `acpi_rsdp` | Physical address of the ACPI RSDP, or 0 |
 | `base_slot` | Token of the base slot on trial, or 0 (see [base slots](#base-slots-ab)) |
+
+From version 6 the structure only grows at its end: a kernel accepts any
+version from 6 on and reads the fields it knows, so the loader on the ESP,
+which slots do not replace, boots every slot built since. A version 5 kernel is
+refused; slots with one existed only in tests, since no update client has
+installed a slot yet.
 
 Memory kinds: `Usable`, `Kernel`, `Bootloader` (reclaimable once the kernel no
 longer needs the boot information), `AcpiReclaimable`, `AcpiNonVolatile`,
