@@ -135,7 +135,7 @@ pub trait UserAccess {
     fn map_registers(&mut self, physical: u64, size: u64) -> Option<u64>;
     fn port_in(&mut self, port: u16, width: u8) -> u32;
     fn port_out(&mut self, port: u16, value: u32, width: u8);
-    fn map_memory(&mut self, pages: u64, device: Option<Pci>) -> Option<(u64, u64)>;
+    fn map_memory(&mut self, pages: u64, device: Option<Pci>) -> Result<(u64, u64), bool>;
     fn map_heap(&mut self, pages: u64) -> Option<u64>;
     fn audit(&mut self, event: fmt::Arguments<'_>);
     fn stats(&mut self) -> Stats;
@@ -1024,11 +1024,15 @@ impl System {
             }
             Object::Dma if (1..=MAX_DMA_PAGES).contains(&pages) => {
                 self.charge(call, pages)?;
-                let Some((address, frames)) = call.user.map_memory(pages, self.device(call.id))
-                else {
-                    self.refund(call.id, pages);
-                    return Err(Error::NoMemory);
-                };
+                let (address, frames) = call
+                    .user
+                    .map_memory(pages, self.device(call.id))
+                    .map_err(|kept| {
+                        if !kept {
+                            self.refund(call.id, pages);
+                        }
+                        Error::NoMemory
+                    })?;
                 if call.user.write(physical, &frames.to_le_bytes()) {
                     Ok(address)
                 } else {

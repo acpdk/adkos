@@ -62,8 +62,12 @@ impl UserAccess for User {
         (pages != 7).then_some(0x9000_0000)
     }
 
-    fn map_memory(&mut self, pages: u64, _: Option<Pci>) -> Option<(u64, u64)> {
-        Some((0x7000_0000, pages << 12))
+    fn map_memory(&mut self, pages: u64, _: Option<Pci>) -> Result<(u64, u64), bool> {
+        match pages {
+            3 => Err(true),
+            4 => Err(false),
+            _ => Ok((0x7000_0000, pages << 12)),
+        }
     }
 
     fn console(&mut self, _: u32, bytes: &[u8]) {
@@ -834,6 +838,14 @@ fn dma_memory_is_mapped_in_bounded_runs_and_ports_take_widths() {
         call(&mut system, &mut user, A, call::MAP, [dma, 1, 0, 0]),
         Error::BadAddress.code()
     );
+    let used = system.processes[&A].used;
+    for (pages, charged) in [(3, 3), (4, 3)] {
+        assert_eq!(
+            call(&mut system, &mut user, A, call::MAP, [dma, pages, 0x2000, 0]),
+            Error::NoMemory.code()
+        );
+        assert_eq!(system.processes[&A].used, used + charged);
+    }
     assert_eq!(
         call(
             &mut system,
