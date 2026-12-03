@@ -19,7 +19,8 @@ const DE_CFG: u32 = 0xc001_1029;
 const DE_CFG_LFENCE_SERIALIZE: u64 = 1 << 1;
 /// "Genu", the first four bytes of the vendor string in EBX of leaf 0.
 const INTEL_VENDOR: u32 = 0x756e_6547;
-/// Bits of `ENTRY_WORK`, written as literals in `entry_barrier!`.
+/// Bits of `ENTRY_WORK`, written as literals in `entry_barrier!` and
+/// `exit_barrier!`.
 const ENTRY_IBPB: u8 = 1;
 const ENTRY_CLEAR_HISTORY: u8 = 2;
 const ENTRY_IBRS: u8 = 4;
@@ -59,8 +60,9 @@ pub(super) use exit_barrier;
 /// On entry from user mode, when the interrupt frame whose code segment
 /// sits `$cs` bytes above `rsp` came from there, runs what `ENTRY_WORK` asks
 /// for: the kernel value of `IA32_SPEC_CTRL` before the first indirect
-/// branch, IBPB before the first return, and the branch history clear. The LFENCE keeps a mispredicted user mode check from running ahead
-/// without them. Keeps every register and changes only the flags. The
+/// branch, IBPB before the first return, and the branch history clear. The
+/// LFENCE keeps a mispredicted user mode check from running ahead without
+/// them. Keeps every register and changes only the flags. The
 /// `global_asm!` that uses it passes `entry` and `kernel_spec`.
 macro_rules! entry_barrier {
     ($cs:literal) => {

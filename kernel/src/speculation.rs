@@ -279,6 +279,24 @@ mod tests {
     }
 
     #[test]
+    fn user_mode_keeps_the_kernel_value_unless_ibrs_is_set_on_entry() {
+        for report in [
+            CpuReport {
+                leaf_7_edx: ARCH_CAPABILITIES,
+                capabilities: IBRS_ALL,
+                ..CpuReport::default()
+            },
+            CpuReport {
+                extended_21_eax: AUTOMATIC_IBRS,
+                ..CpuReport::default()
+            },
+        ] {
+            let mitigations = Mitigations::for_cpu(report);
+            assert_eq!(mitigations.user_spec_ctrl(), mitigations.spec_ctrl());
+        }
+    }
+
+    #[test]
     fn capabilities_count_only_when_the_cpu_reports_the_register() {
         let mitigations = Mitigations::for_cpu(CpuReport {
             capabilities: IBRS_ALL,
