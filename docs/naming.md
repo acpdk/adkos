@@ -50,9 +50,9 @@ by the previous release, which a rollback may return to (`adkfs` mounts format
 - **Identifier**: a reverse domain name, such as `org.example.calc`, as on
   Android, Apple systems, Flatpak and D-Bus: lowercase letters, digits and
   `_`, 3 to 5 parts. A publisher without a domain uses its code host, such as
-  `io.github.<user>.<app>`, as Flathub does. A `-` in a domain or user name is
-  written `_`, which neither holds, so two names never map to one identifier;
-  the last part is the publisher's own choice, not derived from anything.
+  `io.github.<user>.<app>`, as Flathub does, on a host whose user names never
+  hold `_`. A `-` in a domain or such a user name is written `_`, so two names
+  never map to one identifier; the last part is the publisher's own choice.
 - **Identity** is the pair (publisher key, identifier), as Apple prefixes the
   team and MSIX adds the publisher to the name. A package with a known
   identifier and an unrelated key is a different capsule and never updates the
