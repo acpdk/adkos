@@ -44,11 +44,12 @@ fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
     for entry in entries {
         let entry = entry?;
         let path = entry.path();
-        if entry.file_type()?.is_dir() {
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
             if path.file_name().is_some_and(|name| name != "target") {
                 files.extend(rust_files(&path)?);
             }
-        } else if path.extension().is_some_and(|extension| extension == "rs") {
+        } else if kind.is_file() && path.extension().is_some_and(|extension| extension == "rs") {
             files.push(path);
         }
     }
