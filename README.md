@@ -135,7 +135,7 @@ swtpm the TPM scenarios are skipped; `ADKOS_REQUIRE_TOOLS=1`, which CI sets,
 makes a missing tool fail instead. Scenarios that need a CPU feature the host
 lacks are still skipped. Run
 `cargo xtask` with no command to list them all, including `lint`, `verify`
-(Kani), `deny`, `miri`, `loom`, `sanitize`, `coverage`, `fuzz`, `mutants` and `semver`.
+(Kani), `deny`, `miri`, `loom`, `timing`, `sanitize`, `coverage`, `fuzz`, `mutants` and `semver`.
 
 ## Continuous integration
 
