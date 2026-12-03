@@ -28,6 +28,10 @@ pub use user::{AddressSpace, LARGE, PAGE, enter_user, leave_user, set_kernel_sta
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 const LOWER_HALF_ENTRIES: usize = 256;
 const PRESENT: u64 = 1;
+/// Every entry that maps nothing is all zeros, so its address is frame 0,
+/// which the frame allocator never hands out: L1TF cannot read anything
+/// through it.
+const NOT_PRESENT: u64 = 0;
 const HUGE: u64 = 1 << 7;
 const WRITABLE: u64 = 1 << 1;
 const USER: u64 = 1 << 2;
@@ -175,7 +179,7 @@ fn unmap_lower_half(physical_offset: u64) {
         core::ptr::with_exposed_provenance_mut::<[u64; 512]>((physical_offset + root) as usize);
     // SAFETY: the root table is mapped through the physical window and the lower half is no longer used once the kernel runs.
     unsafe {
-        (&mut *table)[..LOWER_HALF_ENTRIES].fill(0);
+        (&mut *table)[..LOWER_HALF_ENTRIES].fill(NOT_PRESENT);
         asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags));
     }
 }
@@ -300,7 +304,7 @@ fn unmap_page(virtual_address: u64) -> bool {
     };
     // SAFETY: the page is no longer used, and `invlpg` drops its stale translation.
     unsafe {
-        *entry = 0;
+        *entry = NOT_PRESENT;
         asm!("invlpg [{}]", in(reg) virtual_address, options(nostack, preserves_flags));
     }
     true

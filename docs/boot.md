@@ -339,6 +339,8 @@ kernel stack of the next thread on every switch.
   entry-ibpb=...`); what is still missing is listed in Known debt. Against
   Spectre v1, call numbers and handle indices from user mode are masked to
   their bound without a branch before they select code or a table entry.
+  Against L1TF, every page table entry that maps nothing is all zeros, so it
+  points at frame 0, and the frame allocator never hands out the first MiB.
 - **Syscalls.** `int 0x80` (the only gate user code may raise) takes the call
   number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and
   returns in `rax`; negative values are errors. Only `queue`, `submit` and
