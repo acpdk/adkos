@@ -108,6 +108,12 @@ const SCENARIOS: [(&str, Check); 27] = [
         )
     }),
     ("isolates_device_dma_with_an_amd_iommu", |esp| {
+        if qemu::version().is_some_and(|version| version < (7, 1)) {
+            return skip(
+                "QEMU before 7.1 logs AMD-Vi page faults without their type",
+                true,
+            );
+        }
         boots(
             Machine::new(esp.to_path_buf())
                 .cpus(2)
@@ -184,7 +190,7 @@ const SCENARIOS: [(&str, Check); 27] = [
 ];
 
 /// A scenario that cannot run here: the host CPU lacks a feature, or a tool
-/// (`tool` is true) is not installed.
+/// (`tool` is true) is missing or too old.
 #[derive(Debug)]
 struct Skipped {
     reason: String,
