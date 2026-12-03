@@ -42,8 +42,9 @@ fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
     let entries =
         fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
     for entry in entries {
-        let path = entry?.path();
-        if path.is_dir() {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
             if path.file_name().is_some_and(|name| name != "target") {
                 files.extend(rust_files(&path)?);
             }
