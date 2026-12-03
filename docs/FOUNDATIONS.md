@@ -617,13 +617,16 @@ The debt that puts the pillars at risk is closed before anything else is built.
 3. Flush in `block` and its drivers, and the `adkfs` journal ordered by it, so
    that a power loss with the disk's write cache on cannot corrupt a volume;
    the property tests then let writes land in any order between flushes;
-   and authenticated data and metadata (a hash tree whose root is sealed, or
-   AEAD with a counter per block), so any block changed or replayed offline is
-   detected:
+   and authenticated data and metadata (a hash tree, or AEAD with a counter
+   per block, whose root or counter is bound to a monotonic counter in TPM NV
+   memory, since a sealed blob alone can be restored with an old disk), so any
+   block changed or replayed offline is detected:
    a new on-disk format, approved by Ivan.
 4. Complete isolation: KASLR for the physical window, heap and stacks;
-   transient execution mitigations chosen per CPU from `ARCH_CAPABILITIES`
-   (eIBRS or IBRS, IBPB and VERW between domains of different trust, no
+   transient execution mitigations chosen per CPU from `ARCH_CAPABILITIES` on
+   Intel and from CPUID, family, model and microcode revision on AMD
+   (eIBRS or IBRS, IBPB and VERW between domains of different trust, VERW
+   before idle on CPUs with TSA, whose microcode must be current, no
    capsules of different trust on SMT siblings at once); constant-time AES
    (AES-NI, with a bitsliced fallback) and a constant-time check in CI for
    every primitive that handles a secret; bus mastering enabled only for a
