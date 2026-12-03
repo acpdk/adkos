@@ -25,8 +25,9 @@ and proves a crate with Kani only when something it builds from changed
 nightly run and manual runs prove every crate.
 
 `nightly` fuzzes each target for ten minutes, runs the host unit tests under
-ThreadSanitizer and AddressSanitizer, then runs cargo mutants over the files
-listed in `.cargo/mutants.toml`; it goes red on a fuzzer crash, a sanitizer
+ThreadSanitizer and AddressSanitizer and the boot scenarios with the kernel
+under KASAN, then runs cargo mutants over the files listed in
+`.cargo/mutants.toml`; it goes red on a fuzzer crash, a sanitizer or KASAN
 report, an undetected mutant or a timeout. Equivalent mutants are excluded by
 file, column, function and mutation, not by line, so moving code keeps the run
 green; editing one of those lines turns it red until its entry is checked. The

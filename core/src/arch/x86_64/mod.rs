@@ -253,6 +253,25 @@ pub fn map_page(virtual_address: u64, mut allocate: impl FnMut() -> Option<u64>)
     true
 }
 
+/// Maps `physical` read-only at `virtual_address`, unless something is mapped there.
+#[cfg(kasan)]
+pub fn map_read_only(
+    virtual_address: u64,
+    physical: u64,
+    allocate: impl FnMut() -> Option<u64>,
+) -> bool {
+    let Some(entry) = leaf(root_table(), virtual_address, false, allocate) else {
+        return false;
+    };
+    // SAFETY: `leaf` returns a valid entry of a mapped page table, and a present entry is kept.
+    unsafe {
+        if *entry & PRESENT == 0 {
+            *entry = physical & ADDRESS | PRESENT | no_execute();
+        }
+    }
+    true
+}
+
 pub fn map_registers(
     virtual_address: u64,
     physical: u64,

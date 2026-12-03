@@ -137,7 +137,8 @@ swtpm the TPM scenarios are skipped; `ADKOS_REQUIRE_TOOLS=1`, which CI sets,
 makes a missing tool fail instead. Scenarios that need a CPU feature the host
 lacks are still skipped. Run
 `cargo xtask` with no command to list them all, including `lint`, `verify`
-(Kani), `deny`, `miri`, `loom`, `timing`, `sanitize`, `coverage`, `fuzz`, `mutants` and `semver`.
+(Kani), `deny`, `miri`, `loom`, `timing`, `sanitize`, `kasan`, `coverage`, `fuzz`, `mutants` and
+`semver`; `build --kasan` and `run --kasan` build or boot the kernel under KASAN.
 
 ## Continuous integration
 
@@ -148,7 +149,7 @@ CI runs in three tiers on GitHub-hosted runners, described in
 |-----------|----------------------------------------|-------------------------------------------------------------------|
 | `ci-fast` | every pull request and the merge queue | generated protocol code, size budget, lint, dependency checks, host unit tests, public API check (`semver`) |
 | `ci-full` | every pull request, the merge queue, merge and night | boot scenarios, coverage, Miri, Loom, timing, short fuzzing and Kani, as parallel jobs (skipped when a pull request changes only Markdown) |
-| `nightly` | every night                            | long fuzzing, long property tests, ASan and TSan on host tests, mutation testing |
+| `nightly` | every night                            | long fuzzing, long property tests, ASan and TSan on host tests, boot scenarios under KASAN, mutation testing |
 
 Both `ci-fast` and `ci-full` must pass before a pull request is merged; the
 merge queue runs them again, in full but without `semver`, on the pull

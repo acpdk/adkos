@@ -186,7 +186,7 @@ not stop to wait for him.
 | ASan, TSan | `nightly` | memory errors and data races in the host tests | `no_std` code as it runs on the target |
 | `cargo mutants` | `nightly` | tests that miss a change in the files of `.cargo/mutants.toml` | files not listed |
 | CodeQL | every pull request (GitHub code scanning) | security patterns in the Rust and workflow code | logic specific to adkos |
-| KASAN | being added | out-of-bounds and use-after-free on the kernel heap, booted in QEMU | memory outside the heap |
+| KASAN | `nightly` | out-of-bounds and use-after-free in the kernel's heap, stacks, globals and freed frames, on the boot scenarios in QEMU | device registers, the boot function's own frame, and reuse of a freed heap block (no quarantine) |
 
 Code that touches the hardware (assembly, MMIO, interrupts, live page tables
 and DMA through the IOMMU) is beyond every host tool. QEMU checks it today,

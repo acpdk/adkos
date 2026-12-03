@@ -82,6 +82,8 @@ const PROGRAM_DOMAIN: &[u8] = b"adkos-program-1\0";
 pub enum Profile {
     Debug,
     Release,
+    /// Release, with the kernel built under KASAN on the nightly toolchain.
+    Kasan,
 }
 
 impl Profile {
@@ -93,8 +95,52 @@ impl Profile {
         match self {
             Self::Debug => "debug",
             Self::Release => "release",
+            Self::Kasan => "kasan",
         }
     }
+
+    /// The directory Cargo builds into.
+    const fn cargo_directory(self) -> &'static str {
+        match self {
+            Self::Debug => "debug",
+            Self::Release | Self::Kasan => "release",
+        }
+    }
+}
+
+/// Outline checks, so the runtime can skip addresses without shadow; stack
+/// redzones are poisoned through calls for the same reason. The mapping
+/// offset puts the shadow of the kernel half at `0xffff_9000_0000_0000`.
+const KASAN_FLAGS: &str = "-C relocation-model=pie -C code-model=kernel --cfg kasan \
+    -Zsanitizer=kernel-address -Cllvm-args=-asan-instrumentation-with-call-threshold=0 \
+    -Cllvm-args=-asan-mapping-offset=0xdfffa00000000000 \
+    -Cllvm-args=-asan-max-inline-poisoning-size=0 -Cllvm-args=-asan-use-after-return=never \
+    -Cllvm-args=-asan-globals=1 -Cllvm-args=-asan-stack=1 -Cforce-frame-pointers=yes";
+
+/// The kernel under KASAN: nightly, with `core` and `alloc` instrumented too.
+fn kasan_kernel() -> Result<PathBuf> {
+    let toolchain = std::env::var("ADKOS_NIGHTLY").unwrap_or_else(|_| "nightly".into());
+    let target = target_directory().join("kasan");
+    let mut command = Command::new("rustup");
+    command
+        .current_dir(workspace())
+        .env("ADKOS_PUBLIC_KEY", public_key_path())
+        .env("RUSTFLAGS", KASAN_FLAGS)
+        .args([
+            "run",
+            &toolchain,
+            "cargo",
+            "build",
+            "--release",
+            "-Zbuild-std=core,alloc",
+        ])
+        .args(["--package", KERNEL.package, "--target", KERNEL.target])
+        .arg("--target-dir")
+        .arg(&target);
+    run(&mut command).map_err(|error| {
+        format!("{error}\nkasan needs: rustup toolchain install {toolchain} --component rust-src")
+    })?;
+    Ok(target.join(KERNEL.target).join("release").join(KERNEL.file))
 }
 
 pub fn workspace() -> PathBuf {
@@ -222,6 +268,10 @@ pub fn system(profile: Profile) -> Result<PathBuf> {
         fs::remove_dir_all(&esp)?;
     }
     for artifact in [LOADER, KERNEL] {
+        if matches!(profile, Profile::Kasan) && artifact.package == KERNEL.package {
+            install(&kasan_kernel()?, &esp.join(artifact.destination))?;
+            continue;
+        }
         let mut command = cargo();
         command.args([
             "build",
@@ -230,13 +280,21 @@ pub fn system(profile: Profile) -> Result<PathBuf> {
             "--target",
             artifact.target,
         ]);
-        if let Profile::Release = profile {
+        if !matches!(profile, Profile::Debug) {
             command.arg("--release");
         }
+        let mut target = target_directory();
+        if matches!(profile, Profile::Kasan) {
+            target = target.join("kasan-loader");
+            command
+                .env("ADKOS_KASAN", "1")
+                .arg("--target-dir")
+                .arg(&target);
+        }
         run(&mut command)?;
-        let built = target_directory()
+        let built = target
             .join(artifact.target)
-            .join(profile.directory())
+            .join(profile.cargo_directory())
             .join(artifact.file);
         install(&built, &esp.join(artifact.destination))?;
     }
@@ -266,11 +324,11 @@ fn initrd(profile: Profile) -> Result<Vec<u8>> {
         ])
         .arg("--target-dir")
         .arg(&target);
-    if let Profile::Release = profile {
+    if !matches!(profile, Profile::Debug) {
         command.arg("--release");
     }
     run(&mut command)?;
-    let built = target.join(KERNEL.target).join(profile.directory());
+    let built = target.join(KERNEL.target).join(profile.cargo_directory());
     let programs = USER_PROGRAMS
         .iter()
         .map(|name| Ok((*name, fs::read(built.join(name))?)))

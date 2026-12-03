@@ -15,7 +15,7 @@ use build::Profile;
 type Result<T = ()> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 const USAGE: &str = "\
-usage: cargo xtask <command> [--release]
+usage: cargo xtask <command> [--release | --kasan]
        cargo xtask verify [<crate> [--since <rev>]]
        cargo xtask semver [--since <rev>]
        cargo xtask miri [--shard <n>/<count>]
@@ -25,6 +25,8 @@ commands:
   run        build and boot adkos in QEMU, serial console on stdio
   test       run host unit tests and boot scenarios in QEMU
   scenarios  run the boot scenarios in QEMU, without the host unit tests
+  kasan      run the boot scenarios with the kernel under KASAN (needs the
+             nightly rust-src component); `--kasan` builds or runs it alone
   idl        generate libs/proto from the protocols in idl/; `idl --check`
              only fails if the generated code is out of date
   lint       check formatting and run clippy for every target
@@ -51,7 +53,7 @@ commands:
              loom, timing, a short fuzz, then verify: for every merge
   ci         same as ci-full
   nightly    ten minutes of fuzzing per target, long property tests, sanitizers,
-             then mutants";
+             the boot scenarios under KASAN, then mutants";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -65,7 +67,11 @@ fn main() -> ExitCode {
 }
 
 fn execute(args: &[String]) -> Result {
-    let profile = Profile::from_flag(args.iter().any(|arg| arg == "--release"));
+    let profile = if args.iter().any(|arg| arg == "--kasan") {
+        Profile::Kasan
+    } else {
+        Profile::from_flag(args.iter().any(|arg| arg == "--release"))
+    };
     let command = args.first().map(String::as_str);
     let mut shard = None;
     let proofs = if command == Some("verify") {
@@ -74,8 +80,9 @@ fn execute(args: &[String]) -> Result {
         shard = Shard::parse(&args[1..])?;
         Proofs::default()
     } else {
-        let allowed =
-            |arg: &str| arg == "--release" || (command == Some("idl") && arg == "--check");
+        let allowed = |arg: &str| {
+            arg == "--release" || arg == "--kasan" || (command == Some("idl") && arg == "--check")
+        };
         // `semver` checks its own options.
         let options = if command == Some("semver") {
             &[]
@@ -93,6 +100,7 @@ fn execute(args: &[String]) -> Result {
         Some("run") => qemu::Machine::new(build::system(profile)?).interactive(),
         Some("test") => test(profile),
         Some("scenarios") => scenarios::run_all(profile),
+        Some("kasan") => scenarios::run_all(Profile::Kasan),
         Some("idl") => idl::run(&build::workspace(), args.iter().any(|arg| arg == "--check")),
         Some("lint") => lint(),
         Some("size") => size::check(&build::workspace()),
@@ -123,7 +131,12 @@ fn execute(args: &[String]) -> Result {
             let fuzzed = fuzz(600);
             let properties = long_properties();
             let sanitized = sanitize();
-            mutants().and(fuzzed).and(properties).and(sanitized)
+            let kasan = scenarios::run_all(Profile::Kasan);
+            mutants()
+                .and(fuzzed)
+                .and(properties)
+                .and(sanitized)
+                .and(kasan)
         }
         _ => Err(USAGE.into()),
     }
