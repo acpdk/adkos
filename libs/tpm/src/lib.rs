@@ -360,6 +360,9 @@ pub fn pcr_values(response: &[u8]) -> Result<[[u8; DIGEST]; 2], u32> {
 /// over its new nonce and the caller's.
 pub fn unsealed(response: &[u8], session: &Session, nonce: &[u8; NONCE]) -> Result<Vec<u8>, u32> {
     let mut reader = body(response)?;
+    if response[..2] != SESSIONS.to_be_bytes() {
+        return Err(MALFORMED);
+    }
     let len = usize::try_from(reader.u32().ok_or(MALFORMED)?).map_err(|_| MALFORMED)?;
     let parameters = reader.take(len).ok_or(MALFORMED)?;
     let mut fields = Reader(parameters);

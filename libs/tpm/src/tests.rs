@@ -206,6 +206,9 @@ fn the_salt_session_key_and_mask_match_the_specification() {
     let len = u32::try_from(trailing.len()).unwrap().to_be_bytes();
     trailing[2..6].copy_from_slice(&len);
     assert_eq!(unsealed(&trailing, &session, &ours), Err(MALFORMED));
+    let mut untagged = answer(&cipher, ENCRYPT);
+    untagged[..2].copy_from_slice(&NO_SESSIONS.to_be_bytes());
+    assert_eq!(unsealed(&untagged, &session, &ours), Err(MALFORMED));
     let mut flipped = cipher.clone();
     flipped[0] ^= 1;
     assert_eq!(
