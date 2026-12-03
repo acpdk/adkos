@@ -478,8 +478,11 @@ multi-function devices) and lists each function under `/dev` as
 - **Supervisor.** Every driver and service is supervised. When one is
   killed, the kernel first clears bus mastering on the PCI device it was
   given, so the device can no longer write into memory that is about to be
-  freed. Then it starts the same program again, up to three times, with the
-  same handle table: its channel ends never close, so its peers keep their
+  freed, and has the IOMMU drop the driver's mappings. If the IOMMU cannot,
+  the kernel keeps every frame of that process until reboot instead of
+  reusing memory the device may still reach, and leaves bus mastering off.
+  Then it starts the same program again, up to three times, with the same
+  handle table: its channel ends never close, so its peers keep their
   handles and simply wait. Bus mastering comes back for the new instance,
   which resets its device before using it. A clean exit is never restarted.
   The boot check supervises the code-writing fault program with two restarts

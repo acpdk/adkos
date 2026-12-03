@@ -62,18 +62,21 @@ impl UserAccess for Access<'_> {
         self.map_physical(physical, size, (false, true))
     }
 
-    fn map_memory(&mut self, pages: u64, device: Option<Pci>) -> Option<(u64, u64)> {
-        let physical = crate::allocate_contiguous(u32::try_from(pages).ok()?)?;
-        let reachable = device.is_none_or(|pci| crate::iommu::map(&pci, physical, pages));
-        let address = reachable
-            .then(|| self.map_physical(physical, pages * PAGE, (true, false)))
-            .flatten();
-        if address.is_none() {
+    fn map_memory(&mut self, pages: u64, device: Option<Pci>) -> Result<(u64, u64), bool> {
+        let physical = u32::try_from(pages)
+            .ok()
+            .and_then(crate::allocate_contiguous)
+            .ok_or(false)?;
+        let Some(address) = self.map_physical(physical, pages * PAGE, (true, false)) else {
             for page in 0..pages {
                 crate::free_frame(physical + page * PAGE);
             }
-        }
-        address.map(|address| (address, physical))
+            return Err(false);
+        };
+        device
+            .is_none_or(|pci| crate::iommu::map(&pci, physical, pages))
+            .then_some((address, physical))
+            .ok_or(true)
     }
 
     fn map_heap(&mut self, pages: u64) -> Option<u64> {
@@ -205,7 +208,7 @@ fn random_page(start: u64) -> u64 {
 pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
     scheduler::spawn(Box::new(move |_| {
         loop {
-            let run = run(id, image.bytes(), argument);
+            let (run, cleared) = run(id, image.bytes(), argument);
             let killed = matches!(run.outcome, Some(UserOutcome::Killed { .. }));
             let (restart, events) = {
                 let mut system = SYSTEM.lock();
@@ -215,6 +218,7 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
             if let Some((attempt, attempts)) = restart {
                 report(id, &run);
                 if let Some(pci) = SYSTEM.lock().device(id)
+                    && cleared
                     && crate::iommu::allows_dma(&pci)
                 {
                     bus_master(&pci, true);
@@ -271,7 +275,7 @@ fn bus_master(pci: &adkos_kernel::process::Pci, on: bool) {
     );
 }
 
-fn run(id: u32, image: &[u8], argument: u64) -> UserRun {
+fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
     let executable = Executable::parse(image, Machine::X86_64)
         .ok()
         .filter(Executable::relocatable);
@@ -286,7 +290,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> UserRun {
         released: 0,
     };
     let Some(mut space) = AddressSpace::new(crate::allocate_frame) else {
-        return run;
+        return (run, true);
     };
     let loaded = executable.is_some_and(|executable| load(&mut space, &executable, code))
         && (0..STACK_PAGES).all(|page| {
@@ -305,10 +309,11 @@ fn run(id: u32, image: &[u8], argument: u64) -> UserRun {
         enter(&mut session, root, code + executable.entry(), top, argument);
         run.outcome = session.outcome;
     }
-    if let Some(pci) = SYSTEM.lock().device(id) {
+    let device = SYSTEM.lock().device(id);
+    let cleared = device.is_none_or(|pci| {
         bus_master(&pci, false);
-        crate::iommu::clear(&pci);
-    }
+        crate::iommu::clear(&pci)
+    });
     if space.large_pages() > 0 {
         let _guard = OUTPUT.lock();
         let _ = writeln!(
@@ -317,8 +322,17 @@ fn run(id: u32, image: &[u8], argument: u64) -> UserRun {
             space.large_pages()
         );
     }
-    (run.frames, run.released) = space.release(crate::free_frame);
-    run
+    if cleared {
+        (run.frames, run.released) = space.release(crate::free_frame);
+    } else {
+        (run.frames, _) = space.release(|_| {});
+        let _guard = OUTPUT.lock();
+        let _ = writeln!(
+            Serial::attach(),
+            "adkos: process {id} keeps its frames: iommu could not clear its domain"
+        );
+    }
+    (run, cleared)
 }
 
 fn load(space: &mut AddressSpace, executable: &Executable<'_>, base: u64) -> bool {
