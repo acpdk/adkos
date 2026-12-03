@@ -83,7 +83,9 @@ level, and new fields are added at the end with a higher `@since`.
 - A **launcher** is an ordinary capsule with no privilege. It asks the session
   to start a capsule through a `launch` protocol and never receives that
   capsule's handles. It places the windows of what it started, but cannot read
-  their contents or their input; it sees a title and an icon. Changing the
+  their contents or their input; it sees a title and an icon. It may propose
+  an object for the capsule it starts, but the session grants it only after the
+  person confirms it on the trusted path. Changing the
   desktop is changing the launcher capsule. The current shell becomes the first
   launcher, a text one.
 
@@ -142,7 +144,9 @@ no launcher.
     standard;
   - only on machines with an IOMMU: without one they are not loaded;
   - with quotas, like every capsule;
-  - signed, in the transparency log and rolled out in waves, like any package;
+  - signed, in the transparency log and rolled out in waves, like any package
+    (a development profile may run an unpublished build on its own machine,
+    as [developing](developers.md#development-profile) describes);
   - installed explicitly by the device owner, through the profile.
 - "Foreign drivers are never run" still means no code from other systems in
   any form: no driver VM, compatibility layer or binary module

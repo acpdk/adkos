@@ -116,21 +116,29 @@ jobs:
       - run: cargo xtask coverage
 
   miri:
+    name: miri (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          cache-key: ci-full-miri
+          cache-key: ci-full-miri-${{ matrix.shard }}
           save-cache: ${{ env.SAVE_CACHE }}
           nightly: "true"
           tools: ""
-      - run: cargo xtask miri
+      - run: cargo xtask miri --shard "$SHARD/$SHARDS"
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
 
   loom:
     needs: changes
