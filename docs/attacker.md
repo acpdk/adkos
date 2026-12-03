@@ -10,16 +10,17 @@ code.
 ## When it runs
 
 - **Every week on `main`**, as a scheduled task. It attacks what changed
-  since the previous run, then one area of the [targets](#targets) in turn,
-  so every area is attacked at least once every two months.
+  since the previous run, then one of the
+  [areas](#areas-for-the-weekly-rotation) in turn, so every area is attacked
+  at least once every nine weeks.
 - **On every pull request that touches `core`, `kernel`, `boot`, the user
-  runtime (`user/src/lib.rs`) or a library that parses untrusted input or
+  runtime or services (`user`), or a library that parses untrusted input or
   guards a secret** (`abi`, `ring`, `wire`, `proto`, `serve`, `fs`, `elf`,
-  `initrd`, `acpi`, `net`, `crypto`, `sign`, `keys`, `tpm`, `vault`), as part
-  of the pull request audit. There it attacks the diff and everything the
-  diff can reach.
+  `initrd`, `acpi`, `net`, `hid`, `shell`, `crypto`, `sign`, `keys`, `tpm`,
+  `vault`), as part of the pull request audit. There it attacks the diff and
+  everything the diff can reach.
 
-Once at the end of each stage the maintainer also gives the same prompt to a
+Once at the end of each phase the maintainer also gives the same prompt to a
 model from another company, by hand, for a view that does not share our blind
 spots.
 
