@@ -109,7 +109,10 @@ const SCENARIOS: [(&str, Check); 27] = [
     }),
     ("isolates_device_dma_with_an_amd_iommu", |esp| {
         if qemu::version().is_some_and(|version| version < (7, 1)) {
-            return skip("QEMU before 7.1 logs AMD-Vi page faults without their type", true);
+            return skip(
+                "QEMU before 7.1 logs AMD-Vi page faults without their type",
+                true,
+            );
         }
         boots(
             Machine::new(esp.to_path_buf())

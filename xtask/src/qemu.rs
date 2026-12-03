@@ -690,7 +690,10 @@ mod tests {
             parse_version("QEMU emulator version 6.2.0 (Debian 1:6.2+dfsg-2ubuntu6)\n"),
             Some((6, 2))
         );
-        assert_eq!(parse_version("QEMU emulator version 10.1.0\n"), Some((10, 1)));
+        assert_eq!(
+            parse_version("QEMU emulator version 10.1.0\n"),
+            Some((10, 1))
+        );
         assert_eq!(parse_version("qemu: not found"), None);
     }
 
