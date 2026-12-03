@@ -614,8 +614,9 @@ The debt that puts the pillars at risk is closed before anything else is built.
 3. Flush in `block` and its drivers, and the `adkfs` journal ordered by it, so
    that a power loss with the disk's write cache on cannot corrupt a volume;
    the property tests then let writes land in any order between flushes;
-   and authenticated metadata (a hash tree whose root is sealed, or AEAD with
-   a counter per block), so blocks changed or replayed offline are detected:
+   and authenticated data and metadata (a hash tree whose root is sealed, or
+   AEAD with a counter per block), so any block changed or replayed offline is
+   detected:
    a new on-disk format, approved by Ivan.
 4. Complete isolation: KASLR for the physical window, heap and stacks;
    transient execution mitigations chosen per CPU from `ARCH_CAPABILITIES`
