@@ -242,9 +242,11 @@ stops its timer and halts. The kernel reports `cpus=` (enabled in the MADT)
 and `online=` (CPUs that reported ready). Only the first thread of each core
 is started (the SMT level of CPUID leaf 0xB, or leaf 0x8000001E on AMD CPUs
 without it, says which APIC ID bits number the threads), so two processes never
-run at once on siblings that share buffers. A CPU or hypervisor that reports
-neither leaf is taken as one thread per core, and a guest trusts the topology
-its hypervisor reports. Up to 64 CPUs are
+run at once on siblings that share buffers. A CPU that reports neither leaf
+but has hyper-threading is read from the legacy fields (logical IDs per
+package in leaf 1, cores per package in leaf 4 or 0x80000008); without a core
+count only one processor per package starts. A guest trusts the topology its
+hypervisor reports. Up to 64 CPUs are
 started; xAPIC mode cannot address APIC IDs above 255.
 
 Each of those stacks sits above an unmapped guard page, so an overflow raises a

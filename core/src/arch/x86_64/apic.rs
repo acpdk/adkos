@@ -4,11 +4,12 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use adkos_acpi::PmTimer;
 use adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW;
+use adkos_kernel::cores::legacy_smt_bits;
 
 use super::gdt::MAX_CPUS;
 use super::interrupts::{SPURIOUS_VECTOR, TIMER_VECTOR};
 use super::port::Port;
-use super::{cpu, read_msr, write_msr};
+use super::{AMD_VENDOR, INTEL_VENDOR, cpu, read_msr, write_msr};
 
 const APIC_BASE: u32 = 0x1b;
 const MESSAGE_ADDRESS: u64 = 0xfee0_0000;
@@ -16,6 +17,8 @@ const GLOBAL_ENABLE: u64 = 1 << 11;
 const X2APIC_ENABLE: u64 = 1 << 10;
 const X2APIC_SUPPORTED: u32 = 1 << 21;
 const TOPOLOGY_EXTENSIONS: u32 = 1 << 22;
+/// CPUID leaf 1, EDX.
+const HYPER_THREADING: u32 = 1 << 28;
 const X2APIC_REGISTERS: u32 = 0x800;
 const BASE_ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 const SPURIOUS: u32 = 0xf0;
@@ -163,18 +166,35 @@ pub fn initial_id() -> u32 {
 
 /// How many low APIC ID bits number the threads of one core: the SMT level of
 /// CPUID leaf 0xB or, on AMD CPUs without it, the threads per compute unit of
-/// leaf 0x8000001E; zero when the CPU reports neither.
+/// leaf 0x8000001E; otherwise what the legacy fields of leaves 1, 4 and
+/// 0x80000008 give, and zero on a CPU without hyper-threading.
 pub fn smt_bits() -> u32 {
     if let Some(leaf) = topology().filter(|leaf| (leaf.ecx >> 8) & 0xff == 1) {
         return leaf.eax & 0x1f;
     }
-    if __cpuid(0x8000_0000).eax < 0x8000_001e || __cpuid(0x8000_0001).ecx & TOPOLOGY_EXTENSIONS == 0
-    {
+    let extended = __cpuid(0x8000_0000).eax;
+    if extended >= 0x8000_001e && __cpuid(0x8000_0001).ecx & TOPOLOGY_EXTENSIONS != 0 {
+        return (((__cpuid(0x8000_001e).ebx >> 8) & 0xff) + 1)
+            .next_power_of_two()
+            .trailing_zeros();
+    }
+    let leaf_1 = __cpuid(1);
+    if leaf_1.edx & HYPER_THREADING == 0 {
         return 0;
     }
-    (((__cpuid(0x8000_001e).ebx >> 8) & 0xff) + 1)
-        .next_power_of_two()
-        .trailing_zeros()
+    legacy_smt_bits((leaf_1.ebx >> 16) & 0xff, legacy_core_ids(extended))
+}
+
+/// The core IDs per package: leaf 4 on Intel, leaf 0x80000008 on AMD.
+fn legacy_core_ids(extended: u32) -> Option<u32> {
+    let vendor = __cpuid(0).ebx;
+    if vendor == INTEL_VENDOR && __cpuid(0).eax >= 4 {
+        Some((__cpuid_count(4, 0).eax >> 26) + 1)
+    } else if vendor == AMD_VENDOR && extended >= 0x8000_0008 {
+        Some((__cpuid(0x8000_0008).ecx & 0xff) + 1)
+    } else {
+        None
+    }
 }
 
 fn topology() -> Option<CpuidResult> {
