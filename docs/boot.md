@@ -401,8 +401,8 @@ multi-function devices) and lists each function under `/dev` as
   is reset before the driver exits, so it can no longer reach the DMA memory
   that is freed with the process.
 
-Each driver's DMA is confined to its own IOMMU domain (Intel VT-d, with
-interrupt remapping where every unit supports it, or AMD-Vi); the limits are
+Each driver's DMA is confined to its own IOMMU domain (Intel VT-d or AMD-Vi,
+with interrupt remapping where every unit supports it); the limits are
 in [Known debt](FOUNDATIONS.md#known-debt). Without an IOMMU a driver with a
 DMA handle can make its device reach any memory, so DMA is only given to
 drivers.
