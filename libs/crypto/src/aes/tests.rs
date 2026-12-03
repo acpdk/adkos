@@ -2,7 +2,27 @@ extern crate std;
 
 use std::format;
 
-use super::{Aes256, INVERSE, SBOX, Xts, multiply, tables};
+use super::{Aes256, Xts, double, multiply, substitute, substitute_back};
+
+/// The S-box and its inverse from their definition, as a reference for the circuit.
+fn tables() -> ([u8; 256], [u8; 256]) {
+    let mut forward = [0; 256];
+    let mut inverse = [0; 256];
+    for value in 0..=255u8 {
+        let reciprocal = (1..=255u8)
+            .find(|&candidate| multiply(value, candidate) == 1)
+            .unwrap_or(0);
+        let byte = reciprocal
+            ^ reciprocal.rotate_left(1)
+            ^ reciprocal.rotate_left(2)
+            ^ reciprocal.rotate_left(3)
+            ^ reciprocal.rotate_left(4)
+            ^ 0x63;
+        forward[usize::from(value)] = byte;
+        inverse[usize::from(byte)] = value;
+    }
+    (forward, inverse)
+}
 
 #[test]
 fn multiplies_in_the_aes_field() {
@@ -11,17 +31,24 @@ fn multiplies_in_the_aes_field() {
     assert_eq!(multiply(0x80, 2), 0x1b);
     assert_eq!(multiply(0, 0xff), 0);
     assert_eq!(multiply(0xff, 1), 0xff);
+    assert!((0..=255u8).all(|byte| double(byte) == multiply(byte, 2)));
 }
 
 #[test]
-fn builds_the_standard_boxes_at_run_time() {
+fn the_circuit_matches_the_standard_boxes_for_every_byte() {
     let (forward, inverse) = tables();
-    assert_eq!((forward, inverse), (SBOX, INVERSE));
     assert_eq!(
         [forward[0x00], forward[0x01], forward[0x53], forward[0xff]],
         [0x63, 0x7c, 0xed, 0x16]
     );
-    assert!((0..=255u8).all(|byte| inverse[usize::from(forward[usize::from(byte)])] == byte));
+    for start in (0..=255u8).step_by(32) {
+        let bytes: [u8; 32] = core::array::from_fn(|index| start + index as u8);
+        let expected = bytes.map(|byte| forward[usize::from(byte)]);
+        assert_eq!(substitute(bytes), expected);
+        let back = bytes.map(|byte| inverse[usize::from(byte)]);
+        assert_eq!(substitute_back(bytes), back);
+    }
+    assert_eq!(substitute([0x53]), [0xed]);
 }
 
 #[test]
