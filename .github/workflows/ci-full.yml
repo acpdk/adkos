@@ -53,8 +53,10 @@ jobs:
           code=true
           if [ "$EVENT" = pull_request ]; then
             files=$(git diff --name-only --no-renames "origin/$BASE...HEAD")
-            printf '%s\n' "$files"
-            grep -qvE '\.md$' <<<"$files" || code=false
+            # grep: 0 found a non-Markdown file, 1 found none, 2 or more failed.
+            status=0
+            grep -qvE '\.md$' <<<"$files" || status=$?
+            case $status in 0) ;; 1) code=false ;; *) exit "$status" ;; esac
           fi
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
 
