@@ -7,18 +7,19 @@ use std::path::Path;
 
 use crate::Result;
 
-const KERNEL_LINES: usize = 8_000;
-const UNSAFE_SITES: usize = 220;
+const KERNEL_LINES: usize = 7_600;
+const UNSAFE_SITES: usize = 205;
 
 const KERNEL_CRATES: [&str; 2] = ["core/src", "kernel/src"];
 const SOURCE_ROOTS: [&str; 6] = ["boot", "core", "kernel", "libs", "user", "fuzz"];
-const UNSAFE_FORMS: [&str; 4] = ["unsafe {", "unsafe fn", "unsafe impl", "unsafe extern"];
+const UNSAFE_FORMS: [&str; 4] = ["unsafe {", "unsafe fn", "unsafe impl", "#[unsafe("];
+const TEST_MODULES: [&str; 3] = ["tests", "fuzz", "proofs"];
 
 pub fn check(workspace: &Path) -> Result {
     let mut kernel = 0;
     for crate_path in KERNEL_CRATES {
         for file in rust_files(&workspace.join(crate_path))? {
-            if !is_test_file(&file) {
+            if !is_test_file(file.strip_prefix(workspace)?) {
                 kernel += code_lines(&fs::read_to_string(&file)?);
             }
         }
@@ -38,7 +39,9 @@ pub fn check(workspace: &Path) -> Result {
 
 fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
     let mut files = Vec::new();
-    for entry in fs::read_dir(directory)? {
+    let entries =
+        fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
+    for entry in entries {
         let path = entry?.path();
         if path.is_dir() {
             if path.file_name().is_some_and(|name| name != "target") {
@@ -51,40 +54,56 @@ fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
     Ok(files)
 }
 
+/// Test and proof modules (`tests`, `fuzz`, `proofs`) as their own file or directory.
 fn is_test_file(path: &Path) -> bool {
-    path.file_stem().is_some_and(|stem| stem == "tests")
-        || path.components().any(|part| part.as_os_str() == "tests")
+    let is_test = |name: &std::ffi::OsStr| TEST_MODULES.iter().any(|module| name == *module);
+    path.file_stem().is_some_and(is_test) || path.components().any(|part| is_test(part.as_os_str()))
 }
 
-/// Non-blank lines that are not comments, up to an inline `mod tests`.
+/// Non-blank lines that are not comments, outside inline `cfg(test)` and
+/// `cfg(kani)` modules.
 fn code_lines(source: &str) -> usize {
     let mut lines = source.lines().map(str::trim).peekable();
     let mut count = 0;
     while let Some(line) = lines.next() {
-        if line == "#[cfg(test)]"
+        let gated = line == "#[cfg(test)]" || line == "#[cfg(kani)]";
+        if gated
             && lines
                 .peek()
-                .is_some_and(|next| next.starts_with("mod tests {"))
+                .is_some_and(|next| next.starts_with("mod ") && next.ends_with('{'))
         {
-            break;
-        }
-        if !line.is_empty() && !line.starts_with("//") {
+            skip_block(&mut lines);
+        } else if !line.is_empty() && !line.starts_with("//") {
             count += 1;
         }
     }
     count
 }
 
+fn skip_block<'a>(lines: &mut impl Iterator<Item = &'a str>) {
+    let mut depth = 0_isize;
+    for line in lines {
+        depth += line.matches('{').count().cast_signed() - line.matches('}').count().cast_signed();
+        if depth <= 0 {
+            return;
+        }
+    }
+}
+
+/// `unsafe` blocks, functions, impls and attributes, and `unsafe extern`
+/// blocks; `unsafe extern "abi" fn(...)` pointer types are not sites.
 fn unsafe_sites(source: &str) -> usize {
     source
         .lines()
         .map(str::trim)
         .filter(|line| !line.starts_with("//"))
         .map(|line| {
+            let extern_block = line.contains("unsafe extern") && line.ends_with('{');
             UNSAFE_FORMS
                 .iter()
                 .map(|form| line.matches(form).count())
                 .sum::<usize>()
+                + usize::from(extern_block)
         })
         .sum()
 }
@@ -95,7 +114,7 @@ mod tests {
 
     #[test]
     fn code_lines_skip_blanks_comments_and_inline_tests() {
-        let source = "fn a() {}\n\n// note\n/// doc\nfn b() {}\n#[cfg(test)]\nmod tests {\n    fn c() {}\n}\n";
+        let source = "fn a() {}\n\n// note\n/// doc\n#[cfg(kani)]\nmod proofs {\n    fn p() { q() }\n}\nfn b() {}\n#[cfg(test)]\nmod tests {\n    fn c() {}\n}\n";
         assert_eq!(code_lines(source), 2);
     }
 
@@ -106,14 +125,23 @@ mod tests {
 
     #[test]
     fn unsafe_sites_count_each_form_and_skip_comments() {
-        let source = "unsafe fn f() { unsafe { g() } }\nunsafe impl Send for T {}\n// unsafe {\n#![forbid(unsafe_code)]\nunsafe extern \"C\" {}\n";
-        assert_eq!(unsafe_sites(source), 4);
+        let source = "unsafe fn f() { unsafe { g() } }\nunsafe impl Send for T {}\n// unsafe {\n#![forbid(unsafe_code)]\nunsafe extern \"C\" {\n#[unsafe(no_mangle)]\n";
+        assert_eq!(unsafe_sites(source), 5);
+    }
+
+    #[test]
+    fn unsafe_function_pointer_types_are_not_sites() {
+        assert_eq!(
+            unsafe_sites("    read: unsafe extern \"efiapi\" fn(*mut u8) -> Status,\n"),
+            0
+        );
     }
 
     #[test]
     fn test_files_are_recognized_by_name_and_directory() {
         assert!(is_test_file(Path::new("kernel/src/process/tests.rs")));
         assert!(is_test_file(Path::new("kernel/src/tests/pci_tests.rs")));
+        assert!(is_test_file(Path::new("kernel/src/process/proofs.rs")));
         assert!(!is_test_file(Path::new("kernel/src/process.rs")));
     }
 }
