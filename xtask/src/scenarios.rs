@@ -31,7 +31,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 26] = [
+const SCENARIOS: [(&str, Check); 27] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -132,6 +132,10 @@ const SCENARIOS: [(&str, Check); 26] = [
     (
         "keeps_users_encrypted_with_a_tpm",
         keeps_users_encrypted_with_a_tpm,
+    ),
+    (
+        "throttles_passwords_on_a_full_volume",
+        throttles_passwords_on_a_full_volume,
     ),
     (
         "keeps_users_sealed_with_a_crb_tpm",
@@ -952,6 +956,34 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
             .into());
         }
     }
+    Ok(())
+}
+
+/// Filling the volume must not stop failed passwords being counted.
+fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf()).boot()?;
+    session.sees("adkos: process 18 says users ok tpm=no")?;
+    session.sees("adkos: process 9 says shell ready")?;
+    session.type_serial("do /user/ana create hunter2\ryes\r")?;
+    session.expect("created ana")?;
+    for index in 0..200 {
+        session.type_serial(&format!("new /file/fill{index} dir\r"))?;
+    }
+    session.expect("adkos: process 9 says error: Full")?;
+    session.type_serial("help /dev\r")?;
+    session.expect("fields: name kind base count")?;
+    session.type_serial("do /user/ana unlock a\rdo /user/ana unlock b\rdo /user/ana unlock c\rdo /user/ana unlock d\r")?;
+    for line in [
+        "error: wrong password",
+        "error: wrong password",
+        "error: wrong password",
+        "error: too many attempts, wait",
+    ] {
+        session.expect(&format!("adkos: process 9 says {line}"))?;
+    }
+    thread::sleep(Duration::from_millis(1500));
+    session.type_serial("do /user/ana unlock hunter2\r")?;
+    session.expect("adkos: process 9 says unlocked ana")?;
     Ok(())
 }
 

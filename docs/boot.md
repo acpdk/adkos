@@ -665,7 +665,10 @@ locks, fails with a wrong password, unlocks, reads the note back, checks that
 the shell cannot read `/file/users`, hits the attempt limit, changes the
 password and unlocks with the new one, and checks that neither the note, the
 file system magic, the names nor the passwords reach the disk or the console
-in clear text.
+in clear text. `users` creates each user's attempt counter with the user, records
+each attempt before it checks the password, and refuses the attempt when the
+counter cannot be written; `throttles_passwords_on_a_full_volume` fills the
+volume and still expects the attempt limit, and the right password afterwards.
 
 ### Sessions, the powerbox and confirmations
 
