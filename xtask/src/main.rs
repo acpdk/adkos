@@ -36,14 +36,18 @@ commands:
   fuzz       fuzz the parsers, a minute each (needs cargo-fuzz and nightly)
   fuzz-short the short fuzz of ci-full: ten seconds per parser
   mutants    find parser and handle changes that no test notices (needs cargo-mutants)
+  loom       explore every interleaving of the shared-memory ring under Loom
+  sanitize   host unit tests under AddressSanitizer and ThreadSanitizer (needs
+             the nightly rust-src component)
   semver     fail if the public API of the app library or the protocols breaks
              without a new version, against where HEAD left <rev> (default
              origin/main; needs cargo-semver-checks)
   ci-fast    idl --check, lint, deny and host unit tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug and release, coverage, miri,
-             a short fuzz, then verify: for every merge
+             loom, a short fuzz, then verify: for every merge
   ci         same as ci-full
-  nightly    ten minutes of fuzzing per target, long property tests, then mutants";
+  nightly    ten minutes of fuzzing per target, long property tests, sanitizers,
+             then mutants";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -94,6 +98,8 @@ fn execute(args: &[String]) -> Result {
         Some("fuzz") => fuzz(60),
         Some("fuzz-short") => fuzz(SHORT_FUZZ_SECONDS),
         Some("mutants") => mutants(),
+        Some("loom") => loom(),
+        Some("sanitize") => sanitize(),
         Some("semver") => semver(&args[1..]),
         Some("ci-fast") => ci_fast(),
         Some("ci" | "ci-full") => {
@@ -102,13 +108,15 @@ fn execute(args: &[String]) -> Result {
             scenarios::run_all(Profile::from_flag(true))?;
             coverage()?;
             miri(None)?;
+            loom()?;
             fuzz(SHORT_FUZZ_SECONDS)?;
             Proofs::default().verify()
         }
         Some("nightly") => {
             let fuzzed = fuzz(600);
             let properties = long_properties();
-            mutants().and(fuzzed).and(properties)
+            let sanitized = sanitize();
+            mutants().and(fuzzed).and(properties).and(sanitized)
         }
         _ => Err(USAGE.into()),
     }
@@ -326,11 +334,64 @@ fn lint() -> Result {
 
 fn deny() -> Result {
     run(build::cargo().args(["deny", "--workspace", "check"]))?;
-    // The fuzz crate is its own workspace; this same deny.toml applies to it.
-    run(build::cargo().args(["deny", "--manifest-path", "fuzz/Cargo.toml", "check"])).map_err(
-        |error| format!("{error}\ndeny needs cargo-deny: cargo install --locked cargo-deny").into(),
-    )
+    // fuzz/ and loom/ are workspaces of their own; this same deny.toml applies.
+    for manifest in ["fuzz/Cargo.toml", "loom/Cargo.toml"] {
+        run(build::cargo().args(["deny", "--manifest-path", manifest, "check"])).map_err(
+            |error| format!("{error}\ndeny needs cargo-deny: cargo install --locked cargo-deny"),
+        )?;
+    }
+    Ok(())
 }
+
+/// Loom runs on the stable toolchain, in its own workspace; optimised, since
+/// it replays each model once per interleaving.
+fn loom() -> Result {
+    run(build::cargo().args(["test", "--release", "--manifest-path", "loom/Cargo.toml"]))
+}
+
+/// The sanitizers instrument the standard library too, so it is rebuilt with
+/// them (`-Zbuild-std`), each into a target directory of its own.
+fn sanitize() -> Result {
+    let toolchain = nightly_toolchain();
+    for sanitizer in ["thread", "address"] {
+        let flags = format!("-Zsanitizer={sanitizer}");
+        let mut test = nightly_cargo(&toolchain);
+        test.env("RUSTFLAGS", &flags)
+            .env("RUSTDOCFLAGS", &flags)
+            .env("CARGO_TARGET_DIR", format!("target/sanitize-{sanitizer}"))
+            // Tests unwind anyway, and build-std must agree on one strategy.
+            .env("CARGO_PROFILE_DEV_PANIC", "unwind")
+            // The heap check asks for an impossible block on purpose and
+            // expects it to fail, not to abort the process. Kernel tests leak
+            // their fixtures to get `'static` data, so leaks are not checked.
+            .env("ASAN_OPTIONS", "allocator_may_return_null=1:detect_leaks=0")
+            .env("TSAN_OPTIONS", "allocator_may_return_null=1")
+            .args([
+                "test",
+                "-Zbuild-std",
+                "--target",
+                HOST_TARGET,
+                "--no-fail-fast",
+            ])
+            .args(["--lib", "--tests"])
+            // xtask is build tooling that runs rustfmt and QEMU, not adkos code.
+            .args(
+                build::HOST_PACKAGES
+                    .iter()
+                    .filter(|package| **package != "xtask")
+                    .flat_map(|package| ["--package", package]),
+            );
+        run(&mut test).map_err(|error| {
+            format!(
+                "{error}\nsanitize needs: rustup toolchain install {toolchain} --component rust-src"
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// The sanitizers need an explicit target so `-Zsanitizer` skips build scripts.
+const HOST_TARGET: &str = "x86_64-unknown-linux-gnu";
 
 /// Libraries whose unit tests Miri interprets in seconds, run as one job.
 const MIRI_PACKAGES: [&str; 17] = [
