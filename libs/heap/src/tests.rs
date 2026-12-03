@@ -10,6 +10,7 @@ use super::{CHUNK_PAGES, Heap, PAGE, RETURN_PAGES, Source};
 #[derive(Debug)]
 struct Pages {
     given: Vec<(NonNull<u8>, usize)>,
+    returned: Vec<(NonNull<u8>, usize)>,
     limit: usize,
     refuse: bool,
 }
@@ -32,21 +33,14 @@ impl Source for Pages {
         let Some(index) = found.filter(|_| !self.refuse) else {
             return false;
         };
-        self.given.remove(index);
-        // SAFETY: the block was allocated in `pages` with this layout and is no longer listed.
-        unsafe {
-            dealloc(
-                block.as_ptr(),
-                Layout::from_size_align(count * PAGE, PAGE).unwrap(),
-            );
-        };
+        self.returned.push(self.given.remove(index));
         true
     }
 }
 
 impl Drop for Pages {
     fn drop(&mut self) {
-        for &(block, pages) in &self.given {
+        for &(block, pages) in self.given.iter().chain(&self.returned) {
             // SAFETY: each block was allocated in `pages` with this layout.
             unsafe {
                 dealloc(
@@ -61,6 +55,7 @@ impl Drop for Pages {
 fn heap(limit: usize) -> Heap<Pages> {
     Heap::new(Pages {
         given: Vec::new(),
+        returned: Vec::new(),
         limit,
         refuse: false,
     })
