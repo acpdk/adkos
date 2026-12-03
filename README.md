@@ -133,7 +133,8 @@ cargo xtask test    # host unit tests, then boot scenarios in QEMU
 
 Add `--release` to `build`, `run` or `test` for an optimised build. If OVMF is
 somewhere unusual, set `ADKOS_OVMF_CODE` and `ADKOS_OVMF_VARS`. Without
-swtpm the TPM scenarios are skipped; `ADKOS_REQUIRE_TOOLS=1`, which CI sets,
+swtpm the TPM scenarios are skipped, and before QEMU 7.1 the AMD-Vi DMA
+scenario is; `ADKOS_REQUIRE_TOOLS=1`, which CI sets,
 makes a missing tool fail instead. Scenarios that need a CPU feature the host
 lacks are still skipped. Run
 `cargo xtask` with no command to list them all, including `lint`, `verify`

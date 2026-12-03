@@ -408,6 +408,24 @@ fn forward(stream: impl Read + Send + 'static, prefix: &'static str, lines: Send
 }
 
 #[must_use]
+pub fn version() -> Option<(u32, u32)> {
+    let output = Command::new("qemu-system-x86_64")
+        .arg("--version")
+        .output()
+        .ok()?;
+    parse_version(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn parse_version(text: &str) -> Option<(u32, u32)> {
+    let mut numbers = text
+        .split_whitespace()
+        .nth(3)?
+        .split('.')
+        .map(|part| part.parse().ok());
+    Some((numbers.next()??, numbers.next()??))
+}
+
+#[must_use]
 pub fn has_tpm() -> bool {
     Command::new("swtpm")
         .arg("--version")
@@ -665,6 +683,16 @@ fn fs_error(error: adkos_fs::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_qemu_version() {
+        assert_eq!(
+            parse_version("QEMU emulator version 6.2.0 (Debian 1:6.2+dfsg-2ubuntu6)\n"),
+            Some((6, 2))
+        );
+        assert_eq!(parse_version("QEMU emulator version 10.1.0\n"), Some((10, 1)));
+        assert_eq!(parse_version("qemu: not found"), None);
+    }
 
     #[test]
     fn printable_strips_terminal_escapes_and_control_characters() {
