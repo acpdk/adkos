@@ -4,6 +4,7 @@ mod build;
 mod idl;
 mod qemu;
 mod scenarios;
+mod size;
 mod slots;
 
 use std::error::Error;
@@ -29,6 +30,7 @@ commands:
   idl        generate libs/proto from the protocols in idl/; `idl --check`
              only fails if the generated code is out of date
   lint       check formatting and run clippy for every target
+  size       fail if the kernel's lines or the unsafe sites exceed their budget
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>` proves
              one crate, and `--since <rev>` skips it when nothing it builds
              from changed since <rev>
@@ -46,7 +48,7 @@ commands:
   semver     fail if the public API of the app library or the protocols breaks
              without a new version, against where HEAD left <rev> (default
              origin/main; needs cargo-semver-checks)
-  ci-fast    idl --check, lint, deny and host unit tests: minutes, for every pull request
+  ci-fast    idl --check, size, lint, deny and host unit tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug and release, coverage, miri,
              loom, timing, a short fuzz, then verify: for every merge
   ci         same as ci-full
@@ -101,6 +103,7 @@ fn execute(args: &[String]) -> Result {
         Some("kasan") => scenarios::run_all(Profile::Kasan),
         Some("idl") => idl::run(&build::workspace(), args.iter().any(|arg| arg == "--check")),
         Some("lint") => lint(),
+        Some("size") => size::check(&build::workspace()),
         Some("verify") => proofs.verify(),
         Some("deny") => deny(),
         Some("miri") => miri(shard),
@@ -141,6 +144,7 @@ fn execute(args: &[String]) -> Result {
 
 fn ci_fast() -> Result {
     idl::run(&build::workspace(), true)?;
+    size::check(&build::workspace())?;
     lint()?;
     deny()?;
     host_tests()

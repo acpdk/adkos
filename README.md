@@ -145,7 +145,7 @@ describes them and an optional self-hosted runner.
 
 | Tier      | When                                   | What it runs                                                      |
 |-----------|----------------------------------------|-------------------------------------------------------------------|
-| `ci-fast` | every pull request                     | generated protocol code, lint, dependency checks, host unit tests, public API check (`semver`) |
+| `ci-fast` | every pull request                     | generated protocol code, size budget, lint, dependency checks, host unit tests, public API check (`semver`) |
 | `ci-full` | every pull request, merge and night    | boot scenarios, coverage, Miri, Loom, timing, short fuzzing and Kani, as parallel jobs (skipped when a pull request changes only Markdown) |
 | `nightly` | every night                            | long fuzzing, long property tests, ASan and TSan on host tests, boot scenarios under KASAN, mutation testing |
 

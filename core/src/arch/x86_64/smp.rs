@@ -3,6 +3,7 @@ use core::ptr::with_exposed_provenance_mut;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use adkos_bootinfo::{MemoryKind, MemoryRegion};
+use adkos_kernel::cores::one_thread_per_core;
 
 pub use super::gdt::MAX_CPUS;
 use super::{
@@ -139,10 +140,9 @@ pub fn start_processors(
     processors: &[u32],
 ) -> Result<usize, &'static str> {
     let me = apic::id();
-    let mut others = processors
-        .iter()
-        .copied()
-        .filter(|&id| id != me && apic::addressable(id))
+    let mut others = one_thread_per_core(me, processors, apic::smt_bits())
+        .into_iter()
+        .filter(|&id| apic::addressable(id))
         .peekable();
     if others.peek().is_none() {
         return Ok(1);
