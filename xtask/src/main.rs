@@ -16,6 +16,7 @@ const USAGE: &str = "\
 usage: cargo xtask <command> [--release]
        cargo xtask verify [<crate> [--since <rev>]]
        cargo xtask semver [--since <rev>]
+       cargo xtask miri [--shard <n>/<count>]
 
 commands:
   build      build the loader and the kernel into an EFI system partition
@@ -29,7 +30,8 @@ commands:
              one crate, and `--since <rev>` skips it when nothing it builds
              from changed since <rev>
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
-  miri       run the kernel and library unit tests under Miri (needs the nightly miri component)
+  miri       run the kernel and library unit tests under Miri (needs the nightly miri component);
+             `--shard <n>/<count>` runs only shard n (from 0) of count, for parallel runners
   coverage   fail if host unit tests reach fewer lines than before (needs cargo-llvm-cov)
   fuzz       fuzz the parsers, a minute each (needs cargo-fuzz and nightly)
   fuzz-short the short fuzz of ci-full: ten seconds per parser
@@ -57,8 +59,12 @@ fn main() -> ExitCode {
 fn execute(args: &[String]) -> Result {
     let profile = Profile::from_flag(args.iter().any(|arg| arg == "--release"));
     let command = args.first().map(String::as_str);
+    let mut shard = None;
     let proofs = if command == Some("verify") {
         Proofs::parse(&args[1..])?
+    } else if command == Some("miri") {
+        shard = Shard::parse(&args[1..])?;
+        Proofs::default()
     } else {
         let allowed =
             |arg: &str| arg == "--release" || (command == Some("idl") && arg == "--check");
@@ -83,7 +89,7 @@ fn execute(args: &[String]) -> Result {
         Some("lint") => lint(),
         Some("verify") => proofs.verify(),
         Some("deny") => deny(),
-        Some("miri") => miri(),
+        Some("miri") => miri(shard),
         Some("coverage") => coverage(),
         Some("fuzz") => fuzz(60),
         Some("fuzz-short") => fuzz(SHORT_FUZZ_SECONDS),
@@ -95,7 +101,7 @@ fn execute(args: &[String]) -> Result {
             scenarios::run_all(Profile::from_flag(false))?;
             scenarios::run_all(Profile::from_flag(true))?;
             coverage()?;
-            miri()?;
+            miri(None)?;
             fuzz(SHORT_FUZZ_SECONDS)?;
             Proofs::default().verify()
         }
@@ -393,13 +399,52 @@ fn nightly_cargo(toolchain: &str) -> Command {
     command
 }
 
-fn miri() -> Result {
+/// One of `count` equal parts of the Miri jobs, so CI can spread them over
+/// runners; job `i` belongs to shard `i % count`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Shard {
+    index: usize,
+    count: usize,
+}
+
+impl Shard {
+    fn parse(args: &[String]) -> Result<Option<Self>> {
+        let [flag, value] = args else {
+            return match args {
+                [] => Ok(None),
+                _ => Err(format!("miri takes only --shard <n>/<count>\n\n{USAGE}").into()),
+            };
+        };
+        let parsed = value
+            .split_once('/')
+            .and_then(|(index, count)| Some((index.parse().ok()?, count.parse().ok()?)));
+        match parsed {
+            Some((index, count)) if flag == "--shard" && index < count => {
+                Ok(Some(Self { index, count }))
+            }
+            _ => {
+                Err(format!("bad shard {flag} {value}: want --shard <n>/<count>, n < count").into())
+            }
+        }
+    }
+
+    fn holds(shard: Option<Self>, job: usize) -> bool {
+        shard.is_none_or(|shard| job % shard.count == shard.index)
+    }
+}
+
+fn miri(shard: Option<Shard>) -> Result {
     let toolchain = nightly_toolchain();
     let fast: Vec<&str> = MIRI_PACKAGES
         .iter()
         .flat_map(|package| ["--package", package])
         .collect();
-    let jobs: Vec<&[&str]> = std::iter::once(&fast[..]).chain(MIRI_SLOW).collect();
+    let jobs: Vec<&[&str]> = std::iter::once(&fast[..])
+        .chain(MIRI_SLOW)
+        .enumerate()
+        .filter(|(job, _)| Shard::holds(shard, *job))
+        .map(|(_, job)| job)
+        .collect();
     let packages = jobs
         .iter()
         .flat_map(|job| job.iter().take_while(|arg| **arg != "--"));
@@ -573,6 +618,34 @@ mod tests {
 
     fn options(text: &str) -> Vec<String> {
         text.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn miri_shards_split_every_job_once() -> Result {
+        assert_eq!(Shard::parse(&[])?, None);
+        let jobs = 1 + MIRI_SLOW.len();
+        for count in 1..=jobs + 1 {
+            for job in 0..jobs {
+                let owners = (0..count)
+                    .map(|index| Shard::parse(&options(&format!("--shard {index}/{count}"))))
+                    .collect::<Result<Vec<_>>>()?
+                    .into_iter()
+                    .filter(|shard| Shard::holds(*shard, job))
+                    .count();
+                assert_eq!(owners, 1, "job {job} of {count} shards");
+            }
+        }
+        for bad in [
+            "--shard",
+            "--shard 6/6",
+            "--shard 0/0",
+            "--shard 1",
+            "--part 0/2",
+            "--shard 0/2 x",
+        ] {
+            assert!(Shard::parse(&options(bad)).is_err(), "{bad}");
+        }
+        Ok(())
     }
 
     #[test]
