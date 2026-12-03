@@ -15,6 +15,8 @@ pub const BLOCK: usize = 512;
 pub const MAX_NAME: usize = 255;
 pub const MAX_BLOCKS: u64 = 1 << 48;
 pub const MAX_FILE: u64 = 1 << 56;
+/// The length of the key that tags the blocks of a sealed volume.
+pub const SEAL_KEY: usize = seal::KEY;
 
 const MAGIC: [u8; 8] = *b"adkfs\0\0\x05";
 const PREVIOUS_MAGIC: [u8; 8] = *b"adkfs\0\0\x04";
@@ -249,7 +251,7 @@ impl<D: Device> Fs<D> {
         device: D,
         blocks: u64,
         key: [u8; 16],
-        seal: [u8; seal::KEY],
+        seal: [u8; SEAL_KEY],
     ) -> Result<Self> {
         Self::format_volume(device, blocks, key, Some(seal))
     }
@@ -328,7 +330,7 @@ impl<D: Device> Fs<D> {
     /// volumes of earlier formats mount as they are, unauthenticated, and
     /// report no [`Fs::epoch`], which a caller that needs a sealed volume
     /// checks.
-    pub fn mount_sealed(device: D, seal: [u8; seal::KEY]) -> Result<Self> {
+    pub fn mount_sealed(device: D, seal: [u8; SEAL_KEY]) -> Result<Self> {
         Self::mount_volume(device, Some(seal))
     }
 

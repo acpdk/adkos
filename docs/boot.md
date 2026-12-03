@@ -674,9 +674,13 @@ the machine secret is zero and only the password protects the keys.
   encrypted: `users` makes and seals a new machine secret, `files` writes
   `adkos-crypt`, the length and the sealed blob to sector 0, and the file
   system lives from sector 1 on, every block encrypted with AES-256-XTS under
-  a key derived from the machine secret, with the block number as the tweak;
+  a key derived from the machine secret, with the block number as the tweak,
+  and the volume is sealed (format 6) under a second key derived from that
+  one;
 - a disk whose first sector starts with `adkos-crypt` is opened by sending
-  the blob to `users`, which unseals it;
+  the blob to `users`, which unseals it, and mounts only if it is sealed, so
+  an encrypted volume of format 5 or older is refused rather than read
+  unauthenticated;
 - a plain `adkfs` disk mounts unencrypted (`encrypted=no`), and `users` keeps
   its sealed blob in `/file/users/machine`.
 
