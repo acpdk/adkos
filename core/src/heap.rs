@@ -9,6 +9,10 @@ const END: u64 = 0xffff_e000_0000_0000;
 const PAGE: usize = 4096;
 const SMALLEST: usize = 16;
 const CLASSES: usize = 40;
+#[cfg(kasan)]
+use crate::kasan::REDZONE;
+#[cfg(not(kasan))]
+const REDZONE: usize = 0;
 
 pub struct Heap {
     free: [usize; CLASSES],
@@ -26,6 +30,7 @@ pub struct KernelHeap;
 
 // SAFETY: blocks are only handed out once, each is at least as large and aligned as its layout, and the lists are guarded by a lock.
 unsafe impl GlobalAlloc for KernelHeap {
+    #[cfg_attr(kasan, sanitize(address = "off"))]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let Some((class, size)) = class(layout) else {
             return null_mut();
@@ -37,13 +42,20 @@ unsafe impl GlobalAlloc for KernelHeap {
         let block = heap.free[class];
         // SAFETY: the block came from a free list, so it is mapped, unused and holds the next free block.
         heap.free[class] = unsafe { *with_exposed_provenance_mut::<usize>(block) };
+        #[cfg(kasan)]
+        crate::kasan::allocated(block as u64, layout.size() as u64, size as u64);
         with_exposed_provenance_mut(block)
     }
 
+    #[cfg_attr(kasan, sanitize(address = "off"))]
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        if let Some((class, _)) = class(layout) {
+        if let Some((class, size)) = class(layout) {
             let mut heap = HEAP.lock();
             heap.push(class, pointer.expose_provenance());
+            #[cfg(kasan)]
+            crate::kasan::poison(pointer.addr() as u64, size as u64, crate::kasan::HEAP_FREED);
+            #[cfg(not(kasan))]
+            let _ = size;
         }
     }
 }
@@ -53,6 +65,7 @@ impl Heap {
         self.mapped
     }
 
+    #[cfg_attr(kasan, sanitize(address = "off"))]
     fn refill(&mut self, class: usize, size: usize) -> bool {
         let span = size.max(PAGE);
         let Some(start) = self
@@ -64,6 +77,10 @@ impl Heap {
         };
         let pages = span / PAGE;
         if crate::free_frames() < pages + pages.div_ceil(512) + 3 {
+            return false;
+        }
+        #[cfg(kasan)]
+        if !crate::kasan::heap_mapped(start, start + span as u64) {
             return false;
         }
         if !(start..start + span as u64)
@@ -80,6 +97,7 @@ impl Heap {
         true
     }
 
+    #[cfg_attr(kasan, sanitize(address = "off"))]
     fn push(&mut self, class: usize, block: usize) {
         // SAFETY: the block is mapped, at least 16 bytes long and owned by the heap.
         unsafe { *with_exposed_provenance_mut::<usize>(block) = self.free[class] };
@@ -90,6 +108,7 @@ impl Heap {
 fn class(layout: Layout) -> Option<(usize, usize)> {
     let size = layout
         .size()
+        .checked_add(REDZONE)?
         .max(layout.align())
         .max(SMALLEST)
         .checked_next_power_of_two()?;

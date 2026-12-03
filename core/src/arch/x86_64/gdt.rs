@@ -9,7 +9,7 @@ pub const USER_DATA: u64 = 0x28 | 3;
 pub const USER_CODE: u64 = 0x30 | 3;
 const ENTRIES: usize = 7;
 pub const DOUBLE_FAULT_STACK: u8 = 1;
-const FAULT_STACK_SIZE: usize = 16 * 1024;
+const FAULT_STACK_SIZE: usize = 16 * 1024 * crate::STACK_SCALE;
 pub const MAX_CPUS: usize = 64;
 
 #[repr(C, packed(4))]

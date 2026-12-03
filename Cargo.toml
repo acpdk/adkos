@@ -35,7 +35,7 @@ adkos-kernel = { path = "kernel" }
 [workspace.lints.rust]
 missing_debug_implementations = "deny"
 unsafe_op_in_unsafe_fn = "deny"
-unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kani)"] }
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kani)", "cfg(kasan)"] }
 
 [workspace.lints.clippy]
 pedantic = { level = "deny", priority = -1 }

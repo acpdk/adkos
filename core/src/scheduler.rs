@@ -11,7 +11,7 @@ use crate::sync::SpinLock;
 
 const STACKS_START: u64 = 0xffff_e000_0000_0000;
 const STACKS_END: u64 = 0xffff_f000_0000_0000;
-const STACK_PAGES: u64 = 16;
+const STACK_PAGES: u64 = 16 * crate::STACK_SCALE as u64;
 const TABLE_RESERVE: u64 = 3;
 
 #[derive(Clone, Copy)]
@@ -128,11 +128,15 @@ pub fn spawn(work: Work) -> bool {
 fn allocate_stack() -> Option<u64> {
     let mut stacks = STACKS.lock();
     if let Some(top) = stacks.free.pop() {
-        return Some(top);
+        return Some(fresh(top));
     }
     let base = stacks.next + PAGE;
     let top = base + STACK_PAGES * PAGE;
     if top > STACKS_END || (crate::free_frames() as u64) < STACK_PAGES + TABLE_RESERVE {
+        return None;
+    }
+    #[cfg(kasan)]
+    if !crate::kasan::stack_mapped(stacks.next, top) {
         return None;
     }
     (base..top)
@@ -140,8 +144,26 @@ fn allocate_stack() -> Option<u64> {
         .all(|page| arch::map_page(page, crate::allocate_frame))
         .then(|| {
             stacks.next = top;
-            top
+            fresh(top)
         })
+}
+
+/// The lowest usable address of the thread stack holding `address`.
+#[cfg(kasan)]
+pub fn stack_bottom(address: u64) -> Option<u64> {
+    let slot = (STACK_PAGES + 1) * PAGE;
+    let stacks = STACKS.lock();
+    (STACKS_START..stacks.next)
+        .contains(&address)
+        .then(|| STACKS_START + (address - STACKS_START) / slot * slot + PAGE)
+}
+
+/// Under KASAN, a stack's shadow is cleared before reuse: frames of a thread
+/// that ended without returning leave their redzones behind.
+fn fresh(top: u64) -> u64 {
+    #[cfg(kasan)]
+    crate::kasan::unpoison(top - STACK_PAGES * PAGE, STACK_PAGES * PAGE);
+    top
 }
 
 pub fn yield_now() {
