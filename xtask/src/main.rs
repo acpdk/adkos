@@ -357,6 +357,9 @@ const MIRI_PACKAGES: [&str; 17] = [
 /// tests pick with `cfg(miri)`), each job its own process so they run side by
 /// side. A job that names a test filter is paired with one that skips it, so
 /// no test is lost.
+/// The fast job, then each of `MIRI_SLOW`.
+const MIRI_JOBS: usize = 1 + MIRI_SLOW.len();
+
 const MIRI_SLOW: [&[&str]; 10] = [
     &["--package", "adkos-kernel", "--", "random_system_calls"],
     &[
@@ -399,8 +402,8 @@ fn nightly_cargo(toolchain: &str) -> Command {
     command
 }
 
-/// One of `count` equal parts of the Miri jobs, so CI can spread them over
-/// runners; job `i` belongs to shard `i % count`.
+/// One of `count` parts of the Miri jobs, so CI can spread them over
+/// runners; job `i` belongs to shard `i % count`, so no shard is empty.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Shard {
     index: usize,
@@ -419,17 +422,18 @@ impl Shard {
             .split_once('/')
             .and_then(|(index, count)| Some((index.parse().ok()?, count.parse().ok()?)));
         match parsed {
-            Some((index, count)) if flag == "--shard" && index < count => {
+            Some((index, count)) if flag == "--shard" && index < count && count <= MIRI_JOBS => {
                 Ok(Some(Self { index, count }))
             }
-            _ => {
-                Err(format!("bad shard {flag} {value}: want --shard <n>/<count>, n < count").into())
-            }
+            _ => Err(format!(
+                "bad shard {flag} {value}: want --shard <n>/<count>, n < count <= {MIRI_JOBS}"
+            )
+            .into()),
         }
     }
 
-    fn holds(shard: Option<Self>, job: usize) -> bool {
-        shard.is_none_or(|shard| job % shard.count == shard.index)
+    fn holds(self, job: usize) -> bool {
+        job % self.count == self.index
     }
 }
 
@@ -442,7 +446,7 @@ fn miri(shard: Option<Shard>) -> Result {
     let jobs: Vec<&[&str]> = std::iter::once(&fast[..])
         .chain(MIRI_SLOW)
         .enumerate()
-        .filter(|(job, _)| Shard::holds(shard, *job))
+        .filter(|(job, _)| shard.is_none_or(|shard| shard.holds(*job)))
         .map(|(_, job)| job)
         .collect();
     let packages = jobs
@@ -623,18 +627,16 @@ mod tests {
     #[test]
     fn miri_shards_split_every_job_once() -> Result {
         assert_eq!(Shard::parse(&[])?, None);
-        let jobs = 1 + MIRI_SLOW.len();
-        for count in 1..=jobs + 1 {
-            for job in 0..jobs {
-                let owners = (0..count)
-                    .map(|index| Shard::parse(&options(&format!("--shard {index}/{count}"))))
-                    .collect::<Result<Vec<_>>>()?
-                    .into_iter()
-                    .filter(|shard| Shard::holds(*shard, job))
-                    .count();
-                assert_eq!(owners, 1, "job {job} of {count} shards");
+        for count in 1..=MIRI_JOBS {
+            let shards = (0..count)
+                .map(|index| Shard::parse(&options(&format!("--shard {index}/{count}"))))
+                .collect::<Result<Vec<_>>>()?;
+            for job in 0..MIRI_JOBS {
+                let owners = shards.iter().flatten().filter(|shard| shard.holds(job));
+                assert_eq!(owners.count(), 1, "job {job} of {count} shards");
             }
         }
+        let too_many = format!("--shard 0/{}", MIRI_JOBS + 1);
         for bad in [
             "--shard",
             "--shard 6/6",
@@ -642,6 +644,8 @@ mod tests {
             "--shard 1",
             "--part 0/2",
             "--shard 0/2 x",
+            "--release",
+            &too_many,
         ] {
             assert!(Shard::parse(&options(bad)).is_err(), "{bad}");
         }
