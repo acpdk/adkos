@@ -211,6 +211,7 @@ struct Mapping {
 struct Memory {
     frames: Vec<u64>,
     references: usize,
+    owner: Owner,
 }
 
 #[derive(Debug)]
@@ -417,7 +418,20 @@ impl System {
             self.report(launched.exit, run.outcome);
             self.release(launched.channel);
             self.release(Object::Process { id: launched.exit });
-            self.repay(launched.parent, launched.lent);
+            let kept = self.hand_over(id, launched.parent);
+            let lent = Quota {
+                messages: launched.lent.messages.saturating_sub(kept.messages),
+                ..launched.lent
+            };
+            self.repay(launched.parent, lent);
+            if let Some(parent) = self
+                .processes
+                .get_mut(&launched.parent.0)
+                .filter(|parent| parent.serial == launched.parent.1)
+            {
+                parent.used += kept.pages;
+                parent.lent += kept.pages;
+            }
         }
         self.doomed.remove(&id);
         let serial = self.processes.get(&id).map(|process| process.serial);
@@ -1132,9 +1146,12 @@ impl System {
         if id == self.memories.len() {
             self.memories.push(None);
         }
+        let process = self.processes.get_mut(&call.id).ok_or(Error::BadHandle)?;
+        process.lent += pages;
         self.memories[id] = Some(Memory {
             frames,
             references: 0,
+            owner: (call.id, process.serial),
         });
         self.grant(call.id, Object::Memory { id }, Rights::ALL)
             .ok_or(Error::NoMemory)
@@ -1901,6 +1918,33 @@ impl System {
         process.programs = process.programs.saturating_add(lent.programs);
     }
 
+    /// Charges to `parent` what the ending process `id` still has out: messages not yet received and
+    /// shared memory not yet freed. Returns that amount, which stays out of the parent's budget.
+    fn hand_over(&mut self, id: u32, parent: Owner) -> Quota {
+        let mut kept = Quota::default();
+        let Some(serial) = self.processes.get(&id).map(|process| process.serial) else {
+            return kept;
+        };
+        let child = Some((id, serial));
+        let messages = self
+            .channels
+            .iter_mut()
+            .flatten()
+            .flat_map(|channel| channel.inbox.iter_mut().flatten());
+        for message in messages.filter(|message| message.sender == child) {
+            message.sender = Some(parent);
+            kept.messages += 1;
+            kept.pages += message.pages;
+        }
+        for memory in self.memories.iter_mut().flatten() {
+            if Some(memory.owner) == child {
+                memory.owner = parent;
+                kept.pages += memory.frames.len() as u64;
+            }
+        }
+        kept
+    }
+
     fn repay_message(&mut self, message: &Message) {
         if let Some(sender) = message.sender {
             let lent = Quota {
@@ -1938,7 +1982,15 @@ impl System {
         if memory.references == 0
             && let Some(memory) = self.memories[id].take()
         {
+            let pages = memory.frames.len() as u64;
             self.freed.extend(memory.frames);
+            self.repay(
+                memory.owner,
+                Quota {
+                    pages,
+                    ..Quota::default()
+                },
+            );
         }
     }
 }

@@ -2861,3 +2861,54 @@ fn a_restart_keeps_charging_what_the_last_run_lent() {
     assert_eq!(system.processes[&A].used, 0);
     assert_eq!(system.processes[&A].lent, 0);
 }
+
+#[test]
+fn shared_memory_stays_charged_across_a_restart_until_it_is_freed() {
+    let (mut system, mut user) = system();
+    system.supervise(A, None, 1);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [2, 0, 0, 0]);
+    let copy = call(
+        &mut system,
+        &mut user,
+        A,
+        call::DUPLICATE,
+        [memory, Rights::ALL.0, FOREVER, 0],
+    );
+    assert_eq!(system.processes[&A].used, 2);
+    assert!(system.restart(A, true).is_some());
+    assert_eq!(system.processes[&A].used, 2);
+    call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
+    assert_eq!(system.processes[&A].used, 2);
+    call(&mut system, &mut user, A, call::CLOSE, [copy, 0, 0, 0]);
+    assert_eq!(system.processes[&A].used, 0);
+    assert_eq!(system.processes[&A].lent, 0);
+}
+
+#[test]
+fn a_message_left_by_an_ended_child_stays_charged_to_its_parent() {
+    let (mut system, mut user, launcher) = launcher();
+    if let Some(parent) = system.processes.get_mut(&A) {
+        parent.budget = 100;
+    }
+    let before = system.processes[&A].used;
+    let (_, talk) = split(launch(&mut system, &mut user, launcher, (0x2000, 5), 60));
+    let child = FIRST_LAUNCHED;
+    let sent = call(
+        &mut system,
+        &mut user,
+        child,
+        call::SEND,
+        [0, 0x5000, 8192, NO_HANDLE],
+    );
+    assert_eq!(sent, 8192);
+    system.finish(child, crate::UserRun::default());
+    assert_eq!(system.processes[&A].used, before + 2);
+    call(
+        &mut system,
+        &mut user,
+        A,
+        call::RECEIVE,
+        [talk, 0x3000, 8192, 0x4000],
+    );
+    assert_eq!(system.processes[&A].used, before);
+}
