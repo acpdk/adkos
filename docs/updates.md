@@ -3,7 +3,7 @@
 How adkos updates itself and its apps. This is a design: nothing here is built
 yet beyond what [boot](boot.md) describes (signed images with a base version
 and security floor, the versioned key list with revocations, measured boot). It is item 11 of the
-[roadmap](FOUNDATIONS.md#roadmap).
+[roadmap](roadmap.md#roadmap).
 
 The goal is an update that is efficient, safe and boring: for the people who
 publish software, for the people who use it, and above all against attackers.

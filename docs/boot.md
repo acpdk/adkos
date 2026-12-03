@@ -511,7 +511,7 @@ multi-function devices) and lists each function under `/dev` as
 
 Each driver's DMA is confined to its own IOMMU domain (Intel VT-d or AMD-Vi,
 with interrupt remapping where every unit supports it); the limits are
-in [Known debt](FOUNDATIONS.md#known-debt). Without an IOMMU a driver with a
+in [Known debt](debt.md#known-debt). Without an IOMMU a driver with a
 DMA handle can make its device reach any memory, so DMA is only given to
 drivers.
 
@@ -548,7 +548,7 @@ key repeat, and keyboards that only speak the report protocol.
 
 ## File system
 
-`libs/fs` is our own file system (`adkfs` v2, format 5) on 512-byte blocks
+`libs/fs` is our own file system (`adkfs` format 5) on 512-byte blocks
 with 64-bit block numbers, tested on the host. Block 0 holds the magic, the
 size, the inode count, the journal length, the head of the orphan list and
 the 128-bit key of the directory hash, then come the journal, the
@@ -668,7 +668,10 @@ locks, fails with a wrong password, unlocks, reads the note back, checks that
 the shell cannot read `/file/users`, hits the attempt limit, changes the
 password and unlocks with the new one, and checks that neither the note, the
 file system magic, the names nor the passwords reach the disk or the console
-in clear text.
+in clear text. `users` creates each user's attempt counter with the user, records
+each attempt before it checks the password, and refuses the attempt when the
+counter cannot be written; `throttles_passwords_on_a_full_volume` fills the
+volume and still expects the attempt limit, and the right password afterwards.
 
 ### Sessions, the powerbox and confirmations
 
