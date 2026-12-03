@@ -8,7 +8,6 @@ license.workspace = true
 publish.workspace = true
 
 [lib]
-test = false
 bench = false
 
 [[bin]]
@@ -68,6 +67,31 @@ bench = false
 
 [[bin]]
 name = "shell"
+test = false
+bench = false
+
+[[bin]]
+name = "nvme"
+test = false
+bench = false
+
+[[bin]]
+name = "ahci"
+test = false
+bench = false
+
+[[bin]]
+name = "xhci"
+test = false
+bench = false
+
+[[bin]]
+name = "shout"
+test = false
+bench = false
+
+[[bin]]
+name = "fetch"
 test = false
 bench = false
 
