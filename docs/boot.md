@@ -314,7 +314,9 @@ kernel stack of the next thread on every switch.
   and every CPU applies what they ask for (`adkos-kernel::speculation` decides,
   with host tests): enhanced IBRS (Intel) or automatic IBRS (AMD) so user
   branch predictions do not steer the kernel, `BHI_DIS_S` against branch
-  history injection, IBPB and a refilled return stack whenever another
+  history injection (on Intel CPUs without it and without `BHI_NO`, Intel's
+  loop of taken branches overwrites the history on every entry from user
+  mode instead), IBPB and a refilled return stack whenever another
   process's address space is loaded, and VERW before every return to user
   mode against MDS-class leaks and AMD TSA. On AMD CPUs open to Retbleed
   (families 0x15 to 0x17 and Hygon 0x18) or SRSO (Zen 3 to 5, families 0x19

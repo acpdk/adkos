@@ -24,6 +24,7 @@ const RETBLEED_FAMILIES: RangeInclusive<u32> = 0x15..=0x18;
 const SRSO_FAMILIES: RangeInclusive<u32> = 0x19..=0x1a;
 /// `IA32_ARCH_CAPABILITIES`.
 const IBRS_ALL: u64 = 1 << 1;
+const BHI_NO: u64 = 1 << 20;
 /// `IA32_SPEC_CTRL`.
 const SPEC_CTRL_IBRS: u64 = 1;
 const SPEC_CTRL_BHI_DIS_S: u64 = 1 << 10;
@@ -32,6 +33,7 @@ const SPEC_CTRL_BHI_DIS_S: u64 = 1 << 10;
 /// `IA32_ARCH_CAPABILITIES`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CpuReport {
+    pub intel: bool,
     pub leaf_1_eax: u32,
     pub leaf_7_edx: u32,
     pub leaf_7_2_edx: u32,
@@ -60,6 +62,18 @@ impl CpuReport {
     }
 }
 
+/// How branch history from user mode is kept from steering kernel branches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchHistory {
+    /// `IA32_SPEC_CTRL.BHI_DIS_S`, set once on each CPU.
+    Disabled,
+    /// Intel CPUs without `BHI_CTRL`: a loop of taken branches overwrites the
+    /// history on every entry from user mode.
+    Cleared,
+    /// The CPU reports `BHI_NO`, or is not an Intel CPU.
+    Unaffected,
+}
+
 /// How indirect branch predictions are kept from crossing into the kernel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BranchRestriction {
@@ -74,8 +88,7 @@ pub enum BranchRestriction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mitigations {
     pub branch_restriction: BranchRestriction,
-    /// `IA32_SPEC_CTRL.BHI_DIS_S`: branch history does not steer kernel branches.
-    pub branch_history: bool,
+    pub branch_history: BranchHistory,
     pub predictor_barrier: PredictorBarrier,
     /// VERW clears CPU buffers before every return to user mode.
     pub clear_buffers: bool,
@@ -124,7 +137,7 @@ impl Mitigations {
             && report.extended_21_eax & LFENCE_ALWAYS_SERIALIZING == 0;
         Self {
             branch_restriction,
-            branch_history: report.leaf_7_2_edx & BHI_CTRL != 0,
+            branch_history: branch_history(report),
             predictor_barrier,
             clear_buffers: report.leaf_7_edx & MD_CLEAR != 0
                 || report.extended_21_eax & VERW_CLEAR != 0,
@@ -140,12 +153,22 @@ impl Mitigations {
         } else {
             0
         };
-        let history = if self.branch_history {
+        let history = if self.branch_history == BranchHistory::Disabled {
             SPEC_CTRL_BHI_DIS_S
         } else {
             0
         };
         ibrs | history
+    }
+}
+
+fn branch_history(report: CpuReport) -> BranchHistory {
+    if report.leaf_7_2_edx & BHI_CTRL != 0 {
+        BranchHistory::Disabled
+    } else if report.intel && !(report.has_capabilities() && report.capabilities & BHI_NO != 0) {
+        BranchHistory::Cleared
+    } else {
+        BranchHistory::Unaffected
     }
 }
 
@@ -160,7 +183,7 @@ mod tests {
             mitigations,
             Mitigations {
                 branch_restriction: BranchRestriction::Missing,
-                branch_history: false,
+                branch_history: BranchHistory::Unaffected,
                 predictor_barrier: PredictorBarrier::Missing,
                 clear_buffers: false,
                 serialize_lfence: false,
@@ -172,13 +195,14 @@ mod tests {
     #[test]
     fn a_recent_intel_cpu_gets_enhanced_ibrs_bhi_ibpb_and_verw() {
         let mitigations = Mitigations::for_cpu(CpuReport {
+            intel: true,
             leaf_7_edx: MD_CLEAR | IBRS_IBPB | ARCH_CAPABILITIES,
             leaf_7_2_edx: BHI_CTRL,
             capabilities: IBRS_ALL,
             ..CpuReport::default()
         });
         assert_eq!(mitigations.branch_restriction, BranchRestriction::Enhanced);
-        assert!(mitigations.branch_history);
+        assert_eq!(mitigations.branch_history, BranchHistory::Disabled);
         assert_eq!(mitigations.predictor_barrier, PredictorBarrier::OnSwitch);
         assert!(mitigations.clear_buffers);
         assert_eq!(
@@ -216,6 +240,36 @@ mod tests {
             ..CpuReport::default()
         });
         assert_eq!(mitigations.spec_ctrl(), SPEC_CTRL_BHI_DIS_S);
+    }
+
+    #[test]
+    fn intel_cpus_without_bhi_control_clear_the_history_on_entry() {
+        let history = |leaf_7_edx, capabilities| {
+            Mitigations::for_cpu(CpuReport {
+                intel: true,
+                leaf_7_edx,
+                capabilities,
+                ..CpuReport::default()
+            })
+            .branch_history
+        };
+        assert_eq!(history(IBRS_IBPB, 0), BranchHistory::Cleared);
+        assert_eq!(history(ARCH_CAPABILITIES, IBRS_ALL), BranchHistory::Cleared);
+        assert_eq!(
+            history(ARCH_CAPABILITIES, BHI_NO),
+            BranchHistory::Unaffected
+        );
+        assert_eq!(history(0, BHI_NO), BranchHistory::Cleared);
+    }
+
+    #[test]
+    fn other_vendors_do_not_clear_the_history() {
+        let mitigations = Mitigations::for_cpu(CpuReport {
+            leaf_1_eax: ZEN_2,
+            extended_8_ebx: AMD_IBPB,
+            ..CpuReport::default()
+        });
+        assert_eq!(mitigations.branch_history, BranchHistory::Unaffected);
     }
 
     #[test]

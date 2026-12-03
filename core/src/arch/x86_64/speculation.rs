@@ -1,8 +1,10 @@
-use core::arch::asm;
 use core::arch::x86_64::{__cpuid, __cpuid_count};
+use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
-use adkos_kernel::speculation::{BranchRestriction, CpuReport, Mitigations, PredictorBarrier};
+use adkos_kernel::speculation::{
+    BranchHistory, BranchRestriction, CpuReport, Mitigations, PredictorBarrier,
+};
 
 use super::gdt::KERNEL_DATA;
 use super::{EFER, read_msr, write_msr};
@@ -15,6 +17,11 @@ const EFER_AUTOMATIC_IBRS: u64 = 1 << 21;
 const EXTENDED: u32 = 0x8000_0000;
 const DE_CFG: u32 = 0xc001_1029;
 const DE_CFG_LFENCE_SERIALIZE: u64 = 1 << 1;
+/// "Genu", the first four bytes of the vendor string in EBX of leaf 0.
+const INTEL_VENDOR: u32 = 0x756e_6547;
+/// Bits of `ENTRY_WORK`, tested by `entry_barrier!`.
+const ENTRY_IBPB: u8 = 1;
+const ENTRY_CLEAR_HISTORY: u8 = 2;
 
 /// Clears CPU buffers with VERW when the interrupt frame at `rsp` returns to
 /// user mode and the CPU needs it. Changes only the flags, which `iretq`
@@ -33,11 +40,12 @@ macro_rules! clear_buffers {
 }
 pub(super) use clear_buffers;
 
-/// Runs IBPB when the interrupt frame whose code segment sits `$cs` bytes
-/// above `rsp` came from user mode and the CPU needs it, before the kernel's
-/// first return. The LFENCE keeps a mispredicted user mode check from running
-/// ahead without the barrier. Keeps every register and changes only the
-/// flags. The `global_asm!` that uses it passes `entry`.
+/// On entry from user mode, when the interrupt frame whose code segment
+/// sits `$cs` bytes above `rsp` came from there, runs what `ENTRY_WORK` asks
+/// for: IBPB, before the kernel's first return, and the branch history
+/// clear. The LFENCE keeps a mispredicted user mode check from running ahead
+/// without them. Keeps every register and changes only the flags. The
+/// `global_asm!` that uses it passes `entry`.
 macro_rules! entry_barrier {
     ($cs:literal) => {
         concat!(
@@ -50,10 +58,17 @@ macro_rules! entry_barrier {
             "push rax\n",
             "push rcx\n",
             "push rdx\n",
+            "test byte ptr [rip + {entry}], 1\n",
+            "jz 6f\n",
             "mov ecx, 0x49\n",
             "mov eax, 1\n",
             "xor edx, edx\n",
             "wrmsr\n",
+            "6:\n",
+            "test byte ptr [rip + {entry}], 2\n",
+            "jz 5f\n",
+            "call adkos_clear_branch_history\n",
+            "5:\n",
             "pop rdx\n",
             "pop rcx\n",
             "pop rax\n",
@@ -65,8 +80,40 @@ macro_rules! entry_barrier {
 }
 pub(super) use entry_barrier;
 
-/// Read by `entry_barrier!`.
-pub(super) static ENTRY_BARRIER: AtomicBool = AtomicBool::new(false);
+/// Read by `entry_barrier!`: `ENTRY_IBPB` and `ENTRY_CLEAR_HISTORY`. The
+/// history clear, `adkos_clear_branch_history`, is Intel's sequence against
+/// branch history injection: five rounds of five taken branches between
+/// calls 64 bytes apart. It clobbers `rax` and `rcx`.
+pub(super) static ENTRY_WORK: AtomicU8 = AtomicU8::new(0);
+
+global_asm!(
+    ".section .text",
+    ".p2align 6",
+    ".global adkos_clear_branch_history",
+    "adkos_clear_branch_history:",
+    "mov ecx, 5",
+    "call 1f",
+    "jmp 5f",
+    ".p2align 6, 0xcc",
+    "1:",
+    "call 2f",
+    "ret",
+    ".p2align 6, 0xcc",
+    "2:",
+    "mov eax, 5",
+    "3:",
+    "jmp 4f",
+    "nop",
+    "4:",
+    "sub eax, 1",
+    "jnz 3b",
+    "sub ecx, 1",
+    "jnz 1b",
+    "ret",
+    "5:",
+    "lfence",
+    "ret",
+);
 
 /// Read by `clear_buffers!`.
 pub(super) static CLEAR_BUFFERS: AtomicBool = AtomicBool::new(false);
@@ -74,7 +121,7 @@ pub(super) static CLEAR_BUFFERS: AtomicBool = AtomicBool::new(false);
 pub(super) static DATA_SELECTOR: u16 = KERNEL_DATA;
 
 static BRANCH_RESTRICTION: AtomicU8 = AtomicU8::new(0);
-static BRANCH_HISTORY: AtomicBool = AtomicBool::new(false);
+static BRANCH_HISTORY: AtomicU8 = AtomicU8::new(0);
 static SPEC_CTRL_VALUE: AtomicU64 = AtomicU64::new(0);
 static PREDICTOR_BARRIER: AtomicBool = AtomicBool::new(false);
 static SERIALIZE_LFENCE: AtomicBool = AtomicBool::new(false);
@@ -88,7 +135,12 @@ pub(super) fn detect() {
         BranchRestriction::Automatic => 2,
     };
     BRANCH_RESTRICTION.store(restriction, Ordering::Relaxed);
-    BRANCH_HISTORY.store(mitigations.branch_history, Ordering::Relaxed);
+    let history = match mitigations.branch_history {
+        BranchHistory::Unaffected => 0,
+        BranchHistory::Disabled => 1,
+        BranchHistory::Cleared => 2,
+    };
+    BRANCH_HISTORY.store(history, Ordering::Relaxed);
     SPEC_CTRL_VALUE.store(mitigations.spec_ctrl(), Ordering::Relaxed);
     PREDICTOR_BARRIER.store(
         mitigations.predictor_barrier != PredictorBarrier::Missing,
@@ -102,10 +154,16 @@ pub(super) fn detect() {
         mitigations.serialize_lfence && serializing,
         Ordering::Relaxed,
     );
-    ENTRY_BARRIER.store(
-        mitigations.predictor_barrier == PredictorBarrier::OnSwitchAndEntry && serializing,
-        Ordering::Relaxed,
-    );
+    let ibpb = mitigations.predictor_barrier == PredictorBarrier::OnSwitchAndEntry && serializing;
+    let clear_history = mitigations.branch_history == BranchHistory::Cleared;
+    let mut work = 0;
+    if ibpb {
+        work |= ENTRY_IBPB;
+    }
+    if clear_history {
+        work |= ENTRY_CLEAR_HISTORY;
+    }
+    ENTRY_WORK.store(work, Ordering::Relaxed);
 }
 
 /// Makes LFENCE dispatch serializing and says whether the CPU kept the bit.
@@ -118,10 +176,12 @@ fn serialize_lfence() -> bool {
 }
 
 fn report() -> CpuReport {
-    let basic = __cpuid(0).eax;
+    let leaf_0 = __cpuid(0);
+    let basic = leaf_0.eax;
     let extended = __cpuid(EXTENDED).eax;
     let leaf_7 = (basic >= 7).then(|| __cpuid_count(7, 0));
     let mut report = CpuReport {
+        intel: leaf_0.ebx == INTEL_VENDOR,
         leaf_1_eax: __cpuid(1).eax,
         leaf_7_edx: leaf_7.map_or(0, |leaf| leaf.edx),
         leaf_7_2_edx: leaf_7
@@ -196,6 +256,16 @@ pub fn report_line() -> [(&'static str, &'static str); 5] {
             "off"
         }
     };
+    let entry_ibpb = if ENTRY_WORK.load(Ordering::Relaxed) & ENTRY_IBPB != 0 {
+        "on"
+    } else {
+        "off"
+    };
+    let bhi = match BRANCH_HISTORY.load(Ordering::Relaxed) {
+        1 => "dis-s",
+        2 => "loop",
+        _ => "off",
+    };
     let ibrs = match BRANCH_RESTRICTION.load(Ordering::Relaxed) {
         1 => "enhanced",
         2 => "automatic",
@@ -203,9 +273,9 @@ pub fn report_line() -> [(&'static str, &'static str); 5] {
     };
     [
         ("ibrs", ibrs),
-        ("bhi", on(&BRANCH_HISTORY)),
+        ("bhi", bhi),
         ("ibpb", on(&PREDICTOR_BARRIER)),
         ("verw", on(&CLEAR_BUFFERS)),
-        ("entry-ibpb", on(&ENTRY_BARRIER)),
+        ("entry-ibpb", entry_ibpb),
     ]
 }
