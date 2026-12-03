@@ -29,6 +29,12 @@ what works and where they fall short.
 
 - **Solidity before features.** No phase starts while the base has a known fragility. Every shortcut or fixed limit is recorded in [Known debt](#known-debt), and that list is emptied before new features are added. Work counts as done only with tests, boot scenarios and the phase audit; otherwise it is started.
 - **Maximum result with minimum code, well organized.** Every part must earn its place; one general mechanism beats many special cases.
+- **Small, maintainable and scalable code.** The code stays as small as it can while staying clear:
+  - *Size budget.* The kernel's lines (`core` and `kernel`, without tests or comments) and the `unsafe` sites in the workspace have a limit checked by `cargo xtask size` in `ci-fast`. A pull request that needs more raises the limit in `xtask/src/size.rs` and says why.
+  - *Out of the kernel.* Whatever can run outside the kernel does, as a capsule, never in the core.
+  - *Few dependencies,* pinned in `Cargo.lock` and audited by `cargo xtask deny`; each new one needs a stated reason.
+  - *Scale by composition.* New features come as capsules and IDL protocols, not as code added to the base.
+  - *Sweep at each phase end.* Dead and duplicated code is removed when a phase closes.
 - **Own design, own code.** No third-party kernel code. External crates only for host tooling, and only when audited (`cargo xtask deny`): today libfuzzer-sys for the fuzzers and proptest for the `adkfs` property tests.
 - **Capabilities, not ambient authority.** A process can only touch what it was explicitly handed.
 - **Small trusted core.** All `unsafe` lives in one kernel crate, the loader's firmware boundary and the user runtime's system call instruction; everything else is safe Rust.
@@ -500,6 +506,7 @@ not stop to wait for him.
 
 | Tool | Runs in | Covers | Does not cover |
 |------|---------|--------|----------------|
+| `cargo xtask size` | `ci-fast` | the kernel's lines and the `unsafe` sites stay within their budget | whether the code is clear or needed |
 | Clippy, rustfmt | `ci-fast` | lints on the whole workspace; every `unsafe` block carries a `// SAFETY:` comment | whether that comment is true |
 | Host unit tests | `ci-fast` | the pure logic of the kernel, libraries and services, with a seeded fuzzer of 200,000 system calls | anything that needs the hardware |
 | `cargo deny` | `ci-fast` | licenses, advisories, duplicate versions and crate sources | the crates' own code |
