@@ -67,13 +67,20 @@ fn code_lines(source: &str) -> usize {
     let mut count = 0;
     while let Some(line) = lines.next() {
         let gated = line == "#[cfg(test)]" || line == "#[cfg(kani)]";
+        let mut attributes = 0;
+        while gated && lines.next_if(|next| next.starts_with("#[")).is_some() {
+            attributes += 1;
+        }
         if gated
             && lines
                 .peek()
                 .is_some_and(|next| next.starts_with("mod ") && next.ends_with('{'))
         {
             skip_block(&mut lines);
-        } else if !line.is_empty() && !line.starts_with("//") {
+            continue;
+        }
+        count += attributes;
+        if !line.is_empty() && !line.starts_with("//") {
             count += 1;
         }
     }
@@ -121,6 +128,17 @@ mod tests {
     #[test]
     fn code_lines_keep_test_items_outside_the_test_module() {
         assert_eq!(code_lines("#[cfg(test)]\nmod tests;\nfn a() {}\n"), 3);
+        assert_eq!(code_lines("#[cfg(test)]\n#[inline]\nfn a() {}\n"), 3);
+    }
+
+    #[test]
+    fn code_lines_skip_test_modules_behind_other_attributes() {
+        assert_eq!(
+            code_lines(
+                "#[cfg(test)]\n#[allow(dead_code)]\nmod tests {\n    fn c() {}\n}\nfn a() {}\n"
+            ),
+            1
+        );
     }
 
     #[test]
