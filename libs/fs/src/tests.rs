@@ -804,25 +804,68 @@ fn every_crash_point_of_a_sealed_commit_leaves_the_old_or_the_new_file() {
     }
 }
 
-#[test]
-fn an_older_journal_put_back_is_not_replayed() {
+fn write_f(disk: &mut Disk, byte: u8) {
+    let mut fs = Fs::mount_sealed(disk, SEAL).unwrap();
+    let (file, _, _) = fs.lookup("/f").unwrap();
+    let _ = fs.write_at(file, 0, &[byte; 3000]);
+}
+
+/// A sealed volume whose last commit, writing `/f` full of 8s, lost power
+/// just before clearing its journal.
+fn uncleared_journal() -> Disk {
     let (base, _) = sealed_volume();
-    let write = |disk: &mut Disk, byte: u8| {
-        let mut fs = Fs::mount_sealed(disk, SEAL).unwrap();
-        let (file, _, _) = fs.lookup("/f").unwrap();
-        let _ = fs.write_at(file, 0, &[byte; 3000]);
-    };
     let mut dry = base.clone();
     dry.writes_left = Some(usize::MAX);
-    write(&mut dry, 8);
+    write_f(&mut dry, 8);
     let total = usize::MAX - dry.writes_left.unwrap();
     let mut disk = base;
     disk.writes_left = Some(total - 1);
-    write(&mut disk, 8);
+    write_f(&mut disk, 8);
     disk.writes_left = None;
+    disk
+}
+
+#[test]
+fn an_older_journal_put_back_is_not_replayed() {
+    let mut disk = uncleared_journal();
     let journal: Vec<[u8; BLOCK]> = disk.blocks[1..129].to_vec();
     assert_eq!(read_f(&mut disk).unwrap(), [8; 3000]);
-    write(&mut disk, 9);
+    write_f(&mut disk, 9);
     disk.blocks[1..129].copy_from_slice(&journal);
     assert_eq!(read_f(&mut disk).unwrap(), [9; 3000]);
+}
+
+#[test]
+fn a_replayed_mount_takes_its_name_key_from_the_genuine_superblock() {
+    let mut disk = uncleared_journal();
+    let genuine = Fs::mount_sealed(&mut disk.clone(), SEAL).unwrap().key;
+    disk.blocks[0][super::KEY..super::KEY + 16].fill(0xee);
+    let fs = Fs::mount_sealed(&mut disk, SEAL).unwrap();
+    assert!(fs.recovered());
+    assert_eq!(fs.key, genuine);
+}
+
+#[test]
+fn a_journal_with_a_second_superblock_is_not_replayed() {
+    let mut disk = uncleared_journal();
+    let mut descriptor = [0; super::DESCRIPTOR];
+    for (part, block) in descriptor.chunks_exact_mut(BLOCK).zip(&disk.blocks[1..]) {
+        part.copy_from_slice(block);
+    }
+    let count = super::word(&descriptor, 16) as usize;
+    let at = super::DESCRIPTOR_HEADER + 8 * count;
+    descriptor[at..at + 8].fill(0);
+    descriptor[16..20].copy_from_slice(&u32::try_from(count + 1).unwrap().to_le_bytes());
+    let data = 1 + usize::try_from(super::DESCRIPTORS).unwrap();
+    disk.blocks[data + count] = [0x77; BLOCK];
+    descriptor[20..24].fill(0);
+    let sum = super::checksum(&descriptor, disk.blocks[data..=data + count].iter());
+    descriptor[20..24].copy_from_slice(&sum.to_le_bytes());
+    for (part, block) in descriptor.chunks_exact(BLOCK).zip(&mut disk.blocks[1..]) {
+        block.copy_from_slice(part);
+    }
+    let fs = Fs::mount_sealed(&mut disk, SEAL).unwrap();
+    assert!(!fs.recovered());
+    drop(fs);
+    assert_ne!(disk.blocks[0], [0x77; BLOCK]);
 }

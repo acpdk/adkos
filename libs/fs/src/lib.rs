@@ -72,6 +72,9 @@ pub trait Device {
 struct Page {
     first: u64,
     blocks: Vec<[u8; BLOCK]>,
+    /// Blocks already checked against the tree of a sealed volume since
+    /// they were read; a write through the cache clears the mark.
+    checked: Vec<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -319,7 +322,9 @@ impl<D: Device> Fs<D> {
     }
 
     /// Mounts a volume with `seal`, its tag key when it is authenticated;
-    /// volumes of earlier formats mount as they are, unauthenticated.
+    /// volumes of earlier formats mount as they are, unauthenticated, and
+    /// report no [`Fs::epoch`], which a caller that needs a sealed volume
+    /// checks.
     pub fn mount_sealed(device: D, seal: [u8; seal::KEY]) -> Result<Self> {
         Self::mount_volume(device, Some(seal))
     }
@@ -366,6 +371,9 @@ impl<D: Device> Fs<D> {
             if !seal.genuine(&first) || !same {
                 return Err(Error::Corrupt);
             }
+            // The name key read above may come from a superblock that replay
+            // replaced; take it from the authenticated one.
+            fs.key = Some([long(&first, KEY), long(&first, KEY + 8)]);
         }
         fs.reap()?;
         Ok(fs)
@@ -388,6 +396,7 @@ impl<D: Device> Fs<D> {
                 .map(|_| Page {
                     first: u64::MAX,
                     blocks: Vec::new(),
+                    checked: Vec::new(),
                 })
                 .collect(),
             cursor: 0,
@@ -509,6 +518,9 @@ impl<D: Device> Fs<D> {
         }
         self.barrier()?;
         self.raw_put(JOURNAL_START, &[0; BLOCK])?;
+        for page in &mut self.cache {
+            page.checked.fill(false);
+        }
         if let Some(seal) = self.seal.as_mut() {
             seal.forget();
             if let Some((_, first)) = targets.iter().find(|(at, _)| *at == 0) {
@@ -1260,15 +1272,26 @@ impl<D: Device> Fs<D> {
             *data = seal.first;
             return Ok(());
         }
-        self.raw_get(block, data)?;
-        if self.covered(block) {
-            self.verify(block, data)?;
+        let cached = self.raw_get(block, data)?;
+        if !self.covered(block) {
+            return Ok(());
+        }
+        let page = &mut self.cache[line(block)];
+        if cached && page.checked[within(block)] {
+            return Ok(());
+        }
+        self.verify(block, data)?;
+        if cached {
+            let page = &mut self.cache[line(block)];
+            page.blocks[within(block)] = *data;
+            page.checked[within(block)] = true;
         }
         Ok(())
     }
 
-    /// Reads `block` through the page cache, unchecked.
-    fn raw_get(&mut self, block: u64, data: &mut [u8; BLOCK]) -> Result<()> {
+    /// Reads `block` through the page cache, unchecked; true when the block
+    /// is in the cache.
+    fn raw_get(&mut self, block: u64, data: &mut [u8; BLOCK]) -> Result<bool> {
         if block >= self.blocks {
             return Err(Error::Device);
         }
@@ -1278,10 +1301,12 @@ impl<D: Device> Fs<D> {
             let count = usize::try_from(self.blocks - first)
                 .map_or(PAGE_BLOCKS, |left| left.min(PAGE_BLOCKS));
             slot.blocks.resize(count, [0; BLOCK]);
+            slot.checked.clear();
+            slot.checked.resize(count, false);
             slot.first = u64::MAX;
             if !self.device.read_blocks(first, &mut slot.blocks) {
                 return if self.device.read(block, data) {
-                    Ok(())
+                    Ok(false)
                 } else {
                     Err(Error::Device)
                 };
@@ -1289,7 +1314,7 @@ impl<D: Device> Fs<D> {
             slot.first = first;
         }
         *data = slot.blocks[within(block)];
-        Ok(())
+        Ok(true)
     }
 
     fn put(&mut self, block: u64, data: &[u8; BLOCK]) -> Result<()> {
@@ -1333,7 +1358,10 @@ impl<D: Device> Fs<D> {
         let slot = &mut self.cache[line(block)];
         if slot.first == block - block % PAGE_BLOCKS as u64 {
             match slot.blocks.get_mut(within(block)) {
-                Some(cached) if written => *cached = *data,
+                Some(cached) if written => {
+                    *cached = *data;
+                    slot.checked[within(block)] = false;
+                }
                 _ => slot.first = u64::MAX,
             }
         }

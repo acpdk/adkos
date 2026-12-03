@@ -375,7 +375,10 @@ impl<D: Device> Fs<D> {
         let Some(seal) = &self.seal else {
             return true;
         };
-        let Some((_, first)) = blocks.iter().find(|(at, _)| *at == 0) else {
+        // A commit journals its blocks in order, each once, the superblock
+        // first; anything else did not come from a commit.
+        let ordered = blocks.windows(2).all(|pair| pair[0].0 < pair[1].0);
+        let Some((0, first)) = blocks.first().filter(|_| ordered) else {
             return false;
         };
         let sum = digest(

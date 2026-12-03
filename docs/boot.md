@@ -531,7 +531,8 @@ key repeat, and keyboards that only speak the report protocol.
 with 64-bit block numbers, tested on the host. Block 0 holds the magic, the
 size, the inode count, the journal length, the head of the orphan list and
 the 128-bit key of the directory hash, then come the journal, the
-free-block bitmap and the inode table. An inode takes 128 bytes and maps its
+free-block bitmap and the inode table (and on a sealed volume the tree of
+tags), then the data. An inode takes 128 bytes and maps its
 data with extents, five inline and the rest in chained extent blocks. A
 directory is a hash trie of 16-way nodes over leaves of names up to 255 bytes,
 indexed by SipHash-2-4 of the name under the volume's key (`files` draws it from `entropy`;
@@ -558,7 +559,8 @@ other, so a power loss leaves either the old or the new state, and once the
 first flush returns the new one. Replaying flushes the blocks it wrote before
 it clears the descriptor, and formatting flushes before and after it writes
 the superblock. A transaction holds at most 253 blocks or the journal length,
-whichever is smaller. An operation refused before it writes changes nothing on
+whichever is smaller; on a sealed volume that count includes the tree path and
+the superblock. An operation refused before it writes changes nothing on
 disk. A failed write or flush stops the volume: the next mount finds the old
 state, or the new one if the journal's flush had returned.
 
@@ -577,9 +579,15 @@ same journal and flushes, and a transaction holds fewer data blocks. Mounting
 replays a journal only when its superblock is genuine, its digest matches the
 other blocks and it follows the superblock in force (or is the one in force,
 when its own blocks had already landed), so an older journal put back is
-ignored. A whole volume put back to an older state still mounts: the boot
-epoch is there for a TPM counter to catch it. Volumes of format 4 and 5 mount
-unauthenticated, with or without a key.
+ignored while block 0 is intact; its blocks must also come in order, each
+once, as a commit writes them, and the key of the directory hash is taken from
+the superblock replay installs. When block 0 itself fails its tag, any genuine
+journal is replayed, older ones included. A whole volume put back to an older
+state still mounts: the boot epoch is there for a TPM counter to catch it, and
+both cases wait for it. A block read once is checked once: the page cache marks
+it until a write replaces it. Volumes of format 4 and 5 mount unauthenticated,
+with or without a key, and report no epoch, so a caller that requires a sealed
+volume checks `Fs::epoch`.
 
 The `files` process holds one lane to each block driver and a channel to the
 shell. It mounts the first disk with a file system, and formats a disk only
