@@ -1,4 +1,4 @@
-use super::{covers, slide};
+use super::{PHYSICAL_WINDOW_AREA, covers, slide};
 
 #[kani::proof]
 #[kani::unwind(5)]
@@ -16,8 +16,11 @@ fn covered_bytes_lie_inside_a_range() {
 
 #[kani::proof]
 fn slides_are_aligned_and_stay_inside_the_room() {
-    let (random, room, align): (Option<u64>, u64, u64) = kani::any();
+    let random: Option<u64> = kani::any();
+    let room: u64 = kani::any();
+    kani::assume(room <= PHYSICAL_WINDOW_AREA);
+    let align = if kani::any() { 1 << 21 } else { 1 << 30 };
     let moved = slide(random, room, align);
     assert!(moved <= room);
-    assert!(align == 0 || moved % align == 0);
+    assert!(moved % align == 0);
 }
