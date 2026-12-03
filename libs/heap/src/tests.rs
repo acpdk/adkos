@@ -5,12 +5,13 @@ use core::ptr::NonNull;
 use std::alloc::{alloc_zeroed, dealloc};
 use std::vec::Vec;
 
-use super::{CHUNK_PAGES, Heap, PAGE, Source};
+use super::{CHUNK_PAGES, Heap, PAGE, RETURN_PAGES, Source};
 
 #[derive(Debug)]
 struct Pages {
     given: Vec<(NonNull<u8>, usize)>,
     limit: usize,
+    refuse: bool,
 }
 
 impl Source for Pages {
@@ -24,6 +25,22 @@ impl Source for Pages {
         let block = NonNull::new(unsafe { alloc_zeroed(layout) })?;
         self.given.push((block, count));
         Some(block)
+    }
+
+    fn release(&mut self, block: NonNull<u8>, count: usize) -> bool {
+        let found = self.given.iter().position(|&given| given == (block, count));
+        let Some(index) = found.filter(|_| !self.refuse) else {
+            return false;
+        };
+        self.given.remove(index);
+        // SAFETY: the block was allocated in `pages` with this layout and is no longer listed.
+        unsafe {
+            dealloc(
+                block.as_ptr(),
+                Layout::from_size_align(count * PAGE, PAGE).unwrap(),
+            );
+        };
+        true
     }
 }
 
@@ -45,6 +62,7 @@ fn heap(limit: usize) -> Heap<Pages> {
     Heap::new(Pages {
         given: Vec::new(),
         limit,
+        refuse: false,
     })
 }
 
@@ -97,4 +115,27 @@ fn large_runs_split_and_come_back() {
         heap.allocate(Layout::from_size_align(16, 8).unwrap())
             .is_null()
     );
+}
+
+#[test]
+fn large_blocks_go_back_to_the_source_when_it_takes_them() {
+    let mut heap = heap(4 * RETURN_PAGES);
+    let large = Layout::from_size_align(RETURN_PAGES * PAGE, 8).unwrap();
+    let first = heap.allocate(large);
+    // SAFETY: the block came from this heap with this layout.
+    unsafe { heap.release(first, large) };
+    assert!(heap.source.given.is_empty() && heap.runs.is_null());
+    let double = Layout::from_size_align(2 * RETURN_PAGES * PAGE, 8).unwrap();
+    let whole = heap.allocate(double);
+    heap.source.refuse = true;
+    // SAFETY: the block came from this heap with this layout.
+    unsafe { heap.release(whole, double) };
+    heap.source.refuse = false;
+    let front = heap.allocate(large);
+    assert_eq!(front, whole);
+    // SAFETY: the block came from this heap with this layout.
+    unsafe { heap.release(front, large) };
+    assert_eq!(heap.source.given.len(), 1);
+    let smaller = Layout::from_size_align((RETURN_PAGES - 1) * PAGE, 8).unwrap();
+    assert_eq!(heap.allocate(smaller), front);
 }

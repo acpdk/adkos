@@ -671,6 +671,10 @@ impl adkos_heap::Source for Kernel {
             usize::try_from(address).ok()?,
         ))
     }
+
+    fn release(&mut self, block: core::ptr::NonNull<u8>, count: usize) -> bool {
+        checked(call::FREE, [block.addr().get() as u64, count as u64, 0, 0]).is_ok()
+    }
 }
 
 struct Global<S> {

@@ -243,7 +243,7 @@ kernel stack of the next thread on every switch.
   `receive`, `wait`, `map`, `describe`, `port_in`, `port_out` (1, 2 or 4
   bytes), `query`, `spawn`, `load`, `kill` and `pressure` on a process
   handle; `version`, `yield`, `clock`, `entropy`, `allocate`, `share`,
-  `channel` and `pressure` for the caller itself need none. The numbers, rights
+  `channel`, `pressure` and `free` for the caller itself need none. The numbers, rights
   and errors live in `libs/abi`, versioned.
   Denied calls, bad handles and expired handles are written to the audit log.
 - **Heap.** `allocate` maps 1 to 1024 fresh pages (4 MiB), cleared, writable
@@ -259,8 +259,10 @@ kernel stack of the next thread on every switch.
   allocator has 512 free frames aligned to their size; anything else, and
   every page when no such run is free, is a 4 KiB page. A process that got
   large pages is reported as `adkos: process <id> large-pages=<n>` when it
-  ends. The pages are
-  freed with the process.
+  ends. `free` returns any whole pages of an allocation, which leave the
+  budget and the address space at once, with the page tables they emptied; a
+  large page goes back only whole. The user runtime gives back freed blocks
+  of 64 KiB or more. The rest is freed with the process.
 - **Memory pressure.** `pressure` returns a handle (read, duplicate,
   transfer) that tells how tight memory is for the caller, or for a child
   through its process handle: `none`, `low` when the process has used three

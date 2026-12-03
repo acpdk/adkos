@@ -43,6 +43,7 @@ fn main(_: u64) -> u64 {
         checked(99, [0; 4]) == Err(Error::BadCall),
         expires(),
         mapping_expires(),
+        heap_returns(),
     ];
     checks
         .iter()
@@ -87,6 +88,14 @@ fn mapping_expires() -> bool {
     let mapped = fill() == Ok(8);
     sleep(250);
     mapped && fill() == Err(Error::BadAddress) && close(memory) == Ok(0)
+}
+
+fn heap_returns() -> bool {
+    let large = alloc::vec![7_u8; 3 << 20];
+    let address = large.as_ptr().addr() as u64;
+    let filled = checked(call::ENTROPY, [address, 8, 0, 0]) == Ok(8);
+    drop(large);
+    filled && checked(call::ENTROPY, [address, 8, 0, 0]) == Err(Error::BadAddress)
 }
 
 fn heap() -> bool {

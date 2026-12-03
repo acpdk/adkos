@@ -62,6 +62,9 @@ impl UserAccess for Machine {
     fn map_memory(&mut self, pages: u64, _: Option<Pci>) -> Option<(u64, u64)> {
         Some((0x7000_0000, pages << 12))
     }
+    fn unmap_heap(&mut self, _: u64, _: u64) -> bool {
+        true
+    }
     fn unmap_shared(&mut self, _: u64, _: u64) -> bool {
         true
     }
@@ -177,7 +180,7 @@ fn random_system_calls_never_panic_or_leak() {
         let arguments = [(); 4].map(|()| argument());
         match random.next() % 32 {
             0 => {
-                let number = random.next() % 25;
+                let number = random.next() % 26;
                 let _ = system.syscall(caller, &mut machine, number, arguments);
                 let _ = system.syscall(caller, &mut machine, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
             }
