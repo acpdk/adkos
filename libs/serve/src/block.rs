@@ -13,6 +13,8 @@ pub trait Disk {
     fn sectors(&self) -> u64;
     /// `data` holds 1 to `MAX_SECTORS` whole sectors.
     fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error>;
+    /// Puts every write answered so far on stable storage.
+    fn flush(&mut self) -> Result<(), Error>;
 }
 
 /// The page a client lends for sectors to move through.
@@ -32,6 +34,7 @@ pub enum Answer<'d> {
     /// The sectors read that go back in the message: none with a page.
     Read(&'d [u8]),
     Written,
+    Flushed,
     Failed(Failure),
     /// A method of a later level that this code does not serve.
     Unknown,
@@ -59,6 +62,10 @@ pub fn answer<'d>(
             data: inline,
             ..
         }) => transfer(disk, page, (true, sector, count), inline.0, data).map(|_| Answer::Written),
+        Request::Flush(_) => disk
+            .flush()
+            .map(|()| Answer::Flushed)
+            .map_err(|_| Failure::Failed),
         _ => return Answer::Unknown,
     };
     answer.unwrap_or_else(Answer::Failed)

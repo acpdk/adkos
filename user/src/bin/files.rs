@@ -45,6 +45,10 @@ impl Device for Disk {
             .zip((block..).step_by(block::MAX_SECTORS))
             .all(|(chunk, first)| self.0.transfer(false, first, chunk.as_flattened_mut()))
     }
+
+    fn flush(&mut self) -> bool {
+        self.0.flush()
+    }
 }
 
 struct Whole<'a>(&'a mut Disk, u64);
@@ -93,6 +97,7 @@ fn confirm(disk: &mut Disk, sectors: u64, token: u64) -> Result<(), ()> {
     };
     let mut line = Text::<64>::new();
     if !table.set(&mut whole, index, attributes)
+        || !whole.0.flush()
         || write!(line, "files confirmed base slot {index}").is_err()
     {
         return Err(());
@@ -132,6 +137,10 @@ impl Device for Volume {
         let mut sealed = *data;
         cipher.encrypt(block, &mut sealed);
         self.disk.write(block + self.first, &sealed)
+    }
+
+    fn flush(&mut self) -> bool {
+        self.disk.flush()
     }
 }
 

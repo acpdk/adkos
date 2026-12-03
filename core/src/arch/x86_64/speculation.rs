@@ -1,0 +1,143 @@
+use core::arch::asm;
+use core::arch::x86_64::{__cpuid, __cpuid_count};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+
+use adkos_kernel::speculation::{BranchRestriction, CpuReport, Mitigations};
+
+use super::gdt::KERNEL_DATA;
+use super::{EFER, read_msr, write_msr};
+
+const SPEC_CTRL: u32 = 0x48;
+const PRED_CMD: u32 = 0x49;
+const ARCH_CAPABILITIES: u32 = 0x10a;
+const PRED_CMD_IBPB: u64 = 1;
+const EFER_AUTOMATIC_IBRS: u64 = 1 << 21;
+const EXTENDED: u32 = 0x8000_0000;
+
+/// Clears CPU buffers with VERW when the interrupt frame at `rsp` returns to
+/// user mode and the CPU needs it. Changes only the flags, which `iretq`
+/// restores. The `global_asm!` that uses it passes `clear` and `selector`.
+macro_rules! clear_buffers {
+    () => {
+        concat!(
+            "test byte ptr [rsp + 8], 3\n",
+            "jz 9f\n",
+            "cmp byte ptr [rip + {clear}], 0\n",
+            "je 9f\n",
+            "verw word ptr [rip + {selector}]\n",
+            "9:",
+        )
+    };
+}
+pub(super) use clear_buffers;
+
+/// Read by `clear_buffers!`.
+pub(super) static CLEAR_BUFFERS: AtomicBool = AtomicBool::new(false);
+/// The VERW operand: any valid, writable data selector.
+pub(super) static DATA_SELECTOR: u16 = KERNEL_DATA;
+
+static BRANCH_RESTRICTION: AtomicU8 = AtomicU8::new(0);
+static BRANCH_HISTORY: AtomicBool = AtomicBool::new(false);
+static SPEC_CTRL_VALUE: AtomicU64 = AtomicU64::new(0);
+static PREDICTOR_BARRIER: AtomicBool = AtomicBool::new(false);
+
+/// Decides on the boot processor what every CPU applies, so all of them agree.
+pub(super) fn detect() {
+    let mitigations = Mitigations::for_cpu(report());
+    let restriction = match mitigations.branch_restriction {
+        BranchRestriction::Missing => 0,
+        BranchRestriction::Enhanced => 1,
+        BranchRestriction::Automatic => 2,
+    };
+    BRANCH_RESTRICTION.store(restriction, Ordering::Relaxed);
+    BRANCH_HISTORY.store(mitigations.branch_history, Ordering::Relaxed);
+    SPEC_CTRL_VALUE.store(mitigations.spec_ctrl(), Ordering::Relaxed);
+    PREDICTOR_BARRIER.store(mitigations.predictor_barrier, Ordering::Relaxed);
+    CLEAR_BUFFERS.store(mitigations.clear_buffers, Ordering::Relaxed);
+}
+
+fn report() -> CpuReport {
+    let basic = __cpuid(0).eax;
+    let extended = __cpuid(EXTENDED).eax;
+    let leaf_7 = (basic >= 7).then(|| __cpuid_count(7, 0));
+    let mut report = CpuReport {
+        leaf_7_edx: leaf_7.map_or(0, |leaf| leaf.edx),
+        leaf_7_2_edx: leaf_7
+            .filter(|leaf| leaf.eax >= 2)
+            .map_or(0, |_| __cpuid_count(7, 2).edx),
+        extended_8_ebx: if extended >= EXTENDED + 8 {
+            __cpuid(EXTENDED + 8).ebx
+        } else {
+            0
+        },
+        extended_21_eax: if extended >= EXTENDED + 0x21 {
+            __cpuid(EXTENDED + 0x21).eax
+        } else {
+            0
+        },
+        capabilities: 0,
+    };
+    if report.has_capabilities() {
+        report.capabilities = read_msr(ARCH_CAPABILITIES);
+    }
+    report
+}
+
+/// Turns on, on this CPU, what `detect` chose.
+pub(super) fn apply() {
+    let spec_ctrl = SPEC_CTRL_VALUE.load(Ordering::Relaxed);
+    if spec_ctrl != 0 {
+        write_msr(SPEC_CTRL, spec_ctrl);
+    }
+    if BRANCH_RESTRICTION.load(Ordering::Relaxed) == 2 {
+        write_msr(EFER, read_msr(EFER) | EFER_AUTOMATIC_IBRS);
+    }
+}
+
+/// Keeps branch predictions made by one address space from steering the next:
+/// IBPB, then 32 calls whose returns are never taken, since not every CPU
+/// clears return predictions on IBPB. Called with interrupts disabled, right
+/// after another address space is loaded.
+pub(super) fn barrier() {
+    if !PREDICTOR_BARRIER.load(Ordering::Relaxed) {
+        return;
+    }
+    write_msr(PRED_CMD, PRED_CMD_IBPB);
+    // SAFETY: the calls push 256 bytes below the stack pointer, which the final add removes, and no return address is used.
+    unsafe {
+        asm!(
+            "mov {count:e}, 32",
+            "2:",
+            "call 3f",
+            "int3",
+            "3:",
+            "dec {count:e}",
+            "jnz 2b",
+            "add rsp, 256",
+            "lfence",
+            count = out(reg) _,
+        );
+    }
+}
+
+/// The mitigations in use, for the boot line.
+pub fn report_line() -> [(&'static str, &'static str); 4] {
+    let on = |flag: &AtomicBool| {
+        if flag.load(Ordering::Relaxed) {
+            "on"
+        } else {
+            "off"
+        }
+    };
+    let ibrs = match BRANCH_RESTRICTION.load(Ordering::Relaxed) {
+        1 => "enhanced",
+        2 => "automatic",
+        _ => "off",
+    };
+    [
+        ("ibrs", ibrs),
+        ("bhi", on(&BRANCH_HISTORY)),
+        ("ibpb", on(&PREDICTOR_BARRIER)),
+        ("verw", on(&CLEAR_BUFFERS)),
+    ]
+}
