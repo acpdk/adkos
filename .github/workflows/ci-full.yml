@@ -3,9 +3,10 @@
 #
 # The stages of `cargo xtask ci-full` run as parallel jobs. On pull requests,
 # lint and host tests are left to ci-fast and each crate's Kani proofs run
-# only when something they build from changed; pushes to main, the nightly
-# schedule and manual runs prove everything. A pull request that changes only
-# Markdown files skips every job but the summary. The `ci-full` job sums up and
+# only when something they build from changed; the merge queue, pushes to
+# main, the nightly schedule and manual runs prove everything. A pull request
+# that changes only Markdown files skips every job but the summary, except in
+# the merge queue. The `ci-full` job sums up and
 # always reports, so it can stay a required check.
 name: ci-full
 
@@ -14,6 +15,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  merge_group:
   schedule:
     # Off the hour: GitHub delays or drops scheduled runs at busy times.
     - cron: "47 2 * * *"
@@ -27,8 +29,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # Pull requests read the caches that main saves and save none of their own.
-  SAVE_CACHE: ${{ github.event_name != 'pull_request' }}
+  # Pull requests and the merge queue read the caches that main saves and save
+  # none of their own.
+  SAVE_CACHE: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
 
 jobs:
   # `code` is false only for a pull request whose changed files all end in

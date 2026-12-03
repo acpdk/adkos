@@ -7,15 +7,20 @@ cache) lives in `.github/actions/setup`.
 
 | Workflow  | When                                     | Runs                   | Approximate time   |
 |-----------|------------------------------------------|------------------------|--------------------|
-| `ci-fast` | every pull request to `main`             | `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |
-| `ci-full` | every pull request, every merge to `main` and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs | ~7 min |
+| `ci-fast` | every pull request to `main` and the merge queue | `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |
+| `ci-full` | every pull request, the merge queue, every merge to `main` and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs | ~7 min |
 | `nightly` | every night at 03:17 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
 
-`ci-fast` and `ci-full` are the required checks for merging into `main`. On
+`ci-fast` and `ci-full` are the required checks for merging into `main`.
+Pull requests enter `main` through GitHub's merge queue, which runs both
+again on the pull request applied on top of the latest `main` and of the
+pull requests ahead of it in the queue. There `ci-fast` skips the public API
+check, already done on the pull request, and `ci-full` runs every job and
+proves every crate, even for a Markdown-only change. On
 pull requests, `ci-full` leaves lint and host tests to `ci-fast`, skips every
 heavy job when the pull request changes only Markdown files (`*.md`), and
 proves a crate with Kani only when something it builds from changed
-(`cargo xtask verify <crate> --since <rev>`); merges, the nightly run and
+(`cargo xtask verify <crate> --since <rev>`); the merge queue, merges, the nightly run and
 manual runs prove every crate. `nightly` fuzzes each target for ten minutes, runs the host unit tests under ThreadSanitizer and
 AddressSanitizer, then runs cargo mutants over the files listed in
 `.cargo/mutants.toml`; it goes red on a fuzzer crash, a sanitizer report, an undetected mutant or a
