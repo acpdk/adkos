@@ -24,7 +24,7 @@ const DATA: usize = 4096;
 const INTERRUPT: u64 = 4;
 const LIMIT: u64 = 2000;
 /// Emptying a write cache can take far longer than one transfer.
-const FLUSH_LIMIT: u64 = 30_000;
+const FLUSH_LIMIT: u64 = 60_000;
 const PAUSE: u64 = 10;
 
 struct Disk {

@@ -49,7 +49,7 @@ const SECTOR_SHIFT: u32 = 9;
 const MIN_TIMEOUT: u64 = 500;
 const LIMIT: u64 = 2000;
 /// Emptying a write cache can take far longer than one transfer.
-const FLUSH_LIMIT: u64 = 30_000;
+const FLUSH_LIMIT: u64 = 60_000;
 const FLUSH: u8 = 0x00;
 const PAUSE: u64 = 10;
 
@@ -182,7 +182,7 @@ impl Controller {
         words: [u32; 2],
     ) -> Result<(), Error> {
         let command = self.command(opcode, namespace, data, [words[0], words[1], 0]);
-        self.submit(false, &command)
+        self.submit(false, &command, LIMIT)
     }
 
     fn command(&mut self, opcode: u8, namespace: u32, data: u64, words: [u32; 3]) -> [u8; COMMAND] {
@@ -198,11 +198,7 @@ impl Controller {
         command
     }
 
-    fn submit(&mut self, io: bool, command: &[u8; COMMAND]) -> Result<(), Error> {
-        self.submit_within(io, command, LIMIT)
-    }
-
-    fn submit_within(&mut self, io: bool, command: &[u8; COMMAND], wait: u64) -> Result<(), Error> {
+    fn submit(&mut self, io: bool, command: &[u8; COMMAND], wait: u64) -> Result<(), Error> {
         let depth = self.depth;
         let stride = self.stride;
         let queue = if io { &mut self.io } else { &mut self.admin };
@@ -258,7 +254,7 @@ impl block::Disk for Controller {
         let [low, high] = halves(sector);
         let words = [low, high, count - 1];
         let command = self.command(opcode, NAMESPACE, self.address(DATA), words);
-        self.submit(true, &command)?;
+        self.submit(true, &command, LIMIT)?;
         if write || self.memory.read_into(DATA, data) {
             Ok(())
         } else {
@@ -269,7 +265,7 @@ impl block::Disk for Controller {
     /// Without a volatile write cache the controller completes it at once.
     fn flush(&mut self) -> Result<(), Error> {
         let command = self.command(FLUSH, NAMESPACE, 0, [0; 3]);
-        self.submit_within(true, &command, FLUSH_LIMIT)
+        self.submit(true, &command, FLUSH_LIMIT)
     }
 }
 

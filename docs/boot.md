@@ -124,9 +124,9 @@ the slot on trial (`base_slot` in the boot information: the unique partition
 GUID folded to 56 bits, 0 when no slot is on trial), and the kernel passes it to
 `files` above the block device count. `files` reads the table of every disk
 when it starts and marks successful only the trying slot whose token matches,
-flushing the disk before it reports it (`files confirmed base slot N`), so a trying mark left by an earlier boot, for
-example by a trial that crashed before a boot from the ESP files, is never
-confirmed. Nothing else changes the table, and the loader trusts it only to
+flushing the disk before it reports it (`files confirmed base slot N`), so a
+trying mark left by an earlier boot, for example by a trial that crashed before
+a boot from the ESP files, is never confirmed. Nothing else changes the table, and the loader trusts it only to
 choose among signed releases at or above the floor. With no disk holding
 slots the loader boots the files on the ESP as before; more than one such disk
 stops the boot.
@@ -462,9 +462,9 @@ multi-function devices) and lists each function under `/dev` as
   descriptor chain, polling the used ring. It reads the first page, reports the
   size and the start of sector 0, then serves the `block` protocol of
   `idl/block.adl` (`adkos_user::block`): `size`, `read`, `write` and
-  `flush` travel on a lane (`user::lane`, the `lane` protocol of `idl/lane.adl`: two 8 KiB
-  shared-memory rings per client with `kick` on the channel as the
-  doorbell). Sectors travel inside the messages, up to 7 per call, so the
+  `flush` travel on a lane (`user::lane`, the `lane` protocol of
+  `idl/lane.adl`: two 8 KiB shared-memory rings per client with `kick` on the
+  channel as the doorbell). Sectors travel inside the messages, up to 7 per call, so the
   protocol works with copies alone; a local client such as `files` lends one
   shared page with `buffer` on the channel, and then up to 8 sectors per call
   move through that page instead. The driver answers `hello` too. A client that sends what does not
@@ -474,9 +474,8 @@ multi-function devices) and lists each function under `/dev` as
   write cache is on stable storage: a virtio flush request when the device
   offers `VIRTIO_BLK_F_FLUSH` (without it the device writes through and
   nothing is sent), the NVMe flush command, or ATA `FLUSH CACHE EXT`, each
-  given up to 30 s. The device
-  is reset before the driver exits, so it can no longer reach the DMA memory
-  that is freed with the process.
+  given up to 60 s. The device is reset before the driver exits, so it can no
+  longer reach the DMA memory that is freed with the process.
 
 Each driver's DMA is confined to its own IOMMU domain (Intel VT-d or AMD-Vi,
 with interrupt remapping where every unit supports it); the limits are

@@ -97,7 +97,7 @@ fn confirm(disk: &mut Disk, sectors: u64, token: u64) -> Result<(), ()> {
     };
     let mut line = Text::<64>::new();
     if !table.set(&mut whole, index, attributes)
-        || !whole.0.0.flush()
+        || !whole.0.flush()
         || write!(line, "files confirmed base slot {index}").is_err()
     {
         return Err(());

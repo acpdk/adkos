@@ -69,8 +69,9 @@ const IDENTIFY: u8 = 0xec;
 const READ_EXT: u8 = 0x25;
 const WRITE_EXT: u8 = 0x35;
 const FLUSH_CACHE_EXT: u8 = 0xea;
-/// Emptying a write cache can take far longer than one transfer; ATA allows 30 seconds.
-const FLUSH_LIMIT: u64 = 30_000;
+/// Emptying a write cache can take far longer than one transfer, past 30 s on
+/// some ATA disks.
+const FLUSH_LIMIT: u64 = 60_000;
 const SETTLE: u64 = 1000;
 const LIMIT: u64 = 5000;
 
@@ -195,11 +196,12 @@ impl Port {
         fis[12..14].copy_from_slice(&count.to_le_bytes());
         let mut region = [0; 16];
         region[..8].copy_from_slice(&self.address(DATA).to_le_bytes());
-        let bytes = SECTOR_BYTES * u32::from(count);
-        region[12..].copy_from_slice(&bytes.saturating_sub(1).to_le_bytes());
+        if let Some(last) = (SECTOR_BYTES * u32::from(count)).checked_sub(1) {
+            region[12..].copy_from_slice(&last.to_le_bytes());
+        }
         let ready = self.memory.write(LIST_AT, &header)
             && self.memory.write(TABLE_AT, &fis)
-            && self.memory.write(REGION_AT, &region);
+            && (count == 0 || self.memory.write(REGION_AT, &region));
         if !ready {
             return Err(Error::BadAddress);
         }

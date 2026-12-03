@@ -24,8 +24,9 @@ fn a_hostile_descriptor_never_targets_the_journal() {
 /// loss falls between two flushes, every write before the last flush is on the disk,
 /// and any subset of the writes after it landed, a home possibly torn. The checksum
 /// is taken as collision free: it matches only when every descriptor block and every
-/// copied slot was written by this commit. Descriptor block 0 starts cleared, as
-/// every commit leaves it.
+/// copied slot was written by this commit. Descriptor block 0 starts cleared;
+/// the clear of the commit before may not have landed, but then that commit's
+/// homes are already on disk and replaying it again changes nothing.
 #[kani::proof]
 #[kani::unwind(16)]
 fn every_crash_point_leaves_all_or_nothing() {
@@ -53,7 +54,7 @@ fn every_crash_point_leaves_all_or_nothing() {
             Step::Descriptor(index) => descriptor[index as usize] = true,
             Step::Home(index) => home[index] = if epoch < crash || kani::any() { 1 } else { 2 },
             Step::Clear => cleared = true,
-            Step::Flush => {}
+            Step::Flush => unreachable!(),
         }
     }
     let magic = descriptor[0] && !cleared;
