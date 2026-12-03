@@ -4,8 +4,8 @@ How everything above the base is built, started and confined: apps, desktops,
 services and drivers. This is a design: nothing here is built yet beyond what
 [FOUNDATIONS](FOUNDATIONS.md) lists as done (handles with rights, quotas lent by
 the parent, the powerbox, the trusted confirmation, isolated drivers that
-restart). It covers the profile of roadmap item 9, the manifest and lifecycle
-of item 14, the compositor of item 15 and the device manager of the priorities.
+restart). It covers the profile of roadmap item 8, the manifest and lifecycle
+of item 12, the compositor of item 13 and the device manager of the priorities.
 
 adkos is a sealed base: one signed A/B image ([updates](updates.md)). Above it
 there are only **capsules**, and one signed **profile** decides which capsules
@@ -40,7 +40,7 @@ every handle.
 
 ## Profiles
 
-A profile is the signed, declarative configuration of roadmap item 9: the whole
+A profile is the signed, declarative configuration of roadmap item 8: the whole
 system above the base, the same format on a server, a laptop and a kiosk.
 
 - **Capsules**: which packages (name, publisher and lowest version) and which
@@ -83,7 +83,9 @@ level, and new fields are added at the end with a higher `@since`.
 - A **launcher** is an ordinary capsule with no privilege. It asks the session
   to start a capsule through a `launch` protocol and never receives that
   capsule's handles. It places the windows of what it started, but cannot read
-  their contents or their input; it sees a title and an icon. Changing the
+  their contents or their input; it sees a title and an icon. It may propose
+  an object for the capsule it starts, but the session grants it only after the
+  person confirms it on the trusted path. Changing the
   desktop is changing the launcher capsule. The current shell becomes the first
   launcher, a text one.
 
@@ -142,7 +144,9 @@ no launcher.
     standard;
   - only on machines with an IOMMU: without one they are not loaded;
   - with quotas, like every capsule;
-  - signed, in the transparency log and rolled out in waves, like any package;
+  - signed, in the transparency log and rolled out in waves, like any package
+    (a development profile may run an unpublished build on its own machine,
+    as [developing](developers.md#development-profile) describes);
   - installed explicitly by the device owner, through the profile.
 - "Foreign drivers are never run" still means no code from other systems in
   any form: no driver VM, compatibility layer or binary module
@@ -205,10 +209,10 @@ items; the device manager itself keeps its place in the
 [priorities](FOUNDATIONS.md#priorities).
 
 1. Manifest and profile schemas in `idl/`, and the owner key role that signs
-   profiles (item 9).
+   profiles (item 8).
 2. The session applies a profile's routes and quotas to test capsules.
 3. The `launch` protocol, with the shell as the first launcher.
-4. The compositor with surfaces and focus (item 15), and the kiosk boot
+4. The compositor with surfaces and focus (item 13), and the kiosk boot
    scenario in CI.
 5. A first driver shipped as a separate signed capsule, through the device
    manager.

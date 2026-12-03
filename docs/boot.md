@@ -246,7 +246,8 @@ kernel stack of the next thread on every switch.
   entries in order and writes their results to the completion queue; each
   entry carries the call number and up to four arguments. Calls act on
   handles that carry rights: `write`, `duplicate` (rights can only shrink,
-  and an optional clock deadline revokes the copy), `close`, `send`,
+  and an optional clock deadline revokes the copy and closes the memory
+  mapped through it), `close`, `send`,
   `receive`, `wait`, `map`, `describe`, `port_in`, `port_out` (1, 2 or 4
   bytes), `query`, `spawn`, `load`, `kill` and `pressure` on a process
   handle; `version`, `yield`, `clock`, `entropy`, `allocate`, `share`,

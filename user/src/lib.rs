@@ -389,12 +389,14 @@ impl Dma {
     }
 
     #[must_use]
+    #[expect(
+        clippy::cast_ptr_alignment,
+        reason = "`base` is page aligned and `offset` a multiple of 4"
+    )]
     pub fn word(&self, offset: usize) -> Option<u32> {
         (offset.is_multiple_of(4) && offset.checked_add(4)? <= self.len).then(|| {
             // SAFETY: the kernel mapped `len` page-aligned bytes at `base` for the life of the process, and the word is aligned and in bounds, so it is read in one access that a device cannot tear.
-            unsafe {
-                core::ptr::with_exposed_provenance::<u32>(self.base.addr() + offset).read_volatile()
-            }
+            unsafe { self.base.add(offset).cast::<u32>().read_volatile() }
         })
     }
 
@@ -484,7 +486,7 @@ impl Shared {
 
     #[must_use]
     pub fn words(&self) -> &[core::sync::atomic::AtomicU32] {
-        // SAFETY: the kernel mapped `words` aligned words at `base` for the life of the process and only touches them through atomics shared with other processes.
+        // SAFETY: the kernel mapped `words` aligned words at `base` until the process ends, or until the handle it was mapped through expires, after which the range stays reserved and an access faults and ends the process; the kernel only touches them through atomics shared with other processes.
         unsafe { core::slice::from_raw_parts(self.base, self.words) }
     }
 }
@@ -658,8 +660,10 @@ pub mod virtio {
     }
 }
 
+#[cfg(not(test))]
 struct Kernel;
 
+#[cfg(not(test))]
 impl adkos_heap::Source for Kernel {
     fn pages(&mut self, count: usize) -> Option<core::ptr::NonNull<u8>> {
         let address = checked(call::ALLOCATE, [u64::try_from(count).ok()?, 0, 0, 0]).ok()?;
@@ -669,16 +673,23 @@ impl adkos_heap::Source for Kernel {
     }
 }
 
-struct Global {
+struct Global<S> {
     busy: AtomicBool,
-    heap: core::cell::UnsafeCell<adkos_heap::Heap<Kernel>>,
+    heap: core::cell::UnsafeCell<adkos_heap::Heap<S>>,
 }
 
-// SAFETY: `busy` gives one caller at a time exclusive access to `heap`.
-unsafe impl Sync for Global {}
+// SAFETY: `busy` gives one caller at a time exclusive access to `heap`, which may move between threads.
+unsafe impl<S: Send> Sync for Global<S> {}
 
-impl Global {
-    fn with<T>(&self, work: impl FnOnce(&mut adkos_heap::Heap<Kernel>) -> T) -> T {
+impl<S: adkos_heap::Source> Global<S> {
+    const fn new(source: S) -> Self {
+        Self {
+            busy: AtomicBool::new(false),
+            heap: core::cell::UnsafeCell::new(adkos_heap::Heap::new(source)),
+        }
+    }
+
+    fn with<T>(&self, work: impl FnOnce(&mut adkos_heap::Heap<S>) -> T) -> T {
         while self.busy.swap(true, Ordering::Acquire) {
             core::hint::spin_loop();
         }
@@ -690,7 +701,7 @@ impl Global {
 }
 
 // SAFETY: the heap hands out distinct blocks that fit the layout and takes back only what it gave.
-unsafe impl core::alloc::GlobalAlloc for Global {
+unsafe impl<S: adkos_heap::Source> core::alloc::GlobalAlloc for Global<S> {
     unsafe fn alloc(&self, layout: core::alloc::Layout) -> *mut u8 {
         self.with(|heap| heap.allocate(layout))
     }
@@ -701,11 +712,9 @@ unsafe impl core::alloc::GlobalAlloc for Global {
     }
 }
 
+#[cfg(not(test))]
 #[global_allocator]
-static HEAP: Global = Global {
-    busy: AtomicBool::new(false),
-    heap: core::cell::UnsafeCell::new(adkos_heap::Heap::new(Kernel)),
-};
+static HEAP: Global<Kernel> = Global::new(Kernel);
 
 pub fn barrier() {
     core::sync::atomic::fence(Ordering::SeqCst);
@@ -1260,7 +1269,7 @@ impl Registers {
     }
 
     fn register(&self, offset: usize) -> Option<*mut u32> {
-        (offset.is_multiple_of(4) && offset + 4 <= self.len)
+        (offset.is_multiple_of(4) && offset.checked_add(4)? <= self.len)
             .then(|| self.base.wrapping_add(offset / 4))
     }
 
@@ -1861,7 +1870,11 @@ pub fn write_code() {
     unsafe { asm!("lea {0}, [rip]", "mov byte ptr [{0}], 0", out(reg) _, options(nostack)) };
 }
 
+#[cfg(not(test))]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     exit(255)
 }
+
+#[cfg(test)]
+mod tests;
