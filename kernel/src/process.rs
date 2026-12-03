@@ -1157,7 +1157,10 @@ impl System {
             .filter(|_| address.is_multiple_of(PAGE_BYTES))
             .ok_or(Error::BadAddress)?;
         let process = self.processes.get_mut(&call.id).ok_or(Error::BadHandle)?;
-        if process.queue.is_some_and(|queue| (address..end).contains(&queue)) {
+        if process
+            .queue
+            .is_some_and(|queue| (address..end).contains(&queue))
+        {
             return Err(Error::BadAddress);
         }
         let (&start, &stop) = process

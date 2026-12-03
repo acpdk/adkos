@@ -2785,6 +2785,9 @@ fn heap_pages_holding_the_system_call_queue_are_not_freed() {
         Error::BadAddress.code()
     );
     let after = QUEUE_AT + 0x1000;
-    assert_eq!(call(&mut system, &mut user, A, call::FREE, [after, 1, 0, 0]), 0);
+    assert_eq!(
+        call(&mut system, &mut user, A, call::FREE, [after, 1, 0, 0]),
+        0
+    );
     assert_eq!(user.freed_heap, [(after, 1)]);
 }
