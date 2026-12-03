@@ -454,7 +454,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 - **Mobile lifecycle from day one.** The system can suspend or stop an app at any time and the app restores its state. Background work runs only as tasks the system schedules, so battery and memory stay under control. Actions between apps, such as share or open with, go through the system.
 - **One official UI toolkit in Rust**, declarative and adaptive, with touch, accessibility and localization from the start. The compositor isolates windows: no app sees another's screen contents or input.
 - **Signed, self-contained packages** installed atomically with rollback and delta updates (blobs addressed by hash), each with its own storage; an update never gains a capability without asking the user ([updates](updates.md)). Several signed sources and sideloading with a warning, not one mandatory store.
-- **One minimal tool, `adk`**, built on cargo rather than replacing it: `new`, `build`, `run` (in QEMU) and `sign`.
+- **One minimal tool, `adk`**, built on cargo rather than replacing it: `new` with templates, `build`, `test`, `run` (in a host simulator or QEMU) and `sign`, with errors that name the manifest line to change ([developing](developers.md)).
 - **Left out on purpose**: a POSIX or C ABI as the native base, `fork` and signals, environment variables as global configuration, root and setuid, shared global libraries, a global registry, global screen and input access, unbounded background work, and `unsafe` in apps without justification.
 
 ## Quality and verification
@@ -601,7 +601,7 @@ Protocols such as HTTP are apps on top, never part of the base. The same service
 
 ### Native apps
 
-13. The `adk` tool on cargo (`new`, `build`, `run`, `sign`), the capsule manifest and lifecycle ([capsules](capsules.md)), and system-scheduled background tasks; capsules ship as the packages of item 10, with per-app storage.
+13. The `adk` tool on cargo (`new`, `build`, `test`, `run`, `sign`) as designed in [developing](developers.md), starting with templates, clear errors and the host simulator; the capsule manifest and lifecycle ([capsules](capsules.md)), and system-scheduled background tasks; capsules ship as the packages of item 10, with per-app storage.
 14. The official Rust UI toolkit and a compositor that isolates windows and input ([capsules](capsules.md#compositor-and-input)).
 
 ### Later

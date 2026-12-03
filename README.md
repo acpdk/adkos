@@ -144,7 +144,7 @@ describes them and an optional self-hosted runner.
 | Tier      | When                                   | What it runs                                                      |
 |-----------|----------------------------------------|-------------------------------------------------------------------|
 | `ci-fast` | every pull request                     | generated protocol code, lint, dependency checks, host unit tests, public API check (`semver`) |
-| `ci-full` | every pull request, merge and night    | boot scenarios, coverage, Miri, short fuzzing and Kani, as parallel jobs |
+| `ci-full` | every pull request, merge and night    | boot scenarios, coverage, Miri, short fuzzing and Kani, as parallel jobs (skipped when a pull request changes only Markdown) |
 | `nightly` | every night                            | long fuzzing, long property tests and mutation testing            |
 
 Both `ci-fast` and `ci-full` must pass before a pull request is merged.
@@ -167,8 +167,9 @@ docs/     design and guides
 
 Further reading: [boot](docs/boot.md), [writing a program](docs/programs.md),
 [the shell](docs/shell.md), [protocols and the wire format](docs/wire.md),
-[updates](docs/updates.md), [capsules and profiles](docs/capsules.md)
-and the [attacker review](docs/attacker.md).
+[updates](docs/updates.md), [capsules and profiles](docs/capsules.md),
+[developing for adkos](docs/developers.md) and the
+[attacker review](docs/attacker.md).
 
 ## License
 
