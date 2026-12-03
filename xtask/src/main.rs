@@ -90,7 +90,9 @@ fn execute(args: &[String]) -> Result {
     build::prepare_keys()?;
     match command {
         Some("build") => build::system(profile).map(|esp| println!("{}", esp.display())),
-        Some("run") => qemu::Machine::new(build::system(profile)?).interactive(),
+        Some("run") => qemu::Machine::new(build::system(profile)?)
+            .host_cpu()
+            .interactive(),
         Some("test") => test(profile),
         Some("scenarios") => scenarios::run_all(profile),
         Some("idl") => idl::run(&build::workspace(), args.iter().any(|arg| arg == "--check")),
