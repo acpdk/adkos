@@ -188,7 +188,7 @@ fn only_remapped_vectors_reach_the_processor() {
     assert_eq!(fake.table(frame)[index + 2], INTERRUPTS_CHECKED);
     iommu.remap(&mut fake, 0x18, 0x41, 3).unwrap();
     iommu.remap(&mut fake, 0x18, 0x42, 3).unwrap();
-    assert_eq!(fake.commands, [1, 2, 5, 1, 5, 1]);
+    assert_eq!(fake.commands, [1, 2, 5, 1, 2, 5, 1]);
     let (frame, index) = iommu.entry(0x18);
     let control = fake.table(frame)[index + 2];
     assert_eq!(
@@ -209,4 +209,12 @@ fn only_remapped_vectors_reach_the_processor() {
     let mut iommu = AmdIommu::new(&mut fake).unwrap();
     iommu.enable(&mut fake).unwrap();
     assert_eq!(iommu.start_remapping(&mut fake, 0), Err(Error::Unsupported));
+    let mut fake = Fake::new();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    fake.stuck = true;
+    assert_eq!(iommu.start_remapping(&mut fake, 0), Err(Error::Timeout));
+    assert!(!iommu.enabled() && !iommu.remapping());
+    assert_eq!(fake.registers[&CONTROL], 0);
+    let (frame, index) = iommu.entry(0x18);
+    assert_eq!(fake.table(frame)[index + 2], 0);
 }

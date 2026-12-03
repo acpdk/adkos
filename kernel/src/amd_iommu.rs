@@ -157,16 +157,25 @@ impl AmdIommu {
         if self.enabled || !Self::can_remap(destination) {
             return Err(Error::Unsupported);
         }
+        self.check_interrupts(hardware, INTERRUPTS_CHECKED);
+        if let Err(error) = self.enable(hardware) {
+            hardware.write(CONTROL, 0, true);
+            self.enabled = false;
+            self.check_interrupts(hardware, 0);
+            return Err(error);
+        }
+        self.interrupts = Some(Vec::new());
+        Ok(())
+    }
+
+    fn check_interrupts(&self, hardware: &mut impl Hardware, control: u64) {
         for page in 0..u64::from(DEVICE_PAGES) {
             let table = hardware.table(self.devices + page * PAGE);
             for entry in table.chunks_exact_mut(4) {
-                entry[2] = INTERRUPTS_CHECKED;
+                entry[2] = control;
             }
             hardware.flush(self.devices + page * PAGE);
         }
-        self.enable(hardware)?;
-        self.interrupts = Some(Vec::new());
-        Ok(())
     }
 
     pub fn remap(
@@ -190,14 +199,13 @@ impl AmdIommu {
         let shift = u32::from(vector % 2) * 32;
         *slot = *slot & !(0xffff_ffff << shift) | u64::from(entry) << shift;
         hardware.flush(table);
-        if !fresh {
-            return self.submit(hardware, &[[INVALIDATE_INTERRUPTS | u64::from(source), 0]]);
+        if fresh {
+            tables.push((source, table));
+            let (frame, index) = self.entry(source);
+            hardware.table(frame)[index + 2] =
+                INTERRUPTS_CHECKED | INTERRUPTS_256 | table | INTERRUPTS_REMAPPED;
+            hardware.flush(frame);
         }
-        tables.push((source, table));
-        let (frame, index) = self.entry(source);
-        hardware.table(frame)[index + 2] =
-            INTERRUPTS_CHECKED | INTERRUPTS_256 | table | INTERRUPTS_REMAPPED;
-        hardware.flush(frame);
         self.submit(
             hardware,
             &[
