@@ -14,6 +14,7 @@ use crate::qemu::{self, Machine, Screen, Session};
 use crate::slots;
 use adkos_gpt::Slot;
 
+const PROTECTED_CPU: &str = "qemu64,+smep,+smap,+umip,+rdrand";
 const IOMMU: &str = "intel-iommu,intremap=on";
 
 /// QEMU 10 and later translate DMA from emulated devices behind an AMD IOMMU only with `dma-remap=on`; older versions always do and reject the option.
@@ -71,7 +72,7 @@ const SCENARIOS: [(&str, Check); 25] = [
         boots_with(
             Machine::new(esp.to_path_buf())
                 .cpus(2)
-                .option("-cpu", "qemu64,+smep,+smap,+umip,+rdrand"),
+                .option("-cpu", PROTECTED_CPU),
             "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
             "adkos: protections nx=on smep=on smap=on umip=on",
         )
@@ -310,6 +311,21 @@ fn boots(machine: Machine, hardware: &str) -> Result {
     boots_with(machine, hardware, "adkos: protections nx=")
 }
 
+fn loads_kernel(session: &mut Session, rdrand: bool, huge_pages: bool) -> Result {
+    session.expect("adkos-boot: loading \\adkos\\kernel")?;
+    session.expect("adkos-boot: kernel and initrd signatures verified (ed25519 + ml-dsa-65)")?;
+    let placed = session.expect("adkos-boot: kernel at 0x")?;
+    if rdrand && !placed.ends_with("kaslr=yes") {
+        return Err(format!("no KASLR on a CPU with RDRAND: {placed:?}").into());
+    }
+    let window = session.expect("adkos-boot: physical window ")?;
+    if huge_pages && window.contains(" 0 in 1 GiB pages") {
+        return Err(format!("no 1 GiB pages on a CPU that has them: {window:?}").into());
+    }
+    session.expect("adkos-boot: starting kernel")?;
+    Ok(())
+}
+
 fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     let memory_mib = machine.memory_mib();
     let iommu = machine.uses(IOMMU) || machine.uses(amd_iommu());
@@ -321,15 +337,11 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         "block"
     };
     let huge_pages = machine.uses("max") && memory_mib > 4096;
+    let rdrand = ["max", "max,+x2apic", PROTECTED_CPU]
+        .into_iter()
+        .any(|cpu| machine.uses(cpu));
     let mut session = machine.boot()?;
-    session.expect("adkos-boot: loading \\adkos\\kernel")?;
-    session.expect("adkos-boot: kernel and initrd signatures verified (ed25519 + ml-dsa-65)")?;
-    session.expect("adkos-boot: kernel at 0x")?;
-    let window = session.expect("adkos-boot: physical window ")?;
-    if huge_pages && window.contains(" 0 in 1 GiB pages") {
-        return Err(format!("no 1 GiB pages on a CPU that has them: {window:?}").into());
-    }
-    session.expect("adkos-boot: starting kernel")?;
+    loads_kernel(&mut session, rdrand, huge_pages)?;
     session.expect(protections)?;
     session.expect("adkos: speculation ibrs=")?;
     session.expect("adkos: hello from the kernel")?;

@@ -169,10 +169,18 @@ Not covered yet: per-user keys, and a TPM counter for the list version.
 
 | Virtual range | Maps | Rights |
 |---|---|---|
-| `0xffff_8000_0000_0000` + physical | All physical memory (at least 4 GiB): 1 GiB pages for each gibibyte that RAM fills entirely when the CPU has them (CPUID `pdpe1gb`), 2 MiB pages elsewhere, so no page spans memory of two cache types; the loader prints how many | read, write, no execute |
-| `0xffff_ffff_8000_0000` plus a random 2 MiB step inside 1 GiB (KASLR, from `RDRAND`; none without it) | Kernel segments, relocated by the loader, 4 KiB pages | per segment: code read and execute, rodata read, data read and write |
+| `0xffff_8000_0000_0000` plus a random 1 GiB step that keeps the window inside 64 TiB (KASLR), + physical | All physical memory (at least 4 GiB): 1 GiB pages for each gibibyte that RAM fills entirely when the CPU has them (CPUID `pdpe1gb`), 2 MiB pages elsewhere, so no page spans memory of two cache types; the loader prints how many | read, write, no execute |
+| `0xffff_c000_0000_0000` plus a random 2 MiB step inside 16 TiB (KASLR) | Kernel heap, mapped by the kernel as it grows | read, write, no execute |
+| `0xffff_e000_0000_0000` plus a random 2 MiB step inside 8 TiB (KASLR) | Kernel thread stacks, mapped by the kernel | read, write, no execute |
+| `0xffff_f000_0000_0000` plus a random 2 MiB step inside 8 TiB (KASLR) | Device registers the kernel uses (I/O APIC, interrupt tables), up to 256 pages | read, write, uncached |
+| `0xffff_ffff_8000_0000` plus a random 2 MiB step inside 1 GiB (KASLR) | Kernel segments, relocated by the loader, 4 KiB pages | per segment: code read and execute, rodata read, data read and write |
 | One unmapped page below the kernel stack | Guard: overflow raises a double fault on its own stack | none |
 | Lower half | The loader trampoline (read, execute) until the kernel unmaps the whole half, so null pointers fault | none after boot |
+
+Every KASLR step comes from `RDRAND`; without it each region stays at its base.
+The loader chooses the kernel image and the physical window and passes the
+window's start in the boot information; the kernel chooses its heap, stacks and
+register pages before its first allocation.
 
 ## Boot information (`libs/bootinfo`)
 
@@ -239,7 +247,7 @@ CPUs halt until the scheduler exists.
 
 `core` owns the frame allocator behind a spin lock that also disables
 interrupts, and provides the global allocator for Rust's `alloc` crate. The
-heap lives in its own virtual range starting at `0xffff_c000_0000_0000`. Every
+heap lives in its own virtual range, at a random start (see the table above). Every
 request is rounded up to a power of two (at least 16 bytes and at least its
 alignment) and served from a free list per size. An empty list is refilled by
 mapping fresh frames into the range with 4 KiB pages (read, write, no execute):
@@ -255,7 +263,7 @@ run reuses the memory of the first without mapping more.
 ## Threads and scheduling
 
 Kernel threads run on every CPU from one global run queue. Each thread has a
-64 KiB stack in its own virtual range starting at `0xffff_e000_0000_0000`,
+64 KiB stack in its own virtual range, at a random start,
 above an unmapped guard page, and stacks of finished threads are reused. A
 switch saves the callee-saved registers on the old stack and loads the new
 stack pointer; the thread that was switched out is put back on the queue (or
