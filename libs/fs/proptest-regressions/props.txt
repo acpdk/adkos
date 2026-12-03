@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 27281c620dffcef010970d21c4fb259ee3f70e3d77e83d6495435cd830882e3c # empty write_at past the end of a file
+cc 8e339b7049c2a6ffb1d8b215fa7bf93347534b69a36ed5c2ce7ee7043023bd51 # power cut after an empty write_at past the end
