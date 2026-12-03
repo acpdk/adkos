@@ -527,7 +527,7 @@ key repeat, and keyboards that only speak the report protocol.
 
 ## File system
 
-`libs/fs` is our own file system (`adkfs` v2, format 5) on 512-byte blocks
+`libs/fs` is our own file system (`adkfs` v2, format 5, or 6 when sealed) on 512-byte blocks
 with 64-bit block numbers, tested on the host. Block 0 holds the magic, the
 size, the inode count, the journal length, the head of the orphan list and
 the 128-bit key of the directory hash, then come the journal, the
@@ -561,6 +561,25 @@ the superblock. A transaction holds at most 253 blocks or the journal length,
 whichever is smaller. An operation refused before it writes changes nothing on
 disk. A failed write or flush stops the volume: the next mount finds the old
 state, or the new one if the journal's flush had returned.
+
+A sealed volume (format 6, `Fs::format_sealed` and `Fs::mount_sealed`, in
+`libs/fs/src/seal.rs`) also authenticates every block from the bitmap on with
+a secret 256-bit key. A tree follows the inode table: each leaf holds 16-byte
+tags of 32 blocks, keyed BLAKE2b over the block number and the content, each
+node above holds the tags of 32 nodes below, and the superblock holds the tag
+of the top node, a generation, a boot epoch, a digest of the transaction that
+wrote it and a tag of its own. A block that is changed, moved or put back to
+an older version no longer matches its tag and reads as corrupt; a tag of
+zeros marks a block never written, which reads as zeros, so formatting writes
+only the blocks it fills. Every commit adds the changed tree path and the new
+superblock to its transaction, so the tree changes with the blocks under the
+same journal and flushes, and a transaction holds fewer data blocks. Mounting
+replays a journal only when its superblock is genuine, its digest matches the
+other blocks and it follows the superblock in force (or is the one in force,
+when its own blocks had already landed), so an older journal put back is
+ignored. A whole volume put back to an older state still mounts: the boot
+epoch is there for a TPM counter to catch it. Volumes of format 4 and 5 mount
+unauthenticated, with or without a key.
 
 The `files` process holds one lane to each block driver and a channel to the
 shell. It mounts the first disk with a file system, and formats a disk only

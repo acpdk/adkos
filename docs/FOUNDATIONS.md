@@ -565,7 +565,7 @@ An entry is **critical** when software on the machine (any process, a driver or 
 | Handle expiry is not an exact cutoff, its sweep runs inside the timer interrupt, and `Shared` cannot tell an expiring handle | Minor | A revoked mapping lives at most one more call or tick; the sweep costs latency and the fault hits only the program that mapped the handle | 2 (item 7) |
 | Protocols outside the IDL, one handle per message, untyped handles, everything at API level 0 | Minor | Hand-written parsers are older, not known to be wrong; fuzzing covers the IDL ones | 2 (item 6) |
 | TPM bus: the machine secret is unsealed in clear over the bus | Minor | A probe on a discrete TPM needs the machine in hand; user files stay behind their password | 2 (item 11) |
-| Disk integrity: AES-XTS hides data but does not authenticate it | Minor | Changing or replaying blocks needs the disk in hand; Ivan chose to close it in stage 1 anyway, with a new on-disk format | 1 (item 3) |
+| Disk integrity: AES-XTS hides data but does not authenticate it; sealed `adkfs` volumes (format 6) do, but `files` does not format them yet and no TPM counter checks their epoch | Minor | Changing or replaying blocks needs the disk in hand; Ivan chose to close it in stage 1 anyway, with a new on-disk format | 1 (item 3) |
 | Firmware: the seal covers our signing key and PCR 15, not the firmware PCRs (PKfail, LogoFAIL) | Minor | It needs a firmware flaw and a way to reach the firmware, outside the base's own sealed chain | 2 (item 11) |
 | Supply chain: host crates fetched from crates.io (as the 2026 `arrayref` compromise showed) | Minor | It reaches the build, not a running machine; `cargo deny` checks sources and advisories | 2 (item 11) |
 | Rowhammer on DDR4 and DDR5 despite TRR | Minor | No operating system fixes it alone; it needs ECC, which the platform reports | 4 (item 18) |
@@ -635,7 +635,10 @@ The debt that puts the pillars at risk is closed before anything else is built.
    block changed or replayed offline is detected:
    a new on-disk format, approved by Ivan.
    (started: `flush` in `block`, `nvme` and `ahci`, and flushes around the
-   `adkfs` journal, its replay and format.)
+   `adkfs` journal, its replay and format; sealed `adkfs` volumes, format 6,
+   with a tree of keyed tags; pending: `files` formatting sealed volumes, and
+   a TPM counter, bumped once per boot, checked against the superblock's
+   epoch.)
 4. Complete isolation: KASLR for the physical window, heap and stacks;
    transient execution mitigations chosen per CPU from `ARCH_CAPABILITIES` on
    Intel and from CPUID, family, model and microcode revision on AMD

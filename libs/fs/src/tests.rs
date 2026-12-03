@@ -5,7 +5,7 @@ use std::vec::Vec;
 
 use super::{BLOCK, Device, Entry, Error, Fs, Kind, MAX_FILE};
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Disk {
     blocks: Vec<[u8; BLOCK]>,
     broken: bool,
@@ -671,4 +671,158 @@ fn format_4_volumes_keep_their_unkeyed_hash() {
     drop(fs);
     disk.blocks[0][7] = 3;
     assert_eq!(Fs::mount(&mut disk).map(drop), Err(Error::Corrupt));
+}
+
+const SEAL: [u8; 32] = [0x5a; 32];
+
+fn counting() -> Vec<u8> {
+    (0..3000u32).map(|at| (at % 251) as u8).collect()
+}
+
+/// A sealed volume of 1024 blocks holding `/f`, 3000 bytes that differ
+/// from block to block.
+fn sealed_volume() -> (Disk, u64) {
+    let mut disk = disk(1024);
+    let mut fs = Fs::format_sealed(&mut disk, 1024, [1; 16], SEAL).unwrap();
+    let file = fs.create("/f", Kind::File).unwrap();
+    fs.write(file, &counting()).unwrap();
+    let block = fs.load(file).unwrap().extents[0].start;
+    drop(fs);
+    (disk, block)
+}
+
+fn read_f(disk: &mut Disk) -> Result<Vec<u8>, Error> {
+    let mut fs = Fs::mount_sealed(disk, SEAL)?;
+    let (file, _, size) = fs.lookup("/f")?;
+    let mut data = std::vec![0; usize::try_from(size).unwrap()];
+    fs.read(file, 0, &mut data)?;
+    Ok(data)
+}
+
+#[test]
+fn a_sealed_volume_keeps_its_files_and_needs_its_key() {
+    let (mut disk, _) = sealed_volume();
+    assert_eq!(read_f(&mut disk).unwrap(), counting());
+    assert_eq!(Fs::mount(&mut disk).err(), Some(Error::Denied));
+    assert_eq!(
+        Fs::mount_sealed(&mut disk, [0x5b; 32]).err(),
+        Some(Error::Corrupt)
+    );
+    let mut fs = Fs::mount_sealed(&mut disk, SEAL).unwrap();
+    assert_eq!(fs.epoch(), Some(0));
+    fs.set_epoch(9).unwrap();
+    drop(fs);
+    assert_eq!(Fs::mount_sealed(&mut disk, SEAL).unwrap().epoch(), Some(9));
+}
+
+#[test]
+fn a_changed_block_fails_to_read() {
+    let (mut disk, block) = sealed_volume();
+    disk.blocks[usize::try_from(block).unwrap()][100] ^= 1;
+    assert_eq!(read_f(&mut disk), Err(Error::Corrupt));
+}
+
+#[test]
+fn a_moved_block_fails_to_read() {
+    let (mut disk, block) = sealed_volume();
+    let at = usize::try_from(block).unwrap();
+    disk.blocks.swap(at, at + 1);
+    assert_eq!(read_f(&mut disk), Err(Error::Corrupt));
+}
+
+#[test]
+fn an_older_block_or_tree_node_fails_to_read() {
+    let (mut disk, block) = sealed_volume();
+    let before = disk.blocks.clone();
+    let mut fs = Fs::mount_sealed(&mut disk, SEAL).unwrap();
+    let (file, _, _) = fs.lookup("/f").unwrap();
+    fs.write_at(file, 0, &[8; 3000]).unwrap();
+    drop(fs);
+    let changed: Vec<usize> = (1..disk.blocks.len())
+        .filter(|&at| disk.blocks[at] != before[at])
+        .collect();
+    assert!(changed.contains(&usize::try_from(block).unwrap()));
+    for at in changed {
+        let mut old = disk.clone();
+        old.blocks[at] = before[at];
+        let read = read_f(&mut old);
+        assert!(
+            read == Err(Error::Corrupt) || read.as_deref() == Ok(&[8; 3000][..]),
+            "block {at} put back gave {read:?}"
+        );
+        if at == usize::try_from(block).unwrap() {
+            assert_eq!(read, Err(Error::Corrupt));
+        }
+    }
+}
+
+#[test]
+fn a_whole_older_volume_mounts_until_the_epoch_catches_it() {
+    let (mut disk, _) = sealed_volume();
+    let before = disk.clone();
+    let mut fs = Fs::mount_sealed(&mut disk, SEAL).unwrap();
+    fs.set_epoch(2).unwrap();
+    drop(fs);
+    let mut old = before;
+    assert_eq!(Fs::mount_sealed(&mut old, SEAL).unwrap().epoch(), Some(0));
+}
+
+#[test]
+fn a_volume_of_format_5_still_mounts_with_a_seal_key() {
+    let mut disk = disk(4096);
+    let mut fs = Fs::format_with_key(&mut disk, 4096, [1; 16]).unwrap();
+    fs.create("/old", Kind::File).unwrap();
+    drop(fs);
+    let mut fs = Fs::mount_sealed(&mut disk, SEAL).unwrap();
+    assert_eq!(fs.epoch(), None);
+    assert!(fs.lookup("/old").is_ok());
+}
+
+#[test]
+fn every_crash_point_of_a_sealed_commit_leaves_the_old_or_the_new_file() {
+    let (base, _) = sealed_volume();
+    let mut dry = base.clone();
+    dry.writes_left = Some(usize::MAX);
+    let mut fs = Fs::mount_sealed(&mut dry, SEAL).unwrap();
+    let (file, _, _) = fs.lookup("/f").unwrap();
+    fs.write_at(file, 0, &[8; 3000]).unwrap();
+    drop(fs);
+    let total = usize::MAX - dry.writes_left.unwrap();
+    for budget in (0..=total).step_by(scaled(1, 5)) {
+        let mut disk = base.clone();
+        disk.writes_left = Some(budget);
+        if let Ok(mut fs) = Fs::mount_sealed(&mut disk, SEAL) {
+            let (file, _, _) = fs.lookup("/f").unwrap();
+            let _ = fs.write_at(file, 0, &[8; 3000]);
+        }
+        disk.writes_left = None;
+        let data = read_f(&mut disk).unwrap();
+        assert!(
+            data == counting() || data == [8; 3000],
+            "cut after {budget} writes"
+        );
+    }
+}
+
+#[test]
+fn an_older_journal_put_back_is_not_replayed() {
+    let (base, _) = sealed_volume();
+    let write = |disk: &mut Disk, byte: u8| {
+        let mut fs = Fs::mount_sealed(disk, SEAL).unwrap();
+        let (file, _, _) = fs.lookup("/f").unwrap();
+        let _ = fs.write_at(file, 0, &[byte; 3000]);
+    };
+    let mut dry = base.clone();
+    dry.writes_left = Some(usize::MAX);
+    write(&mut dry, 8);
+    let total = usize::MAX - dry.writes_left.unwrap();
+    let mut disk = base;
+    disk.writes_left = Some(total - 1);
+    write(&mut disk, 8);
+    disk.writes_left = None;
+    let journal: Vec<[u8; BLOCK]> = disk.blocks[1..129].to_vec();
+    assert_eq!(read_f(&mut disk).unwrap(), [8; 3000]);
+    write(&mut disk, 9);
+    disk.blocks[1..129].copy_from_slice(&journal);
+    assert_eq!(read_f(&mut disk).unwrap(), [9; 3000]);
 }
