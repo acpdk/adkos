@@ -39,7 +39,6 @@ mod tests {
 
     #[test]
     fn hybrid_cores_without_smt_all_start() {
-        // P-cores with two threads (0 to 3), E-cores spaced by two (8, 10, 12, 14).
         assert_eq!(
             one_thread_per_core(0, &[0, 1, 2, 3, 8, 10, 12, 14], 1),
             [2, 8, 10, 12, 14]
