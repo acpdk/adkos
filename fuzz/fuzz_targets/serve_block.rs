@@ -8,7 +8,8 @@ use std::cell::RefCell;
 
 use adkos_abi::Error;
 use adkos_proto::block::{
-    BufferResponse, Failure, ReadResponse, Request, SECTOR, SINCE, SizeResponse, WriteResponse,
+    BufferResponse, Failure, FlushResponse, ReadResponse, Request, SECTOR, SINCE, SizeResponse,
+    WriteResponse,
 };
 use adkos_serve::block::{Answer, Disk, MAX_BYTES, Page, answer};
 use adkos_wire::arbitrary::{Arbitrary, Source};
@@ -40,6 +41,14 @@ impl Disk for Memory {
             }
         }
         Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), Error> {
+        if self.broken {
+            Err(Error::BadCall)
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -130,7 +139,11 @@ fuzz_target!(|data: &[u8]| {
                     stored.copy_from_slice(data);
                 }
             }
-            (Request::Read(_) | Request::Write(_), Answer::Failed(Failure::Failed)) => {
+            (Request::Flush(_), Answer::Flushed) => assert!(!disk.broken),
+            (
+                Request::Read(_) | Request::Write(_) | Request::Flush(_),
+                Answer::Failed(Failure::Failed),
+            ) => {
                 assert!(disk.broken);
             }
             (Request::Read(read), Answer::Failed(Failure::Refused)) => {
@@ -177,6 +190,13 @@ fuzz_target!(|data: &[u8]| {
             Answer::Written => message(
                 header,
                 &WriteResponse::default(),
+                SINCE,
+                &mut bytes,
+                &mut [],
+            ),
+            Answer::Flushed => message(
+                header,
+                &FlushResponse::default(),
                 SINCE,
                 &mut bytes,
                 &mut [],

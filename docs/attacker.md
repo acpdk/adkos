@@ -50,7 +50,10 @@ Attacker positions, from weakest to strongest:
 1. An ordinary user program or capsule holding only the handles it was given.
 2. A compromised user-space driver or service (it owns a device and DMA).
 3. A hostile disk image, initrd, signed-image candidate or network peer.
-4. Physical access to a powered-off machine (disk and TPM bus, not the CPU).
+4. A hostile device: a peripheral, or a device on a switch shared with another
+   driver's, that returns forged completions, descriptors and events and sends
+   DMA anywhere the hardware lets it.
+5. Physical access to a powered-off machine (disk and TPM bus, not the CPU).
 
 Targets. Break any of these:
 - Isolation: read or write another process's memory, the kernel's memory, or
@@ -92,7 +95,7 @@ Report, in English, for each finding:
   high (panic or hang of the kernel or a shared service, quota escape),
   medium (a service crashes or misbehaves only for the attacker's own
   clients), low (anything else that is real).
-- Attacker position (1 to 4) and the target broken.
+- Attacker position (1 to 5) and the target broken.
 - The path through the code, as file:line.
 - The reproducer (its code) and its output on the current code.
 - The smallest fix you would expect.

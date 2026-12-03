@@ -123,10 +123,10 @@ The running system confirms the slot. The loader hands the kernel a token of
 the slot on trial (`base_slot` in the boot information: the unique partition
 GUID folded to 56 bits, 0 when no slot is on trial), and the kernel passes it to
 `files` above the block device count. `files` reads the table of every disk
-when it starts and marks successful only the trying slot whose token matches
-(`files confirmed base slot N`), so a trying mark left by an earlier boot, for
-example by a trial that crashed before a boot from the ESP files, is never
-confirmed. Nothing else changes the table, and the loader trusts it only to
+when it starts and marks successful only the trying slot whose token matches,
+flushing the disk before it reports it (`files confirmed base slot N`), so a
+trying mark left by an earlier boot, for example by a trial that crashed before
+a boot from the ESP files, is never confirmed. Nothing else changes the table, and the loader trusts it only to
 choose among signed releases at or above the floor. With no disk holding
 slots the loader boots the files on the ESP as before; more than one such disk
 stops the boot.
@@ -169,10 +169,18 @@ Not covered yet: per-user keys, and a TPM counter for the list version.
 
 | Virtual range | Maps | Rights |
 |---|---|---|
-| `0xffff_8000_0000_0000` + physical | All physical memory (at least 4 GiB): 1 GiB pages for each gibibyte that RAM fills entirely when the CPU has them (CPUID `pdpe1gb`), 2 MiB pages elsewhere, so no page spans memory of two cache types; the loader prints how many | read, write, no execute |
-| `0xffff_ffff_8000_0000` plus a random 2 MiB step inside 1 GiB (KASLR, from `RDRAND`; none without it) | Kernel segments, relocated by the loader, 4 KiB pages | per segment: code read and execute, rodata read, data read and write |
+| `0xffff_8000_0000_0000` plus a random 1 GiB step that keeps the window inside 64 TiB (KASLR), + physical | All physical memory (at least 4 GiB): 1 GiB pages for each gibibyte that RAM fills entirely when the CPU has them (CPUID `pdpe1gb`), 2 MiB pages elsewhere, so no page spans memory of two cache types; the loader prints how many | read, write, no execute |
+| `0xffff_c000_0000_0000` plus a random 2 MiB step inside 16 TiB (KASLR) | Kernel heap, mapped by the kernel as it grows | read, write, no execute |
+| `0xffff_e000_0000_0000` plus a random 2 MiB step inside 8 TiB (KASLR) | Kernel thread stacks, mapped by the kernel | read, write, no execute |
+| `0xffff_f000_0000_0000` plus a random 2 MiB step inside 8 TiB (KASLR) | Device registers the kernel uses (I/O APIC, interrupt tables), up to 256 pages | read, write, uncached |
+| `0xffff_ffff_8000_0000` plus a random 2 MiB step inside 1 GiB (KASLR) | Kernel segments, relocated by the loader, 4 KiB pages | per segment: code read and execute, rodata read, data read and write |
 | One unmapped page below the kernel stack | Guard: overflow raises a double fault on its own stack | none |
 | Lower half | The loader trampoline (read, execute) until the kernel unmaps the whole half, so null pointers fault | none after boot |
+
+Every KASLR step comes from `RDRAND`; without it each region stays at its base.
+The loader chooses the kernel image and the physical window and passes the
+window's start in the boot information; the kernel chooses its heap, stacks and
+register pages before its first allocation.
 
 ## Boot information (`libs/bootinfo`)
 
@@ -244,7 +252,7 @@ CPUs halt until the scheduler exists.
 
 `core` owns the frame allocator behind a spin lock that also disables
 interrupts, and provides the global allocator for Rust's `alloc` crate. The
-heap lives in its own virtual range starting at `0xffff_c000_0000_0000`. Every
+heap lives in its own virtual range, at a random start (see the table above). Every
 request is rounded up to a power of two (at least 16 bytes and at least its
 alignment) and served from a free list per size. An empty list is refilled by
 mapping fresh frames into the range with 4 KiB pages (read, write, no execute):
@@ -260,7 +268,7 @@ run reuses the memory of the first without mapping more.
 ## Threads and scheduling
 
 Kernel threads run on every CPU from one global run queue. Each thread has a
-64 KiB stack in its own virtual range starting at `0xffff_e000_0000_0000`,
+64 KiB stack in its own virtual range, at a random start,
 above an unmapped guard page, and stacks of finished threads are reused. A
 switch saves the callee-saved registers on the old stack and loads the new
 stack pointer; the thread that was switched out is put back on the queue (or
@@ -475,18 +483,23 @@ multi-function devices) and lists each function under `/dev` as
 - **Driver.** `block` sets up one virtqueue and sends each request as one
   descriptor chain, polling the used ring. It reads the first page, reports the
   size and the start of sector 0, then serves the `block` protocol of
-  `idl/block.adl` (`adkos_user::block`): `size`, `read` and `write` travel
-  on a lane (`user::lane`, the `lane` protocol of `idl/lane.adl`: two 8 KiB
-  shared-memory rings per client with `kick` on the channel as the
-  doorbell). Sectors travel inside the messages, up to 7 per call, so the
+  `idl/block.adl` (`adkos_user::block`): `size`, `read`, `write` and
+  `flush` travel on a lane (`user::lane`, the `lane` protocol of
+  `idl/lane.adl`: two 8 KiB shared-memory rings per client with `kick` on the
+  channel as the doorbell). Sectors travel inside the messages, up to 7 per call, so the
   protocol works with copies alone; a local client such as `files` lends one
   shared page with `buffer` on the channel, and then up to 8 sectors per call
   move through that page instead. The driver answers `hello` too. A client that sends what does not
   decode gets an error, and one that stops reading its answers only loses
   them: the driver keeps serving. `nvme` and `ahci` serve the same protocol
-  and move each request in one command. The device
-  is reset before the driver exits, so it can no longer reach the DMA memory
-  that is freed with the process.
+  and move each request in one command. `flush` answers once the disk's
+  write cache is on stable storage: a virtio flush request when the device
+  offers `VIRTIO_BLK_F_FLUSH` (without it the device writes through and
+  nothing is sent), the NVMe flush command, or ATA `FLUSH CACHE EXT`, each
+  given up to 60 s. A request that times out may still own the driver's
+  buffers, so the driver then refuses every later request. The device is reset
+  before the driver exits, so it can no longer reach the DMA memory that is
+  freed with the process.
 
 Each driver's DMA is confined to its own IOMMU domain (Intel VT-d or AMD-Vi,
 with interrupt remapping where every unit supports it); the limits are
@@ -547,14 +560,20 @@ request (`Device::read_blocks`), a failed page read falls back to the one
 block, and writes go through to the disk and update the cached page.
 
 Every create, write and remove is one transaction. Its blocks are kept in
-memory, then written to the journal, which is two descriptor blocks with the
+memory, then written to the journal, which is four descriptor blocks with the
 target block numbers and a CRC-32 over the descriptor and the data, followed
-by the data. Only then are the blocks written in place and the descriptor
-cleared. Mounting replays a journal whose checksum matches and ignores any
-other, so a crash leaves either the old or the new state. A transaction
-holds at most 253 blocks or the journal length, whichever is smaller. A failed operation
-changes nothing on disk. The disk's write cache is not flushed yet, so the
-guarantee holds only for devices that write in order.
+by the data. A flush puts the journal on stable storage; only then are the
+blocks written in place, and a second flush comes before the descriptor is
+cleared. Between two flushes a disk with a write cache may land writes in any
+order, torn or not at all, and the checksum turns away a journal that did not
+land whole. Mounting replays a journal whose checksum matches and ignores any
+other, so a power loss leaves either the old or the new state, and once the
+first flush returns the new one. Replaying flushes the blocks it wrote before
+it clears the descriptor, and formatting flushes before and after it writes
+the superblock. A transaction holds at most 253 blocks or the journal length,
+whichever is smaller. An operation refused before it writes changes nothing on
+disk. A failed write or flush stops the volume: the next mount finds the old
+state, or the new one if the journal's flush had returned.
 
 The `files` process holds one lane to each block driver and a channel to the
 shell. It mounts the first disk with a file system, and formats a disk only

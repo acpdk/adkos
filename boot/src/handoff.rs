@@ -1,8 +1,8 @@
 use core::fmt::Write;
 
 use adkos_bootinfo::{
-    BootInfo, Display, MINIMUM_PHYSICAL_WINDOW, MemoryKind, MemoryRegion, PHYSICAL_OFFSET, Span,
-    covers, normalize,
+    BootInfo, Display, MINIMUM_PHYSICAL_WINDOW, MemoryKind, MemoryRegion, PHYSICAL_OFFSET,
+    PHYSICAL_WINDOW_AREA, Span, covers, normalize, slide,
 };
 
 use crate::uefi::{Firmware, MemoryMap, MemoryType, Status};
@@ -18,6 +18,7 @@ pub struct Handoff {
     info: &'static mut BootInfo,
     address_space: AddressSpace,
     entry: u64,
+    offset: u64,
     command_line: Span,
     initrd: Span,
     keys: Span,
@@ -59,8 +60,13 @@ pub fn prepare(
         .map(|descriptor| descriptor.start + descriptor.pages * 4096)
         .fold(MINIMUM_PHYSICAL_WINDOW, u64::max)
         .next_multiple_of(GIB);
+    let room = PHYSICAL_WINDOW_AREA
+        .checked_sub(top)
+        .ok_or(Status::OUT_OF_RESOURCES)?;
+    let offset = PHYSICAL_OFFSET + slide(x86_64::random(), room, GIB);
+    let window_directories = ((offset + top - 1) >> 39) - (offset >> 39) + 1;
     let (start, end) = kernel.executable.span();
-    let tables = 7 + top / GIB + (end - start).div_ceil(LARGE_PAGE) + 1;
+    let tables = 7 + window_directories + top / GIB + (end - start).div_ceil(LARGE_PAGE) + 1;
     let tables = usize::try_from(tables).map_err(|_| Status::OUT_OF_RESOURCES)?;
     let mut address_space = AddressSpace::new(firmware.allocate_array::<Table>(tables, [0; 512])?);
     let no_execute = x86_64::no_execute();
@@ -79,7 +85,7 @@ pub fn prepare(
             });
         map_physical_memory(
             &mut address_space,
-            (top, x86_64::huge_pages()),
+            (offset, top, x86_64::huge_pages()),
             &ram,
             no_execute,
         )?
@@ -97,9 +103,10 @@ pub fn prepare(
         info,
         address_space,
         entry: kernel.executable.entry() + kernel.slide,
-        command_line: span(command_line),
-        initrd: span(initrd),
-        keys: span(keys),
+        offset,
+        command_line: span(offset, command_line),
+        initrd: span(offset, initrd),
+        keys: span(offset, keys),
         display: firmware.display(),
         acpi_rsdp: firmware.acpi_rsdp(),
         base_slot,
@@ -110,7 +117,7 @@ pub fn prepare(
 /// whole gibibyte, so no page spans memory of different cache types; 2 MiB pages elsewhere.
 fn map_physical_memory(
     address_space: &mut AddressSpace,
-    (top, huge_pages): (u64, bool),
+    (offset, top, huge_pages): (u64, u64, bool),
     ram: &(impl Iterator<Item = core::ops::Range<u64>> + Clone),
     no_execute: u64,
 ) -> Result<u64, Status> {
@@ -118,12 +125,12 @@ fn map_physical_memory(
     let mut huge = 0;
     for gibibyte in (0..top / GIB).map(|index| index * GIB) {
         if huge_pages && covers(ram, &(gibibyte..gibibyte + GIB)) {
-            address_space.map_huge(PHYSICAL_OFFSET + gibibyte, gibibyte, flags)?;
+            address_space.map_huge(offset + gibibyte, gibibyte, flags)?;
             huge += 1;
             continue;
         }
         for physical in (0..GIB / LARGE_PAGE).map(|index| gibibyte + index * LARGE_PAGE) {
-            address_space.map_large(PHYSICAL_OFFSET + physical, physical, flags)?;
+            address_space.map_large(offset + physical, physical, flags)?;
         }
     }
     Ok(huge)
@@ -170,6 +177,7 @@ impl Handoff {
             info,
             address_space,
             entry,
+            offset,
             command_line,
             initrd,
             keys,
@@ -183,33 +191,36 @@ impl Handoff {
         };
         let len = translate(&map, regions);
         let memory_map = Span {
-            address: virtual_of(regions.as_ptr()),
+            address: virtual_of(offset, regions.as_ptr()),
             len: len as u64,
         };
-        *info = BootInfo::new(
-            memory_map,
-            command_line,
-            initrd,
-            keys,
-            display,
-            acpi_rsdp,
-            base_slot,
-        );
-        let argument = virtual_of(core::ptr::from_ref(info));
+        *info = BootInfo {
+            physical_offset: offset,
+            ..BootInfo::new(
+                memory_map,
+                command_line,
+                initrd,
+                keys,
+                display,
+                acpi_rsdp,
+                base_slot,
+            )
+        };
+        let argument = virtual_of(offset, core::ptr::from_ref(info));
         // SAFETY: boot services are gone and the address space maps the trampoline, the kernel image and the boot information.
         unsafe { x86_64::enter(address_space.root(), entry, argument) }
     }
 }
 
-fn span(bytes: &[u8]) -> Span {
+fn span(offset: u64, bytes: &[u8]) -> Span {
     Span {
-        address: virtual_of(bytes.as_ptr()),
+        address: virtual_of(offset, bytes.as_ptr()),
         len: bytes.len() as u64,
     }
 }
 
-fn virtual_of<T>(pointer: *const T) -> u64 {
-    PHYSICAL_OFFSET + pointer.addr() as u64
+fn virtual_of<T>(offset: u64, pointer: *const T) -> u64 {
+    offset + pointer.addr() as u64
 }
 
 fn translate(map: &MemoryMap, regions: &mut [MemoryRegion]) -> usize {

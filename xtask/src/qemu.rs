@@ -652,6 +652,10 @@ impl adkos_fs::Device for &mut Disk {
             .and_then(|block| self.0.get_mut(block));
         found.map(|stored| stored.copy_from_slice(data)).is_some()
     }
+
+    fn flush(&mut self) -> bool {
+        true
+    }
 }
 
 fn fs_error(error: adkos_fs::Error) -> String {

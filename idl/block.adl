@@ -29,6 +29,9 @@ protocol block = 4 @since(0) {
     /// Writes `count` sectors at `sector`, from `data` or, with a buffer,
     /// from it, with `data` empty.
     @3 write(sector: u64, count: u8, data: bytes<MAX_DATA>) -> () ! Failure;
+    /// Returns once every write answered before this call is on stable
+    /// storage, past any volatile write cache of the disk.
+    @4 flush() -> () ! Failure;
 
-    lane { size, read, write }
+    lane { size, read, write, flush }
 }
