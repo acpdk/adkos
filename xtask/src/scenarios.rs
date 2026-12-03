@@ -361,7 +361,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         }
     }
     session.expect("adkos: user mode ok processes=6 aslr=yes")?;
-    session.sees("adkos: process 1 large-pages=1")?;
+    session.sees("adkos: process 1 large-pages=2")?;
     for attempt in 1..=2 {
         session.sees(&format!("adkos: process 4 restarted {attempt} of 2"))?;
     }
