@@ -1285,7 +1285,8 @@ impl System {
             .ok()
             .filter(|&offset| offset.is_multiple_of(width.into()))
             .filter(|&offset| u32::from(offset) + u32::from(width) <= u32::from(count))
-            .and_then(|offset| base.checked_add(offset))
+            .filter(|&offset| u32::from(base) + u32::from(offset) + u32::from(width) <= 0x1_0000)
+            .map(|offset| base + offset)
             .ok_or(Error::BadAddress)?;
         match value {
             Some(value) => {

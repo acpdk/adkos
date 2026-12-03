@@ -868,6 +868,25 @@ fn dma_memory_is_mapped_in_bounded_runs_and_ports_take_widths() {
         call(&mut system, &mut user, A, call::PORT_IN, [top, 4, 1, 0]),
         Error::BadAddress.code()
     );
+    assert_eq!(
+        call(&mut system, &mut user, A, call::PORT_IN, [top, 0, 4, 0]),
+        0xfffc << 8 | 4
+    );
+    let unaligned = Object::Ports {
+        base: 0xfffe,
+        count: 8,
+    };
+    let unaligned = system.grant(A, unaligned, Rights::READ).unwrap();
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::PORT_IN,
+            [unaligned, 0, 4, 0]
+        ),
+        Error::BadAddress.code()
+    );
 }
 
 #[test]
