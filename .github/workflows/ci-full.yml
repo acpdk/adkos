@@ -4,8 +4,9 @@
 # The stages of `cargo xtask ci-full` run as parallel jobs. On pull requests,
 # lint and host tests are left to ci-fast and each crate's Kani proofs run
 # only when something they build from changed; the merge queue, pushes to
-# main, the nightly schedule and manual runs prove everything. A pull request that changes only
-# Markdown files skips every job but the summary. The `ci-full` job sums up and
+# main, the nightly schedule and manual runs prove everything. A pull request
+# that changes only Markdown files skips every job but the summary, except in
+# the merge queue. The `ci-full` job sums up and
 # always reports, so it can stay a required check.
 name: ci-full
 

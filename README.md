@@ -151,7 +151,8 @@ describes them and an optional self-hosted runner.
 | `nightly` | every night                            | long fuzzing, long property tests, ASan and TSan on host tests, mutation testing |
 
 Both `ci-fast` and `ci-full` must pass before a pull request is merged; the
-merge queue runs them again on the pull request applied on top of `main`.
+merge queue runs them again, in full but without `semver`, on the pull
+request applied on top of `main`.
 
 Each tier is a single command, `cargo xtask <tier>`, plus `cargo xtask semver`
 on pull requests, so any run can be reproduced locally.

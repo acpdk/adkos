@@ -14,7 +14,9 @@ cache) lives in `.github/actions/setup`.
 `ci-fast` and `ci-full` are the required checks for merging into `main`.
 Pull requests enter `main` through GitHub's merge queue, which runs both
 again on the pull request applied on top of the latest `main` and of the
-pull requests ahead of it in the queue; there `ci-full` proves every crate. On
+pull requests ahead of it in the queue. There `ci-fast` skips the public API
+check, already done on the pull request, and `ci-full` runs every job and
+proves every crate, even for a Markdown-only change. On
 pull requests, `ci-full` leaves lint and host tests to `ci-fast`, skips every
 heavy job when the pull request changes only Markdown files (`*.md`), and
 proves a crate with Kani only when something it builds from changed

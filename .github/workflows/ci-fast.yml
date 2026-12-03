@@ -13,7 +13,7 @@ permissions:
 
 concurrency:
   group: ci-fast-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   ci-fast:
