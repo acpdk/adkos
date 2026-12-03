@@ -119,9 +119,14 @@ read error cannot disable a good slot; if that refusal cannot be written the
 boot stops, so `files` never confirms a refused trial. The security floor is raised only by a
 successful slot, so a release on trial cannot lock out the one before it.
 
-The running system confirms the slot: `files` reads the table of every disk
-when it starts and marks the trying slot successful (`files confirmed base
-slot N`). Nothing else changes the table, and the loader trusts it only to
+The running system confirms the slot. The loader hands the kernel a token of
+the slot on trial (`base_slot` in the boot information: the unique partition
+GUID folded to 56 bits, 0 when no slot is on trial), and the kernel passes it to
+`files` above the block device count. `files` reads the table of every disk
+when it starts and marks successful only the trying slot whose token matches
+(`files confirmed base slot N`), so a trying mark left by an earlier boot, for
+example by a trial that crashed before a boot from the ESP files, is never
+confirmed. Nothing else changes the table, and the loader trusts it only to
 choose among signed releases at or above the floor. With no disk holding
 slots the loader boots the files on the ESP as before; more than one such disk
 stops the boot.
@@ -134,11 +139,7 @@ on trial, `files` confirms it, the floor stays at 0), boots again (slot 1
 confirmed, floor raised to 2), and finally gives the old release the highest
 priority (refused below the floor, slot 1 boots).
 
-Not covered yet: a healthy boot means only that `files` started; `files`
-confirms the trying mark it finds without knowing which slot this boot started,
-so a mark left by a trial that crashed, followed by a boot from the ESP files
-because the slot disk could not be read, can be confirmed (the loader will hand
-the booted slot to the system); a refused image's pages stay allocated until
+Not covered yet: a healthy boot means only that `files` started; a refused image's pages stay allocated until
 the kernel reclaims loader memory; the update client that writes a new slot; a table copy found invalid is not rewritten
 from the valid one; the slot disk is not tied to the disk the loader came
 from; and `files` confirms only disks the kernel hands it (virtio, NVMe, AHCI),
@@ -184,6 +185,7 @@ All addresses are virtual, inside the physical memory window.
 | `command_line` | UTF-8 boot options |
 | `physical_offset` | Base of the physical memory window |
 | `acpi_rsdp` | Physical address of the ACPI RSDP, or 0 |
+| `base_slot` | Token of the base slot on trial, or 0 (see [base slots](#base-slots-ab)) |
 
 Memory kinds: `Usable`, `Kernel`, `Bootloader` (reclaimable once the kernel no
 longer needs the boot information), `AcpiReclaimable`, `AcpiNonVolatile`,

@@ -4,7 +4,7 @@
 use core::ops::Range;
 
 pub const MAGIC: u64 = u64::from_le_bytes(*b"adkosBI\0");
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 pub const PAGE_SIZE: u64 = 4096;
 pub const PHYSICAL_OFFSET: u64 = 0xffff_8000_0000_0000;
 pub const MINIMUM_PHYSICAL_WINDOW: u64 = 1 << 32;
@@ -21,6 +21,8 @@ pub struct BootInfo {
     pub display: Display,
     pub physical_offset: u64,
     pub acpi_rsdp: u64,
+    /// Token of the base slot on trial this boot (`adkos_gpt::Partition::token`), 0 if none.
+    pub base_slot: u64,
 }
 
 impl BootInfo {
@@ -32,6 +34,7 @@ impl BootInfo {
         keys: Span,
         display: Display,
         acpi_rsdp: u64,
+        base_slot: u64,
     ) -> Self {
         Self {
             magic: MAGIC,
@@ -43,6 +46,7 @@ impl BootInfo {
             display,
             physical_offset: PHYSICAL_OFFSET,
             acpi_rsdp,
+            base_slot,
         }
     }
 
@@ -240,6 +244,7 @@ mod tests {
             Span::default(),
             Span::default(),
             Display::NONE,
+            0,
             0,
         );
         assert!(info.is_compatible());
