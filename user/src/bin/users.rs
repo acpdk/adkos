@@ -487,15 +487,14 @@ impl Service {
             return Err("too many attempts, wait");
         }
         let record = self.files.read(&alloc::format!("{ROOT}/{name}/{record}"))?;
+        self.files
+            .write(&counter, &failures.saturating_add(1).to_le_bytes())
+            .map_err(|_| "too many attempts, wait")?;
         self.failed.retain(|entry| entry.0 != name);
         if let Some(key) = adkos_vault::unlock(name, password.as_bytes(), machine, &record, COST) {
-            if failures != 0 {
-                self.files.write(&counter, &0u32.to_le_bytes())?;
-            }
+            self.files.write(&counter, &0u32.to_le_bytes())?;
             return Ok(key);
         }
-        self.files
-            .write(&counter, &failures.saturating_add(1).to_le_bytes())?;
         if self.failed.len() >= MAX_UNLOCKED {
             self.failed.remove(0);
         }

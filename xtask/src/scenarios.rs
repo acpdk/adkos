@@ -31,7 +31,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 26] = [
+const SCENARIOS: [(&str, Check); 27] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -132,6 +132,10 @@ const SCENARIOS: [(&str, Check); 26] = [
     (
         "keeps_users_encrypted_with_a_tpm",
         keeps_users_encrypted_with_a_tpm,
+    ),
+    (
+        "throttles_passwords_on_a_full_volume",
+        throttles_passwords_on_a_full_volume,
     ),
     (
         "keeps_users_sealed_with_a_crb_tpm",
@@ -953,6 +957,25 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
         }
     }
     Ok(())
+}
+
+/// A volume that refuses the attempt counter must refuse the guess too.
+fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf()).boot()?;
+    session.sees("adkos: process 18 says users ok tpm=no")?;
+    session.sees("adkos: process 9 says shell ready")?;
+    session.type_serial("do /user/ana create hunter2\ryes\r")?;
+    session.expect("created ana")?;
+    for index in 0..200 {
+        session.type_serial(&format!("new /file/fill{index} dir\r"))?;
+    }
+    session.type_serial("help /dev\r")?;
+    session.expect("fields: name kind base count")?;
+    for _ in 0..5 {
+        session.type_serial("do /user/ana unlock wrong\r")?;
+        session.expect("adkos: process 9 says error: too many attempts, wait")?;
+    }
+    session.reject("error: wrong password")
 }
 
 type Attempt<'a> = (u32, [u8; 64], &'a [[u8; 64]], &'a str);
