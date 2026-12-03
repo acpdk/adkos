@@ -388,7 +388,7 @@ fn sanitize() -> Result {
 const HOST_TARGET: &str = "x86_64-unknown-linux-gnu";
 
 /// Libraries whose unit tests Miri interprets in seconds, run as one job.
-const MIRI_PACKAGES: [&str; 16] = [
+const MIRI_PACKAGES: [&str; 17] = [
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
@@ -404,6 +404,7 @@ const MIRI_PACKAGES: [&str; 16] = [
     "adkos-serve",
     "adkos-shell",
     "adkos-tpm",
+    "adkos-user",
     "adkos-wire",
 ];
 
@@ -503,11 +504,12 @@ fn miri() -> Result {
 /// Line coverage of the host unit tests may only go up; raise it as tests grow.
 const COVERAGE_FLOOR: &str = "96";
 
-/// xtask is left out: the boot scenarios exercise it, not unit tests.
+/// xtask and the user runtime are left out: the boot scenarios exercise
+/// them, and the runtime's host tests cover only its `unsafe` memory access.
 fn coverage() -> Result {
     let packages = build::HOST_PACKAGES
         .iter()
-        .filter(|package| **package != "xtask")
+        .filter(|package| !["xtask", "adkos-user"].contains(package))
         .flat_map(|package| ["--package", package]);
     run(build::cargo()
         .args(["llvm-cov", "--summary-only", "--fail-under-lines"])
