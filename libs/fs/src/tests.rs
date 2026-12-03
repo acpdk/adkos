@@ -875,7 +875,9 @@ fn a_journal_with_a_second_superblock_is_not_replayed() {
 #[test]
 fn checking_a_block_keeps_the_cache_true_to_the_disk() {
     let mut disk = disk(2048);
-    let content: Vec<u8> = (0..700_000u32).map(|at| (at % 253) as u8).collect();
+    let content: Vec<u8> = (0..u32::try_from(scaled(700_000, 4_000)).unwrap())
+        .map(|at| (at % 253) as u8)
+        .collect();
     let mut fs = Fs::format_sealed(&mut disk, 2048, [1; 16], SEAL).unwrap();
     let file = fs.create("/f", Kind::File).unwrap();
     fs.write(file, &content).unwrap();
