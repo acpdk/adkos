@@ -332,7 +332,9 @@ kernel stack of the next thread on every switch.
   IBPB off if the boot processor does not keep the bit; another processor that
   does not keep it stays offline. Boot
   prints them (`adkos: speculation ibrs=... bhi=... ibpb=... verw=...
-  entry-ibpb=...`); what is still missing is listed in Known debt.
+  entry-ibpb=...`); what is still missing is listed in Known debt. Against
+  Spectre v1, call numbers and handle indices from user mode are masked to
+  their bound without a branch before they select code or a table entry.
 - **Syscalls.** `int 0x80` (the only gate user code may raise) takes the call
   number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and
   returns in `rax`; negative values are errors. Only `queue`, `submit` and

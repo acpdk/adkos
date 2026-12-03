@@ -2,6 +2,7 @@
 //! what it reports. `core` reads the registers, applies the result on every
 //! CPU and acts on it at each change of trust domain.
 
+use core::hint::black_box;
 use core::ops::RangeInclusive;
 
 /// CPUID leaf 7, subleaf 0, EDX.
@@ -188,6 +189,27 @@ fn branch_restriction(report: CpuReport, barrier: PredictorBarrier) -> BranchRes
     }
 }
 
+/// `value` if it is below `bound`, which may be at most `1 << 63`. A
+/// mispredicted bounds check cannot go past `bound` either (Spectre v1): the
+/// value is masked to zero without a branch, and the mask is hidden from the
+/// optimizer so it cannot be folded away.
+#[must_use]
+pub fn below(value: u64, bound: u64) -> Option<u64> {
+    if value >= bound {
+        return None;
+    }
+    let outside = value | (bound - 1 - value);
+    let mask = (!outside).cast_signed() >> (u64::BITS - 1);
+    Some(value & black_box(mask.cast_unsigned()))
+}
+
+/// `below` for an index into a slice of `len` elements.
+#[must_use]
+pub fn index_within(index: u64, len: usize) -> Option<usize> {
+    let index = below(index, u64::try_from(len).ok()?)?;
+    usize::try_from(index).ok()
+}
+
 fn branch_history(report: CpuReport) -> BranchHistory {
     if report.leaf_7_2_edx & BHI_CTRL != 0 {
         BranchHistory::Disabled
@@ -201,6 +223,15 @@ fn branch_history(report: CpuReport) -> BranchHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexes_inside_the_bound_are_kept_and_the_rest_refused() {
+        assert_eq!(index_within(0, 1), Some(0));
+        assert_eq!(index_within(6, 7), Some(6));
+        assert_eq!(index_within(7, 7), None);
+        assert_eq!(index_within(u64::MAX, 7), None);
+        assert_eq!(index_within(0, 0), None);
+    }
 
     #[test]
     fn a_cpu_that_reports_nothing_gets_nothing() {
