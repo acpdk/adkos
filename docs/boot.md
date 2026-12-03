@@ -573,10 +573,10 @@ request answers `Denied`.
 ## Encrypted users and the TPM
 
 `libs/crypto` is our own AES-256 (and XTS), SHA-256, BLAKE2b, Argon2id (one
-lane), HMAC-SHA-512, a one-block HKDF and `seal`/`open` (AES-256-CTR, then
-HMAC-SHA-512 over the nonce and ciphertext cut to 32 bytes, compared in
-constant time). Its tests check the published vectors and values computed
-with Python's `cryptography` and `hashlib`.
+lane), HMAC-SHA-512, P-256 ECDH in constant time, a one-block HKDF and
+`seal`/`open` (AES-256-CTR, then HMAC-SHA-512 over the nonce and ciphertext
+cut to 32 bytes, compared in constant time). Its tests check the published
+vectors and values computed with Python's `cryptography` and `hashlib`.
 
 After verifying the kernel and initrd, the loader extends PCR 12 with the
 public key that verified them, through the firmware's TCG2 protocol when it
