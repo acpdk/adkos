@@ -148,6 +148,10 @@ impl Platform for Machine {
         iommu::isolate(pci)
     }
 
+    fn allows_dma(&mut self, pci: &adkos_kernel::process::Pci) -> bool {
+        iommu::allows_dma(pci)
+    }
+
     fn probe_isolation(&mut self, pci: &adkos_kernel::process::Pci) -> Option<(bool, bool)> {
         let base = 0x8000_0000
             | u32::from(pci.bus) << 16
@@ -331,14 +335,17 @@ fn discover(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) -> Option
         .flatten()
         .map(|tpm| (tpm.base, tpm.crb));
     let (mut units, mut started) = (0, 0);
-    let _ = adkos_acpi::remapping(&firmware, rsdp, |unit| {
+    let intel = adkos_acpi::remapping(&firmware, rsdp, |unit| {
         units += 1;
         started += usize::from(iommu::start(&unit));
     });
-    let _ = adkos_acpi::amd_remapping(&firmware, rsdp, |unit| {
+    let amd = adkos_acpi::amd_remapping(&firmware, rsdp, |unit| {
         units += 1;
         started += usize::from(iommu::start_amd(&unit));
     });
+    if [intel, amd].iter().any(|found| *found != Ok(false)) {
+        iommu::mark_present(intel.is_ok() && amd.is_ok());
+    }
     let _ = writeln!(
         machine,
         "adkos: iommu units={units} active={}",

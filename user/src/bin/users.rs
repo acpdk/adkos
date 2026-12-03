@@ -472,7 +472,7 @@ impl Service {
         machine: &[u8],
         record: &str,
     ) -> Result<Key, Failure> {
-        let counter = alloc::format!("{ROOT}/{name}/failures");
+        let counter = failures_path(name);
         let failures = match self.files.read(&counter) {
             Ok(bytes) => bytes.try_into().map_or(0, u32::from_le_bytes),
             Err("not found") => 0,
@@ -487,15 +487,14 @@ impl Service {
             return Err("too many attempts, wait");
         }
         let record = self.files.read(&alloc::format!("{ROOT}/{name}/{record}"))?;
+        self.files
+            .write(&counter, &failures.saturating_add(1).to_le_bytes())
+            .map_err(|_| "too many attempts, wait")?;
         self.failed.retain(|entry| entry.0 != name);
         if let Some(key) = adkos_vault::unlock(name, password.as_bytes(), machine, &record, COST) {
-            if failures != 0 {
-                self.files.write(&counter, &0u32.to_le_bytes())?;
-            }
+            let _ = self.files.write(&counter, &0u32.to_le_bytes());
             return Ok(key);
         }
-        self.files
-            .write(&counter, &failures.saturating_add(1).to_le_bytes())?;
         if self.failed.len() >= MAX_UNLOCKED {
             self.failed.remove(0);
         }
@@ -600,6 +599,26 @@ impl Service {
         Ok(())
     }
 
+    fn create(&mut self, name: &str, password: &str, machine: &[u8]) -> Result<Answer, Failure> {
+        match self.files.read(&alloc::format!("{ROOT}/{name}/key")) {
+            Err("not found") => {}
+            Ok(_) => return Err("exists"),
+            Err(failure) => return Err(failure),
+        }
+        let key = self.random::<KEY>()?;
+        let code = adkos_vault::recovery_code(&self.random::<RECOVERY>()?);
+        let code = core::str::from_utf8(&code).map_err(|_| "output")?;
+        self.files.directory(&alloc::format!("{ROOT}/{name}"))?;
+        self.files
+            .directory(&alloc::format!("{ROOT}/{name}/files"))?;
+        self.files
+            .write(&failures_path(name), &0u32.to_le_bytes())?;
+        self.rewrap(name, password, machine, &key, "key")?;
+        self.rewrap(name, code, machine, &key, "recovery")?;
+        self.remember(name, key)?;
+        Ok(Answer::Recovery(String::from(code)))
+    }
+
     fn handle(&mut self, request: &Request<'_>) -> Result<Answer, Failure> {
         let machine = self.machine?;
         let name = account_name(request);
@@ -619,22 +638,7 @@ impl Service {
         }
         match request {
             Request::Create(create) if !create.password.0.is_empty() => {
-                let password = create.password.0;
-                match self.files.read(&alloc::format!("{ROOT}/{name}/key")) {
-                    Err("not found") => {}
-                    Ok(_) => return Err("exists"),
-                    Err(failure) => return Err(failure),
-                }
-                let key = self.random::<KEY>()?;
-                let code = adkos_vault::recovery_code(&self.random::<RECOVERY>()?);
-                let code = core::str::from_utf8(&code).map_err(|_| "output")?;
-                self.files.directory(&alloc::format!("{ROOT}/{name}"))?;
-                self.files
-                    .directory(&alloc::format!("{ROOT}/{name}/files"))?;
-                self.rewrap(name, password, &machine, &key, "key")?;
-                self.rewrap(name, code, &machine, &key, "recovery")?;
-                self.remember(name, key)?;
-                Ok(Answer::Recovery(String::from(code)))
+                self.create(name, create.password.0, &machine)
             }
             Request::Unlock(unlock) => {
                 let key = self.check(name, unlock.password.0, &machine, "key")?;
@@ -766,6 +770,11 @@ fn wipe(keys: &mut Vec<(String, Key)>, name: &str) {
         core::hint::black_box(&entry.1);
     }
     keys.retain(|entry| entry.0 != name);
+}
+
+/// Created with the user, so that a full volume cannot stop failures being counted.
+fn failures_path(name: &str) -> String {
+    alloc::format!("{ROOT}/{name}/failures")
 }
 
 fn delay(failures: u32) -> u64 {
