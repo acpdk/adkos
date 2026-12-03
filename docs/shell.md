@@ -135,8 +135,10 @@ owning service grants with some rights.
   can only narrow them or give the copy an expiry. `run --cap /dev/usb backup` gives the new process a
   handle to `/dev/usb` and nothing else, so a compromised program cannot touch
   the rest of the system. Naming the object on the command line is the
-  person's choice; as a launcher capsule the shell will pass that choice to the
-  session, as the powerbox does for graphical capsules.
+  person's choice. As an unprivileged launcher capsule the shell will only
+  propose it: the session grants the object after the person confirms it on
+  the trusted path, as with the powerbox, since a launcher's request alone is
+  not consent.
 - **Everything is audited.** Denied operations and every use of `--force` are
   written to `/cap/audit`, which the shell reads like any other branch.
 - **Records are typed.** Objects describe their fields (name, type, unit,
