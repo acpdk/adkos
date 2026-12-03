@@ -435,6 +435,57 @@ adkos/
 - Post-quantum cryptography is hybrid, as in TLS and OpenSSH: key exchange is X25519 + ML-KEM-768 (FIPS 203) and signatures are ML-DSA (FIPS 204) alongside Ed25519. Symmetric primitives use 256-bit keys (AES-256, ChaCha20, SHA-384/512), which already resist quantum attacks.
 - No formal proof of the whole kernel, unlike seL4: Rust rules out memory errors but not logic errors, so the pieces that guard isolation are checked with Kani and fuzzing.
 
+### Known attacks
+
+Isolation by address space and capabilities does not stop every attack that is
+public today. These are the ones that apply to this design, with the answer and
+where it lands in the [roadmap](#roadmap):
+
+- **Transient execution** (Spectre-v2 and its 2026 variant BTR, AMD TSA):
+  `core` enables SMEP, SMAP and UMIP, but applies no other mitigation. Answer
+  (base item 5): read `ARCH_CAPABILITIES` and apply what each CPU needs
+  (eIBRS or IBRS, IBPB and VERW when switching between domains of different
+  trust), and never run capsules of different trust on SMT siblings at once.
+  Later, time protection as in seL4: caches flushed or partitioned between
+  domains.
+- **Cache timing in our own cryptography**: `libs/crypto` looks AES up in a
+  table indexed by secret bytes, so a process on the same core can recover the
+  disk key. Answer (base item 5): AES-NI where the CPU has it, a constant-time
+  bitsliced fallback, and a constant-time check in CI for every primitive that
+  handles a secret.
+- **TPM bus**: the machine secret is unsealed in clear over the bus, so a probe
+  on a discrete TPM reads it and opens the disk layer; user files stay locked
+  behind their password. Answer (base item 5): a salted session bound to the
+  verified TPM key, as the user model already plans, and an optional PIN for
+  the machine layer, since published attacks also reach firmware TPMs and
+  sessions alone.
+- **Disk integrity**: AES-XTS hides data but does not authenticate it, so with
+  the disk in hand blocks can be changed or old ones replayed unnoticed.
+  Answer (base item 4): authenticated metadata (a hash tree whose root is
+  sealed, or AEAD with a counter per block), a new on-disk format, approved by
+  Ivan.
+- **Firmware**: only our signing key is measured (PCR 12), while UEFI flaws
+  such as PKfail and LogoFAIL keep appearing. Answer (item 10): also seal to
+  the firmware PCRs through signed policies (PolicyAuthorize), so a firmware
+  update does not lock the disk, and remote attestation.
+- **Supply chain**: in 2026 a compromised `arrayref` release pulled in a
+  crate whose build script downloaded malware. Answer
+  (item 10 and [updates](updates.md#supply-chain)): vendored host crates,
+  builds without network, and signing on a separate machine with threshold
+  keys.
+- **`unsafe`**: the first Rust CVE in Linux (2025) came from `unsafe`. Answer:
+  remove the blocks outside the allowed places ([Known debt](#known-debt)) and
+  prove the frame allocator, page tables and IOMMU mappings (base item 6).
+- **DMA and RAM**: Rowhammer still flips DDR5 bits despite TRR (Phoenix,
+  2025). Answer: close the IOMMU debt, report corrected ECC errors and warn on
+  machines without ECC or IOMMU.
+- **Code written and audited by AI**: author and auditor share blind spots;
+  Kani found the TCP bug of #69 that review missed. Answer: the
+  [attacker review](attacker.md) already runs on the trusted core; beyond it,
+  every isolation invariant gets a proof or a property test, since a check
+  that does not depend on a model's judgement is what breaks the shared blind
+  spot.
+
 ### Users
 
 - Identity is separate from authority: a user is a random ID with a key pair and grants nothing by itself. Logging in starts a session service that hands the user's processes only their handles, so system services and guests are principals of the same kind.
@@ -584,8 +635,8 @@ Solidity comes before speed: quotas, isolation and real hardware (items 3, 5 and
 1. Bulk driver traffic: lanes already carry block and socket traffic, disk requests move up to a page, and `files` caches whole pages; batched system calls in the user runtime, several requests in flight per client and multiple queues per device remain. NVMe queues per CPU wait for threads in user space, since today one single-threaded driver serves one client.
 2. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later. (started: the format in [wire.md](wire.md), its runtime `libs/wire`, and `cargo xtask idl`, which generates `libs/proto` and is checked by `ci-fast`; `echo`, `file`, `account`, `volume`, `screen`, `input`, `socket`, `block` and `lane` run on it, each channel keeps the level its `hello` chose, and `device` and the unserved device classes are defined; the rest move to it one at a time.)
 3. Memory: a quota granted as a capability for every process, including the services started at boot, large pages for DMA buffers and huge pages reserved at boot, and file mappings backed by the page cache itself rather than a copy.
-4. `adkfs` on top of the page cache.
-5. Complete address isolation: KASLR for the physical window, heap and stacks.
+4. `adkfs` on top of the page cache, with authenticated metadata ([known attacks](#known-attacks)).
+5. Complete isolation: KASLR for the physical window, heap and stacks; CPU mitigations, constant-time AES and encrypted TPM sessions ([known attacks](#known-attacks)).
 6. Deeper verification: a symbolic proof of channel collection, which needs a smaller model than CBMC gets today or another tool. Later, once the kernel design stops changing, Verus for the frame allocator, page tables and IOMMU mappings, as Atmosphere and Asterinas do, and Aeneas with Lean for cryptography and parsers that need full proofs. Creusot and Prusti are not used, being less mature for kernel code. The whole kernel is out of reach (seL4 took about 20 person-years for 9,000 lines designed for the proof); drivers, hardware and configuration stay outside the proofs.
 7. Real hardware: xHCI hubs and mass storage, and every phase tested on a physical machine.
 
