@@ -1,0 +1,18 @@
+/// What the kernel tells a process about another: a child's arguments, sent
+/// on the channel to its parent before it runs, and how a child ended, sent
+/// to the parent on the child's process handle. Nobody answers either.
+protocol process = 7 @since(0) {
+    const MAX_ARGUMENTS = 4076;
+    const MAX_FAULT = 32;
+
+    /// The child called `exit` with `code`.
+    @0 event exited(code: u64);
+
+    /// The kernel ended the child: `fault` names the exception, or is
+    /// `not-started` when it never ran, and `code` is the exception's error
+    /// code.
+    @1 event killed(code: u64, fault: string<MAX_FAULT>);
+
+    /// The text the parent passed when it launched the child.
+    @2 event arguments(text: string<MAX_ARGUMENTS>);
+}
