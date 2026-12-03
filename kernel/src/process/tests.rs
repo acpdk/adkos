@@ -62,8 +62,12 @@ impl UserAccess for User {
         (pages != 7).then_some(0x9000_0000)
     }
 
-    fn map_memory(&mut self, pages: u64, _: Option<Pci>) -> Option<(u64, u64)> {
-        Some((0x7000_0000, pages << 12))
+    fn map_memory(&mut self, pages: u64, _: Option<Pci>) -> Result<(u64, u64), bool> {
+        match pages {
+            3 => Err(true),
+            4 => Err(false),
+            _ => Ok((0x7000_0000, pages << 12)),
+        }
     }
 
     fn console(&mut self, _: u32, bytes: &[u8]) {
@@ -797,6 +801,25 @@ fn a_full_handle_table_is_out_of_memory() {
         ),
         Error::NoMemory.code()
     );
+}
+
+#[test]
+fn a_dma_buffer_the_iommu_cannot_map_stays_charged() {
+    let (mut system, mut user) = system();
+    let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
+    for (pages, charged) in [(3, 3), (4, 3)] {
+        assert_eq!(
+            call(
+                &mut system,
+                &mut user,
+                A,
+                call::MAP,
+                [dma, pages, 0x2000, 0]
+            ),
+            Error::NoMemory.code()
+        );
+        assert_eq!(system.processes[&A].used, charged);
+    }
 }
 
 #[test]

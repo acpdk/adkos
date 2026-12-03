@@ -67,7 +67,11 @@ earlier release ever runs again ([updates](updates.md)). Both variables are
 trusted only with exactly the boot-only attributes and their size; a variable
 of the same name created from the running system with other attributes is
 deleted and treated as absent, so it cannot block the loader from recording
-the real value. `cargo xtask` writes version 1 with floor 0, and the
+the real value. When the firmware refuses to raise either variable the loader
+stops with `cannot record the key list version` or `cannot record the
+security floor` rather than boot with the old value in force. A variable store
+that is cleared still reads as a first boot; binding both values to the TPM
+closes that. `cargo xtask` writes version 1 with floor 0, and the
 `enforces_the_base_security_floor` scenario boots version 3 with floor 2,
 version 2 (allowed by the floor), version 1 (refused), a record whose floor is
 above its version (refused) and a record edited after signing (refused).
@@ -474,8 +478,11 @@ multi-function devices) and lists each function under `/dev` as
 - **Supervisor.** Every driver and service is supervised. When one is
   killed, the kernel first clears bus mastering on the PCI device it was
   given, so the device can no longer write into memory that is about to be
-  freed. Then it starts the same program again, up to three times, with the
-  same handle table: its channel ends never close, so its peers keep their
+  freed, and has the IOMMU drop the driver's mappings. If the IOMMU cannot,
+  the kernel keeps every frame of that process until reboot instead of
+  reusing memory the device may still reach, and leaves bus mastering off.
+  Then it starts the same program again, up to three times, with the same
+  handle table: its channel ends never close, so its peers keep their
   handles and simply wait. Bus mastering comes back for the new instance,
   which resets its device before using it. A clean exit is never restarted.
   The boot check supervises the code-writing fault program with two restarts
