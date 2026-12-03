@@ -38,6 +38,7 @@ commands:
   fuzz-short the short fuzz of ci-full: ten seconds per parser
   mutants    find parser and handle changes that no test notices (needs cargo-mutants)
   loom       explore every interleaving of the shared-memory ring under Loom
+  timing     check in a release build that AES takes the same time for every key and block
   sanitize   host unit tests under AddressSanitizer and ThreadSanitizer (needs
              the nightly rust-src component)
   semver     fail if the public API of the app library or the protocols breaks
@@ -45,7 +46,7 @@ commands:
              origin/main; needs cargo-semver-checks)
   ci-fast    idl --check, lint, deny and host unit tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug and release, coverage, miri,
-             loom, a short fuzz, then verify: for every merge
+             loom, timing, a short fuzz, then verify: for every merge
   ci         same as ci-full
   nightly    ten minutes of fuzzing per target, long property tests, sanitizers,
              then mutants";
@@ -100,6 +101,7 @@ fn execute(args: &[String]) -> Result {
         Some("fuzz-short") => fuzz(SHORT_FUZZ_SECONDS),
         Some("mutants") => mutants(),
         Some("loom") => loom(),
+        Some("timing") => timing(),
         Some("sanitize") => sanitize(),
         Some("semver") => semver(&args[1..]),
         Some("ci-fast") => ci_fast(),
@@ -110,6 +112,7 @@ fn execute(args: &[String]) -> Result {
             coverage()?;
             miri(None)?;
             loom()?;
+            timing()?;
             fuzz(SHORT_FUZZ_SECONDS)?;
             Proofs::default().verify()
         }
@@ -349,6 +352,21 @@ fn deny() -> Result {
 /// it replays each model once per interleaving.
 fn loom() -> Result {
     run(build::cargo().args(["test", "--release", "--manifest-path", "loom/Cargo.toml"]))
+}
+
+/// One test at a time, so the timings do not disturb each other.
+fn timing() -> Result {
+    run(build::cargo().args([
+        "test",
+        "--release",
+        "--package",
+        "adkos-crypto",
+        "--test",
+        "timing",
+        "--",
+        "--ignored",
+        "--test-threads=1",
+    ]))
 }
 
 /// The sanitizers instrument the standard library too, so it is rebuilt with
