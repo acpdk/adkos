@@ -28,6 +28,7 @@ const MAX_SCOPE: usize = 64;
 pub const MAX_HOPS: usize = 4;
 const IVRS_BLOCKS: usize = 48;
 const MAX_AMD_UNITS: usize = 8;
+const SPECIAL_IO_APIC: u8 = 1;
 const TPM_START_METHOD: usize = 48;
 const TPM_FIFO: u32 = 6;
 const TPM_CRB: u32 = 7;
@@ -206,6 +207,7 @@ pub struct AmdUnit {
     pub segment: u16,
     pub kind: u8,
     pub ranges: [Option<(u16, u16)>; MAX_SCOPE],
+    pub io_apics: [Option<(u8, u16)>; MAX_IO_APICS],
 }
 
 pub fn amd_remapping(
@@ -230,11 +232,13 @@ pub fn amd_remapping(
             _ => 0,
         };
         if header != 0 && len >= header {
+            let (ranges, io_apics) = amd_devices(&block[header..]);
             let found = AmdUnit {
                 base: u64_at(block, 8),
                 segment: u16::from_le_bytes([block[16], block[17]]),
                 kind,
-                ranges: amd_devices(&block[header..]),
+                ranges,
+                io_apics,
             };
             let same = units
                 .iter()
@@ -251,9 +255,13 @@ pub fn amd_remapping(
     Ok(true)
 }
 
-fn amd_devices<const N: usize>(mut bytes: &[u8]) -> [Option<(u16, u16)>; N] {
+type AmdDevices<const N: usize> = ([Option<(u16, u16)>; N], [Option<(u8, u16)>; MAX_IO_APICS]);
+
+fn amd_devices<const N: usize>(mut bytes: &[u8]) -> AmdDevices<N> {
     let mut ranges = [None; N];
+    let mut io_apics = [None; MAX_IO_APICS];
     let mut slots = ranges.iter_mut();
+    let mut apic_slots = io_apics.iter_mut();
     let mut start = None;
     while let [kind, low, high, ..] = *bytes {
         let len = match kind {
@@ -286,15 +294,21 @@ fn amd_devices<const N: usize>(mut bytes: &[u8]) -> [Option<(u16, u16)>; N] {
         {
             *slot = Some(range);
         }
-        if kind == 0x42 || kind == 0x43 {
-            let alias = u16::from_le_bytes([entry[5], entry[6]]);
-            if let Some(slot) = slots.next() {
-                *slot = Some((alias, alias));
-            }
+        let id = || u16::from_le_bytes([entry[5], entry[6]]);
+        if (kind == 0x42 || kind == 0x43)
+            && let Some(slot) = slots.next()
+        {
+            *slot = Some((id(), id()));
+        }
+        if kind == 0x48
+            && entry[7] == SPECIAL_IO_APIC
+            && let Some(slot) = apic_slots.next()
+        {
+            *slot = Some((entry[4], id()));
         }
         bytes = &bytes[len..];
     }
-    ranges
+    (ranges, io_apics)
 }
 
 pub fn topology(

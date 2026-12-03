@@ -380,6 +380,8 @@ fn amd_units_list_their_device_ranges_once() {
         ranges,
         [(0x10, 0x10), (0x100, 0x1ff), (0x08, 0x08), (0x20, 0x20)]
     );
+    let io_apics: Vec<_> = units[0].io_apics.iter().flatten().copied().collect();
+    assert_eq!(io_apics, [(0, 0xa0)]);
     assert!(units[1].ranges.iter().all(Option::is_none));
     assert_eq!(
         amd_remapping(&machine(2, standard_madt()), RSDP, |_| {}),

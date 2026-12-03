@@ -689,6 +689,9 @@ fn devices_are_reached_only_through_their_rights() {
         (call::PORT_IN, [keys, 4, 2, 0], Error::BadAddress),
         (call::PORT_IN, [keys, 1, 2, 0], Error::BadAddress),
         (call::PORT_IN, [keys, 0, 3, 0], Error::BadAddress),
+        (call::PORT_IN, [keys, 0xfffc, 4, 0], Error::BadAddress),
+        (call::PORT_IN, [keys, 0xfffe, 2, 0], Error::BadAddress),
+        (call::PORT_IN, [keys, 0xffff, 1, 0], Error::BadAddress),
         (call::PORT_OUT, [keys, 4, 0xff, 1], Error::AccessDenied),
         (call::MAP, [keys, 0, 0, 0], Error::AccessDenied),
         (call::MAP, [0, 0, 0, 0], Error::WrongObject),
@@ -856,6 +859,34 @@ fn dma_memory_is_mapped_in_bounded_runs_and_ports_take_widths() {
         0x00c0_1c04
     );
     assert_eq!(user.ports, [(0xc010, 0x1_0000, 4)]);
+    let top = Object::Ports {
+        base: 0xfffc,
+        count: 8,
+    };
+    let top = system.grant(A, top, Rights::READ).unwrap();
+    assert_eq!(
+        call(&mut system, &mut user, A, call::PORT_IN, [top, 4, 1, 0]),
+        Error::BadAddress.code()
+    );
+    assert_eq!(
+        call(&mut system, &mut user, A, call::PORT_IN, [top, 0, 4, 0]),
+        0xfffc << 8 | 4
+    );
+    let unaligned = Object::Ports {
+        base: 0xfffe,
+        count: 8,
+    };
+    let unaligned = system.grant(A, unaligned, Rights::READ).unwrap();
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::PORT_IN,
+            [unaligned, 0, 4, 0]
+        ),
+        Error::BadAddress.code()
+    );
 }
 
 #[test]
