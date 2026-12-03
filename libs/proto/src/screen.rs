@@ -17,8 +17,18 @@ pub const TEXT: u32 = 0;
 
 /// The request of [`TEXT`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct TextRequest<'a> {
     pub data: wire::Bytes<'a, MAX_TEXT>,
+}
+
+impl<'a> TextRequest<'a> {
+    /// Sets `data`.
+    #[must_use]
+    pub const fn with_data(mut self, data: wire::Bytes<'a, MAX_TEXT>) -> Self {
+        self.data = data;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for TextRequest<'a> {
@@ -34,8 +44,18 @@ impl<'a> wire::Wire<'a> for TextRequest<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for TextRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            data: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request<'a> {
     Text(TextRequest<'a>),
 }
@@ -82,6 +102,13 @@ impl<'a> Request<'a> {
         match self {
             Self::Text(body) => wire::message(header, body, level, bytes, handles),
         }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self::Text(wire::arbitrary::Arbitrary::arbitrary(source, level))
     }
 }
 
@@ -139,5 +166,13 @@ mod tests {
                 Err(wire::Error::Header)
             );
         }
+    }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            TextRequest::default().with_data(<wire::Bytes<'_, MAX_TEXT>>::default()),
+            TextRequest::default()
+        );
     }
 }

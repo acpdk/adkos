@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["boot", "core", "kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/heap", "libs/hid", "libs/initrd", "libs/keys", "libs/net", "libs/ring", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/proto", "user", "xtask"]
-default-members = ["kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/heap", "libs/hid", "libs/initrd", "libs/keys", "libs/net", "libs/ring", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/proto", "xtask"]
+members = ["boot", "core", "kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/heap", "libs/hid", "libs/initrd", "libs/keys", "libs/net", "libs/ring", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/proto", "libs/serve", "user", "xtask"]
+default-members = ["kernel", "libs/abi", "libs/acpi", "libs/bootinfo", "libs/console", "libs/crypto", "libs/elf", "libs/fs", "libs/heap", "libs/hid", "libs/initrd", "libs/keys", "libs/net", "libs/ring", "libs/shell", "libs/sign", "libs/tpm", "libs/vault", "libs/wire", "libs/proto", "libs/serve", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -29,6 +29,7 @@ adkos-tpm = { path = "libs/tpm" }
 adkos-vault = { path = "libs/vault" }
 adkos-wire = { path = "libs/wire" }
 adkos-proto = { path = "libs/proto" }
+adkos-serve = { path = "libs/serve" }
 adkos-kernel = { path = "kernel" }
 
 [workspace.lints.rust]

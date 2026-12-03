@@ -11,6 +11,7 @@ use adkos_net::{
     Address, DATAGRAM, Event, FRAME, Limit, Mac, Owner, Stack,
     dns::{self, Answer, LONGEST},
 };
+use adkos_serve::socket::{self as serve, Answered, Outcome, handle, patience, ready};
 use adkos_user::socket::{self, Failure, Request};
 use adkos_user::{
     Dma, Error, MAX_MESSAGE, Text, clock, close, entropy,
@@ -19,7 +20,7 @@ use adkos_user::{
     virtio::{self, DEVICE_WRITES, Queue},
     wait_any, write, yield_now,
 };
-use adkos_wire::{Bytes, Header, Kind, Wire, message, status};
+use adkos_wire::{Header, Kind, status};
 
 adkos_user::entry!(main);
 
@@ -316,138 +317,19 @@ impl Deferred {
     }
 }
 
-/// How long a call may wait, for the calls that can.
-const fn patience(request: &Request<'_>) -> u32 {
-    match request {
-        Request::Connect(call) => call.patience,
-        Request::Read(call) => call.patience,
-        Request::Writable(call) => call.patience,
-        Request::Resolve(call) => call.patience,
-        _ => 0,
-    }
-}
-
-/// What a call answers, before it is encoded.
-#[derive(Clone, Copy)]
-enum Outcome<'a> {
-    Done,
-    Id(u16),
-    Accepted(Option<(u16, Address, u16)>),
-    Data(&'a [u8]),
-    Written(u16),
-    Room(u16),
-    Datagram(Option<(Address, u16, &'a [u8])>),
-    Address(Address),
-}
-
-type Answered<'a> = Result<Outcome<'a>, Failure>;
-
-/// Whether a waiting call has its answer.
-fn ready(answer: &Answered<'_>) -> bool {
-    !matches!(
-        answer,
-        Ok(Outcome::Data([]) | Outcome::Room(0)) | Err(Failure::TimedOut | Failure::Unreachable)
-    )
-}
-
-/// Sends `value`, or the error `code`, as the answer to `request`.
-fn reply<'v, T: Wire<'v>>(
-    client: &Client,
-    request: &Header,
-    carried: bool,
-    value: Result<&T, u32>,
-) {
+/// Sends `answer` to `request`, on the lane when the request came on it.
+fn respond(client: &Client, request: &Header, carried: bool, answer: Result<Outcome<'_>, u32>) {
     if request.transaction == 0 {
         return;
     }
     let mut bytes = [0; MAX_MESSAGE];
-    let kind = if value.is_ok() {
-        Kind::Response
-    } else {
-        Kind::Error
-    };
-    let header = Header { kind, ..*request };
-    let encoded = match value {
-        Ok(value) => message(header, value, socket::SINCE, &mut bytes, &mut []),
-        Err(code) => message(header, &code, socket::SINCE, &mut bytes, &mut []),
-    };
-    let Ok((len, _)) = encoded else {
+    let Ok(len) = serve::encode(request, answer, &mut bytes) else {
         return;
     };
     let _ = match client.lane.as_ref().filter(|_| carried) {
         Some(lane) => lane.push(client.channel, &bytes[..len]),
         None => send(client.channel, &bytes[..len], None).map(drop),
     };
-}
-
-fn respond(client: &Client, request: &Header, carried: bool, answer: Answered<'_>) {
-    let done = |value: &socket::CloseResponse| reply(client, request, carried, Ok(value));
-    let connection = |(id, address, port): (u16, Address, u16)| socket::Connection {
-        id,
-        address: u32::from_le_bytes(address),
-        port,
-    };
-    match answer {
-        Ok(Outcome::Done) => done(&socket::CloseResponse),
-        Ok(Outcome::Id(id)) => reply(
-            client,
-            request,
-            carried,
-            Ok(&socket::ConnectResponse { id }),
-        ),
-        Ok(Outcome::Accepted(accepted)) => {
-            let connection = accepted.map(connection);
-            reply(
-                client,
-                request,
-                carried,
-                Ok(&socket::AcceptResponse { connection }),
-            );
-        }
-        Ok(Outcome::Data(data)) => {
-            let data = Bytes(data);
-            reply(client, request, carried, Ok(&socket::ReadResponse { data }));
-        }
-        Ok(Outcome::Written(written)) => {
-            reply(
-                client,
-                request,
-                carried,
-                Ok(&socket::WriteResponse { written }),
-            );
-        }
-        Ok(Outcome::Room(room)) => {
-            reply(
-                client,
-                request,
-                carried,
-                Ok(&socket::WritableResponse { room }),
-            );
-        }
-        Ok(Outcome::Datagram(received)) => {
-            let datagram = received.map(|(address, port, data)| socket::Datagram {
-                address: u32::from_le_bytes(address),
-                port,
-                data: Bytes(data),
-            });
-            reply(
-                client,
-                request,
-                carried,
-                Ok(&socket::ReceiveFromResponse { datagram }),
-            );
-        }
-        Ok(Outcome::Address(address)) => {
-            let address = u32::from_le_bytes(address);
-            reply(
-                client,
-                request,
-                carried,
-                Ok(&socket::ResolveResponse { address }),
-            );
-        }
-        Err(failure) => reply::<u32>(client, request, carried, Err(failure.value())),
-    }
 }
 
 fn settle(clients: &mut [Client], net: &mut Net<'_>) {
@@ -464,7 +346,12 @@ fn settle(clients: &mut [Client], net: &mut Net<'_>) {
         let answer = net.answer(client.owner, &request, &mut data);
         if ready(&answer) || clock() >= wait.deadline {
             client.pending = None;
-            respond(client, &wait.header, wait.carried, answer);
+            respond(
+                client,
+                &wait.header,
+                wait.carried,
+                answer.map_err(Failure::value),
+            );
         }
     }
 }
@@ -562,7 +449,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
                 Err(_) => status::BAD_MESSAGE,
                 Ok(_) => Failure::Refused.value(),
             };
-            reply::<u32>(client, &header, carried, Err(code));
+            respond(client, &header, carried, Err(code));
             return Served::Busy;
         }
     };
@@ -572,6 +459,7 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
             connections,
             ports,
             channel: adkos_wire::Handle(moved),
+            ..
         }) => {
             let child = fresh(clients, net.issued);
             net.stack.lend(owner, child, Limit::new(connections, ports));
@@ -596,7 +484,12 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
         }
         request => net.answer(owner, &request, &mut data),
     };
-    respond(&clients[index], &header, carried, answer);
+    respond(
+        &clients[index],
+        &header,
+        carried,
+        answer.map_err(Failure::value),
+    );
     Served::Busy
 }
 
@@ -808,65 +701,6 @@ impl Resolver {
             };
             self.names[index] = Some(entry);
         }
-    }
-}
-
-fn handle<'r>(
-    (stack, owner): (&mut Stack, Owner),
-    request: &Request<'_>,
-    data: &'r mut [u8; socket::MAX_DATA],
-    (out, frame): (&mut [u8; FRAME], &mut usize),
-) -> Answered<'r> {
-    let room = |room: usize| Outcome::Room(u16::try_from(room).unwrap_or(u16::MAX));
-    match request {
-        Request::Listen(call) => stack
-            .listen(owner, call.port)
-            .then_some(Outcome::Done)
-            .ok_or(Failure::Refused),
-        Request::Bind(call) => stack
-            .bind(owner, call.port)
-            .then_some(Outcome::Done)
-            .ok_or(Failure::Refused),
-        Request::Connect(call) => {
-            let target = (call.address.to_le_bytes(), call.port);
-            let (id, sent) = stack.connect(owner, target, out);
-            *frame = sent;
-            id.map(Outcome::Id).ok_or(Failure::Unreachable)
-        }
-        Request::Accept(call) => Ok(Outcome::Accepted(stack.accept(owner, call.port))),
-        Request::Read(call) => {
-            let (read, sent) = stack.read(owner, call.id, &mut data[..], out);
-            *frame = sent;
-            let len = read.map_err(|_| Failure::Closed)?;
-            Ok(Outcome::Data(&data[..len]))
-        }
-        Request::Write(call) => {
-            let (written, sent) = stack.write(owner, call.id, call.data.0, out);
-            *frame = sent;
-            let written = written.map_err(|_| Failure::Closed)?;
-            Ok(Outcome::Written(u16::try_from(written).unwrap_or(u16::MAX)))
-        }
-        Request::Writable(call) => stack
-            .writable(owner, call.id)
-            .map(room)
-            .map_err(|_| Failure::Closed),
-        Request::Close(call) => {
-            *frame = stack.close(owner, call.id, out).0;
-            Ok(Outcome::Done)
-        }
-        Request::ReceiveFrom(call) => {
-            let got = stack.receive_from(owner, call.port, &mut data[..DATAGRAM]);
-            Ok(Outcome::Datagram(
-                got.map(|(address, port, len)| (address, port, &data[..len])),
-            ))
-        }
-        Request::SendTo(call) => {
-            let target = (call.address.to_le_bytes(), call.remote);
-            let (sent, len) = stack.send_to(owner, call.port, target, call.data.0, out);
-            *frame = len;
-            sent.then_some(Outcome::Done).ok_or(Failure::Refused)
-        }
-        _ => Err(Failure::Refused),
     }
 }
 

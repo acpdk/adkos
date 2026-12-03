@@ -128,7 +128,7 @@ swtpm the TPM scenarios are skipped; `ADKOS_REQUIRE_TOOLS=1`, which CI sets,
 makes a missing tool fail instead. Scenarios that need a CPU feature the host
 lacks are still skipped. Run
 `cargo xtask` with no command to list them all, including `lint`, `verify`
-(Kani), `deny`, `miri`, `coverage`, `fuzz` and `mutants`.
+(Kani), `deny`, `miri`, `coverage`, `fuzz`, `mutants` and `semver`.
 
 ## Continuous integration
 
@@ -137,14 +137,14 @@ describes them and an optional self-hosted runner.
 
 | Tier      | When                                   | What it runs                                                      |
 |-----------|----------------------------------------|-------------------------------------------------------------------|
-| `ci-fast` | every pull request                     | generated protocol code, lint, dependency checks, host unit tests |
+| `ci-fast` | every pull request                     | generated protocol code, lint, dependency checks, host unit tests, public API check (`semver`) |
 | `ci-full` | every pull request, merge and night    | boot scenarios, coverage, Miri, short fuzzing and Kani, as parallel jobs |
-| `nightly` | every night                            | long fuzzing and mutation testing                                 |
+| `nightly` | every night                            | long fuzzing, long property tests and mutation testing            |
 
 Both `ci-fast` and `ci-full` must pass before a pull request is merged.
 
-Each tier is a single command, `cargo xtask <tier>`, so any run can be
-reproduced locally.
+Each tier is a single command, `cargo xtask <tier>`, plus `cargo xtask semver`
+on pull requests, so any run can be reproduced locally.
 
 ## Repository
 
@@ -153,15 +153,15 @@ boot/     UEFI loader
 core/     unsafe core: architecture, memory, interrupts, IOMMU; builds the kernel image
 kernel/   safe kernel: objects, handles, scheduler, IPC
 user/     user runtime and every user program: drivers, services, shell
-libs/     shared no_std crates (abi, acpi, fs, net, crypto, wire, proto, ...)
+libs/     shared no_std crates (abi, acpi, fs, net, crypto, wire, proto, serve, ...)
 idl/      every system protocol in the IDL, and their identifiers
 xtask/    build, run in QEMU, tests, boot scenarios and the IDL generator
 docs/     design and guides
 ```
 
 Further reading: [boot](docs/boot.md), [writing a program](docs/programs.md),
-[the shell](docs/shell.md), [protocols and the wire format](docs/wire.md)
-and [updates](docs/updates.md).
+[the shell](docs/shell.md), [protocols and the wire format](docs/wire.md),
+[updates](docs/updates.md) and [capsules and profiles](docs/capsules.md).
 
 ## License
 
