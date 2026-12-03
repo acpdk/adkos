@@ -326,10 +326,9 @@ impl<D: Device> Fs<D> {
         Self::mount_volume(device, None)
     }
 
-    /// Mounts a volume with `seal`, its tag key when it is authenticated;
-    /// volumes of earlier formats mount as they are, unauthenticated, and
-    /// report no [`Fs::epoch`], which a caller that needs a sealed volume
-    /// checks.
+    /// Mounts a sealed volume (format 6) with `seal`, its tag key; a volume
+    /// of an earlier format is refused with [`Error::Denied`] before anything
+    /// is written, so it cannot stand in for a sealed one.
     pub fn mount_sealed(device: D, seal: [u8; SEAL_KEY]) -> Result<Self> {
         Self::mount_volume(device, Some(seal))
     }
@@ -340,10 +339,10 @@ impl<D: Device> Fs<D> {
             return Err(Error::Device);
         }
         let (keyed, seal) = match (first[..8].try_into(), seal) {
-            (Ok(seal::SEALED_MAGIC), None) => return Err(Error::Denied),
             (Ok(seal::SEALED_MAGIC), Some(seal)) => (true, Some(seal)),
-            (Ok(MAGIC), _) => (true, None),
-            (Ok(PREVIOUS_MAGIC), _) => (false, None),
+            (Ok(MAGIC), None) => (true, None),
+            (Ok(PREVIOUS_MAGIC), None) => (false, None),
+            (Ok(seal::SEALED_MAGIC | MAGIC | PREVIOUS_MAGIC), _) => return Err(Error::Denied),
             _ => return Err(Error::Corrupt),
         };
         let blocks = long(&first, 8);

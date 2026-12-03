@@ -227,7 +227,14 @@ fn open(users: u64, disk: Disk, first: &[u8; BLOCK], sectors: u64) -> Option<Fs<
         first: 1,
     };
     if !fresh {
-        return mount_sealed(volume, seal);
+        let mounted = Fs::mount_sealed(volume, seal);
+        if matches!(mounted, Err(Error::Denied)) {
+            let _ = write(
+                CONSOLE,
+                b"files refused an encrypted volume that is not sealed",
+            );
+        }
+        return mounted.ok();
     }
     let mut header = [0; BLOCK];
     let len = u16::try_from(sealed.len()).ok()?;
@@ -249,20 +256,6 @@ fn seal_key(key: &[u8; KEY]) -> [u8; SEAL_KEY] {
     let mut seal = [0; SEAL_KEY];
     seal.copy_from_slice(&derived[..SEAL_KEY]);
     seal
-}
-
-/// Mounts an encrypted volume only if it is sealed: an encrypted volume of
-/// an earlier format could be an older copy put back on the disk.
-fn mount_sealed(volume: Volume, seal: [u8; SEAL_KEY]) -> Option<Fs<Volume>> {
-    let fs = Fs::mount_sealed(volume, seal).ok()?;
-    if fs.epoch().is_none() {
-        let _ = write(
-            CONSOLE,
-            b"files refused an encrypted volume that is not sealed",
-        );
-        return None;
-    }
-    Some(fs)
 }
 
 fn main(argument: u64) -> u64 {

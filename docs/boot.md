@@ -609,9 +609,9 @@ room its metadata and tree paths take, so it cannot be formatted on a few
 hundred blocks. A whole volume put back to an older
 state still mounts: the boot epoch is there for a TPM counter to catch it, and
 both cases wait for it. A block read once is checked once: the page cache marks
-it until a write replaces it. Volumes of format 4 and 5 mount unauthenticated,
-with or without a key, and report no epoch, so a caller that requires a sealed
-volume checks `Fs::epoch`.
+it until a write replaces it. Volumes of format 4 and 5 mount unauthenticated
+with `Fs::mount`, and `Fs::mount_sealed` refuses them before writing anything,
+so an unsealed volume cannot stand in for a sealed one.
 
 The `files` process holds one lane to each block driver and a channel to the
 shell. It mounts the first disk with a file system, and formats a disk only
