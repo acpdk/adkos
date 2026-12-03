@@ -22,6 +22,7 @@ struct User {
     refuse: bool,
     free_kib: Option<u64>,
     unmapped: Vec<(u64, u64)>,
+    freed_heap: Vec<(u64, u64)>,
 }
 
 impl UserAccess for User {
@@ -92,6 +93,11 @@ impl UserAccess for User {
     fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64> {
         self.shared.push((frames.len(), writable));
         Some(0x5000_0000)
+    }
+
+    fn unmap_heap(&mut self, address: u64, pages: u64) -> bool {
+        self.freed_heap.push((address, pages));
+        !self.refuse
     }
 
     fn unmap_shared(&mut self, address: u64, pages: u64) -> bool {
@@ -689,6 +695,9 @@ fn devices_are_reached_only_through_their_rights() {
         (call::PORT_IN, [keys, 4, 2, 0], Error::BadAddress),
         (call::PORT_IN, [keys, 1, 2, 0], Error::BadAddress),
         (call::PORT_IN, [keys, 0, 3, 0], Error::BadAddress),
+        (call::PORT_IN, [keys, 0xfffc, 4, 0], Error::BadAddress),
+        (call::PORT_IN, [keys, 0xfffe, 2, 0], Error::BadAddress),
+        (call::PORT_IN, [keys, 0xffff, 1, 0], Error::BadAddress),
         (call::PORT_OUT, [keys, 4, 0xff, 1], Error::AccessDenied),
         (call::MAP, [keys, 0, 0, 0], Error::AccessDenied),
         (call::MAP, [0, 0, 0, 0], Error::WrongObject),
@@ -856,6 +865,34 @@ fn dma_memory_is_mapped_in_bounded_runs_and_ports_take_widths() {
         0x00c0_1c04
     );
     assert_eq!(user.ports, [(0xc010, 0x1_0000, 4)]);
+    let top = Object::Ports {
+        base: 0xfffc,
+        count: 8,
+    };
+    let top = system.grant(A, top, Rights::READ).unwrap();
+    assert_eq!(
+        call(&mut system, &mut user, A, call::PORT_IN, [top, 4, 1, 0]),
+        Error::BadAddress.code()
+    );
+    assert_eq!(
+        call(&mut system, &mut user, A, call::PORT_IN, [top, 0, 4, 0]),
+        0xfffc << 8 | 4
+    );
+    let unaligned = Object::Ports {
+        base: 0xfffe,
+        count: 8,
+    };
+    let unaligned = system.grant(A, unaligned, Rights::READ).unwrap();
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::PORT_IN,
+            [unaligned, 0, 4, 0]
+        ),
+        Error::BadAddress.code()
+    );
 }
 
 #[test]
@@ -2715,4 +2752,73 @@ fn a_wait_wakes_by_the_deadline_of_its_own_mappings() {
     assert_eq!(system.wakes(), [A]);
     wait(&mut system, &mut user, A, &[1], FOREVER);
     assert_eq!(user.unmapped, [(0x5000_0000, 1)]);
+}
+
+#[test]
+fn freed_heap_pages_return_to_the_budget_in_any_piece_of_an_allocation() {
+    let (mut system, mut user) = system();
+    let free = |system: &mut System, user: &mut User, address: u64, pages| {
+        call(system, user, A, call::FREE, [address, pages, 0, 0])
+    };
+    let start = call(&mut system, &mut user, A, call::ALLOCATE, [8, 0, 0, 0]);
+    assert_eq!(start, 0x9000_0000);
+    for (address, pages) in [
+        (start, 0),
+        (start, MAX_ALLOCATION_PAGES + 1),
+        (start + 1, 1),
+        (start - 0x1000, 1),
+        (start + 0x7000, 2),
+        (!0xfff, 1),
+    ] {
+        assert_eq!(
+            free(&mut system, &mut user, address, pages),
+            Error::BadAddress.code()
+        );
+    }
+    assert!(user.freed_heap.is_empty());
+    assert_eq!(free(&mut system, &mut user, start + 0x2000, 2), 0);
+    assert_eq!(system.processes[&A].used, 6);
+    assert_eq!(
+        free(&mut system, &mut user, start + 0x3000, 1),
+        Error::BadAddress.code()
+    );
+    assert_eq!(free(&mut system, &mut user, start, 2), 0);
+    assert_eq!(free(&mut system, &mut user, start + 0x4000, 4), 0);
+    assert_eq!(
+        user.freed_heap,
+        [(start + 0x2000, 2), (start, 2), (start + 0x4000, 4)]
+    );
+    assert!(system.processes[&A].heap.is_empty());
+    assert_eq!(system.processes[&A].used, 0);
+}
+
+#[test]
+fn heap_pages_the_space_cannot_free_stay_allocated() {
+    let (mut system, mut user) = system();
+    let start = call(&mut system, &mut user, A, call::ALLOCATE, [2, 0, 0, 0]);
+    user.refuse = true;
+    assert_eq!(
+        call(&mut system, &mut user, A, call::FREE, [start, 2, 0, 0]),
+        Error::BadAddress.code()
+    );
+    assert_eq!(system.processes[&A].used, 2);
+    assert_eq!(system.processes[&A].heap[&start], start + 0x2000);
+}
+
+#[test]
+fn heap_pages_holding_the_system_call_queue_are_not_freed() {
+    let (mut system, mut user) = system();
+    let process = system.processes.get_mut(&A).unwrap();
+    process.heap.insert(QUEUE_AT, QUEUE_AT + 0x2000);
+    process.used += 2;
+    assert_eq!(
+        call(&mut system, &mut user, A, call::FREE, [QUEUE_AT, 2, 0, 0]),
+        Error::BadAddress.code()
+    );
+    let after = QUEUE_AT + 0x1000;
+    assert_eq!(
+        call(&mut system, &mut user, A, call::FREE, [after, 1, 0, 0]),
+        0
+    );
+    assert_eq!(user.freed_heap, [(after, 1)]);
 }

@@ -143,10 +143,17 @@ fn page_faults_are_read_from_the_event_log_once() {
     iommu.enable(&mut fake).unwrap();
     assert_eq!(iommu.fault(&mut fake), None);
     let log = fake.registers[&EVENT_LOG] & ADDRESS;
-    fake.table(log)[..4].copy_from_slice(&[1 << 60, 0, PAGE_FAULT << 60 | 0x18, 0x20_0123]);
-    fake.registers.insert(EVENT_TAIL, 32);
+    fake.table(log)[..6].copy_from_slice(&[
+        1 << 60,
+        0,
+        PAGE_FAULT << 60 | INTERRUPT_FAULT | 0x10,
+        0xfee0_0000,
+        PAGE_FAULT << 60 | INTERRUPT_FAULT | 0x18,
+        0x20_0123,
+    ]);
+    fake.registers.insert(EVENT_TAIL, 48);
     assert_eq!(iommu.fault(&mut fake), Some((0x18, 0x20_0000)));
-    assert_eq!(fake.registers[&EVENT_HEAD], 32);
+    assert_eq!(fake.registers[&EVENT_HEAD], 48);
     assert_eq!(iommu.fault(&mut fake), None);
 }
 
@@ -160,4 +167,54 @@ fn missing_memory_and_hangs_are_errors() {
     let mut iommu = AmdIommu::new(&mut fake).unwrap();
     fake.stuck = true;
     assert_eq!(iommu.enable(&mut fake), Err(Error::Timeout));
+}
+
+#[test]
+fn only_remapped_vectors_reach_the_processor() {
+    let mut fake = Fake::new();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    assert_eq!(
+        iommu.remap(&mut fake, 0x18, 0x40, 0),
+        Err(Error::Unsupported)
+    );
+    assert_eq!(
+        iommu.start_remapping(&mut fake, 0xff),
+        Err(Error::Unsupported)
+    );
+    iommu.start_remapping(&mut fake, 0).unwrap();
+    assert!(iommu.remapping() && iommu.enabled());
+    iommu.start_remapping(&mut fake, 0).unwrap();
+    let (frame, index) = iommu.entry(0xffff);
+    assert_eq!(fake.table(frame)[index + 2], INTERRUPTS_CHECKED);
+    iommu.remap(&mut fake, 0x18, 0x41, 3).unwrap();
+    iommu.remap(&mut fake, 0x18, 0x42, 3).unwrap();
+    assert_eq!(fake.commands, [1, 2, 5, 1, 2, 5, 1]);
+    let (frame, index) = iommu.entry(0x18);
+    let control = fake.table(frame)[index + 2];
+    assert_eq!(
+        control & !ADDRESS,
+        INTERRUPTS_CHECKED | INTERRUPTS_256 | INTERRUPTS_REMAPPED
+    );
+    let table = control & ADDRESS;
+    assert_eq!(fake.table(table)[0x20], 0x0041_0301 << 32);
+    assert_eq!(fake.table(table)[0x21], 0x0042_0301);
+    iommu.remap(&mut fake, 0x18, 0x42, 2).unwrap();
+    assert_eq!(fake.table(table)[0x21], 0x0042_0201);
+    assert_eq!(fake.tables.len(), 512 + 3 + 1);
+    assert_eq!(
+        iommu.remap(&mut fake, 0x18, 0x43, 0x100),
+        Err(Error::Unsupported)
+    );
+    let mut fake = Fake::new();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    assert_eq!(iommu.start_remapping(&mut fake, 0), Err(Error::Unsupported));
+    let mut fake = Fake::new();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    fake.stuck = true;
+    assert_eq!(iommu.start_remapping(&mut fake, 0), Err(Error::Timeout));
+    assert!(!iommu.enabled() && !iommu.remapping());
+    assert_eq!(fake.registers[&CONTROL], 0);
+    let (frame, index) = iommu.entry(0x18);
+    assert_eq!(fake.table(frame)[index + 2], 0);
 }

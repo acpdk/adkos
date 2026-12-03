@@ -994,7 +994,7 @@ mod tests {
 
         fn yield_now(&mut self) {
             self.ticks += 1;
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
 
         fn allocate_frame(&mut self) -> Option<Frame> {

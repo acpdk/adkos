@@ -140,6 +140,22 @@ jobs:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
 
+  loom:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: ci-full-loom
+          save-cache: ${{ env.SAVE_CACHE }}
+          tools: ""
+      - run: cargo xtask loom
+
   fuzz:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -203,7 +219,7 @@ jobs:
 
   ci-full:
     if: always()
-    needs: [changes, checks, scenarios, coverage, miri, fuzz, kani]
+    needs: [changes, checks, scenarios, coverage, miri, loom, fuzz, kani]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
