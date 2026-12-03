@@ -641,8 +641,10 @@ bus of a discrete TPM who sends commands of their own: the policy needs no
 secret, only the right PCRs, so they can unseal through their own session
 before PCR 15 is capped, or after a TPM reset with PCR 12 replayed. User files
 stay behind their passwords. Blobs sealed before pinning are refused as a
-corrupt seal and left on disk: only an earlier release opens them, so a machine
-with such a blob is set up again before it is updated. The session's ECDH
+corrupt seal and left on disk: only an earlier release opens them. On such a
+machine the data is copied off under the earlier release; after the update the
+machine is set up from scratch, which seals a new, pinned machine secret, and
+the old volume is not opened again. The session's ECDH
 secret comes from the kernel's generator, which without RDRAND is seeded from
 the timestamp counter alone (see Known debt). Sealing itself still
 sends the new secret in clear, once, when the machine or the volume is set up.
