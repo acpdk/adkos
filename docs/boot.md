@@ -119,9 +119,14 @@ read error cannot disable a good slot; if that refusal cannot be written the
 boot stops, so `files` never confirms a refused trial. The security floor is raised only by a
 successful slot, so a release on trial cannot lock out the one before it.
 
-The running system confirms the slot: `files` reads the table of every disk
-when it starts and marks the trying slot successful (`files confirmed base
-slot N`). Nothing else changes the table, and the loader trusts it only to
+The running system confirms the slot. The loader hands the kernel a token of
+the slot on trial (`base_slot` in the boot information: the unique partition
+GUID folded to 56 bits, 0 when no slot is on trial), and the kernel passes it to
+`files` above the block device count. `files` reads the table of every disk
+when it starts and marks successful only the trying slot whose token matches
+(`files confirmed base slot N`), so a trying mark left by an earlier boot, for
+example by a trial that crashed before a boot from the ESP files, is never
+confirmed. Nothing else changes the table, and the loader trusts it only to
 choose among signed releases at or above the floor. With no disk holding
 slots the loader boots the files on the ESP as before; more than one such disk
 stops the boot.
@@ -134,11 +139,7 @@ on trial, `files` confirms it, the floor stays at 0), boots again (slot 1
 confirmed, floor raised to 2), and finally gives the old release the highest
 priority (refused below the floor, slot 1 boots).
 
-Not covered yet: a healthy boot means only that `files` started; `files`
-confirms the trying mark it finds without knowing which slot this boot started,
-so a mark left by a trial that crashed, followed by a boot from the ESP files
-because the slot disk could not be read, can be confirmed (the loader will hand
-the booted slot to the system); a refused image's pages stay allocated until
+Not covered yet: a healthy boot means only that `files` started; a refused image's pages stay allocated until
 the kernel reclaims loader memory; the update client that writes a new slot; a table copy found invalid is not rewritten
 from the valid one; the slot disk is not tied to the disk the loader came
 from; and `files` confirms only disks the kernel hands it (virtio, NVMe, AHCI),
@@ -179,11 +180,18 @@ All addresses are virtual, inside the physical memory window.
 
 | Field | Meaning |
 |---|---|
-| `magic`, `version` | Protocol identity; the kernel refuses anything else |
+| `magic`, `version` | Protocol identity; the kernel refuses another magic or a version below 6 |
 | `memory_map` | Sorted, merged `MemoryRegion` table |
 | `command_line` | UTF-8 boot options |
 | `physical_offset` | Base of the physical memory window |
 | `acpi_rsdp` | Physical address of the ACPI RSDP, or 0 |
+| `base_slot` | Token of the base slot on trial, or 0 (see [base slots](#base-slots-ab)) |
+
+From version 6 the structure only grows at its end: a kernel accepts any
+version from 6 on and reads the fields it knows, so the loader on the ESP,
+which slots do not replace, boots every slot built since. A version 5 kernel is
+refused; slots with one existed only in tests, since no update client has
+installed a slot yet.
 
 Memory kinds: `Usable`, `Kernel`, `Bootloader` (reclaimable once the kernel no
 longer needs the boot information), `AcpiReclaimable`, `AcpiNonVolatile`,
@@ -312,12 +320,19 @@ kernel stack of the next thread on every switch.
   Denied calls, bad handles and expired handles are written to the audit log.
 - **Heap.** `allocate` maps 1 to 1024 fresh pages (4 MiB), cleared, writable
   and never executable, at a random address, and counts them, together with
-  shared memory and DMA pages, against the process's memory budget. Services
-  started at boot have no budget of their own. A parent grants each program
-  it launches a budget out of its own when it calls `spawn` or `load`, and
-  gets it back when the program ends; asking for none gives a sixteenth of the
-  free memory, never more than the parent has left. The shell grants one with
-  `run <program> ... memory <MiB>`. No allocation may leave less than 8 MiB free for the
+  shared memory and DMA pages, against the process's memory budget. The
+  kernel gives each service started at boot a share of the memory free at
+  boot: half to the shell, which lends from it to the programs it runs, a
+  quarter to `files`, an eighth to `users` and a sixteenth to every other
+  service. A parent grants each program it launches a budget out of its
+  own when it calls `spawn` or `load`, and gets it back when the program
+  ends, less what the program still has out: its queued messages and its
+  shared memory stay charged to the parent until they are received or
+  freed. Asking for none gives a sixteenth of the free memory, never more
+  than the parent has left. The shell grants one with `run <program> ...
+  memory <MiB>`. Shared memory stays charged to its creator until its
+  frames are freed, and a restarted service keeps being charged for what
+  its last run lent. No allocation may leave less than 8 MiB free for the
   kernel. Going over is audited. An allocation of 2 MiB or more starts on a
   2 MiB boundary, and each whole 2 MiB of it is one large page when the frame
   allocator has 512 free frames aligned to their size; anything else, and

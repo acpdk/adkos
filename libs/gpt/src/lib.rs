@@ -93,6 +93,7 @@ impl Header {
         let entry = entries.get(index.checked_mul(size)?..)?.get(..ENTRY)?;
         let partition = Partition {
             kind: entry[..16].try_into().ok()?,
+            unique: entry[16..32].try_into().ok()?,
             first: long(entry, 32),
             last: long(entry, 40),
             attributes: long(entry, 48),
@@ -133,9 +134,26 @@ impl Header {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Partition {
     pub kind: [u8; 16],
+    pub unique: [u8; 16],
     pub first: u64,
     pub last: u64,
     pub attributes: u64,
+}
+
+/// The bits of a boot token: the loader names the slot on trial with it and
+/// `files` confirms only that slot, so a trial mark left by an earlier boot is
+/// never confirmed. 0 means no slot is on trial.
+pub const TOKEN_BITS: u32 = 56;
+
+impl Partition {
+    /// Folds the unique partition GUID into a nonzero token of `TOKEN_BITS`.
+    #[must_use]
+    pub fn token(&self) -> u64 {
+        let [low, high] = [&self.unique[..8], &self.unique[8..]]
+            .map(|half| half.try_into().map_or(0, u64::from_le_bytes));
+        let token = (low ^ high) & ((1 << TOKEN_BITS) - 1);
+        token.max(1)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
