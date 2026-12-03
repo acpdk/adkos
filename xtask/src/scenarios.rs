@@ -11,6 +11,8 @@ use std::{env, fmt, fs};
 use crate::Result;
 use crate::build::{self, COMMAND_LINE_PATH, KERNEL_PATH, Profile};
 use crate::qemu::{self, Machine, Screen, Session};
+use crate::slots;
+use adkos_gpt::Slot;
 
 const IOMMU: &str = "intel-iommu,intremap=on";
 
@@ -20,15 +22,15 @@ fn amd_iommu() -> &'static str {
         .args(["-device", "amd-iommu,help"])
         .output();
     if help.is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains("dma-remap")) {
-        "amd-iommu,dma-remap=on"
+        "amd-iommu,intremap=on,dma-remap=on"
     } else {
-        "amd-iommu"
+        "amd-iommu,intremap=on"
     }
 }
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 24] = [
+const SCENARIOS: [(&str, Check); 25] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -99,6 +101,7 @@ const SCENARIOS: [(&str, Check); 24] = [
         boots(
             Machine::new(esp.to_path_buf())
                 .cpus(2)
+                .option("-machine", "kernel-irqchip=split")
                 .option("-device", amd_iommu())
                 .option("-device", "edu")
                 .nvme(),
@@ -132,6 +135,7 @@ const SCENARIOS: [(&str, Check); 24] = [
         "enforces_the_base_security_floor",
         enforces_the_base_security_floor,
     ),
+    ("boots_the_base_from_ab_slots", boots_the_base_from_ab_slots),
     ("reports_missing_kernel", reports_missing_kernel),
     (
         "rejects_kernel_that_is_not_elf",
@@ -308,8 +312,7 @@ fn boots(machine: Machine, hardware: &str) -> Result {
 
 fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     let memory_mib = machine.memory_mib();
-    let remapping = machine.uses(IOMMU);
-    let iommu = remapping || machine.uses(amd_iommu());
+    let iommu = machine.uses(IOMMU) || machine.uses(amd_iommu());
     let disk = if machine.uses("nvme") {
         "nvme"
     } else if machine.uses("ide-hd") {
@@ -361,7 +364,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         }
     }
     session.expect("adkos: user mode ok processes=6 aslr=yes")?;
-    session.sees("adkos: process 1 large-pages=1")?;
+    session.sees("adkos: process 1 large-pages=2")?;
     for attempt in 1..=2 {
         session.sees(&format!("adkos: process 4 restarted {attempt} of 2"))?;
     }
@@ -389,7 +392,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     } else {
         2
     };
-    starts_drivers(&mut session, (iommu, remapping), disk, legacy)?;
+    starts_drivers(&mut session, iommu, disk, legacy)?;
     uses_the_console(&mut session)?;
     uses_the_network(&mut session)?;
     stays_idle(&mut session)?;
@@ -409,12 +412,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     }
 }
 
-fn starts_drivers(
-    session: &mut Session,
-    (iommu, remapping): (bool, bool),
-    disk: &str,
-    legacy: usize,
-) -> Result {
+fn starts_drivers(session: &mut Session, iommu: bool, disk: &str, legacy: usize) -> Result {
     let blocks = 2;
     let started = session.expect(&format!(
         "adkos: drivers started display=yes blocks={blocks} net=yes pci="
@@ -425,9 +423,7 @@ fn starts_drivers(
     }
     let isolated = if iommu {
         session.sees("adkos: iommu units=1 active=yes")?;
-        if remapping {
-            session.sees("adkos: interrupt remapping=yes")?;
-        }
+        session.sees("adkos: interrupt remapping=yes")?;
         session.sees("adkos: iommu mapped dma=yes stray dma blocked=yes")?;
         blocks + 1
     } else {
@@ -1013,6 +1009,65 @@ fn enforces_the_base_security_floor(esp: &Path) -> Result {
     let mut session = boot(esp, 128)?;
     session.expect("adkos-boot: error: kernel or initrd signature is invalid")?;
     session.reject("adkos: hello")
+}
+
+const fn slot(priority: u8, tries: u8, successful: bool) -> Slot {
+    Slot {
+        priority,
+        tries,
+        successful,
+        trying: false,
+    }
+}
+
+fn boots_the_base_from_ab_slots(esp: &Path) -> Result {
+    let seed = build::signing_seed()?;
+    let machine = || Machine::new(esp.to_path_buf()).memory(128).slots();
+    let disk = machine().slot_disk();
+    build::sign_release(esp, &seed, (1, 0))?;
+    let old = slots::image(esp)?;
+    build::sign_release(esp, &seed, (2, 2))?;
+    let new = slots::image(esp)?;
+    let mut broken = new.clone();
+    *broken.last_mut().ok_or("empty image")? ^= 1;
+    slots::write_disk(
+        &disk,
+        &[(&old, slot(1, 0, true)), (&broken, slot(2, 2, false))],
+    )?;
+    let mut session = machine().boot()?;
+    session.expect("adkos-boot: slot 1 refused: kernel or initrd signature is invalid")?;
+    session.expect("adkos-boot: base version=1 floor=0")?;
+    session.expect("adkos-boot: slot 0 confirmed")?;
+    session.expect("adkos: drivers started")?;
+    drop(session);
+    let states = slots::states(&disk)?;
+    if states[1].priority != 0 || states.iter().any(|slot| slot.trying) {
+        return Err(format!("a refused slot stays bootable: {states:?}").into());
+    }
+    slots::write_disk(
+        &disk,
+        &[(&old, slot(1, 0, true)), (&new, slot(2, 1, false))],
+    )?;
+    let mut session = machine().boot()?;
+    session.expect("adkos-boot: base version=2 floor=0")?;
+    session.expect("adkos-boot: slot 1 on trial")?;
+    session.expect("adkos-boot: tries left=0")?;
+    session.expect("files confirmed base slot 1")?;
+    drop(session);
+    if slots::states(&disk)?[1] != slot(2, 0, true) {
+        return Err("the new slot was not confirmed".into());
+    }
+    let mut session = machine().boot()?;
+    session.expect("adkos-boot: base version=2 floor=2")?;
+    session.expect("adkos-boot: slot 1 confirmed")?;
+    session.expect("files ok")?;
+    session.reject("files confirmed")?;
+    drop(session);
+    slots::set(&disk, 0, slot(3, 1, false))?;
+    let mut session = machine().boot()?;
+    session.expect("adkos-boot: slot 0 refused: base version 1 is below the security floor 2")?;
+    session.expect("adkos-boot: slot 1 confirmed")?;
+    session.expect("adkos: drivers started").map(drop)
 }
 
 fn reports_missing_kernel(esp: &Path) -> Result {

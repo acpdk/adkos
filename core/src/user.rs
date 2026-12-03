@@ -98,6 +98,8 @@ impl UserAccess for Access<'_> {
             {
                 address += PAGE;
             } else {
+                self.space
+                    .unmap_heap(start, (address - start) / PAGE, crate::free_frame);
                 return None;
             }
         }
@@ -166,6 +168,10 @@ impl UserAccess for Access<'_> {
             self.space
                 .map_shared(address, frames, writable, crate::allocate_frame)
         })
+    }
+
+    fn unmap_heap(&mut self, address: u64, pages: u64) -> bool {
+        self.space.unmap_heap(address, pages, crate::free_frame)
     }
 
     fn unmap_shared(&mut self, address: u64, pages: u64) -> bool {

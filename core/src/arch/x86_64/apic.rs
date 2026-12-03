@@ -1,5 +1,5 @@
 use core::arch::asm;
-use core::arch::x86_64::__cpuid;
+use core::arch::x86_64::{__cpuid, __cpuid_count};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use adkos_acpi::PmTimer;
@@ -153,6 +153,14 @@ pub fn id() -> u32 {
         read(ID)
     } else {
         read(ID) >> 24
+    }
+}
+
+pub fn initial_id() -> u32 {
+    let topology = (__cpuid(0).eax >= 0xb).then(|| __cpuid_count(0xb, 0));
+    match topology {
+        Some(leaf) if leaf.ebx != 0 => leaf.edx,
+        _ => __cpuid(1).ebx >> 24,
     }
 }
 
