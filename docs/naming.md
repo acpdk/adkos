@@ -13,9 +13,9 @@ code names, only numbers.
 - **Patch releases** are `N.p`. They fix bugs and security holes and never add
   API, so a level is the same in every `N.p`. Android had to add minor levels
   such as 36.1 when it started adding API mid-year; adkos avoids that.
-- The signed release record ([boot](boot.md)) keeps its own version, a
-  counter that only goes up, and its security floor; `N.p` is how a person
-  reads it.
+- The signed release record ([boot](boot.md#signed-images)) keeps the base
+  version, a counter that only goes up, and the security floor; `N.p` is how a
+  person reads that version.
 - Level 0 is the unstable level until the first public release, which is
   adkos 1. Today everything is at level 0.
 
@@ -80,7 +80,7 @@ in full. Waves of the staged rollout happen inside `stable`.
 | protocol | an IDL interface, a lowercase name (`file`, `power_source`) with an identifier in `idl/registry` that is never reused; third-party protocols take the publisher's reverse domain as prefix |
 | level | an API level, as above |
 | `adk` | the developer tool ([developing](developers.md)) |
-| `adkos-*` | the Rust crates of the repository |
+| `adkos-*` | the Rust crates of the repository, except the `xtask` build tool |
 
 ## Lessons
 
