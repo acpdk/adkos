@@ -88,6 +88,7 @@ pub struct Machine {
     scratch: &'static str,
     tpm: Option<&'static str>,
     slots: bool,
+    kept: bool,
 }
 
 impl Machine {
@@ -100,6 +101,7 @@ impl Machine {
             scratch: "virtio-blk-pci,drive=scratch,disable-legacy=off",
             tpm: None,
             slots: false,
+            kept: false,
         }
     }
 
@@ -168,6 +170,16 @@ impl Machine {
 
     pub fn disk(&self) -> PathBuf {
         sibling(&self.esp, "scratch.img")
+    }
+
+    /// Where swtpm keeps the TPM's state between boots.
+    pub fn tpm_state(&self) -> PathBuf {
+        sibling(&self.esp, "tpm")
+    }
+
+    /// Boots from the scratch disk a previous boot left, instead of a new one.
+    pub fn kept_disk(self) -> Self {
+        Self { kept: true, ..self }
     }
 
     pub fn tpm(self) -> Self {
@@ -312,7 +324,11 @@ impl Machine {
                 "-drive",
                 &format!(
                     "if=none,id=scratch,format=raw,file={}",
-                    escape(&scratch_disk(&self.esp, self.tpm.is_some())?)
+                    escape(&if self.kept {
+                        self.disk()
+                    } else {
+                        scratch_disk(&self.esp, self.tpm.is_some())?
+                    })
                 ),
                 "-device",
                 self.scratch,

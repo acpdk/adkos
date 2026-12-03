@@ -650,6 +650,31 @@ After unsealing it, `users` extends PCR 15 and checks that a second unseal
 fails, so no later program can get the secret before a reboot. Without a TPM
 the machine secret is zero and only the password protects the keys.
 
+The secret crosses the bus encrypted. `users` unseals through a policy session
+salted with an ephemeral P-256 ECDH share against the storage primary
+(`KDFe`, then the session key by `KDFa`), with the encrypt attribute set, so
+the TPM masks its answer with a `KDFa` stream over the session key and both
+nonces (XOR parameter encryption, which the TPM 2.0 library recommends; a TPM
+without it refuses the session and the volume stays closed). The policy
+also requires `PolicyAuthValue`, so the TPM checks an HMAC of the unseal
+command under the session key, which covers the request to encrypt, and
+`users` checks the HMAC of the answer before decrypting it. When sealing,
+`users` appends the primary's name to the blob; before every unseal it refuses
+a blob without one or a primary whose name differs, so a device on the bus
+cannot stand in for the TPM's key. This closes passive sniffing of the bus and
+a device that answers for the TPM. It does not stop an active attacker on the
+bus of a discrete TPM who sends commands of their own: the policy needs no
+secret, only the right PCRs, so they can unseal through their own session
+before PCR 15 is capped, or after a TPM reset with PCR 12 replayed. User files
+stay behind their passwords. Blobs sealed before pinning are refused as a
+corrupt seal and left on disk: only an earlier release opens them. On such a
+machine the data is copied off under the earlier release; after the update the
+machine is set up from scratch, which seals a new, pinned machine secret, and
+the old volume is not opened again. The session's ECDH
+secret comes from the kernel's generator, which without RDRAND is seeded from
+the timestamp counter alone (see Known debt). Sealing itself still
+sends the new secret in clear, once, when the machine or the volume is set up.
+
 `files` asks `users` for the volume key before mounting, with one call of the
 `volume` protocol of `idl/volume.adl` (`none`, `new` or `open`):
 
@@ -710,7 +735,7 @@ user's files, key and counter, destroying their keys, and
 `rm /user/<name>/<file>` erases one file of an unlocked user.
 
 Not done yet: CRB firmware TPMs whose buffers lie outside the register page
-(AMD fTPM), TPM dictionary-attack counters and encrypted TPM sessions, a recovery key,
+(AMD fTPM), TPM dictionary-attack counters, an encrypted `Create` when sealing, a recovery key,
 protection classes, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A restarted `users`
 cannot unseal again until a reboot.
 
