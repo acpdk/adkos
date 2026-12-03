@@ -116,5 +116,5 @@ can go elsewhere. If nothing broke, say so; that is a valid result.
    powerbox and the trusted confirmation (`users`, the shell).
 8. Network: the packet parsers, TCP state and the socket service
    (`libs/net`).
-9. Parsers of boot input: ELF, initrd, ACPI tables (`libs/elf`,
-   `libs/initrd`, `libs/acpi`).
+9. Parsers of boot and device input: ELF, initrd, ACPI tables, USB HID
+   reports (`libs/elf`, `libs/initrd`, `libs/acpi`, `libs/hid`).
