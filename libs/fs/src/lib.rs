@@ -52,6 +52,9 @@ const _: () = assert!(NODE_HEADER + 4 * FANOUT <= BLOCK);
 pub trait Device {
     fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool;
     fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool;
+    /// Puts every write that returned true on stable storage, past any write
+    /// cache of the disk. Until then a power loss may drop or reorder them.
+    fn flush(&mut self) -> bool;
 
     /// Reads consecutive blocks from `block`; devices that can override it with one request.
     fn read_blocks(&mut self, block: u64, data: &mut [[u8; BLOCK]]) -> bool {
@@ -152,7 +155,7 @@ impl Inode {
     }
 }
 
-/// One device write of a commit, in the order `commit` issues them.
+/// One device operation of a commit, in the order `commit` issues them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     /// Copy pending block `n` into journal slot `n`.
@@ -163,14 +166,20 @@ enum Step {
     Home(usize),
     /// Clear descriptor block 0, ending the transaction.
     Clear,
+    /// Wait until every write before is on stable storage. Between two
+    /// flushes a disk with a write cache may land writes in any order or not
+    /// at all, so the checksum guards the journal and the flushes keep the
+    /// homes after it and the clear after them.
+    Flush,
 }
 
 fn steps(count: usize) -> impl Iterator<Item = Step> {
     (0..count)
         .map(Step::Copy)
         .chain((0..DESCRIPTORS).rev().map(Step::Descriptor))
+        .chain(core::iter::once(Step::Flush))
         .chain((0..count).map(Step::Home))
-        .chain(core::iter::once(Step::Clear))
+        .chain([Step::Flush, Step::Clear])
 }
 
 /// The number of blocks a journal descriptor claims, if it holds a transaction at all.
@@ -254,7 +263,9 @@ impl<D: Device> Fs<D> {
         first[20..28].copy_from_slice(&journal.to_le_bytes());
         first[KEY..KEY + 8].copy_from_slice(&key[0].to_le_bytes());
         first[KEY + 8..KEY + 16].copy_from_slice(&key[1].to_le_bytes());
+        fs.barrier()?;
         fs.put(0, &first)?;
+        fs.barrier()?;
         fs.journaling = true;
         Ok(fs)
     }
@@ -369,6 +380,7 @@ impl<D: Device> Fs<D> {
                 }
                 Step::Home(index) => self.device_write(blocks[index].0, blocks[index].1),
                 Step::Clear => self.device_write(JOURNAL_START, &[0; BLOCK]),
+                Step::Flush => self.device.flush(),
             };
             if !written {
                 self.failed = true;
@@ -405,6 +417,7 @@ impl<D: Device> Fs<D> {
             )?;
             self.raw_put(target, data)?;
         }
+        self.barrier()?;
         self.raw_put(JOURNAL_START, &[0; BLOCK])?;
         self.recovered = true;
         Ok(())
@@ -1182,6 +1195,16 @@ impl<D: Device> Fs<D> {
         }
         self.pending.insert(block, *data);
         Ok(())
+    }
+
+    /// Waits until every write so far is on stable storage.
+    fn barrier(&mut self) -> Result<()> {
+        if self.device.flush() {
+            Ok(())
+        } else {
+            self.failed = true;
+            Err(Error::Device)
+        }
     }
 
     fn raw_put(&mut self, block: u64, data: &[u8; BLOCK]) -> Result<()> {

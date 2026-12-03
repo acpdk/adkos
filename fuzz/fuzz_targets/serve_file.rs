@@ -30,6 +30,10 @@ impl Device for &mut Memory {
             .and_then(|at| self.0.get_mut(at));
         found.map(|stored| *stored = *data).is_some()
     }
+
+    fn flush(&mut self) -> bool {
+        true
+    }
 }
 
 /// Copies that are only numbers: handing out checks what `files` checks.
