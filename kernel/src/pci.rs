@@ -28,6 +28,7 @@ const MSIX_ENABLE: u32 = 1 << 31;
 const FUNCTION_MASK: u32 = 1 << 30;
 const MEMORY_64: u32 = 0b100;
 const MAX_CAPABILITIES: usize = 48;
+const CONFIG_SIZE: u16 = 0x100;
 
 const fn address(pci: &Pci, offset: u8) -> u32 {
     ENABLE
@@ -145,47 +146,9 @@ pub fn claim_memory(platform: &mut impl Platform, pci: &Pci, bar: u8) -> Option<
     Some((base, size))
 }
 
-pub fn message_interrupts(platform: &mut impl Platform, pci: &Pci) -> Option<(u8, u64)> {
-    let status = read(platform, pci, COMMAND);
-    if status & CAPABILITIES == 0 {
-        return None;
-    }
-    let mut at = (read(platform, pci, CAPABILITY_POINTER) & 0xfc) as u8;
-    for _ in 0..MAX_CAPABILITIES {
-        if at < 0x40 {
-            return None;
-        }
-        let header = read(platform, pci, at);
-        if header & 0xff == MSIX {
-            let location = read(platform, pci, at + 4);
-            let bar = BAR0 + 4 * (location & 7) as u8;
-            if bar > BAR0 + 20 {
-                return None;
-            }
-            let low = read(platform, pci, bar);
-            if low & IO_BAR != 0 {
-                return None;
-            }
-            let high = if low & 0b110 == MEMORY_64 && bar < BAR0 + 20 {
-                read(platform, pci, bar + 4)
-            } else {
-                0
-            };
-            let base = u64::from(high) << 32 | u64::from(low & !0xf);
-            let table = base.checked_add(u64::from(location & !7))?;
-            if base == 0 {
-                return None;
-            }
-            platform.pci_write(address(pci, COMMAND), status & 0xffff | MEMORY_SPACE);
-            platform.pci_write(address(pci, at), header | MSIX_ENABLE | FUNCTION_MASK);
-            return Some((at, table));
-        }
-        at = ((header >> 8) & 0xfc) as u8;
-    }
-    None
-}
-
-pub fn message_capability(platform: &mut impl Platform, pci: &Pci) -> Option<u8> {
+/// Finds the capability `id` and its header, if its `size` bytes fit in the
+/// standard config space.
+fn capability(platform: &mut impl Platform, pci: &Pci, id: u32, size: u16) -> Option<(u8, u32)> {
     if read(platform, pci, COMMAND) & CAPABILITIES == 0 {
         return None;
     }
@@ -195,12 +158,45 @@ pub fn message_capability(platform: &mut impl Platform, pci: &Pci) -> Option<u8>
             return None;
         }
         let header = read(platform, pci, at);
-        if header & 0xff == MSI {
-            return Some(at);
+        if header & 0xff == id {
+            return (u16::from(at) + size <= CONFIG_SIZE).then_some((at, header));
         }
         at = ((header >> 8) & 0xfc) as u8;
     }
     None
+}
+
+pub fn message_interrupts(platform: &mut impl Platform, pci: &Pci) -> Option<(u8, u64)> {
+    let (at, header) = capability(platform, pci, MSIX, 12)?;
+    let location = read(platform, pci, at + 4);
+    let bar = BAR0 + 4 * (location & 7) as u8;
+    if bar > BAR0 + 20 {
+        return None;
+    }
+    let low = read(platform, pci, bar);
+    if low & IO_BAR != 0 {
+        return None;
+    }
+    let high = if low & 0b110 == MEMORY_64 && bar < BAR0 + 20 {
+        read(platform, pci, bar + 4)
+    } else {
+        0
+    };
+    let base = u64::from(high) << 32 | u64::from(low & !0xf);
+    let table = base.checked_add(u64::from(location & !7))?;
+    if base == 0 {
+        return None;
+    }
+    let command = read(platform, pci, COMMAND) & 0xffff;
+    platform.pci_write(address(pci, COMMAND), command | MEMORY_SPACE);
+    platform.pci_write(address(pci, at), header | MSIX_ENABLE | FUNCTION_MASK);
+    Some((at, table))
+}
+
+pub fn message_capability(platform: &mut impl Platform, pci: &Pci) -> Option<u8> {
+    let (at, header) = capability(platform, pci, MSI, 12)?;
+    let size = if header & MSI_WIDE == 0 { 12 } else { 16 };
+    (u16::from(at) + size <= CONFIG_SIZE).then_some(at)
 }
 
 pub fn enable_message(platform: &mut impl Platform, pci: &Pci, at: u8, address: u64, vector: u8) {
