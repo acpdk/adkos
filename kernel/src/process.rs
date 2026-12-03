@@ -144,6 +144,7 @@ pub trait UserAccess {
     fn interrupted(&mut self, vector: u8) -> bool;
     fn share(&mut self, pages: u64) -> Option<Vec<u64>>;
     fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64>;
+    fn unmap_shared(&mut self, address: u64, pages: u64) -> bool;
     fn start(&mut self, id: u32, image: Image, argument: u64) -> bool;
 }
 
@@ -188,9 +189,19 @@ struct Process {
     messages: u64,
     programs: u64,
     serial: u64,
-    mapped: Vec<usize>,
+    mapped: Vec<Mapping>,
+    revoked: Vec<Mapping>,
+    closed: usize,
     queue: Option<u64>,
     seen: BTreeMap<u64, u64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Mapping {
+    memory: usize,
+    address: u64,
+    pages: u64,
+    until: u64,
 }
 
 #[derive(Debug)]
@@ -278,6 +289,8 @@ impl System {
                 programs: quota.programs,
                 serial: self.serial,
                 mapped: Vec::new(),
+                revoked: Vec::new(),
+                closed: 0,
                 queue: None,
                 seen: BTreeMap::new(),
             },
@@ -328,8 +341,8 @@ impl System {
             for object in objects {
                 self.release(object);
             }
-            for memory in process.mapped {
-                self.release(Object::Memory { id: memory });
+            for mapping in process.mapped.into_iter().chain(process.revoked) {
+                self.release(Object::Memory { id: mapping.memory });
             }
         }
     }
@@ -364,12 +377,14 @@ impl System {
         let process = self.processes.get_mut(&id)?;
         process.used = 0;
         self.doomed.remove(&id);
-        let mapped = core::mem::take(&mut process.mapped);
+        let mut mapped = core::mem::take(&mut process.mapped);
+        mapped.append(&mut process.revoked);
+        process.closed = 0;
         supervision.left -= 1;
         let attempt = supervision.attempts - supervision.left;
         let attempts = supervision.attempts;
-        for memory in mapped {
-            self.release(Object::Memory { id: memory });
+        for mapping in mapped {
+            self.release(Object::Memory { id: mapping.memory });
         }
         Some((attempt, attempts))
     }
@@ -440,7 +455,7 @@ impl System {
         number: u64,
         arguments: [u64; 4],
     ) -> Outcome {
-        if self.doomed.contains(&id) {
+        if self.doomed.contains(&id) || !self.unmap_revoked(&mut Call { id, user }) {
             return Outcome::Killed;
         }
         let result = match number {
@@ -554,7 +569,14 @@ impl System {
             call::PRESSURE => self.pressure(&mut call, first),
             call::WAIT => match self.wait(&mut call, first, second, third) {
                 Ok(Some(index)) => Ok(index),
-                Ok(None) => return Outcome::Block(third),
+                Ok(None) => {
+                    let mapped = self
+                        .processes
+                        .get(&id)
+                        .into_iter()
+                        .flat_map(|process| process.mapped.iter().map(|mapping| mapping.until));
+                    return Outcome::Block(mapped.fold(third, u64::min));
+                }
                 Err(error) => Err(error),
             },
             _ => Err(Error::BadCall),
@@ -626,14 +648,20 @@ impl System {
     fn expire(&mut self, call: &mut Call<'_, impl UserAccess>, now: u64) {
         let mut expired = Vec::new();
         for (&id, process) in &mut self.processes {
+            let revoked = process
+                .mapped
+                .extract_if(.., |mapping| mapping.until <= now);
+            process.revoked.extend(revoked);
             let objects = process.handles.expire(now);
             if !objects.is_empty() {
                 let count = objects.len();
                 call.user
                     .audit(format_args!("process {id} handles expired: {count}"));
-                if self.waiting.remove(&id).is_some() {
-                    self.wakes.push(id);
-                }
+            }
+            if (!objects.is_empty() || !process.revoked.is_empty())
+                && self.waiting.remove(&id).is_some()
+            {
+                self.wakes.push(id);
             }
             expired.extend(objects);
         }
@@ -657,10 +685,10 @@ impl System {
     }
 
     fn next_expiry(&self) -> u64 {
-        let held = self
-            .processes
-            .values()
-            .map(|process| process.handles.next_expiry());
+        let held = self.processes.values().flat_map(|process| {
+            let mapped = process.mapped.iter().map(|mapping| mapping.until);
+            mapped.chain([process.handles.next_expiry()])
+        });
         let queued = self
             .channels
             .iter()
@@ -818,6 +846,14 @@ impl System {
             return Err(Error::TimedOut);
         }
         self.waiting.insert(call.id, objects);
+        if self
+            .processes
+            .get(&call.id)
+            .is_some_and(|process| !process.revoked.is_empty())
+            && !self.wakes.contains(&call.id)
+        {
+            self.wakes.push(call.id);
+        }
         Ok(None)
     }
 
@@ -938,6 +974,11 @@ impl System {
         physical: u64,
     ) -> Result<u64, Error> {
         let (object, rights) = self.check(call, handle, Rights::MAP, "map")?;
+        let until = self
+            .processes
+            .get(&call.id)
+            .and_then(|process| process.handles.entry(handle))
+            .map_or(FOREVER, |(_, _, until)| until);
         match object {
             Object::Display(display) => call
                 .user
@@ -965,7 +1006,7 @@ impl System {
                 }
             }
             Object::Dma => Err(Error::BadAddress),
-            Object::Memory { id } => self.map_memory(call, id, rights, physical),
+            Object::Memory { id } => self.map_memory(call, (id, until), rights, physical),
             _ => Err(Error::WrongObject),
         }
     }
@@ -973,12 +1014,12 @@ impl System {
     fn map_memory(
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
-        id: usize,
+        (id, until): (usize, u64),
         rights: Rights,
         pages: u64,
     ) -> Result<u64, Error> {
         let process = self.processes.get(&call.id).ok_or(Error::BadHandle)?;
-        if process.mapped.len() >= MAX_MAPPINGS {
+        if process.mapped.len() + process.revoked.len() + process.closed >= MAX_MAPPINGS {
             return Err(Error::NoMemory);
         }
         let memory = self
@@ -995,10 +1036,63 @@ impl System {
             .map_shared(&memory.frames, rights.contains(Rights::WRITE))
             .ok_or(Error::NoMemory)?;
         if let Some(process) = self.processes.get_mut(&call.id) {
-            process.mapped.push(id);
+            process.mapped.push(Mapping {
+                memory: id,
+                address,
+                pages: count,
+                until,
+            });
         }
         self.retain(Object::Memory { id });
+        self.expiry = self.expiry.min(until);
         Ok(address)
+    }
+
+    #[must_use]
+    pub fn revoking(&self) -> bool {
+        self.processes
+            .values()
+            .any(|process| !process.revoked.is_empty())
+    }
+
+    #[must_use]
+    pub fn expiry(&self) -> u64 {
+        self.expiry
+    }
+
+    pub fn tick(&mut self, id: u32, user: &mut impl UserAccess) {
+        let mut call = Call { id, user };
+        let now = call.user.clock();
+        if now >= self.expiry {
+            self.expire(&mut call, now);
+        }
+        let _ = self.unmap_revoked(&mut call);
+    }
+
+    fn unmap_revoked(&mut self, call: &mut Call<'_, impl UserAccess>) -> bool {
+        let Some(process) = self.processes.get_mut(&call.id) else {
+            return true;
+        };
+        let mut objects = Vec::new();
+        let mut stuck = 0;
+        for mapping in core::mem::take(&mut process.revoked) {
+            if call.user.unmap_shared(mapping.address, mapping.pages) {
+                process.closed += 1;
+                objects.push(Object::Memory { id: mapping.memory });
+            } else {
+                stuck += 1;
+                process.mapped.push(mapping);
+            }
+        }
+        if stuck > 0 {
+            let id = call.id;
+            call.user.audit(format_args!(
+                "process {id} killed: {stuck} expired mappings could not be closed"
+            ));
+            self.doomed.insert(id);
+        }
+        self.drop_references(objects);
+        stuck == 0
     }
 
     fn share(&mut self, call: &mut Call<'_, impl UserAccess>, pages: u64) -> Result<u64, Error> {

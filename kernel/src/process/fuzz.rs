@@ -62,6 +62,9 @@ impl UserAccess for Machine {
     fn map_memory(&mut self, pages: u64, _: Option<Pci>) -> Option<(u64, u64)> {
         Some((0x7000_0000, pages << 12))
     }
+    fn unmap_shared(&mut self, _: u64, _: u64) -> bool {
+        true
+    }
     fn map_heap(&mut self, _: u64) -> Option<u64> {
         Some(0x9000_0000)
     }
