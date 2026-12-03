@@ -19,7 +19,7 @@ const DE_CFG: u32 = 0xc001_1029;
 const DE_CFG_LFENCE_SERIALIZE: u64 = 1 << 1;
 /// "Genu", the first four bytes of the vendor string in EBX of leaf 0.
 const INTEL_VENDOR: u32 = 0x756e_6547;
-/// Bits of `ENTRY_WORK`, tested by `entry_barrier!`.
+/// Bits of `ENTRY_WORK`, written as literals in `entry_barrier!`.
 const ENTRY_IBPB: u8 = 1;
 const ENTRY_CLEAR_HISTORY: u8 = 2;
 
@@ -83,7 +83,8 @@ pub(super) use entry_barrier;
 /// Read by `entry_barrier!`: `ENTRY_IBPB` and `ENTRY_CLEAR_HISTORY`. The
 /// history clear, `adkos_clear_branch_history`, is Intel's sequence against
 /// branch history injection: five rounds of five taken branches between
-/// calls 64 bytes apart. It clobbers `rax` and `rcx`.
+/// calls 64 bytes apart, ended by the LFENCE of `entry_barrier!`. It
+/// clobbers `rax` and `rcx`.
 pub(super) static ENTRY_WORK: AtomicU8 = AtomicU8::new(0);
 
 global_asm!(
@@ -93,7 +94,7 @@ global_asm!(
     "adkos_clear_branch_history:",
     "mov ecx, 5",
     "call 1f",
-    "jmp 5f",
+    "ret",
     ".p2align 6, 0xcc",
     "1:",
     "call 2f",
@@ -109,9 +110,6 @@ global_asm!(
     "jnz 3b",
     "sub ecx, 1",
     "jnz 1b",
-    "ret",
-    "5:",
-    "lfence",
     "ret",
 );
 
