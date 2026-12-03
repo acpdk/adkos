@@ -24,6 +24,7 @@ pub struct Handoff {
     keys: Span,
     display: Display,
     acpi_rsdp: u64,
+    base_slot: u64,
 }
 
 pub fn prepare(
@@ -32,6 +33,7 @@ pub fn prepare(
     command_line: &'static [u8],
     initrd: &'static [u8],
     keys: &'static [u8],
+    base_slot: u64,
 ) -> Result<Handoff, BootError> {
     let info = &mut firmware.allocate_array(
         1,
@@ -41,6 +43,7 @@ pub fn prepare(
             Span::default(),
             Span::default(),
             Display::NONE,
+            0,
             0,
         ),
     )?[0];
@@ -106,6 +109,7 @@ pub fn prepare(
         keys: span(offset, keys),
         display: firmware.display(),
         acpi_rsdp: firmware.acpi_rsdp(),
+        base_slot,
     })
 }
 
@@ -179,6 +183,7 @@ impl Handoff {
             keys,
             display,
             acpi_rsdp,
+            base_slot,
         } = self;
         let map = match firmware.exit_boot_services(map) {
             Ok(map) => map,
@@ -191,7 +196,15 @@ impl Handoff {
         };
         *info = BootInfo {
             physical_offset: offset,
-            ..BootInfo::new(memory_map, command_line, initrd, keys, display, acpi_rsdp)
+            ..BootInfo::new(
+                memory_map,
+                command_line,
+                initrd,
+                keys,
+                display,
+                acpi_rsdp,
+                base_slot,
+            )
         };
         let argument = virtual_of(offset, core::ptr::from_ref(info));
         // SAFETY: boot services are gone and the address space maps the trampoline, the kernel image and the boot information.

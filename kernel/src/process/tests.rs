@@ -2822,3 +2822,132 @@ fn heap_pages_holding_the_system_call_queue_are_not_freed() {
     );
     assert_eq!(user.freed_heap, [(after, 1)]);
 }
+
+#[test]
+fn a_restart_keeps_charging_what_the_last_run_lent() {
+    let mut system = System::new();
+    let bounded = Quota {
+        pages: 100,
+        ..QUOTA
+    };
+    assert!(system.create(A, bounded) && system.create(B, QUOTA));
+    let [a, b] = system.channel();
+    let both = Rights::READ.with(Rights::WRITE);
+    system.grant(A, a, both);
+    system.grant(B, b, both);
+    system.supervise(A, None, 1);
+    let mut user = User::default();
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::SEND,
+            [0, 0x2000, 8192, NO_HANDLE]
+        ),
+        8192
+    );
+    call(&mut system, &mut user, A, call::ALLOCATE, [5, 0, 0, 0]);
+    assert_eq!(system.processes[&A].used, 7);
+    assert!(system.restart(A, true).is_some());
+    assert_eq!(system.processes[&A].used, 2);
+    call(
+        &mut system,
+        &mut user,
+        B,
+        call::RECEIVE,
+        [0, 0x3000, 8192, 0x4000],
+    );
+    assert_eq!(system.processes[&A].used, 0);
+    assert_eq!(system.processes[&A].lent, 0);
+}
+
+#[test]
+fn shared_memory_stays_charged_across_a_restart_until_it_is_freed() {
+    let (mut system, mut user) = system();
+    system.supervise(A, None, 1);
+    let memory = call(&mut system, &mut user, A, call::SHARE, [2, 0, 0, 0]);
+    let copy = call(
+        &mut system,
+        &mut user,
+        A,
+        call::DUPLICATE,
+        [memory, Rights::ALL.0, FOREVER, 0],
+    );
+    assert_eq!(system.processes[&A].used, 2);
+    assert!(system.restart(A, true).is_some());
+    assert_eq!(system.processes[&A].used, 2);
+    call(&mut system, &mut user, A, call::CLOSE, [memory, 0, 0, 0]);
+    assert_eq!(system.processes[&A].used, 2);
+    call(&mut system, &mut user, A, call::CLOSE, [copy, 0, 0, 0]);
+    assert_eq!(system.processes[&A].used, 0);
+    assert_eq!(system.processes[&A].lent, 0);
+}
+
+#[test]
+fn a_message_left_by_an_ended_child_stays_charged_to_its_parent() {
+    let (mut system, mut user, launcher) = launcher();
+    if let Some(parent) = system.processes.get_mut(&A) {
+        parent.budget = 100;
+    }
+    let before = system.processes[&A].used;
+    let messages = system.processes[&A].messages;
+    let (_, talk) = split(launch(&mut system, &mut user, launcher, (0x2000, 5), 60));
+    let child = FIRST_LAUNCHED;
+    let sent = call(
+        &mut system,
+        &mut user,
+        child,
+        call::SEND,
+        [0, 0x5000, 8192, NO_HANDLE],
+    );
+    assert_eq!(sent, 8192);
+    system.finish(child, crate::UserRun::default());
+    assert_eq!(system.processes[&A].used, before + 2);
+    call(
+        &mut system,
+        &mut user,
+        A,
+        call::RECEIVE,
+        [talk, 0x3000, 8192, 0x4000],
+    );
+    assert_eq!(system.processes[&A].used, before);
+    assert_eq!(system.processes[&A].lent, 0);
+    assert_eq!(system.processes[&A].messages, messages);
+}
+
+#[test]
+fn shared_memory_left_by_an_ended_child_stays_charged_to_its_parent() {
+    let (mut system, mut user, launcher) = launcher();
+    if let Some(parent) = system.processes.get_mut(&A) {
+        parent.budget = 100;
+    }
+    let (_, talk) = split(launch(&mut system, &mut user, launcher, (0x2000, 5), 60));
+    let child = FIRST_LAUNCHED;
+    let memory = call(&mut system, &mut user, child, call::SHARE, [3, 0, 0, 0]);
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            child,
+            call::SEND,
+            [0, 0x5000, 1, memory]
+        ),
+        1
+    );
+    system.finish(child, crate::UserRun::default());
+    assert_eq!(system.processes[&A].used, 3);
+    assert_eq!(system.processes[&A].lent, 3);
+    let received = call(
+        &mut system,
+        &mut user,
+        A,
+        call::RECEIVE,
+        [talk, 0x3000, 8, 0x4000],
+    );
+    assert_eq!(received, 1);
+    let handle = u64::from_le_bytes(user.memory[&0x4000][..8].try_into().unwrap());
+    call(&mut system, &mut user, A, call::CLOSE, [handle, 0, 0, 0]);
+    assert_eq!(system.processes[&A].used, 0);
+    assert_eq!(system.processes[&A].lent, 0);
+}

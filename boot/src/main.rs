@@ -144,11 +144,11 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
         return Status::LOAD_ERROR;
     };
     let _ = writeln!(Console(&firmware), "adkos-boot: loading {KERNEL_PATH}");
-    let prepared = verified(&firmware).and_then(|(file, initrd, keys)| {
+    let prepared = verified(&firmware).and_then(|(file, initrd, keys, base_slot)| {
         let kernel = load_kernel(&firmware, file)?;
         let command_line = read_optional(&firmware, COMMAND_LINE_PATH)
             .map_err(BootError::CommandLineUnreadable)?;
-        handoff::prepare(&firmware, &kernel, command_line, initrd, keys)
+        handoff::prepare(&firmware, &kernel, command_line, initrd, keys, base_slot)
     });
     match prepared {
         Ok(handoff) => handoff.start(firmware),
@@ -159,7 +159,7 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
     }
 }
 
-type Verified = (&'static [u8], &'static [u8], &'static [u8]);
+type Verified = (&'static [u8], &'static [u8], &'static [u8], u64);
 
 fn verified(firmware: &Firmware) -> Result<Verified, BootError> {
     let keys = firmware
@@ -200,7 +200,7 @@ fn verified(firmware: &Firmware) -> Result<Verified, BootError> {
             "adkos-boot: signing key measured into pcr {MEASURED_PCR}"
         );
     }
-    Ok((image.kernel, image.initrd, keys))
+    Ok((image.kernel, image.initrd, keys, image.token))
 }
 
 struct Image {
@@ -209,6 +209,7 @@ struct Image {
     release: &'static [u8; RELEASE],
     signature: &'static [u8; adkos_sign::SIGNATURE],
     confirmed: bool,
+    token: u64,
 }
 
 fn esp_image(firmware: &Firmware) -> Result<Image, BootError> {
@@ -232,6 +233,7 @@ fn esp_image(firmware: &Firmware) -> Result<Image, BootError> {
         release,
         signature,
         confirmed: true,
+        token: 0,
     })
 }
 

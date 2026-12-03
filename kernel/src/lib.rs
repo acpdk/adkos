@@ -121,6 +121,8 @@ pub struct Boot<'a> {
     pub display: Option<process::Display>,
     pub hardware: Option<Hardware>,
     pub program_keys: &'static [u8],
+    /// Token of the base slot on trial, handed to `files` so it confirms only that slot.
+    pub base_slot: u64,
 }
 
 pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
@@ -178,6 +180,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 boot.display,
                 adkos_keys::List::parse(boot.program_keys).map(|(keys, _)| keys),
                 hardware.tpm,
+                boot.base_slot,
             ) {
                 Ok(started) => writeln!(platform, "adkos: drivers started {started}")?,
                 Err(error) => writeln!(platform, "adkos: drivers failed: {error:?}")?,
@@ -342,7 +345,7 @@ const FAULT_RESTARTED: u32 = 4;
 const FAULT_RESTARTS: u8 = 2;
 const DRIVER_RESTARTS: u8 = 3;
 const SERVICE: process::Quota = process::Quota {
-    pages: process::UNBOUNDED,
+    pages: 0,
     handles: 1024,
     messages: 256,
     programs: 64,
@@ -404,6 +407,19 @@ const AHCI_BAR: u8 = 0x24;
 const KEYBOARD_PORTS: (u16, u16) = (0x60, 5);
 const SERIAL_PORTS: (u16, u16) = (0x3f8, 6);
 
+fn service(free: u64, id: u32) -> process::Quota {
+    let share = match id {
+        SHELL => 2,
+        FILES => 4,
+        USERS => 8,
+        _ => 16,
+    };
+    process::Quota {
+        pages: free / share,
+        ..SERVICE
+    }
+}
+
 fn driver(id: u32, pci: &process::Pci) -> &'static str {
     match pci.class {
         NVME_CLASS => "nvme",
@@ -444,6 +460,7 @@ fn start_drivers(
     display: Option<process::Display>,
     program_keys: Option<adkos_keys::List<'static>>,
     tpm: Option<(u64, bool)>,
+    base_slot: u64,
 ) -> Result<String, UserCheckError> {
     use process::{Object, Rights};
     let functions = pci::enumerate(platform);
@@ -466,11 +483,12 @@ fn start_drivers(
         .map(|&(_, name)| program(initrd, name))
         .collect::<Result<Vec<_>, _>>()?;
     let (isolated, interrupts) = protect(platform, &hardware, &functions);
+    let free = platform.free_frames() as u64;
     platform.system(&mut |system| {
         let [keys, reader] = system.channel();
         let both = Rights::READ.with(Rights::WRITE);
         for &(id, _) in &drivers {
-            system.create(id, SERVICE);
+            system.create(id, service(free, id));
         }
         terminal(system, keys, reader);
         system.programs(initrd, program_keys);
@@ -532,7 +550,7 @@ fn start_drivers(
         }
     });
     let arguments = [
-        (FILES, blocks as u64),
+        (FILES, files_argument(blocks, base_slot)),
         (USERS, tpm.map_or(0, |(_, crb)| 1 + u64::from(crb))),
     ];
     launch(platform, &drivers, images, &arguments, &interrupts)?;
@@ -620,6 +638,13 @@ fn hardware(
         hardware.push((USB, Object::Registers { base, size }, pci));
     }
     (hardware, blocks, net)
+}
+
+/// `files` gets the number of block devices in the low byte and the base slot
+/// token above it.
+fn files_argument(blocks: usize, base_slot: u64) -> u64 {
+    let blocks = u64::try_from(blocks).unwrap_or(u64::MAX).min(0xff);
+    blocks | (base_slot & ((1 << 56) - 1)) << 8
 }
 
 fn summary(display: bool, blocks: usize, net: bool, counts: [usize; 3]) -> String {
@@ -724,11 +749,12 @@ fn check_user(
         .iter()
         .map(|&(_, name, _, _)| program(initrd, name))
         .collect::<Result<Vec<_>, _>>()?;
+    let free = platform.free_frames() as u64;
     platform.system(&mut |system| {
         let [left, right] = system.channel();
         let both = process::Rights::READ.with(process::Rights::WRITE);
         for (id, ..) in PROCESSES {
-            system.create(id, SERVICE);
+            system.create(id, service(free, id));
             system.watch(id);
             if id != PONG {
                 system.grant(id, process::Object::Console, process::Rights::ALL);
@@ -1139,10 +1165,18 @@ mod tests {
                 command_line,
                 initrd: initrd(),
                 program_keys: &[],
+                base_slot: 0,
                 display: None,
                 hardware,
             },
         )
+    }
+
+    #[test]
+    fn files_gets_the_block_count_and_the_base_slot() {
+        assert_eq!(files_argument(3, 0), 3);
+        assert_eq!(files_argument(2, 0xabc) >> 8, 0xabc);
+        assert_eq!(files_argument(1000, u64::MAX), u64::MAX);
     }
 
     #[test]
@@ -1375,6 +1409,16 @@ mod tests {
         platform.config.insert(at(0x80), 0x0000_a805);
         assert_eq!(interrupt(&mut platform, &pci, 0), None);
         assert_eq!(platform.config[&at(0x80)], 0x0000_a805);
+    }
+
+    #[test]
+    fn boot_services_get_a_share_of_the_free_memory() {
+        let pages = |id| service(1600, id).pages;
+        assert_eq!(
+            [SHELL, FILES, USERS, NET, 1].map(pages),
+            [800, 400, 200, 100, 100]
+        );
+        assert_eq!(service(1600, SHELL).handles, SERVICE.handles);
     }
 
     #[test]
