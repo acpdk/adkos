@@ -251,6 +251,9 @@ impl block::Disk for Port {
 
     fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error> {
         let count = u16::try_from(data.len() / SECTOR).map_err(|_| Error::BadAddress)?;
+        if self.stuck {
+            return Err(Error::WouldBlock);
+        }
         if count == 0 || data.len() > PAGE || write && !self.memory.write(DATA, data) {
             return Err(Error::BadAddress);
         }
