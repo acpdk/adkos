@@ -292,7 +292,8 @@ fn remapping_units_list_their_registers_and_devices() {
         scopes[2].source(|bridge| (bridge == 0x00e0).then_some(5)),
         Some(0x0502)
     );
-    assert!(units[0].scopes[4].is_none() && units[1].all);
+    assert!(units[0].scopes[4].is_none() && !units[0].all && units[1].all);
+    assert!(!units[0].complete && units[1].complete);
     let mut units = Vec::new();
     let memory = with_dmar(&[unit(0, 0, &[&io_apic, &[4, 8, 0, 0, 0, 0, 0xff, 7]])]);
     assert_eq!(remapping(&memory, RSDP, |unit| units.push(unit)), Ok(true));
@@ -304,6 +305,7 @@ fn remapping_units_list_their_registers_and_devices() {
         .collect();
     assert_eq!(kinds, [ScopeKind::IoApic(7), ScopeKind::Hpet(0)]);
     assert_eq!(units[0].scopes[1].unwrap().source(direct), Some(0x00ff));
+    assert!(units[0].complete);
     assert_eq!(
         remapping(&machine(2, standard_madt()), RSDP, |_| {}),
         Ok(false)
@@ -314,6 +316,28 @@ fn remapping_units_list_their_registers_and_devices() {
         remapping(&with_dmar(&[broken]), RSDP, |_| {}),
         Err(Error::Truncated(FADT))
     );
+}
+
+#[test]
+fn a_unit_whose_devices_do_not_all_fit_is_incomplete() {
+    let endpoint = [1, 8, 0, 0, 0, 0, 3, 0];
+    let namespace = [5, 8, 0, 0, 0, 0, 3, 0];
+    let complete = |scopes: &[&[u8]]| {
+        let mut units = Vec::new();
+        remapping(&with_dmar(&[unit(0, 0, scopes)]), RSDP, |unit| {
+            units.push(unit);
+        })
+        .unwrap();
+        units[0].complete
+    };
+    assert!(complete(&[&namespace, &endpoint]));
+    assert!(!complete(&[&[1, 6, 0, 0, 0, 0]]));
+    assert!(!complete(&[&[
+        2, 18, 0, 0, 0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0
+    ]]));
+    assert!(complete(&[&[3, 6, 0, 0, 0, 0]]));
+    assert!(complete(&[&endpoint[..]; 64]));
+    assert!(!complete(&[&endpoint[..]; 65]));
 }
 
 fn tpm2(method: u32, control: u64) -> Vec<u8> {
@@ -380,6 +404,8 @@ fn amd_units_list_their_device_ranges_once() {
         ranges,
         [(0x10, 0x10), (0x100, 0x1ff), (0x08, 0x08), (0x20, 0x20)]
     );
+    let io_apics: Vec<_> = units[0].io_apics.iter().flatten().copied().collect();
+    assert_eq!(io_apics, [(0, 0xa0)]);
     assert!(units[1].ranges.iter().all(Option::is_none));
     assert_eq!(
         amd_remapping(&machine(2, standard_madt()), RSDP, |_| {}),
@@ -394,6 +420,46 @@ fn amd_units_list_their_device_ranges_once() {
         amd_remapping(&memory, RSDP, |_| {}),
         Err(Error::Truncated(FADT))
     );
+}
+
+#[test]
+fn a_path_through_bridges_starts_from_the_scope_bus() {
+    let behind = [1, 10, 0, 0, 0, 3, 0x1c, 0, 0, 2];
+    let memory = with_dmar(&[unit(0, 0, &[&behind])]);
+    let mut units = Vec::new();
+    assert_eq!(remapping(&memory, RSDP, |unit| units.push(unit)), Ok(true));
+    let scope = units[0].scopes[0].unwrap();
+    assert_eq!(
+        scope.source(|bridge| (bridge == 0x03e0).then_some(5)),
+        Some(0x0502)
+    );
+}
+
+#[test]
+fn amd_units_skip_named_devices_and_unknown_blocks() {
+    // A named (ACPI HID) device: 22 bytes, then a 2-byte UID in string form.
+    let mut named = std::vec![0; 24];
+    named[0] = 0xf0;
+    named[20] = 2;
+    named[21] = 2;
+    named.extend_from_slice(&[2, 0x30, 0, 0]);
+    let mut body = std::vec![0; 12];
+    body.extend(ivhd(0x10, 0xfeb8_0000, &named));
+    body.extend(ivhd(0x10, 0xfeb9_0000, &[1, 0, 0, 0]));
+    body.extend(ivhd(0x22, 0xfeba_0000, &[]));
+    body.extend(ivhd(0x10, 0xfeb9_0000, &[2, 0x40, 0, 0]));
+    let mut memory = machine(2, standard_madt());
+    memory.0.insert(FADT, sdt(*b"IVRS", &body));
+    let mut units = Vec::new();
+    assert_eq!(
+        amd_remapping(&memory, RSDP, |unit| units.push(unit)),
+        Ok(true)
+    );
+    let ranges: Vec<Vec<_>> = units
+        .iter()
+        .map(|unit| unit.ranges.iter().flatten().copied().collect())
+        .collect();
+    assert_eq!(ranges, [[(0x30, 0x30)], [(0, u16::MAX)]]);
 }
 
 #[test]

@@ -14,6 +14,7 @@ pub const MAX_ITEMS: usize = 3;
 
 /// What an entry is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Kind {
     #[default]
     File,
@@ -59,6 +60,17 @@ impl wire::Wire<'_> for Kind {
             return Err(wire::Error::Enum);
         }
         Ok(value)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Kind {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        match source.pick(&[true, true, level >= 2]) {
+            1 => Self::Directory,
+            2 => Self::Link,
+            _ => Self::File,
+        }
     }
 }
 
@@ -110,7 +122,19 @@ impl wire::Wire<'_> for Flags {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Flags {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self(
+            <u16 as wire::arbitrary::Arbitrary>::arbitrary(source, level)
+                & Self::ALL.0
+                & !Self::later(level).0,
+        )
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Failure {
     #[default]
     Missing,
@@ -149,10 +173,37 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Failure {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true]) {
+            1 => Self::Denied,
+            _ => Self::Missing,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct Point {
     pub x: i32,
     pub y: i32,
+}
+
+impl Point {
+    /// Sets `x`.
+    #[must_use]
+    pub const fn with_x(mut self, x: i32) -> Self {
+        self.x = x;
+        self
+    }
+
+    /// Sets `y`.
+    #[must_use]
+    pub const fn with_y(mut self, y: i32) -> Self {
+        self.y = y;
+        self
+    }
 }
 
 impl wire::Wire<'_> for Point {
@@ -170,7 +221,18 @@ impl wire::Wire<'_> for Point {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Point {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            x: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            y: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct Entry<'a> {
     pub name: wire::Text<'a, MAX_NAME>,
     pub kind: Kind,
@@ -179,6 +241,50 @@ pub struct Entry<'a> {
     /// Added at level 2.
     pub weight: f32,
     pub origin: Option<Point>,
+}
+
+impl<'a> Entry<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets `kind`.
+    #[must_use]
+    pub const fn with_kind(mut self, kind: Kind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    /// Sets `flags`.
+    #[must_use]
+    pub const fn with_flags(mut self, flags: Flags) -> Self {
+        self.flags = flags;
+        self
+    }
+
+    /// Sets `size`.
+    #[must_use]
+    pub const fn with_size(mut self, size: u64) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Sets `weight`.
+    #[must_use]
+    pub const fn with_weight(mut self, weight: f32) -> Self {
+        self.weight = weight;
+        self
+    }
+
+    /// Sets `origin`.
+    #[must_use]
+    pub const fn with_origin(mut self, origin: Option<Point>) -> Self {
+        self.origin = origin;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for Entry<'a> {
@@ -216,7 +322,30 @@ impl<'a> wire::Wire<'a> for Entry<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Entry<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            kind: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            flags: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            size: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            weight: if level >= 2 {
+                wire::arbitrary::Arbitrary::arbitrary(source, level)
+            } else {
+                <f32>::default()
+            },
+            origin: if level >= 2 {
+                wire::arbitrary::Arbitrary::arbitrary(source, level)
+            } else {
+                <Option<Point>>::default()
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Target<'a> {
     Point(Point),
     Name(wire::Text<'a, MAX_NAME>),
@@ -258,7 +387,19 @@ impl<'a> wire::Wire<'a> for Target<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Target<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        match source.pick(&[true, true, level >= 2]) {
+            1 => Self::Name(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            2 => Self::Raw(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Point(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Shape {
     Dot(u8),
 }
@@ -287,15 +428,39 @@ impl wire::Wire<'_> for Shape {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Shape {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self::Dot(wire::arbitrary::Arbitrary::arbitrary(source, level))
+    }
+}
+
 ///
 /// Fails with [`Failure`].
 pub const LIST: u32 = 1;
 
 /// The request of [`LIST`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ListRequest<'a> {
     pub path: wire::Text<'a, MAX_NAME>,
     pub limit: u8,
+}
+
+impl<'a> ListRequest<'a> {
+    /// Sets `path`.
+    #[must_use]
+    pub const fn with_path(mut self, path: wire::Text<'a, MAX_NAME>) -> Self {
+        self.path = path;
+        self
+    }
+
+    /// Sets `limit`.
+    #[must_use]
+    pub const fn with_limit(mut self, limit: u8) -> Self {
+        self.limit = limit;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for ListRequest<'a> {
@@ -313,10 +478,30 @@ impl<'a> wire::Wire<'a> for ListRequest<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for ListRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            path: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            limit: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`LIST`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ListResponse<'a> {
     pub entries: wire::List<Entry<'a>, MAX_ITEMS>,
+}
+
+impl<'a> ListResponse<'a> {
+    /// Sets `entries`.
+    #[must_use]
+    pub const fn with_entries(mut self, entries: wire::List<Entry<'a>, MAX_ITEMS>) -> Self {
+        self.entries = entries;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for ListResponse<'a> {
@@ -332,13 +517,39 @@ impl<'a> wire::Wire<'a> for ListResponse<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for ListResponse<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            entries: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 pub const LEND: u32 = 2;
 
 /// The request of [`LEND`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct LendRequest {
     pub memory: wire::Handle,
     pub spare: Option<wire::Handle>,
+}
+
+impl LendRequest {
+    /// Sets `memory`.
+    #[must_use]
+    pub const fn with_memory(mut self, memory: wire::Handle) -> Self {
+        self.memory = memory;
+        self
+    }
+
+    /// Sets `spare`.
+    #[must_use]
+    pub const fn with_spare(mut self, spare: Option<wire::Handle>) -> Self {
+        self.spare = spare;
+        self
+    }
 }
 
 impl wire::Wire<'_> for LendRequest {
@@ -356,10 +567,21 @@ impl wire::Wire<'_> for LendRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for LendRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            memory: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            spare: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 pub const CLOSE: u32 = 3;
 
 /// The request of [`CLOSE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct CloseRequest;
 
 impl wire::Wire<'_> for CloseRequest {
@@ -372,10 +594,18 @@ impl wire::Wire<'_> for CloseRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for CloseRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 pub const AIM: u32 = 4;
 
 /// The request of [`AIM`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct AimRequest<'a> {
     pub target: Target<'a>,
     pub shape: Shape,
@@ -385,6 +615,64 @@ pub struct AimRequest<'a> {
     pub mid: i16,
     pub big: i64,
     pub tiny: u16,
+}
+
+impl<'a> AimRequest<'a> {
+    /// Sets `target`.
+    #[must_use]
+    pub const fn with_target(mut self, target: Target<'a>) -> Self {
+        self.target = target;
+        self
+    }
+
+    /// Sets `shape`.
+    #[must_use]
+    pub const fn with_shape(mut self, shape: Shape) -> Self {
+        self.shape = shape;
+        self
+    }
+
+    /// Sets `scale`.
+    #[must_use]
+    pub const fn with_scale(mut self, scale: f64) -> Self {
+        self.scale = scale;
+        self
+    }
+
+    /// Sets `ok`.
+    #[must_use]
+    pub const fn with_ok(mut self, ok: bool) -> Self {
+        self.ok = ok;
+        self
+    }
+
+    /// Sets `small`.
+    #[must_use]
+    pub const fn with_small(mut self, small: i8) -> Self {
+        self.small = small;
+        self
+    }
+
+    /// Sets `mid`.
+    #[must_use]
+    pub const fn with_mid(mut self, mid: i16) -> Self {
+        self.mid = mid;
+        self
+    }
+
+    /// Sets `big`.
+    #[must_use]
+    pub const fn with_big(mut self, big: i64) -> Self {
+        self.big = big;
+        self
+    }
+
+    /// Sets `tiny`.
+    #[must_use]
+    pub const fn with_tiny(mut self, tiny: u16) -> Self {
+        self.tiny = tiny;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for AimRequest<'a> {
@@ -414,8 +702,25 @@ impl<'a> wire::Wire<'a> for AimRequest<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for AimRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            target: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            shape: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            scale: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            ok: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            small: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            mid: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            big: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            tiny: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`AIM`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct AimResponse;
 
 impl wire::Wire<'_> for AimResponse {
@@ -428,12 +733,29 @@ impl wire::Wire<'_> for AimResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for AimResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 pub const MOVED: u32 = 5;
 
 /// The event of [`MOVED`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct MovedEvent {
     pub to: Point,
+}
+
+impl MovedEvent {
+    /// Sets `to`.
+    #[must_use]
+    pub const fn with_to(mut self, to: Point) -> Self {
+        self.to = to;
+        self
+    }
 }
 
 impl wire::Wire<'_> for MovedEvent {
@@ -449,12 +771,31 @@ impl wire::Wire<'_> for MovedEvent {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for MovedEvent {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            to: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 pub const RENAMED: u32 = 6;
 
 /// The event of [`RENAMED`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct RenamedEvent<'a> {
     pub name: wire::Text<'a, MAX_NAME>,
+}
+
+impl<'a> RenamedEvent<'a> {
+    /// Sets `name`.
+    #[must_use]
+    pub const fn with_name(mut self, name: wire::Text<'a, MAX_NAME>) -> Self {
+        self.name = name;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for RenamedEvent<'a> {
@@ -470,8 +811,18 @@ impl<'a> wire::Wire<'a> for RenamedEvent<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for RenamedEvent<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            name: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request<'a> {
     List(ListRequest<'a>),
     Lend(LendRequest),
@@ -538,8 +889,21 @@ impl<'a> Request<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        match source.pick(&[true, true, true, level >= 2]) {
+            1 => Self::Lend(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            2 => Self::Close(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            3 => Self::Aim(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::List(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        }
+    }
+}
+
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Event<'a> {
     Moved(MovedEvent),
     Renamed(RenamedEvent<'a>),
@@ -594,5 +958,278 @@ impl<'a> Event<'a> {
                 wire::message(header, body, level, bytes, handles)
             }
         }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Event<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        match source.pick(&[true, level >= 3]) {
+            1 => Self::Renamed(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Moved(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LATEST: u32 = 3;
+
+    macro_rules! round_trip {
+        ($value:expr, $level:expr) => {{
+            let value = $value;
+            let mut bytes = [0; wire::MAX_MESSAGE];
+            let mut handles = [0; wire::MAX_HANDLES];
+            let (len, count) = wire::encode(&value, $level, &mut bytes, &mut handles).unwrap();
+            assert_eq!(
+                wire::decode(&bytes[..len], &handles[..count], $level),
+                Ok(value)
+            );
+        }};
+    }
+
+    #[test]
+    fn every_value_round_trips_at_the_first_and_latest_level() {
+        for level in [SINCE, LATEST] {
+            round_trip!(Kind::File, level);
+            round_trip!(Kind::Directory, level);
+            if level >= 2 {
+                round_trip!(Kind::Link, level);
+            }
+            round_trip!(Flags(Flags::ALL.0 & !Flags::later(level).0), level);
+            round_trip!(Failure::Missing, level);
+            round_trip!(Failure::Denied, level);
+            round_trip!(Point::default(), level);
+            round_trip!(Entry::default(), level);
+            round_trip!(Target::Point(<Point>::default()), level);
+            round_trip!(Target::Name(<wire::Text<'_, MAX_NAME>>::default()), level);
+            if level >= 2 {
+                round_trip!(Target::Raw(<wire::Bytes<'_, 4>>::default()), level);
+            }
+            round_trip!(Shape::Dot(<u8>::default()), level);
+            round_trip!(ListRequest::default(), level);
+            round_trip!(ListResponse::default(), level);
+            round_trip!(LendRequest::default(), level);
+            round_trip!(CloseRequest, level);
+            if level >= 2 {
+                round_trip!(AimRequest::default(), level);
+            }
+            if level >= 2 {
+                round_trip!(AimResponse, level);
+            }
+            round_trip!(MovedEvent::default(), level);
+            if level >= 3 {
+                round_trip!(RenamedEvent::default(), level);
+            }
+        }
+    }
+
+    /// Refused when encoded at the first level, and when decoded there after
+    /// being encoded at the latest.
+    macro_rules! later {
+        ($value:expr, $encode:expr, $decode:expr) => {{
+            fn like<T>(_: &T, result: Result<T, wire::Error>) -> Option<wire::Error> {
+                result.err()
+            }
+            let value = $value;
+            let mut bytes = [0; wire::MAX_MESSAGE];
+            let mut handles = [0; wire::MAX_HANDLES];
+            assert_eq!(
+                wire::encode(&value, SINCE, &mut bytes, &mut handles),
+                Err($encode)
+            );
+            let (len, count) = wire::encode(&value, LATEST, &mut bytes, &mut handles).unwrap();
+            let decoded = wire::decode(&bytes[..len], &handles[..count], SINCE);
+            assert_eq!(like(&value, decoded), Some($decode));
+        }};
+    }
+
+    #[test]
+    fn what_a_level_lacks_is_refused_there() {
+        later!(Kind::Link, wire::Error::Level, wire::Error::Enum);
+        assert_eq!(Kind::from_value(2), None);
+        assert_eq!(
+            wire::decode::<Kind>(&2_u8.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Enum)
+        );
+        assert!(Flags::ALL.contains(Flags::default().union(Flags::ALL)));
+        assert_eq!(
+            wire::encode(&Flags(4), LATEST, &mut [0; 8], &mut []),
+            Err(wire::Error::Enum)
+        );
+        later!(Flags::SEALED, wire::Error::Enum, wire::Error::Enum);
+        assert_eq!(Failure::from_value(0), None);
+        assert_eq!(
+            wire::decode::<Failure>(&0_u32.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Enum)
+        );
+        later!(
+            Target::Raw(<wire::Bytes<'_, 4>>::default()),
+            wire::Error::Level,
+            wire::Error::Tag
+        );
+        assert_eq!(
+            wire::decode::<Target>(&u32::MAX.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Tag)
+        );
+        assert_eq!(
+            wire::decode::<Shape>(&u32::MAX.to_le_bytes(), &[], LATEST),
+            Err(wire::Error::Tag)
+        );
+    }
+
+    #[test]
+    fn every_request_decodes_by_its_ordinal() {
+        let messages = [
+            Request::List(ListRequest::default()),
+            Request::Lend(LendRequest::default()),
+            Request::Close(CloseRequest),
+            Request::Aim(AimRequest::default()),
+        ];
+        for message in messages {
+            let mut bytes = [0; wire::MAX_MESSAGE];
+            let mut handles = [0; wire::MAX_HANDLES];
+            let (len, count) = message.encode(7, LATEST, &mut bytes, &mut handles).unwrap();
+            let (header, body) = wire::Header::decode(&bytes[..len]).unwrap();
+            let handles = &handles[..count];
+            assert_eq!(header.method, message.method());
+            assert_eq!(Request::decode(&header, body, handles, LATEST), Ok(message));
+            let unknown = wire::Header {
+                method: wire::CONTROL,
+                ..header
+            };
+            assert_eq!(
+                Request::decode(&unknown, body, handles, LATEST),
+                Err(wire::Error::Method)
+            );
+            let wrong = wire::Header {
+                kind: wire::Kind::Response,
+                ..header
+            };
+            assert_eq!(
+                Request::decode(&wrong, body, handles, LATEST),
+                Err(wire::Error::Header)
+            );
+        }
+        {
+            let message = Request::Aim(AimRequest::default());
+            let mut bytes = [0; wire::MAX_MESSAGE];
+            let mut handles = [0; wire::MAX_HANDLES];
+            assert_eq!(
+                message.encode(7, SINCE, &mut bytes, &mut handles),
+                Err(wire::Error::Level)
+            );
+            let (len, count) = message.encode(7, LATEST, &mut bytes, &mut handles).unwrap();
+            let (header, body) = wire::Header::decode(&bytes[..len]).unwrap();
+            assert_eq!(
+                Request::decode(&header, body, &handles[..count], SINCE),
+                Err(wire::Error::Method)
+            );
+        }
+    }
+    #[test]
+    fn every_event_decodes_by_its_ordinal() {
+        let messages = [
+            Event::Moved(MovedEvent::default()),
+            Event::Renamed(RenamedEvent::default()),
+        ];
+        for message in messages {
+            let mut bytes = [0; wire::MAX_MESSAGE];
+            let mut handles = [0; wire::MAX_HANDLES];
+            let (len, count) = message.encode(LATEST, &mut bytes, &mut handles).unwrap();
+            let (header, body) = wire::Header::decode(&bytes[..len]).unwrap();
+            let handles = &handles[..count];
+            assert_eq!(header.method, message.method());
+            assert_eq!(Event::decode(&header, body, handles, LATEST), Ok(message));
+            let unknown = wire::Header {
+                method: wire::CONTROL,
+                ..header
+            };
+            assert_eq!(
+                Event::decode(&unknown, body, handles, LATEST),
+                Err(wire::Error::Method)
+            );
+            let wrong = wire::Header {
+                kind: wire::Kind::Request,
+                ..header
+            };
+            assert_eq!(
+                Event::decode(&wrong, body, handles, LATEST),
+                Err(wire::Error::Header)
+            );
+        }
+        {
+            let message = Event::Renamed(RenamedEvent::default());
+            let mut bytes = [0; wire::MAX_MESSAGE];
+            let mut handles = [0; wire::MAX_HANDLES];
+            assert_eq!(
+                message.encode(SINCE, &mut bytes, &mut handles),
+                Err(wire::Error::Level)
+            );
+            let (len, count) = message.encode(LATEST, &mut bytes, &mut handles).unwrap();
+            let (header, body) = wire::Header::decode(&bytes[..len]).unwrap();
+            assert_eq!(
+                Event::decode(&header, body, &handles[..count], SINCE),
+                Err(wire::Error::Method)
+            );
+        }
+    }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            Point::default()
+                .with_x(<i32>::default())
+                .with_y(<i32>::default()),
+            Point::default()
+        );
+        assert_eq!(
+            Entry::default()
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_kind(<Kind>::default())
+                .with_flags(<Flags>::default())
+                .with_size(<u64>::default())
+                .with_weight(<f32>::default())
+                .with_origin(<Option<Point>>::default()),
+            Entry::default()
+        );
+        assert_eq!(
+            ListRequest::default()
+                .with_path(<wire::Text<'_, MAX_NAME>>::default())
+                .with_limit(<u8>::default()),
+            ListRequest::default()
+        );
+        assert_eq!(
+            ListResponse::default().with_entries(<wire::List<Entry<'_>, MAX_ITEMS>>::default()),
+            ListResponse::default()
+        );
+        assert_eq!(
+            LendRequest::default()
+                .with_memory(<wire::Handle>::default())
+                .with_spare(<Option<wire::Handle>>::default()),
+            LendRequest::default()
+        );
+        assert_eq!(
+            AimRequest::default()
+                .with_target(<Target<'_>>::default())
+                .with_shape(<Shape>::default())
+                .with_scale(<f64>::default())
+                .with_ok(<bool>::default())
+                .with_small(<i8>::default())
+                .with_mid(<i16>::default())
+                .with_big(<i64>::default())
+                .with_tiny(<u16>::default()),
+            AimRequest::default()
+        );
+        assert_eq!(
+            MovedEvent::default().with_to(<Point>::default()),
+            MovedEvent::default()
+        );
+        assert_eq!(
+            RenamedEvent::default().with_name(<wire::Text<'_, MAX_NAME>>::default()),
+            RenamedEvent::default()
+        );
     }
 }

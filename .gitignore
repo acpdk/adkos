@@ -1,5 +1,6 @@
 /target
 fuzz/target
+loom/target
 fuzz/corpus
 fuzz/artifacts
 fuzz/coverage

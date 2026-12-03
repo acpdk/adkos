@@ -2,6 +2,7 @@
 #![no_main]
 
 mod handoff;
+mod slots;
 mod uefi;
 mod x86_64;
 
@@ -16,7 +17,9 @@ const COMMAND_LINE_PATH: &str = "\\adkos\\cmdline";
 const INITRD_PATH: &str = "\\adkos\\initrd";
 const SIGNATURE_PATH: &str = "\\adkos\\signature";
 const KEYS_PATH: &str = "\\adkos\\keys";
-const BOOT_DOMAIN: &[u8] = b"adkos-boot-1\0";
+const RELEASE_PATH: &str = "\\adkos\\release";
+const BOOT_DOMAIN: &[u8] = b"adkos-boot-2\0";
+const RELEASE: usize = 16;
 const MEASURED_PCR: u32 = 12;
 const PUBLIC_KEY: &[u8; adkos_sign::PUBLIC_KEY] = include_bytes!(env!("ADKOS_PUBLIC_KEY"));
 const KERNEL_BASE: u64 = 0xffff_ffff_8000_0000;
@@ -34,6 +37,14 @@ enum BootError {
     KeysUnreadable(Status),
     KeysInvalid,
     KeysRolledBack(u32, u32),
+    ReleaseUnreadable(Status),
+    ReleaseInvalid,
+    BelowFloor(u64, u64),
+    SlotDisks,
+    SlotTable,
+    SlotImage,
+    SlotUnrecorded,
+    NoBootableSlot,
     Firmware(Status),
 }
 
@@ -60,6 +71,19 @@ impl fmt::Display for BootError {
                 formatter,
                 "key list version {version} is older than version {seen} seen before"
             ),
+            Self::ReleaseUnreadable(status) => {
+                write!(formatter, "cannot read {RELEASE_PATH} ({status})")
+            }
+            Self::ReleaseInvalid => write!(formatter, "release record is invalid"),
+            Self::BelowFloor(version, floor) => write!(
+                formatter,
+                "base version {version} is below the security floor {floor}"
+            ),
+            Self::SlotDisks => write!(formatter, "more than one disk holds base slots"),
+            Self::SlotTable => write!(formatter, "the partition table of the slots is invalid"),
+            Self::SlotImage => write!(formatter, "slot image is invalid"),
+            Self::SlotUnrecorded => write!(formatter, "cannot record the boot try"),
+            Self::NoBootableSlot => write!(formatter, "no bootable base slot"),
             Self::Firmware(status) => write!(formatter, "firmware call failed ({status})"),
         }
     }
@@ -73,11 +97,19 @@ impl BootError {
             | Self::InitrdUnreadable(status)
             | Self::SignatureUnreadable(status)
             | Self::KeysUnreadable(status)
+            | Self::ReleaseUnreadable(status)
             | Self::Firmware(status) => *status,
-            Self::KernelInvalid(_) => Status::LOAD_ERROR,
-            Self::SignatureInvalid | Self::KeysInvalid | Self::KeysRolledBack(..) => {
-                Status::SECURITY_VIOLATION
-            }
+            Self::KernelInvalid(_)
+            | Self::SlotTable
+            | Self::SlotUnrecorded
+            | Self::NoBootableSlot => Status::LOAD_ERROR,
+            Self::SignatureInvalid
+            | Self::KeysInvalid
+            | Self::KeysRolledBack(..)
+            | Self::ReleaseInvalid
+            | Self::BelowFloor(..)
+            | Self::SlotImage
+            | Self::SlotDisks => Status::SECURITY_VIOLATION,
         }
     }
 }
@@ -112,11 +144,11 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
         return Status::LOAD_ERROR;
     };
     let _ = writeln!(Console(&firmware), "adkos-boot: loading {KERNEL_PATH}");
-    let prepared = verified(&firmware).and_then(|(file, initrd, keys)| {
+    let prepared = verified(&firmware).and_then(|(file, initrd, keys, base_slot)| {
         let kernel = load_kernel(&firmware, file)?;
         let command_line = read_optional(&firmware, COMMAND_LINE_PATH)
             .map_err(BootError::CommandLineUnreadable)?;
-        handoff::prepare(&firmware, &kernel, command_line, initrd, keys)
+        handoff::prepare(&firmware, &kernel, command_line, initrd, keys, base_slot)
     });
     match prepared {
         Ok(handoff) => handoff.start(firmware),
@@ -127,7 +159,7 @@ extern "efiapi" fn efi_main(image: Handle, system_table: *const SystemTable) -> 
     }
 }
 
-type Verified = (&'static [u8], &'static [u8], &'static [u8]);
+type Verified = (&'static [u8], &'static [u8], &'static [u8], u64);
 
 fn verified(firmware: &Firmware) -> Result<Verified, BootError> {
     let keys = firmware
@@ -151,23 +183,13 @@ fn verified(firmware: &Firmware) -> Result<Verified, BootError> {
         list.keys(adkos_keys::BOOT).count(),
         list.keys(adkos_keys::PROGRAMS).count()
     );
-    let kernel = firmware
-        .read_file(KERNEL_PATH)
-        .map_err(BootError::KernelUnreadable)?;
-    let initrd = read_optional(firmware, INITRD_PATH).map_err(BootError::InitrdUnreadable)?;
-    let signature = firmware
-        .read_file(SIGNATURE_PATH)
-        .map_err(BootError::SignatureUnreadable)?;
-    let signature = signature
-        .try_into()
-        .map_err(|_| BootError::SignatureInvalid)?;
-    let mut message = [0; BOOT_DOMAIN.len() + 128];
-    message[..BOOT_DOMAIN.len()].copy_from_slice(BOOT_DOMAIN);
-    message[BOOT_DOMAIN.len()..][..64].copy_from_slice(&adkos_sign::sha512(kernel));
-    message[BOOT_DOMAIN.len() + 64..].copy_from_slice(&adkos_sign::sha512(initrd));
-    if !list.accepts(adkos_keys::BOOT, &message, signature) {
-        return Err(BootError::SignatureInvalid);
-    }
+    let image = if let Some(image) = slots::boot(firmware, &list)? {
+        image
+    } else {
+        let image = esp_image(firmware)?;
+        check(firmware, &list, &image)?;
+        image
+    };
     let _ = writeln!(
         Console(firmware),
         "adkos-boot: kernel and initrd signatures verified (ed25519 + ml-dsa-65)"
@@ -178,10 +200,88 @@ fn verified(firmware: &Firmware) -> Result<Verified, BootError> {
             "adkos-boot: signing key measured into pcr {MEASURED_PCR}"
         );
     }
-    Ok((kernel, initrd, keys))
+    Ok((image.kernel, image.initrd, keys, image.token))
 }
 
-fn load_kernel(firmware: &Firmware, file: &'static [u8]) -> Result<Kernel, BootError> {
+struct Image {
+    kernel: &'static [u8],
+    initrd: &'static [u8],
+    release: &'static [u8; RELEASE],
+    signature: &'static [u8; adkos_sign::SIGNATURE],
+    confirmed: bool,
+    token: u64,
+}
+
+fn esp_image(firmware: &Firmware) -> Result<Image, BootError> {
+    let kernel = firmware
+        .read_file(KERNEL_PATH)
+        .map_err(BootError::KernelUnreadable)?;
+    let initrd = read_optional(firmware, INITRD_PATH).map_err(BootError::InitrdUnreadable)?;
+    let signature = firmware
+        .read_file(SIGNATURE_PATH)
+        .map_err(BootError::SignatureUnreadable)?
+        .try_into()
+        .map_err(|_| BootError::SignatureInvalid)?;
+    let release = firmware
+        .read_file(RELEASE_PATH)
+        .map_err(BootError::ReleaseUnreadable)?
+        .try_into()
+        .map_err(|_| BootError::ReleaseInvalid)?;
+    Ok(Image {
+        kernel,
+        initrd,
+        release,
+        signature,
+        confirmed: true,
+        token: 0,
+    })
+}
+
+fn check(firmware: &Firmware, list: &List<'_>, image: &Image) -> Result<(), BootError> {
+    let mut message = [0; BOOT_DOMAIN.len() + RELEASE + 128];
+    let (domain, rest) = message.split_at_mut(BOOT_DOMAIN.len());
+    let (record, hashes) = rest.split_at_mut(RELEASE);
+    domain.copy_from_slice(BOOT_DOMAIN);
+    record.copy_from_slice(image.release);
+    hashes[..64].copy_from_slice(&adkos_sign::sha512(image.kernel));
+    hashes[64..].copy_from_slice(&adkos_sign::sha512(image.initrd));
+    if !list.accepts(adkos_keys::BOOT, &message, image.signature) {
+        return Err(BootError::SignatureInvalid);
+    }
+    let (version, floor) = image.release.split_at(8);
+    let version = u64::from_le_bytes(version.try_into().map_err(|_| BootError::ReleaseInvalid)?);
+    let floor = u64::from_le_bytes(floor.try_into().map_err(|_| BootError::ReleaseInvalid)?);
+    if floor > version {
+        return Err(BootError::ReleaseInvalid);
+    }
+    let seen = firmware.base_floor().unwrap_or(0);
+    if version < seen {
+        return Err(BootError::BelowFloor(version, seen));
+    }
+    layout(image.kernel)?;
+    let raised = image.confirmed && floor > seen;
+    if raised && !firmware.set_base_floor(floor) {
+        let _ = writeln!(
+            Console(firmware),
+            "adkos-boot: cannot record the security floor"
+        );
+    }
+    let _ = writeln!(
+        Console(firmware),
+        "adkos-boot: base version={version} floor={}",
+        if raised { floor } else { seen }
+    );
+    Ok(())
+}
+
+struct Layout {
+    executable: Executable<'static>,
+    base: u64,
+    pages: usize,
+    room: u64,
+}
+
+fn layout(file: &'static [u8]) -> Result<Layout, BootError> {
     let executable = Executable::parse(file, Machine::X86_64)
         .and_then(|executable| {
             if executable.relocatable() {
@@ -194,14 +294,27 @@ fn load_kernel(firmware: &Firmware, file: &'static [u8]) -> Result<Kernel, BootE
     let (start, end) = executable.span();
     let base = start - start % PAGE_SIZE as u64;
     let pages = to_usize(end - base)?.div_ceil(PAGE_SIZE);
-    let slots = KASLR_SPAN
+    let room = KASLR_SPAN
         .checked_sub((end - base).next_multiple_of(KASLR_ALIGN))
         .filter(|_| base == KERNEL_BASE)
-        .ok_or(BootError::KernelInvalid(adkos_elf::Error::SegmentOverflow))?
-        / KASLR_ALIGN
-        + 1;
+        .ok_or(BootError::KernelInvalid(adkos_elf::Error::SegmentOverflow))?;
+    Ok(Layout {
+        executable,
+        base,
+        pages,
+        room,
+    })
+}
+
+fn load_kernel(firmware: &Firmware, file: &'static [u8]) -> Result<Kernel, BootError> {
+    let Layout {
+        executable,
+        base,
+        pages,
+        room,
+    } = layout(file)?;
     let random = x86_64::random();
-    let slide = random.map_or(0, |value| value % slots * KASLR_ALIGN);
+    let slide = adkos_bootinfo::slide(random, room, KASLR_ALIGN);
     let image = firmware.allocate_pages(MemoryType::Kernel, pages)?;
     image.fill(0);
     for segment in executable.segments() {

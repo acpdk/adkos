@@ -28,6 +28,7 @@ const MAX_SCOPE: usize = 64;
 pub const MAX_HOPS: usize = 4;
 const IVRS_BLOCKS: usize = 48;
 const MAX_AMD_UNITS: usize = 8;
+const SPECIAL_IO_APIC: u8 = 1;
 const TPM_START_METHOD: usize = 48;
 const TPM_FIFO: u32 = 6;
 const TPM_CRB: u32 = 7;
@@ -132,6 +133,7 @@ pub struct RemappingUnit {
     pub segment: u16,
     pub all: bool,
     pub scopes: [Option<DeviceScope>; MAX_SCOPE],
+    pub complete: bool,
 }
 
 pub fn remapping(
@@ -151,11 +153,13 @@ pub fn remapping(
             .filter(|_| len >= 4)
             .ok_or(Error::Truncated(address))?;
         if kind == HARDWARE_UNIT && len >= 16 {
+            let (scopes, complete) = scope(&entry[16..]);
             unit(RemappingUnit {
                 base: u64_at(entry, 8),
                 segment: u16::from_le_bytes([entry[6], entry[7]]),
                 all: entry[4] & INCLUDE_ALL != 0,
-                scopes: scope(&entry[16..]),
+                scopes,
+                complete,
             });
         }
         entries = &entries[len..];
@@ -163,8 +167,9 @@ pub fn remapping(
     Ok(true)
 }
 
-fn scope<const N: usize>(mut bytes: &[u8]) -> [Option<DeviceScope>; N] {
+fn scope<const N: usize>(mut bytes: &[u8]) -> ([Option<DeviceScope>; N], bool) {
     let mut scopes = [None; N];
+    let mut complete = true;
     let mut slots = scopes.iter_mut();
     while let [kind, len, _, _, id, bus, ..] = *bytes {
         let len = usize::from(len);
@@ -179,11 +184,16 @@ fn scope<const N: usize>(mut bytes: &[u8]) -> [Option<DeviceScope>; N] {
             _ => None,
         };
         let hops = entry[6..].chunks_exact(2);
-        if let Some(kind) = kind
-            && hops.remainder().is_empty()
-            && (1..=MAX_HOPS).contains(&hops.len())
-            && let Some(slot) = slots.next()
-        {
+        let valid = hops.remainder().is_empty() && (1..=MAX_HOPS).contains(&hops.len());
+        let Some(kind) = kind else {
+            bytes = &bytes[len..];
+            continue;
+        };
+        let slot = if valid { slots.next() } else { None };
+        if slot.is_none() && matches!(kind, ScopeKind::Endpoint | ScopeKind::Bridge) {
+            complete = false;
+        }
+        if let Some(slot) = slot {
             let mut path = [0; MAX_HOPS];
             for (at, hop) in path.iter_mut().zip(hops.clone()) {
                 *at = (hop[0] & 0x1f) << 3 | hop[1] & 7;
@@ -197,7 +207,7 @@ fn scope<const N: usize>(mut bytes: &[u8]) -> [Option<DeviceScope>; N] {
         }
         bytes = &bytes[len..];
     }
-    scopes
+    (scopes, complete && bytes.is_empty())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,6 +216,7 @@ pub struct AmdUnit {
     pub segment: u16,
     pub kind: u8,
     pub ranges: [Option<(u16, u16)>; MAX_SCOPE],
+    pub io_apics: [Option<(u8, u16)>; MAX_IO_APICS],
 }
 
 pub fn amd_remapping(
@@ -230,11 +241,13 @@ pub fn amd_remapping(
             _ => 0,
         };
         if header != 0 && len >= header {
+            let (ranges, io_apics) = amd_devices(&block[header..]);
             let found = AmdUnit {
                 base: u64_at(block, 8),
                 segment: u16::from_le_bytes([block[16], block[17]]),
                 kind,
-                ranges: amd_devices(&block[header..]),
+                ranges,
+                io_apics,
             };
             let same = units
                 .iter()
@@ -251,9 +264,13 @@ pub fn amd_remapping(
     Ok(true)
 }
 
-fn amd_devices<const N: usize>(mut bytes: &[u8]) -> [Option<(u16, u16)>; N] {
+type AmdDevices<const N: usize> = ([Option<(u16, u16)>; N], [Option<(u8, u16)>; MAX_IO_APICS]);
+
+fn amd_devices<const N: usize>(mut bytes: &[u8]) -> AmdDevices<N> {
     let mut ranges = [None; N];
+    let mut io_apics = [None; MAX_IO_APICS];
     let mut slots = ranges.iter_mut();
+    let mut apic_slots = io_apics.iter_mut();
     let mut start = None;
     while let [kind, low, high, ..] = *bytes {
         let len = match kind {
@@ -286,15 +303,21 @@ fn amd_devices<const N: usize>(mut bytes: &[u8]) -> [Option<(u16, u16)>; N] {
         {
             *slot = Some(range);
         }
-        if kind == 0x42 || kind == 0x43 {
-            let alias = u16::from_le_bytes([entry[5], entry[6]]);
-            if let Some(slot) = slots.next() {
-                *slot = Some((alias, alias));
-            }
+        let id = || u16::from_le_bytes([entry[5], entry[6]]);
+        if (kind == 0x42 || kind == 0x43)
+            && let Some(slot) = slots.next()
+        {
+            *slot = Some((id(), id()));
+        }
+        if kind == 0x48
+            && entry[7] == SPECIAL_IO_APIC
+            && let Some(slot) = apic_slots.next()
+        {
+            *slot = Some((entry[4], id()));
         }
         bytes = &bytes[len..];
     }
-    ranges
+    (ranges, io_apics)
 }
 
 pub fn topology(
@@ -317,24 +340,23 @@ pub struct Tpm {
 }
 
 pub fn tpm(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<Tpm>, Error> {
-    Ok(find(memory, rsdp, *b"TPM2")?.and_then(|(table, _)| {
-        if table.len() < TPM_START_METHOD + 4 {
-            return None;
-        }
-        match u32_at(table, TPM_START_METHOD) {
-            TPM_FIFO => Some(Tpm {
-                base: TPM_REGISTERS,
-                crb: false,
+    let Some((table, _)) = find(memory, rsdp, *b"TPM2")? else {
+        return Ok(None);
+    };
+    // A table too short for its start method reads 0 there, which is no interface.
+    Ok(match u32_at(table, TPM_START_METHOD) {
+        TPM_FIFO => Some(Tpm {
+            base: TPM_REGISTERS,
+            crb: false,
+        }),
+        TPM_CRB => Some(u64_at(table, TPM_CONTROL_AREA))
+            .filter(|&control| control == TPM_REGISTERS + CRB_CONTROL)
+            .map(|control| Tpm {
+                base: control - CRB_CONTROL,
+                crb: true,
             }),
-            TPM_CRB => Some(u64_at(table, TPM_CONTROL_AREA))
-                .filter(|&control| control == TPM_REGISTERS + CRB_CONTROL)
-                .map(|control| Tpm {
-                    base: control - CRB_CONTROL,
-                    crb: true,
-                }),
-            _ => None,
-        }
-    }))
+        _ => None,
+    })
 }
 
 fn find(

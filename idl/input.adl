@@ -1,0 +1,7 @@
+/// Keys as they are typed. `input` (PS/2 and serial) and `xhci` (USB) send
+/// them on the same one-way channel, so the shell reads keys without knowing
+/// where they come from.
+protocol input = 2 @since(0) {
+    /// One key: printable ASCII, a newline for enter and 8 for backspace.
+    @0 event key(key: u8);
+}

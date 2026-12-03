@@ -2,7 +2,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_elf::{Executable, Machine};
 use adkos_kernel::process::{Image, Outcome, Pci, Stats, System, UserAccess};
@@ -98,6 +98,8 @@ impl UserAccess for Access<'_> {
             {
                 address += PAGE;
             } else {
+                self.space
+                    .unmap_heap(start, (address - start) / PAGE, crate::free_frame);
                 return None;
             }
         }
@@ -168,6 +170,14 @@ impl UserAccess for Access<'_> {
         })
     }
 
+    fn unmap_heap(&mut self, address: u64, pages: u64) -> bool {
+        self.space.unmap_heap(address, pages, crate::free_frame)
+    }
+
+    fn unmap_shared(&mut self, address: u64, pages: u64) -> bool {
+        self.space.unmap_shared(address, pages)
+    }
+
     fn entropy(&mut self) -> u64 {
         arch::random()
     }
@@ -204,7 +214,9 @@ pub fn spawn(id: u32, image: Image, argument: u64) -> bool {
             events.apply();
             if let Some((attempt, attempts)) = restart {
                 report(id, &run);
-                if let Some(pci) = SYSTEM.lock().device(id) {
+                if let Some(pci) = SYSTEM.lock().device(id)
+                    && crate::iommu::allows_dma(&pci)
+                {
                     bus_master(&pci, true);
                 }
                 let _guard = OUTPUT.lock();
@@ -421,6 +433,8 @@ struct Events {
 impl Events {
     fn take(system: &mut System) -> Self {
         KILLING.store(system.killing(), Ordering::Relaxed);
+        REVOKING.store(system.revoking(), Ordering::Relaxed);
+        EXPIRY.store(system.expiry(), Ordering::Relaxed);
         Self {
             wakes: system.wakes(),
             freed: system.freed(),
@@ -437,6 +451,8 @@ impl Events {
     }
 }
 
+const KERNEL_HALF: u64 = 0xffff_8000_0000_0000;
+const PAGE_PRESENT: u64 = 1;
 const KILLED: UserOutcome = UserOutcome::Killed {
     fault: "killed",
     code: 0,
@@ -444,6 +460,32 @@ const KILLED: UserOutcome = UserOutcome::Killed {
 };
 
 static KILLING: AtomicBool = AtomicBool::new(false);
+static REVOKING: AtomicBool = AtomicBool::new(false);
+static EXPIRY: AtomicU64 = AtomicU64::new(u64::MAX);
+
+pub fn unmap_expired() {
+    if !REVOKING.load(Ordering::Relaxed) && crate::clock() < EXPIRY.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Some(user) = scheduler::user() {
+        // SAFETY: the session lives on the kernel stack of this thread until it leaves user mode, and the thread is interrupted in user mode, so nothing else borrows it.
+        let session = unsafe { &mut *(*user).session.cast::<Session<'_>>() };
+        let mut access = Access {
+            space: session.space,
+            output: String::new(),
+        };
+        let events = {
+            let mut system = SYSTEM.lock();
+            system.tick(session.id, &mut access);
+            Events::take(&mut system)
+        };
+        events.apply();
+        if !access.output.is_empty() {
+            let _guard = OUTPUT.lock();
+            let _ = Serial::attach().write_str(&access.output);
+        }
+    }
+}
 
 pub fn stop_if_killed() {
     if !KILLING.load(Ordering::Relaxed) {
@@ -459,6 +501,12 @@ pub fn stop_if_killed() {
 }
 
 pub fn kill(fault: &'static str, code: u64, address: Option<u64>) {
+    let kernel = address.is_some_and(|address| address >= KERNEL_HALF);
+    let code = if fault == "page-fault" && kernel {
+        code | PAGE_PRESENT
+    } else {
+        code
+    };
     if let Some(user) = scheduler::user() {
         leave(
             user,

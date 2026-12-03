@@ -1,6 +1,6 @@
 extern crate std;
 
-use super::control::{Hello, Welcome};
+use super::control::{Accepted, Hello, Session, Welcome};
 use super::*;
 
 fn bytes_of<'a, T: Wire<'a>>(value: &T, level: u32) -> ([u8; 64], usize, [u64; 4], usize) {
@@ -248,6 +248,49 @@ fn hello_agrees_on_the_highest_common_level() {
 }
 
 #[test]
+fn the_first_request_fixes_the_level_of_a_channel() {
+    let hello = |min, max| {
+        let (bytes, len, _, _) = bytes_of(&Hello { min, max }, 0);
+        (bytes, len)
+    };
+    let (bytes, len) = hello(2, 5);
+    let mut session = Session::default();
+    assert_eq!(
+        session.accept(control::HELLO, &bytes[..len], 1, 3),
+        Accepted::Hello(Ok(Welcome { level: 3 }))
+    );
+    assert_eq!(session.accept(7, &[], 1, 3), Accepted::Serve(3));
+    assert_eq!(
+        session.accept(control::HELLO, &bytes[..len], 1, 3),
+        Accepted::Hello(Err(status::LATE_HELLO))
+    );
+    assert_eq!(session.speak(1), 3);
+
+    let mut silent = Session::default();
+    assert_eq!(silent.accept(7, &[], 1, 3), Accepted::Serve(1));
+    assert_eq!(
+        silent.accept(control::HELLO, &bytes[..len], 1, 3),
+        Accepted::Hello(Err(status::LATE_HELLO))
+    );
+    assert_eq!(silent.speak(2), 1);
+
+    let mut failed = Session::default();
+    let (far, far_len) = hello(6, 9);
+    assert_eq!(
+        failed.accept(control::HELLO, &far[..far_len], 1, 3),
+        Accepted::Hello(Err(status::UNSUPPORTED))
+    );
+    assert_eq!(
+        failed.accept(control::HELLO, &[1], 1, 3),
+        Accepted::Hello(Err(status::BAD_MESSAGE))
+    );
+    assert_eq!(
+        failed.accept(control::HELLO, &bytes[..len], 1, 3),
+        Accepted::Hello(Ok(Welcome { level: 3 }))
+    );
+}
+
+#[test]
 fn messages_put_the_header_first_and_replies_tell_errors_apart() {
     let request = Header {
         kind: Kind::Request,
@@ -289,4 +332,7 @@ fn messages_put_the_header_first_and_replies_tell_errors_apart() {
     }
     assert_eq!(status::UNKNOWN_METHOD, CONTROL);
     assert_eq!(status::BAD_MESSAGE, CONTROL + 1);
+    assert_eq!(status::UNSUPPORTED, CONTROL + 2);
+    assert_eq!(status::LATE_HELLO, CONTROL + 3);
+    assert_eq!(MAX_BODY, 4080);
 }

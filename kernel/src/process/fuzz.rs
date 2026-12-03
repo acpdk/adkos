@@ -5,7 +5,7 @@ use std::vec::Vec;
 
 use super::*;
 
-const ROUNDS: usize = 200_000;
+const ROUNDS: usize = if cfg!(miri) { 1_000 } else { 200_000 };
 const LARGEST_READ: usize = 1 << 20;
 
 const QUEUE_AT: u64 = 0x6000_0000;
@@ -62,6 +62,12 @@ impl UserAccess for Machine {
     fn map_memory(&mut self, pages: u64, _: Option<Pci>) -> Option<(u64, u64)> {
         Some((0x7000_0000, pages << 12))
     }
+    fn unmap_heap(&mut self, _: u64, _: u64) -> bool {
+        true
+    }
+    fn unmap_shared(&mut self, _: u64, _: u64) -> bool {
+        true
+    }
     fn map_heap(&mut self, _: u64) -> Option<u64> {
         Some(0x9000_0000)
     }
@@ -109,7 +115,7 @@ impl Random {
     }
 }
 
-const VALUES: [u64; 18] = [
+const VALUES: [u64; 19] = [
     0,
     1,
     2,
@@ -128,6 +134,7 @@ const VALUES: [u64; 18] = [
     4097,
     1 << 20,
     1 << 40,
+    0x9000_0000,
 ];
 
 #[test]
@@ -174,7 +181,7 @@ fn random_system_calls_never_panic_or_leak() {
         let arguments = [(); 4].map(|()| argument());
         match random.next() % 32 {
             0 => {
-                let number = random.next() % 25;
+                let number = random.next() % 26;
                 let _ = system.syscall(caller, &mut machine, number, arguments);
                 let _ = system.syscall(caller, &mut machine, call::QUEUE, [QUEUE_AT, 0, 0, 0]);
             }
@@ -185,7 +192,7 @@ fn random_system_calls_never_panic_or_leak() {
                     let at = head.wrapping_add(step) % queue::SLOTS;
                     let entry = queue::SUBMISSIONS + at * queue::ENTRY_WORDS as u64;
                     machine.store(entry, step);
-                    machine.store(entry + 1, random.next() % 25);
+                    machine.store(entry + 1, random.next() % 26);
                     for (offset, value) in (2..).zip([(); 4].map(|()| random.pick(&VALUES))) {
                         machine.store(entry + offset, value);
                     }

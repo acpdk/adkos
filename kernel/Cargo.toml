@@ -11,6 +11,8 @@ adkos-initrd.workspace = true
 adkos-bootinfo.workspace = true
 adkos-keys.workspace = true
 adkos-sign.workspace = true
+adkos-proto.workspace = true
+adkos-wire.workspace = true
 
 [lints]
 workspace = true

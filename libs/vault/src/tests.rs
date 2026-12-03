@@ -1,7 +1,8 @@
 use super::*;
 
+/// The smallest memory Argon2id takes under Miri, which runs it far slower.
 const CHEAP: Cost = Cost {
-    memory_kib: 64,
+    memory_kib: if cfg!(miri) { 8 } else { 64 },
     passes: 1,
 };
 const MACHINE: [u8; 32] = [3; 32];

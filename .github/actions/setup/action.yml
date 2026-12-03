@@ -1,10 +1,10 @@
 # Shared setup for the hosted ubuntu-latest jobs: Rust with a cargo cache,
-# and on request QEMU/OVMF (from apt) with KVM, the nightly toolchain, cargo tools and Kani.
+# and on request QEMU/OVMF/swtpm (from apt) with KVM, the nightly toolchain, cargo tools and Kani.
 name: setup
 description: Prepare an ubuntu-latest runner for cargo xtask
 inputs:
   qemu:
-    description: Install QEMU and OVMF and open /dev/kvm
+    description: Install QEMU, OVMF and swtpm and open /dev/kvm
     default: "false"
   nightly:
     description: Install the nightly toolchain with miri and rust-src
@@ -39,6 +39,7 @@ runs:
         workspaces: |
           . -> target
           fuzz -> target
+          loom -> target
     - if: inputs.tools != ''
       uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
       with:
@@ -47,7 +48,7 @@ runs:
       shell: bash
       run: |
         sudo apt-get update -q
-        sudo apt-get install -yq --no-install-recommends qemu-system-x86 ovmf
+        sudo apt-get install -yq --no-install-recommends qemu-system-x86 ovmf swtpm
         # Ubuntu 26.04 splits ovmf into ovmf-generic and friends; look for the files.
         find /usr/share -name 'OVMF_*.fd' | sort
         code=$(find /usr/share -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' | sort -r | head -1)

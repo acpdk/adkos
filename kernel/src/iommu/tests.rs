@@ -323,3 +323,150 @@ fn a_retried_start_reuses_the_queue() {
     iommu.start_remapping(&mut fake, false).unwrap();
     assert_eq!(fake.tables.len(), frames + 1);
 }
+
+#[test]
+fn bridge_aliases_share_the_device_domain_and_are_cleared_with_it() {
+    let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    let (card, alias, other) = (0x0308, 0x0300, 0x0310);
+    assert_eq!(iommu.alias(&mut fake, card, alias), Err(Error::Unsupported));
+    iommu.attach(&mut fake, card).unwrap();
+    iommu.alias(&mut fake, card, alias).unwrap();
+    iommu.alias(&mut fake, card, alias).unwrap();
+    iommu.alias(&mut fake, card, card).unwrap();
+    iommu.map(&mut fake, card, 0x8000, 0x9000, 1).unwrap();
+    let root = iommu.root;
+    assert_eq!(fake.translate(root, alias, 0x8000), Some(0x9000));
+    let context = fake.entry(root, 2 * 3) & ADDRESS;
+    assert_eq!(fake.entry(context, 1), fake.entry(context, 2 * 8 + 1));
+    assert_eq!(iommu.attach(&mut fake, alias), Err(Error::Shared));
+    iommu.attach(&mut fake, other).unwrap();
+    assert_eq!(iommu.alias(&mut fake, other, alias), Err(Error::Shared));
+    assert_eq!(iommu.alias(&mut fake, other, card), Err(Error::Shared));
+    iommu.clear(&mut fake, card).unwrap();
+    assert_eq!(fake.translate(root, card, 0x8000), None);
+    assert_eq!(fake.translate(root, alias, 0x8000), None);
+    iommu.map(&mut fake, card, 0x8000, 0x9000, 1).unwrap();
+    assert_eq!(fake.translate(root, alias, 0x8000), Some(0x9000));
+}
+
+mod topology {
+    use super::std::vec;
+    use super::std::vec::Vec;
+
+    use super::super::topology::*;
+
+    const fn bridge(source: u16, secondary: u8, subordinate: u8, link: Link) -> Bridge {
+        Bridge {
+            source,
+            secondary,
+            subordinate,
+            link,
+        }
+    }
+
+    fn config(header: u32, buses: u32, express: Option<u32>) -> impl FnMut(u8) -> u32 {
+        move |offset| match offset {
+            0x00 => 0x1234_8086,
+            0x04 => u32::from(express.is_some()) << 20,
+            0x0c => header << 16,
+            0x18 => buses,
+            0x34 => 0x40,
+            0x40 => 0x50 << 8 | 0x05,
+            0x50 => express.unwrap_or(0) << 20 | 0x10,
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn bridges_are_read_with_their_link_and_bad_bus_numbers_are_rejected() {
+        let read =
+            |source, header, buses, express| Bridge::read(source, config(header, buses, express));
+        assert_eq!(
+            read(0x0008, 1, 0x0003_0300, Some(7)),
+            Some(bridge(0x0008, 3, 3, Link::ToPci))
+        );
+        assert_eq!(
+            read(0x0008, 0x81, 0x0005_0400, Some(8)),
+            Some(bridge(0x0008, 4, 5, Link::ToExpress))
+        );
+        assert_eq!(
+            read(0x0008, 1, 0x0002_0200, Some(4)),
+            Some(bridge(0x0008, 2, 2, Link::Express))
+        );
+        assert_eq!(
+            read(0x0008, 1, 0x0002_0200, None),
+            Some(bridge(0x0008, 2, 2, Link::Conventional))
+        );
+        assert_eq!(read(0x0008, 0, 0x0002_0200, None), None);
+        assert_eq!(read(0x0008, 1, 0x0002_0000, None), None, "secondary bus 0");
+        assert_eq!(
+            read(0x0308, 1, 0x0002_0200, None),
+            None,
+            "bus not below the bridge"
+        );
+        assert_eq!(
+            read(0x0008, 1, 0x0001_0300, None),
+            None,
+            "subordinate below secondary"
+        );
+        assert_eq!(Bridge::read(0x0008, |_| u32::MAX), None);
+        assert_eq!(bridge(0, 3, 4, Link::Express).sources(), 0x0300..=0x04ff);
+    }
+
+    #[test]
+    fn requests_through_bridges_take_the_ids_linux_would_alias() {
+        let bridges = [
+            bridge(0x0008, 1, 4, Link::Express),
+            bridge(0x0100, 2, 3, Link::ToPci),
+            bridge(0x0210, 3, 3, Link::Conventional),
+            bridge(0x0010, 5, 5, Link::ToExpress),
+        ];
+        assert_eq!(aliases(0x0018, &bridges), Some(vec![]));
+        assert_eq!(aliases(0x0100, &bridges), Some(vec![]));
+        assert_eq!(aliases(0x0208, &bridges), Some(vec![0x0200]));
+        assert_eq!(aliases(0x0200, &bridges), Some(vec![]));
+        assert_eq!(aliases(0x0308, &bridges), Some(vec![0x0210, 0x0200]));
+        assert_eq!(aliases(0x0500, &bridges), Some(vec![0x0010]));
+        let clash = [
+            bridge(0x0008, 2, 2, Link::Express),
+            bridge(0x0010, 2, 2, Link::Express),
+        ];
+        assert_eq!(aliases(0x0200, &clash), None);
+        assert_eq!(
+            aliases(0x0200, &[bridge(0x0300, 2, 2, Link::Express)]),
+            None
+        );
+    }
+
+    fn scope(devices: &[u16], bridges: &[Bridge]) -> Scope {
+        let mut scope = Scope::new();
+        scope.devices.extend_from_slice(devices);
+        for bridge in bridges {
+            scope.add_bridge(bridge);
+        }
+        scope
+    }
+
+    #[test]
+    fn a_unit_that_cannot_start_keeps_only_its_own_devices_from_the_include_all_unit() {
+        let (gpu, disk, net) = (0x0010, 0x0208, 0x0018);
+        let scoped = scope(&[gpu], &[]);
+        let general = Scope::new();
+        let units: Vec<(&Scope, bool)> = vec![(&scoped, false), (&general, true)];
+        let mut lost = Lost::new();
+        assert_eq!(owner(gpu, units.iter().copied(), &lost), Some(0));
+        assert_eq!(owner(net, units.iter().copied(), &lost), Some(1));
+        let only_general = [(&general, true)];
+        lost.add(Some(scope(&[gpu], &[bridge(0x0008, 2, 2, Link::Express)])));
+        assert_eq!(owner(gpu, only_general.iter().copied(), &lost), None);
+        assert_eq!(owner(disk, only_general.iter().copied(), &lost), None);
+        assert_eq!(owner(0x0008, only_general.iter().copied(), &lost), None);
+        assert_eq!(owner(net, only_general.iter().copied(), &lost), Some(0));
+        lost.add(None);
+        assert_eq!(owner(net, only_general.iter().copied(), &lost), None);
+        let explicit = scope(&[net], &[]);
+        assert_eq!(owner(net, [(&explicit, false)], &lost), Some(0));
+        assert_eq!(owner(gpu, [(&explicit, false)], &lost), None);
+    }
+}

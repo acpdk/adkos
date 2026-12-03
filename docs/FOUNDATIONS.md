@@ -1,6 +1,6 @@
 # adkos — Foundations
 
-Status: the reference for every design decision. Changes go through a reviewed pull request.
+Status: the reference for every design decision, together with [architecture.md](architecture.md), [debt.md](debt.md) and [roadmap.md](roadmap.md). Changes to any of them go through a reviewed pull request.
 
 ## Vision
 
@@ -11,9 +11,10 @@ built on top of it as ordinary isolated programs. Every subsystem is our own des
 operating systems to keep what proved right and discard what proved wrong, and
 we do not copy code or graft pieces from other projects.
 
-adkos is also a personal experiment: it is built to test the limits of LLMs in
-software development. The design, the code and the documentation are developed
-with LLMs, and the project records what works and where they fall short.
+adkos is a personal project: the operating system its author wanted to build
+since childhood, with no commercial goal. The design, the code and the
+documentation are developed with LLMs, and along the way the project records
+what works and where they fall short.
 
 ## Goals
 
@@ -26,16 +27,23 @@ with LLMs, and the project records what works and where they fall short.
 
 ## Principles
 
-- **Solidity before features.** No phase starts while the base has a known fragility. Every shortcut or fixed limit is recorded in [Known debt](#known-debt), and that list is emptied before new features are added. Work counts as done only with tests, boot scenarios and the phase audit; otherwise it is started.
+- **Solidity before features.** No stage of the [roadmap](roadmap.md#roadmap) after the first starts while the base has a critical fragility. Every shortcut or fixed limit is recorded in [Known debt](debt.md#known-debt); critical entries are closed before new features are added, and the rest carry the reason and the stage that removes them. Work counts as done only with tests, boot scenarios and the audit; otherwise it is started.
 - **Maximum result with minimum code, well organized.** Every part must earn its place; one general mechanism beats many special cases.
-- **Own design, own code.** No third-party kernel code. External crates only for host tooling, and only when audited.
+- **Small, maintainable and scalable code.** The code stays as small as it can while staying clear:
+  - *Size budget.* The kernel's lines (`core` and `kernel`, without tests, proofs or comments) and the `unsafe` sites in `boot`, `core`, `kernel`, `libs`, `user` and `fuzz` have a limit checked by `cargo xtask size` in `ci-fast`. A pull request that needs more raises the limit in `xtask/src/size.rs` and says why.
+  - *Out of the kernel.* Whatever can run outside the kernel does, as a capsule, never in the core.
+  - *Few dependencies,* pinned in `Cargo.lock` and audited by `cargo xtask deny`; each new one needs a stated reason.
+  - *Scale by composition.* New features come as capsules and IDL protocols, not as code added to the base.
+  - *Sweep at each phase end.* Dead and duplicated code is removed when a phase closes.
+- **Efficiency per watt, behind security.** Every profile, from a server to a laptop or a phone, gets the most work out of each joule and each byte: idle hardware sleeps, background work waits or runs on efficient cores, and unused memory is given back. An efficiency measure is accepted only when it weakens no security property and, under the performance policy, leaves no benchmark median worse; otherwise it is left out.
+- **Own design, own code.** No third-party kernel code. External crates only for host tooling, and only when audited (`cargo xtask deny`): today libfuzzer-sys for the fuzzers and proptest for the `adkfs` property tests.
 - **Capabilities, not ambient authority.** A process can only touch what it was explicitly handed.
 - **Small trusted core.** All `unsafe` lives in one kernel crate, the loader's firmware boundary and the user runtime's system call instruction; everything else is safe Rust.
 - **Faults stay contained.** Drivers and services run isolated and are restarted on failure; one crash never takes down the system.
 - **Asynchronous by default.** Kernel interfaces are queue-based and non-blocking; blocking is a userspace convenience.
 - **One uniform model.** Every resource is a typed object reached through a handle and a per-process namespace.
 - **IPC is network-transparent by design.** Nothing in a message assumes the peer shares the machine: payloads are plain bytes with a versioned, little-endian header (`libs/abi`), handles travel as capabilities rather than numbers or addresses, and no pointer, local address or node-specific identifier enters the protocol. A future network service can proxy channels to other nodes (a cluster of PCs or Raspberry Pis) and expose them as `/net/<node>/…`; shared memory will only be an optimisation between local peers, with copying as the fallback.
-- **A base, not a product.** adkos is a profile-neutral base: the same system runs a headless server today and carries a desktop, or any other environment, tomorrow as ordinary programs on top. The base never assumes a profile; it exposes stable, generic, versioned interfaces (display, input, audio, power, storage, network) that upper layers build on without kernel changes.
+- **A base, not a product.** adkos is a profile-neutral base: the same system runs a headless server today and carries a desktop, or any other environment, tomorrow as ordinary programs on top. It targets no niche: a server, a desktop, a phone, an embedded device or an HPC node are all profiles of the same base. The base assumes no profile, and the parts only some profiles need stay optional; it exposes stable, generic, versioned interfaces (display, input, audio, network, storage, time, power, and USB devices through those classes) that upper layers build on without kernel changes.
 - **Measure before optimizing, verify before trusting.**
 
 ## Lessons from history
@@ -56,315 +64,7 @@ with LLMs, and the project records what works and where they fall short.
 
 ## Architecture decisions
 
-### Kernel model: safe microkernel with isolated drivers
-
-Stability rule: **a failing driver or service must never bring the system down.**
-If a USB controller, a disk driver or the network stack crashes, it is restarted
-and the rest of the system keeps running.
-
-Rust alone does not guarantee this. Inside a shared kernel address space, safe
-Rust prevents memory corruption, but a driver can still panic, loop forever,
-deadlock, leak memory, or program a device to write anywhere with DMA. The only
-real fault boundary is a separate address space. So the kernel is split in two:
-
-- **Kernel (privileged, minimal)**: memory management, scheduler, IPC, handles
-  and capabilities, interrupt routing, IOMMU control, timers. All `unsafe` lives
-  in its `core` crate; the rest of the kernel is safe Rust.
-  `core` owns the entry point and the hardware, and drives the safe `kernel`
-  crate, which only sees the interfaces it defines. This keeps the kernel logic
-  testable on the host.
-- **Everything else in user space, one process per component**: device drivers,
-  bus managers, file systems, network stack. Each
-  one is safe Rust with `#![forbid(unsafe_code)]` and holds handles only to the
-  resources it was given.
-
-Pieces that make this safe and fast:
-
-- **IOMMU**: each driver gets its own DMA domain, so a faulty driver or device
-  can only touch the buffers it was granted. Without an IOMMU (some boards),
-  drivers still run isolated, but DMA isolation is weaker and the system says so.
-- **Shared-memory queues**: drivers and clients talk through lock-free
-  submission and completion rings in shared memory, with batching. The kernel
-  is only involved to send notifications, not to copy data. This is the same
-  pattern as virtio and io_uring, and it keeps throughput close to an in-kernel
-  driver.
-- **Interrupts as messages**: the kernel turns a device interrupt into a
-  notification on a handle owned by that driver.
-- **Supervisor**: a user-space service starts every driver and service, watches
-  them (crash, timeout, watchdog heartbeat, memory limit) and restarts them with
-  backoff. A component that keeps failing is disabled and reported instead of
-  looping.
-- **State recovery**: on restart the supervisor resets the device (PCIe function
-  level reset, USB port reset), revokes the old handles and DMA mappings, and
-  starts a clean driver. The class layer re-submits requests that were in flight
-  (block reads and writes are idempotent; network packets may be retransmitted
-  by TCP). Long-lived state, such as open files or USB device lists, lives in the
-  client or the class layer, not in the driver, so a new driver instance can
-  rebuild it.
-
-What still cannot be survived: a bug in the kernel itself, which is why it stays
-small, in Rust and verified where possible; faults in the CPU, RAM or interrupt
-controller; and devices that hang the bus or have no way to reset. Losing the
-driver that holds the root file system pauses the system until it restarts,
-instead of crashing it.
-
-### Native interface
-
-- Every resource is a kernel object (process, thread, memory region, channel, file, device).
-- Access is through handles that carry rights, can be duplicated with fewer rights and an expiry, and passed over channels; a copy never outlives the handle it comes from.
-- Each process has its own namespace built from the handles it was granted; there is no global root user.
-- System calls go through a per-process submission and completion queue in a page the process names with `queue`; `submit` runs up to 32 entries in order, and only `queue`, `submit` and `exit` enter the kernel directly. The user runtime sends each call through the queue one at a time (see Known debt).
-
-### Three levels with minimal interfaces
-
-- **core** (privileged, unsafe), **kernel** (privileged, safe) and **user space** (isolated processes) are the only three levels.
-- Each boundary is a small, typed and verifiable interface: `core` exposes the `Platform` trait to `kernel`, `kernel` exposes versioned system calls on handles to user space. Nothing crosses a level except through these interfaces.
-- Interfaces between services are versioned: every IPC protocol carries a version, and a service states which versions it speaks, so components can be updated independently.
-- Every handle operation checks the rights carried by the handle, and grants, transfers and denials can be audited per process.
-
-### Architectures and boot
-
-- Our own UEFI loader, written in Rust.
-- The loader is designed for A/B system images with automatic rollback: it boots the image marked good, tries a new one a limited number of times, and falls back when it does not confirm a healthy boot. Images are verified by signature before they run.
-- Secure Boot, a chain of trust from firmware to every component, signed transactional updates and automatic recovery build on the signed, measured boot already in place.
-- Phase 1: `x86_64`. Phase 2: `aarch64`, with the Raspberry Pi 4 and 5 as the first boards. Phase 3: `riscv64`. Phases 2 and 3 are deferred until the base below is complete on `x86_64`.
-- Architecture-specific code lives only under `core/arch/<arch>`.
-
-### Real hardware first
-
-QEMU is a test bench, not the target. Every phase must be correct on real
-machines from the first boot, across as many of them as possible:
-
-- **Assume nothing optional exists.** No legacy PIT, no COM1, no PS/2, no
-  memory below 4 GiB, no specific interrupt controller mode. Each one is probed
-  and has a fallback.
-- **Ask the CPU.** Features such as NX, x2APIC, invariant TSC or large pages are
-  checked with CPUID before use; the system degrades instead of faulting.
-- **Distrust firmware.** ACPI tables and memory maps are parsed defensively,
-  checksums are verified, and a missing or broken table leaves a working system
-  with safe defaults (one CPU, PIT or ACPI PM timer) and a clear message.
-- **Prefer modern, keep a path for old.** x2APIC before xAPIC, ACPI PM timer
-  before PIT, UEFI GOP framebuffer as the console when there is no serial port.
-- **Map device memory as device memory.** MMIO is never cached and is only
-  mapped where the firmware or a bus says a device lives.
-- **Test a matrix, not a machine.** Boot scenarios cover several CPU models
-  (with and without x2APIC), memory sizes above and below 4 GiB, several CPU
-  counts and machines without ACPI. Real machines are tested from USB as soon
-  as each phase lands.
-
-### Hardware model: generic parts
-
-The kernel never knows which machine it runs on. It sees a tree of generic
-parts (processors, memory, buses, storage, displays, input, network, USB) and
-talks to each one through a class interface. Four layers, each depending only
-on the one below:
-
-1. **Architecture layer** (`core/arch/<arch>`): the only place with
-   CPU-specific code. It exposes one trait set for every architecture: CPU
-   bring-up and per-CPU state, page tables, interrupt controller, timers,
-   atomics and barriers, context switch, user entry and exit. Adding an
-   architecture means implementing these traits and nothing else.
-2. **Platform discovery** (a device manager in user space; the kernel only
-   reads what it needs to boot, such as CPUs and interrupt controllers): turns
-   firmware descriptions into
-   one device tree. Sources are ACPI tables on PCs and servers, Devicetree on
-   ARM and RISC-V boards, and bus enumeration (PCI Express, USB, virtio).
-   The rest of the system only sees the resulting tree, never the source.
-3. **Bus drivers**: PCI Express, USB (xHCI), virtio and platform MMIO. They
-   enumerate children, assign resources (MMIO ranges, interrupts, DMA windows)
-   and match devices to drivers by standard identifiers (class codes, vendor and
-   device IDs, compatible strings).
-4. **Device classes**: versioned protocols, defined in the IDL (base item 2),
-   that state what a kind of device can do, independent of who made it:
-   - `BlockDevice`: read, write, flush, discard, queue depth.
-   - `NetworkDevice`: send and receive queues, offloads, link state.
-   - `Display`: modes, framebuffers, page flip; `GpuDevice` later for acceleration.
-   - `InputDevice`: keys, pointers, touch, as normalized events.
-   - `AudioDevice`, `SerialPort`, `Clock`, `PowerSource`, `Sensor`.
-   - `ComputeDevice`: buffers, command queues and fences for GPUs and accelerators.
-
-Drivers serve a class protocol. File systems, the network stack, the window
-system and the apps only speak class protocols, so they work on any hardware
-that has a driver. Every class is defined in the base from the start, even
-before any driver serves it, so later drivers fit without redesign.
-
-Every driver is a user-space process in safe Rust with its own resource handles
-(its MMIO ranges, interrupts and DMA buffers only), guarded by the IOMMU, so a
-faulty driver cannot reach memory or devices it was not given, and the
-supervisor restarts it without a reboot.
-
-### Drivers by standard, not by product
-
-Hardware support favours robustness over breadth. Every driver is our own safe
-Rust, isolated as above. Foreign drivers are never run: not in a driver VM with
-Linux, not through a compatibility layer such as DDE or LinuxKPI, and not as
-binary modules. Each would bring millions of unaudited lines of C, a hypervisor
-or emulation layer on hot paths, and a dependency on another project's
-internals. Fewer machines are supported, but each one fully under our control.
-
-We write drivers for open hardware standards first, because one driver then
-covers every compliant device from every vendor:
-
-| Area | Standard | Covers |
-|---|---|---|
-| Virtual machines | virtio (block, net, console, rng, gpu, input) | QEMU, KVM, most clouds |
-| Storage | NVMe, AHCI (SATA), SD host controller (SDHCI) | Practically every SSD and disk sold in the last 15 years, SD card readers |
-| USB | xHCI host plus USB classes: HID, mass storage, CDC (network, serial), audio, video (UVC), Bluetooth HCI | Keyboards, mice, pen drives, network adapters and phone tethering, headsets, webcams, Bluetooth adapters |
-| Input | USB HID, I2C-HID on the platform I2C controllers | Keyboards, mice, laptop touchpads and touchscreens |
-| Display | UEFI GOP framebuffer, then VESA and simple-framebuffer on Devicetree | Any GPU at its boot resolution, without acceleration; enough for a 2D desktop rendered by the CPU |
-| Network | virtio-net, CDC-ECM/NCM, Intel e1000e and igc families, Realtek RTL8111/8168 | Servers, VMs, USB adapters, most wired desktops and laptops |
-| Audio | Intel HD Audio, USB Audio | Most PCs |
-| Power and platform | ACPI with our own AML interpreter (power off, sleep, buttons, thermal, battery), UEFI runtime services (reset, variables, clock), PSCI on ARM | Shutdown, reboot, firmware settings, time, basic power management |
-
-The base ships only the drivers needed to boot, store, connect and test it on
-most PCs and VMs, all of them open standards: virtio, NVMe, AHCI, xHCI with
-HID and mass storage, the GOP framebuffer, the documented Ethernet families
-above, ACPI, the IOMMU and the TPM. The rest of the table, chip-specific
-drivers (accelerated GPUs, Wi-Fi) and any closed or undocumented device are
-built on top, as isolated driver processes behind the same class protocols, so
-nothing in the base or above them changes. The order of this work is in
-[Priorities](#priorities).
-
-### Servers and virtual machines
-
-Servers come first, and most of them are virtual. Coverage aims to be as
-complete as possible, with our own drivers under the same rules:
-
-| Platform | Needs |
-|---|---|
-| KVM (QEMU, Proxmox, OpenStack, Google Cloud, most hosting providers) | Modern virtio 1.x on PCI, multiqueue block and net with one MSI-X vector per queue, virtio-vsock, virtio-rng, virtio-balloon |
-| Firecracker, Cloud Hypervisor | virtio-mmio and a PVH entry point (direct kernel boot without UEFI or PCI), keeping signed images |
-| AWS Nitro | ENA for the network; NVMe for storage, already supported |
-| Hyper-V, Azure | VMBus with netvsc and storvsc |
-| VMware ESXi | vmxnet3 and PVSCSI; its emulated e1000e and AHCI work with the drivers above |
-| All | Paravirtual clocks (kvmclock, Hyper-V reference TSC) and stable TSC detection, so time does not drift |
-
-### Honest limits
-
-The approach is sound and is the same idea every serious OS uses (NT,
-Fuchsia). It cannot make all hardware work by itself:
-
-- **GPUs**: there is no common standard for acceleration. Every vendor
-  (AMD, Intel, NVIDIA, Apple, ARM Mali, Qualcomm) needs its own large driver.
-  Without one, we get a GOP framebuffer: a working screen without 3D or video
-  decoding. Accelerated graphics will start with virtio-gpu in VMs, then one
-  documented vendor (AMD or Intel).
-- **Wi-Fi and Bluetooth**: chip-specific, often closed, and many need binary
-  firmware blobs.
-- **Firmware bugs**: ACPI tables and Devicetrees are often wrong. We need a
-  quirks table per machine and defensive parsing.
-- **ARM and RISC-V boards**: many have non-standard peripherals with poor
-  documentation.
-- **Laptop features**: fine-grained power saving, suspend, fingerprint readers,
-  special keys and webcams vary per model.
-- **Effort**: each standard driver (xHCI, NVMe, HD Audio) is weeks to months of
-  work. Real-hardware coverage grows slowly; VMs and servers come first.
-
-### Using all available hardware
-
-The system discovers what the machine has at boot and adapts to it:
-
-- **Topology-aware SMP scheduler**: per-CPU run queues that know the topology
-  (sockets, NUMA nodes, shared caches, SMT siblings). Threads stay near their
-  memory and caches; work stealing balances load without bouncing threads
-  across nodes.
-- **Heterogeneous cores**: performance and efficiency cores (Intel P/E, ARM
-  big.LITTLE) are described per core. Latency-sensitive and heavy threads go to
-  fast cores, background work to efficient ones, using hardware hints where
-  available (Intel Thread Director, ACPI and Devicetree capacity values).
-- **NUMA memory**: physical memory is allocated per node, first on the node of
-  the requesting core, with per-CPU caches in the kernel allocator.
-- **CPU extensions at runtime**: features are detected at boot (AVX2, AVX-512,
-  AES-NI and SHA on x86_64; NEON, SVE and crypto extensions on aarch64; the
-  vector extension RVV on riscv64). Hot routines (copying, checksums, crypto,
-  compression) pick the best implementation once, at startup. Vector state is
-  saved lazily and only for threads that use it.
-- **Power and frequency**: idle cores enter deep sleep states, frequency follows
-  load (ACPI CPPC, HWP, ARM SCMI), and a tickless kernel avoids waking idle cores.
-  Policy can favour performance or battery.
-- **Huge pages**: 2 MiB and 1 GiB pages (and their aarch64 and riscv64
-  equivalents) for the kernel, large allocations and DMA buffers, to reduce TLB
-  misses.
-- **Per-core device queues**: drivers create one queue pair per core where the
-  hardware allows it, such as NVMe multiqueue and network RSS with MSI-X
-  interrupts steered to the core that owns the queue, so I/O scales without
-  shared locks.
-- **Compute class**: GPUs and accelerators (NPUs, DSPs, crypto engines) are
-  exposed through a generic `ComputeDevice` class: memory buffers, command queues,
-  and fences. Programs submit work without knowing the vendor; vendor drivers
-  serve the class.
-
-- **Priorities**: the scheduler runs threads by priority classes (real time,
-  interactive, normal, background, idle) with time slices per class, and the
-  policy can be tuned without changing the mechanism.
-- **Energy, temperature and accelerators**: an energy policy weighs CPU and
-  memory load, GPU and accelerator use, power draw and temperature, once there
-  are drivers to measure them.
-
-Kernel concurrency rules: lock ordering enforced by types where possible, per-CPU
-data instead of shared data, lock-free rings on hot paths, and zero-copy between
-queues, drivers and user memory.
-
-### Performance path
-
-Robustness and security come before speed. Each step is measured before and
-after, and the simple path stays as the reference it must match.
-
-1. **Measure**: a benchmark suite in `xtask` (IPC round trip, null system call,
-   page fault, rings, disk and network) reporting median and p99, and PMU
-   counters exposed through a capability. QEMU TCG only catches regressions;
-   cycle counts come from real hardware. The reference is seL4, about 600 to
-   750 cycles for a call or reply on x86_64.
-2. **PCID**: each address space keeps its TLB entries across switches, with
-   generations to recycle tags and a Kani proof of the allocator. Page table
-   isolation only on CPUs without `RDCL_NO`; IBPB only between domains of
-   different trust.
-3. **IPC fast path**: combined call and reply-receive, a direct switch to the
-   server that donates the time slice, and short messages in registers. Any
-   unusual case falls back to the slow path, and differential fuzzing checks
-   that both agree.
-4. **Zero copy**: multi-producer rings and memory regions registered once and
-   granted as capabilities, with disk and NIC DMA into them through the IOMMU.
-   A server copies a header before validating it, so the client cannot change
-   it after the check.
-5. **Scheduler affinity**: the server runs on the client's core for synchronous
-   IPC, cross-core rings carry asynchronous work, and preemption avoids IPIs
-   where it can.
-6. **Adaptive polling**: an interrupt switches a queue to polling with a budget
-   until it drains, as NAPI does; a dedicated core only under sustained load,
-   within the energy policy.
-7. **Page cache**: read-only cache pages mapped to clients by capability, with
-   read-ahead on sequential access (base items 1 and 4).
-
-Techniques that need a hypervisor (VMFUNC) or move services into ring 0 (MPK
-based IPC) are rejected, because they weaken isolation.
-
-### Clusters, HPC and large models
-
-The same base serves clusters, HPC and large models, building on
-[Using all available hardware](#using-all-available-hardware):
-
-1. **Lazy TLB invalidation**: no live process unmaps user pages yet, so there
-   is no cross-core shootdown. When unmapping arrives (heap return, zero-copy
-   messages), cores drop stale translations at their next switch, as LATR does,
-   instead of an IPI to every core; with PCID only cores that ran the address
-   space take part, and a freed frame is reused only after all of them have.
-2. **NUMA**: memory per node and node-aware scheduling with per-core kernel
-   state, without replicating the kernel per core as Barrelfish does.
-3. **Huge pages** reserved at boot for large working sets such as model
-   weights, where they gain about 5 to 20 %.
-4. **Isolated cores**: a capability grants a process cores with no ticks and no
-   device interrupts, as mOS and McKernel do for HPC.
-5. **RDMA**: every registered region is a revocable capability with random
-   keys; Ultra Ethernet first, InfiniBand later.
-6. **CXL memory tiers** on top of NUMA.
-7. **Accelerators** through `ComputeDevice`: Tenstorrent first, being open and
-   documented. Closed firmware for AMD and Intel accelerators is loaded on the
-   device as signed data and never runs on the CPU; NVIDIA is left out for its
-   maintenance cost.
-
-Items 1 to 4 build on the SMP base and go with the performance path; items 5
-to 7 follow server coverage.
+In [architecture.md](architecture.md).
 
 ## Code conventions
 
@@ -385,7 +85,7 @@ adkos/
 ├── core/     unsafe core: arch, memory, interrupts, iommu; builds the kernel image
 ├── kernel/   safe kernel: objects, handles, scheduler, ipc, supervisor
 ├── user/     user runtime library and every user-space program: drivers, services, shell
-├── libs/     shared no_std crates (abi, acpi, fs, crypto, wire, proto, ...)
+├── libs/     shared no_std crates (abi, acpi, fs, crypto, wire, proto, serve, ...)
 ├── idl/      every system protocol in the IDL, and the registry of protocol identifiers
 ├── xtask/    build, image creation, run in QEMU, test, boot scenarios, IDL generator
 └── docs/
@@ -394,10 +94,12 @@ adkos/
 ## Security model
 
 - W^X everywhere: no page is writable and executable at once, in the kernel and in user space.
-- ASLR for user space; KASLR for the kernel: the loader places the image at a random 2 MiB step inside 1 GiB using RDRAND, applies its relocations and maps them read-only.
-- Process isolation by address space, capabilities and the IOMMU; no ambient authority.
+- ASLR for user space; KASLR for the kernel: the loader places the image at a random 2 MiB step inside 1 GiB and the physical window at a random 1 GiB step using RDRAND, applies the image's relocations and maps them read-only; the kernel places its heap, stacks and register pages at random 2 MiB steps.
+- Process isolation by address space, capabilities and the IOMMU; no ambient authority. The IOMMU is only a boundary when nothing goes around it: every IOTLB invalidation completes before a frame is reused, devices get no address translation service (ATS), and devices that can reach each other without the IOMMU (no PCIe access control services, ACS, on the path between them) share one domain and one driver ([Thunderclap](https://www.ndss-symposium.org/ndss-paper/thunderclap/)). (started: invalidations are waited for and ATS is never enabled; ACS and frames kept after a failed clear are open debt, roadmap item 4.)
+- Control flow protected in hardware where the CPU has it: CET shadow stacks and indirect branch tracking on `x86_64`, pointer authentication and branch target identification on `aarch64`, in the kernel and in user space, for the `unsafe` core and the assembly that Rust does not cover (planned: roadmap items 12 and 25).
+- Time protection between domains of different trust: besides the transient execution mitigations, the last-level cache is partitioned (Intel CAT or page colours) and core state is flushed on a switch between them, so one cannot time the other through shared caches ([time protection](https://arxiv.org/abs/1810.05345)) (planned: roadmap item 16).
 - Secrets and keys are kernel objects reached only through handles with explicit rights, never stored in plain files; a key service arrives with the drivers that need it.
-- Signed boot first: the loader verifies every image before running it, with a hybrid signature (ML-DSA-65 + Ed25519, or SLH-DSA for the root of trust), and measures each stage into the TPM. (started: a root key signs a versioned list of boot and program keys with revocations, checked by the loader against a version kept in a boot-only UEFI variable.)
+- Signed boot first: the loader verifies every image before running it, with a hybrid signature (ML-DSA-65 + Ed25519, or SLH-DSA for the root of trust), and measures each stage into the TPM. (started: a root key signs a versioned list of boot and program keys with revocations, checked by the loader against a version kept in a boot-only UEFI variable; the images are signed with a release record, a base version and a security floor, and the loader refuses any version below the highest floor seen.)
 - Users are encrypted by default: each user key combines Argon2id over the password with a key sealed in the TPM to the measured boot, so a stolen disk or an offline brute force gets nothing. Each file has its own key wrapped by the user key, with protection classes such as "only while the session is open"; erasing a file destroys its key. Disks use AES-256-XTS, or Adiantum on CPUs without AES instructions. (started: the loader measures its signing key into PCR 12; `users` seals a machine secret to PCRs 12 and 15 through the TPM FIFO or CRB interface and caps PCR 15 after unsealing it; the file system is encrypted with AES-256-XTS under a key derived from it; user keys combine it with Argon2id, passwords can change, attempts are rate-limited and every file has its own sealed key; files are sealed in the "only while unlocked" class with `set` or the "after first unlock" class with `keep`, whose key stays until the user is removed or the system restarts; a printed recovery key, wrapped like the password and bound to the machine, resets the password; CRB TPMs whose buffers lie outside the register page, such as AMD firmware TPMs, and FIDO2 pending).
 - Post-quantum cryptography is hybrid, as in TLS and OpenSSH: key exchange is X25519 + ML-KEM-768 (FIPS 203) and signatures are ML-DSA (FIPS 204) alongside Ed25519. Symmetric primitives use 256-bit keys (AES-256, ChaCha20, SHA-384/512), which already resist quantum attacks.
 - No formal proof of the whole kernel, unlike seL4: Rust rules out memory errors but not logic errors, so the pieces that guard isolation are checked with Kani and fuzzing.
@@ -415,107 +117,85 @@ adkos/
 
 adkos is a minimal, solid base in Rust; building native software on it must be easy and safe, for desktop and mobile alike.
 
-- **The app-system boundary is IPC, not libraries.** Rust has no stable ABI, so apps link their dependencies statically and talk to the system only through protocols defined in an IDL, versioned by API level as on Android. An app built today keeps running years later, and there are no shared system libraries to break.
+- **The app-system boundary is IPC, not libraries.** Rust has no stable ABI, so apps link their dependencies statically and talk to the system only through protocols defined in an IDL, versioned by API level as on Android ([names and versions](naming.md)). An app built today keeps running years later, and there are no shared system libraries to break.
 - **Other languages come from the wire format, not a runtime.** Every protocol has a documented, stable binary encoding; any language that reads and writes it can talk to the system. Rust is the only official SDK; SDKs for other languages can be generated later from the same IDL, and WebAssembly can run as an ordinary app, never as part of the base.
-- **Apps declare what they need** in a manifest, and the user grants it through the powerbox, never by category.
+- **Apps declare what they need** in a manifest, and the user grants it through the powerbox, never by category. Apps, desktops, services and drivers are all capsules, and a signed profile decides which run and what each may reach; a kiosk is a profile with one capsule ([capsules](capsules.md)).
 - **Mobile lifecycle from day one.** The system can suspend or stop an app at any time and the app restores its state. Background work runs only as tasks the system schedules, so battery and memory stay under control. Actions between apps, such as share or open with, go through the system.
 - **One official UI toolkit in Rust**, declarative and adaptive, with touch, accessibility and localization from the start. The compositor isolates windows: no app sees another's screen contents or input.
-- **Signed, self-contained packages** installed atomically with rollback and delta updates, each with its own storage. Several signed sources and sideloading with a warning, not one mandatory store.
-- **One minimal tool, `adk`**, built on cargo rather than replacing it: `new`, `build`, `run` (in QEMU) and `sign`.
-- **Left out on purpose**: a POSIX or C ABI as the native base, `fork` and signals, environment variables as global configuration, root and setuid, shared global libraries, a global registry, global screen and input access, unbounded background work, and `unsafe` in apps without justification.
+- **Signed, self-contained packages** installed atomically with rollback and delta updates (blobs addressed by hash), each with its own storage; an update never gains a capability without asking the user ([updates](updates.md)). Several signed sources and sideloading with a warning, not one mandatory store.
+- **One minimal tool, `adk`**, built on cargo rather than replacing it: `new` with templates, `build`, `test`, `run` (in a host simulator or QEMU) and `sign`, with errors that name the manifest line to change ([developing](developers.md)).
+- **Left out on purpose**: a POSIX or C ABI as the native base (a minimal POSIX API may come as an optional capsule, item 26 of the [roadmap](roadmap.md#roadmap)), `fork` and signals, environment variables as global configuration, root and setuid, shared global libraries, a global registry, global screen and input access, unbounded background work, and `unsafe` in apps without justification.
 
 ## Quality and verification
 
 - Unit tests on the host for pure logic; integration tests inside QEMU, both run locally with `cargo xtask test`.
-- Fuzzing of the system call layer, Kani proofs on rings, parsers and handles, Miri on the shared libraries' tests, a 96 % line coverage floor and mutation testing, in the CI tiers of the README. The plan for deeper proofs is roadmap item 6.
-- Benchmarks for syscall latency, context switch and I/O, tracked over time.
-- Every phase ends with an audit in the same pull request, and the pull
-  request summarizes what it found. The audit looks for bugs, design flaws and
-  bad practices and fixes them; looks for ways to make the code smaller and
-  easier to read, and for performance and security improvements, and applies
-  them; and removes comments. It applies only what is viable and adds value to
-  the project, and does not repeat passes in a loop. The `// SAFETY:` comments
-  are not removed by this audit.
+- Fuzzing, Kani proofs, Miri, property tests, an exhaustive test of channel collection, a 96 % line coverage floor, mutation testing and the other tools in [What each tool covers](#what-each-tool-covers), run in the CI tiers of the README. The plan for deeper proofs is roadmap item 13.
+- Benchmarks for syscall latency, context switch and I/O, tracked over time, are planned as step 1 of the [performance path](architecture.md#performance-path).
+- Every pull request is small, has one goal and brings its own documentation.
+  Before it merges, it is audited in the same pull request, and the pull
+  request summarizes what the audit found. A fresh agent does the audit,
+  seeing only the code and not the author's reasoning, so it does not confirm
+  the author's mistakes. The audit looks for bugs, design flaws and bad
+  practices and fixes them; looks for ways to make the code smaller and easier
+  to read, and for performance and security improvements, and applies them;
+  and removes every comment except documentation (`///` and `//!`) and the
+  `// SAFETY:` comments that `unsafe` code really needs, kept short. It applies only what is viable and adds value
+  to the project, and does not repeat passes in a loop. Debt the pull request
+  adds (a shortcut, a fixed limit or a missing test) is fixed in it or
+  recorded in [Known debt](debt.md#known-debt) with the reason, and the pull request
+  does not merge without that entry; debt already recorded in code it touches
+  is fixed on the way when that is cheap.
+- An attacker review runs every week on `main` and on every pull request that touches the trusted core, the services or a parser of untrusted input: a fresh agent that sees only the code tries to break isolation, capabilities, quotas, parsers and the chain of trust, and a finding counts only with a reproducer that fails ([attacker review](attacker.md)).
+- Every stage of the [roadmap](roadmap.md#roadmap) ends with a full review of the known debt and the
+  documentation; pull requests in between do not sweep the whole list.
+
+### How the work is done
+
+An AI working through agents writes the code, tests and documents; Ivan
+supervises. The work moves in small steps, he is kept informed, and it does
+not stop to wait for him.
+
+- At most three or four threads of work run in parallel, each in its own area
+  (kernel, CI, documentation, services). A branch takes in `main` before it
+  merges.
+- A pull request is squash-merged once `ci-fast` and `ci-full` pass and its
+  audit is clean. Ivan approves the merge when the work starts; he is asked
+  again only when it changes the principles, an on-disk or wire format, or a
+  design decision that cannot be undone.
+- Technical decisions inside the principles are taken by the thread and
+  summarized for Ivan. No shortcut that changes a principle is taken to move
+  faster.
+
+### What each tool covers
+
+| Tool | Runs in | Covers | Does not cover |
+|------|---------|--------|----------------|
+| `cargo xtask size` | `ci-fast` | the kernel's lines and the `unsafe` sites stay within their budget | whether the code is clear or needed |
+| Clippy, rustfmt | `ci-fast` | lints on the whole workspace; every `unsafe` block carries a `// SAFETY:` comment | whether that comment is true |
+| Host unit tests | `ci-fast` | the pure logic of the kernel, libraries and services, with a seeded fuzzer of 200,000 system calls | anything that needs the hardware |
+| `cargo deny` | `ci-fast` | licenses, advisories, duplicate versions and crate sources | the crates' own code |
+| `cargo xtask semver` | `ci-fast` | the public API of the app library and the protocols does not break without a new version | wire compatibility, kept by [wire.md](wire.md) and API levels |
+| QEMU scenarios | `ci-full` | boot, drivers, services and isolation end to end on several emulated CPU models | real device timing, firmware bugs and real cycle counts |
+| Coverage | `ci-full` | a 96 % line floor for the host tests | whether the covered lines are checked well (mutation testing does) |
+| Miri | `ci-full` | undefined behaviour in the host tests of the kernel, the shared libraries and the user runtime | inline assembly, MMIO and live page tables; slow tests run shrunk (see [Known debt](debt.md)) |
+| Kani | `ci-full` (changed crates on pull requests, all on merges and at night) | bounded proofs of rings, parsers, the handle table, the `adkfs` journal and shared memory release | unbounded state; channel collection is beyond CBMC, so an exhaustive test covers three channels |
+| Fuzzing | `ci-full` short, `nightly` ten minutes per target | message headers, parsers, the wire decoder, rings against a queue model, and the block, file and socket services (`libs/serve`) fed any valid IDL message, against a model of the disk and files | code reached only on hardware |
+| Property tests (proptest) | host tests, a few cases; `nightly`, 200,000 | `adkfs` operations against a model of the tree, cut by a power loss at any write or flush, whole or torn, on a disk whose write cache lands any subset of the writes since the last flush; a second cut during the recovering mount, and cuts while formatting | a cache that lands a write the disk said was flushed |
+| Loom | `ci-full` | every interleaving of the shared-memory ring's producers and consumer in the C11 memory model | code outside the ring; the kernel's own locks |
+| Timing (dudect) | `ci-full` | AES key schedule, encryption and decryption, and P-256 ECDH, take the same time for a fixed and for random inputs (Welch's t-test), and the check itself sees a data-dependent loop | other primitives; leaks smaller than the runner's noise; caches and speculation shared with other processes |
+| ASan, TSan | `nightly` | memory errors and data races in the host tests | `no_std` code as it runs on the target |
+| `cargo mutants` | `nightly` | tests that miss a change in the files of `.cargo/mutants.toml` | files not listed |
+| CodeQL | every pull request (GitHub code scanning) | security patterns in the Rust and workflow code | logic specific to adkos |
+| KASAN | being added | out-of-bounds and use-after-free on the kernel heap, booted in QEMU | memory outside the heap |
+
+Code that touches the hardware (assembly, MMIO, interrupts, live page tables
+and DMA through the IOMMU) is beyond every host tool. QEMU checks it today,
+physical machines next (the [test machine](roadmap.md#test-machine) and stage 4), and Verus proofs later (roadmap item 13).
 
 ## Known debt
 
-Fixed limits and shortcuts that the base still carries. Each one is removed, or replaced by a limit granted as a capability, before new features are added.
-
-- Per-process memory: a parent lends each program it launches a page budget out of its own, but services started at boot are unbounded above an 8 MiB reserve; heap pages are only returned when the process ends; allocations of 1024 pages, 16 DMA pages, 256 shared pages and 64 mappings per call (`libs/abi`). Large pages back only heap allocations of 2 MiB or more (2 MiB) and the physical window (1 GiB); stacks, images, DMA buffers and shared memory use 4 KiB pages; a large heap allocation is placed on a 2 MiB boundary, so its address has 9 fewer random bits; large runs are found by a linear scan of the frame bitmap, and 4 KiB frames are taken from anywhere, so memory fragments over time. Memory pressure is only reported (the policy of stopping a child belongs to its parent or supervisor); a rise is noticed when a process allocates, not when frames go to page tables, the kernel heap or DMA outside a budget; and since heap pages are only returned at exit, a process can react only by not growing or by ending. File mappings are copies of up to 1 MiB made when first mapped, not the page cache's own pages; `files` keeps eight and drops them all on any change; a mapping stays until the process ends (64 mappings per process); files lent from `/user/<name>` cannot be mapped. Copies are charged to `files`, and one a reader still maps outlives its eviction, so a reader that alternates `map` and writes can hold up to 64 MiB of them until it ends.
-- Quotas: handles, queued messages and launched programs are quotas a parent lends out of its own when it launches a program (`Quota` in `libs/abi`), returned when the child ends; boot services start with 1024 handles, 256 messages and 64 programs. A wait covers up to the caller's handle quota. Messages over 4 KiB are copied by the kernel and charged to the sender's memory budget until received; zero-copy transfer of large messages waits for unmapping shared memory. `kill` takes effect at the target's next system call or timer tick in user mode.
-- Program images up to 1 MiB; 64 CPUs; 4 I/O APICs.
-- `adkfs`: volumes up to 128 PiB (48-bit block numbers); directory tries hash names with SipHash-2-4 under a per-volume key, but `files` still formats with `Fs::format` and its all-zero key until it takes one from `entropy`, so names chosen to collide over 16 levels still end in `Full` there; emptied leaves are kept; free inodes are searched linearly from a cursor; the Kani proof of directory leaf parsing times out in CBMC and is pending (tests cover it). The `files` service moves one message (about 4 KiB) per request, so programs write large files in pieces with `write`-at-offset, which is not atomic across pieces and cannot leave holes; files lent from `/user/<name>` are read and replaced whole.
-- The user runtime submits one call per `submit` and does not batch yet; block traffic between `files` and the disk drivers, and socket traffic between programs and the network service, travel on lanes (`user::lane`: two shared-memory rings per client, with an empty channel message as the doorbell); disk requests carry up to eight 512-byte sectors (one page) and a client has one request in flight; the shell's own socket calls and every message that moves a handle still use channel messages. A ring producer that stops after reserving space stalls the consumer at that message.
-- Up to 8 VT-d units on PCI segment 0; requests from conventional PCI behind a bridge are not aliased to the bridge; if a unit with an explicit scope cannot start, devices no longer fall back to the include-all unit and only explicitly scoped devices are isolated; interrupt remapping only when every unit supports it and lists every I/O APIC, all device interrupts go to the boot processor, HPET is not remapped; AMD-Vi isolates DMA but does not remap interrupts or follow IVRS aliases, QEMU's AMD-Vi translates emulated devices only with dma-remap=on and logs page faults with a zero address, so its probe checks the faulting device but not the address; KASLR moves only the kernel image (about 9 bits), not the physical window, heap or stacks, and is off on CPUs without RDRAND.
-- NVMe with one I/O queue (one per CPU needs threads in user space); xHCI hubs only up to USB 2 (no SuperSpeed hubs, five tiers, eight devices), and mass storage only probed (capacity and first sector, read-only) and not mounted until files serves more than one volume; CRB TPMs only with buffers in the register page (not AMD firmware TPMs); the recovery key is shown once on the console and cannot be printed or replaced yet.
-- `unsafe` beyond the three allowed places: `libs/heap` (allocator free lists, 10 blocks) and the user runtime's DMA, shared-memory and allocator code (18 blocks). Every block carries a `// SAFETY:` comment enforced by clippy; none is proved.
-- Verification: Kani covers rings and the key list, the frame allocator's large runs, the loader's check that RAM fills a gibibyte, that memory pressure never falls as memory tightens, the `adkfs` journal (hostile descriptors and the crash order of a commit; directory leaves are too large for CBMC and are covered by tests), initrd, the FADT, DMAR, MADT and IVRS parsers, the IPv4, UDP, TCP, DHCP and DNS parsers, the wire format decoder (`libs/wire`) on hostile bodies (not UTF-8 text, too large for CBMC), the kernel's handle rights check and the handle table on its own (`duplicate` with its expiry, `expire`, `close` and lending, with a bounded table). Kani found the short TCP header crash fixed in #69. Reference counting and channel collection through the whole `System` are covered only by tests and a 200,000-call system call fuzzer.
-- Miri skips `fs`, `keys`, `sign`, `vault`, the kernel and the Argon2 test in `crypto`: their tests take minutes or do not finish under it (the kernel's `iommu` hang tests spin), and the user runtime's `unsafe` has no host tests.
-- Handle expiry: an expired handle is revoked at the first system call, from any process, at or after its deadline (the millisecond clock, in 10 ms ticks), not by a timer; mappings already made from an expired memory handle stay until the process ends.
-- Protocols: only `echo` (the `ping` and `pong` scenario) uses the IDL, its generated code and `hello` negotiation; every other protocol still uses hand-written messages with the version 1 header of `libs/abi`. The kernel moves one handle per message, so the user runtime refuses to send an IDL message that carries more. Handles in the IDL are untyped (no protocol or rights in the type), lane entries are not described in it yet, and no API level is frozen: everything is level 0 until the first public release.
-- Not yet tested on a physical machine.
+In [debt.md](debt.md).
 
 ## Roadmap
 
-### Priorities
-
-After the known debt and the base items below, in this order:
-
-- **Servers and virtual machines**, as complete as possible: modern virtio with
-  multiqueue, virtio-mmio with PVH boot, vsock, rng, balloon and paravirtual
-  clocks, then ENA, VMBus and the VMware devices
-  ([detail](#servers-and-virtual-machines)).
-- **Performance path**, measured at every step ([detail](#performance-path)),
-  with lazy TLB invalidation, NUMA, huge pages and isolated cores.
-- **Clusters and HPC**: RDMA, CXL memory tiers and open accelerators
-  ([detail](#clusters-hpc-and-large-models)).
-- **Platform**: the AML interpreter as an isolated user-space service, so
-  interrupts are routed as the firmware describes and devices that only ACPI
-  lists (such as I2C touchpads) are found; generic PCI Express with MSI-X for
-  every driver; UEFI runtime services.
-- **Device manager** with class interfaces: it builds the device tree, binds
-  drivers by standard identifiers and hands each one only its resources.
-- **Class drivers** from the [standards table](#drivers-by-standard-not-by-product).
-- **Chip-specific drivers** for documented hardware: Wi-Fi for a few common
-  chips, with wired or USB-tethered networking until then, and GPU acceleration
-  for one documented family.
-
-### Done
-
-- **Boot and tooling**: workspace, `cargo xtask lint`, `test` and `run`, our UEFI loader, boot scenarios across CPU models.
-- **Kernel core**: physical and virtual memory, frame allocator, 1 GiB pages for the physical window and 2 MiB pages for large heap allocations (with 2 MiB and 4 KiB pages as the fallback), exceptions, ACPI discovery, local APIC timer, SMP start-up, kernel heap, preemptive SMP scheduler, I/O APIC routing, MSI and MSI-X.
-- **Objects and user mode**: handles with audited rights that can be narrowed and given an expiry, revoked with their objects released when it passes, even while queued in a message, channels that move handles, blocking waits, system calls through a per-process submission and completion queue, quotas of pages, handles, messages and programs lent by the parent, memory pressure handles that wake a process or its parent as memory tightens, read-only file snapshots shared between readers through `map` in `files`, lanes (two shared-memory rings per client) for block and socket traffic, shared memory with reference-counted frames and multi-producer rings, user mode, position-independent ELF programs from the initrd with ASLR.
-- **Drivers in user space**: supervisor that restarts crashed drivers and stops their DMA while they are down; Intel VT-d with one DMA domain per driver across several remapping units, with endpoint and bridge scopes, queued invalidation and interrupt remapping that checks each interrupt's source; AMD-Vi with one DMA domain per driver from the IVRS device ranges; PCI enumeration; display, PS/2 and serial input, virtio block and net, NVMe, AHCI with MSI, xHCI with USB 2 hubs, a USB keyboard and bulk-only mass storage probing.
-- **Storage and network**: `adkfs` v2 with a write-ahead journal, 64-bit block numbers, names up to 255 bytes, directories indexed by a hash trie, atomic `rename` (`mv`), replacing writes of any size spread over several transactions and swapped in atomically, a cache of 64 pages of 4 KiB, each filled with one disk request, and crash-safe removal of large files, and the `files` service, which programs can also write at an offset; Ethernet, ARP, IPv4, ICMP, UDP, DHCP, TCP, DNS and a socket service open to any program, with outgoing connections.
-- **Verification**: Kani proofs for rings and parsers, fuzzing of system calls (with unreachable channels freed), a user library for writing programs.
-- **Security**: hybrid Ed25519 + ML-DSA-65 image signatures verified at boot, key rotation and revocation, measured boot, KASLR for the kernel image, TPM through the FIFO and CRB interfaces, encrypted users bound to the TPM, disk encryption, password attempt limits, sessions, powerbox and trusted confirmation.
-
-### Base, pending
-
-1. Bulk driver traffic: lanes already carry block and socket traffic, disk requests move up to a page, and `files` caches whole pages; batched system calls in the user runtime, several requests in flight per client and multiple queues per device remain. NVMe queues per CPU wait for threads in user space, since today one single-threaded driver serves one client.
-2. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later. (started: the format in [wire.md](wire.md), its runtime `libs/wire`, and `cargo xtask idl`, which generates `libs/proto` and is checked by `ci-fast`; protocols move to it one at a time, then the device classes.)
-3. Memory: a quota granted as a capability for every process, including the services started at boot, large pages for DMA buffers and huge pages reserved at boot, and file mappings backed by the page cache itself rather than a copy.
-4. `adkfs` on top of the page cache.
-5. Complete DMA and address isolation: AMD-Vi interrupt remapping, and KASLR for the physical window, heap and stacks.
-6. Deeper verification: Kani on channel collection. Later, once the kernel design stops changing, Verus for the frame allocator, page tables and IOMMU mappings, as Atmosphere and Asterinas do, and Aeneas with Lean for cryptography and parsers that need full proofs. Creusot and Prusti are not used, being less mature for kernel code. The whole kernel is out of reach (seL4 took about 20 person-years for 9,000 lines designed for the proof); drivers, hardware and configuration stay outside the proofs.
-7. Real hardware: xHCI hubs and mass storage, and every phase tested on a physical machine.
-
-### System services
-
-Protocols such as HTTP are apps on top, never part of the base. The same services serve servers, clusters, desktop and mobile.
-
-8. TLS in the base, as security rather than an application: links between nodes, updates and device sync.
-9. Signed, declarative configuration, the same on a headless server and a laptop; logs and metrics always on, and a remote console as an optional app.
-10. Atomic system updates with A/B images and rollback.
-11. Power in the scheduler: CPUs put to sleep and woken on demand, and thermal limits; throughput is in the performance path.
-12. A node service whose encrypted channels serve both a server cluster and syncing a phone with a desktop.
-13. Fast boot for the cloud and for tests, through the PVH entry of [Servers and virtual machines](#servers-and-virtual-machines).
-
-### Native apps
-
-14. The `adk` tool on cargo (`new`, `build`, `run`, `sign`), the app manifest and lifecycle, system-scheduled background tasks, signed packages with atomic install and per-app storage.
-15. The official Rust UI toolkit and a compositor that isolates windows and input.
-
-### Later
-
-16. Second and third architectures: `aarch64` with Devicetree, starting with the Raspberry Pi 4 and 5 (UEFI firmware, GIC, generic timer, PL011 serial, PSCI), then `riscv64`.
+In [roadmap.md](roadmap.md).

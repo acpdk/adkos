@@ -4,16 +4,20 @@
 
 extern crate alloc;
 
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
+
+use adkos_proto::file::Request as FileRequest;
+use adkos_wire::{self as wire, Bytes, Text, status};
 
 use adkos_shell::{
     Account, Command, Host, Launch, Names, Peer, Request, Verb, account, connection, launch, names,
 };
 use adkos_user::{
-    Ended, Error, FOREVER, Header, MAX_MESSAGE, Options, Quota, Text, account as accounts,
-    call_message, call_message_handle, channel, clock, close, duplicate, file, input, load, query,
-    receive, rights, screen, send_message, sleep, socket, spawn, wait_any, wait_message, write,
+    Ended, Error, FOREVER, MAX_MESSAGE, Options, Quota, Text as Line, account as accounts, channel,
+    clock, close, duplicate, file, input, load, protocol, query, receive, rights, screen, send,
+    sleep, socket, spawn, wait_any, write,
 };
 
 adkos_user::entry!(main);
@@ -29,8 +33,7 @@ const SCREEN: u64 = 7;
 const LINE: usize = 80;
 const BACKSPACE: u8 = 0x08;
 const LARGEST: usize = 1 << 20;
-const PATIENCE: u64 = 5000;
-const POLL: u64 = 10;
+const PATIENCE: u32 = 5000;
 const PAGES_PER_MIB: u64 = 256;
 
 struct Console {
@@ -57,76 +60,65 @@ impl Write for Console {
 }
 
 fn show(line: &[u8]) -> bool {
-    let header = Header {
-        protocol: screen::PROTOCOL,
-        method: screen::TEXT,
-    };
     let mut text = [0; 2 * LINE + 1];
     text[..line.len()].copy_from_slice(line);
     text[line.len()] = b'\n';
-    loop {
-        match send_message(SCREEN, header, &text[..=line.len()], None) {
-            Err(Error::WouldBlock) => sleep(1),
-            result => return result.is_ok(),
+    screen::text(SCREEN, &text[..=line.len()]).is_ok()
+}
+
+/// What a file command answers: the records of a listing or the bytes of a file.
+fn files(command: &Command<'_>, path: &str) -> Result<String, file::Fault> {
+    let mut records = String::new();
+    match command.verb {
+        Verb::Help | Verb::Ls => {
+            let mut start = 0;
+            loop {
+                let more = file::list(FILES, path, start, |entry| {
+                    let kind = if entry.kind == file::Kind::Directory {
+                        "dir"
+                    } else {
+                        "file"
+                    };
+                    let _ = writeln!(
+                        records,
+                        "name={} kind={kind} size={}",
+                        entry.name.0, entry.size
+                    );
+                    start += 1;
+                })?;
+                if !more {
+                    break;
+                }
+            }
         }
+        Verb::Get => {
+            let bytes = read(path, b"")?;
+            records = String::from_utf8(bytes).unwrap_or_default();
+        }
+        Verb::New => file::new(FILES, path, command.directory())?,
+        Verb::Set => file::set(FILES, path, command.text().as_bytes())?,
+        Verb::Remove => file::remove(FILES, path)?,
+        Verb::Move => file::rename(FILES, path, command.text())?,
     }
+    Ok(records)
 }
 
-fn files<'a>(
-    command: &Command<'_>,
-    path: &str,
-    reply: &'a mut [u8; MAX_MESSAGE],
-) -> Result<(u32, &'a [u8]), Error> {
-    let method = match command.verb {
-        Verb::Help | Verb::Ls => file::LIST,
-        Verb::Get => file::GET,
-        Verb::New if command.directory() => file::NEW_DIRECTORY,
-        Verb::New => file::NEW,
-        Verb::Set => file::SET,
-        Verb::Remove => file::REMOVE,
-        Verb::Move => file::RENAME,
-    };
-    let text = command.text().as_bytes();
-    let mut payload = [0; LINE + 1];
-    let end = path.len() + 1 + text.len();
-    let request = payload.get_mut(..end).ok_or(Error::BadAddress)?;
-    request[..path.len()].copy_from_slice(path.as_bytes());
-    request[path.len() + 1..].copy_from_slice(text);
-    let header = Header {
-        protocol: file::PROTOCOL,
-        method,
-    };
-    call_message(FILES, header, request, reply)
-}
-
-fn read(path: &str, suffix: &[u8], reply: &mut [u8; MAX_MESSAGE]) -> Result<Vec<u8>, Error> {
+/// The whole of a file, `suffix` added to its path, up to [`LARGEST`] bytes.
+fn read(path: &str, suffix: &[u8]) -> Result<Vec<u8>, file::Fault> {
+    let mut name = Vec::from(path.as_bytes());
+    name.extend_from_slice(suffix);
+    let name = core::str::from_utf8(&name).map_err(|_| file::Fault::Channel(Error::BadAddress))?;
     let mut bytes = Vec::new();
-    let header = Header {
-        protocol: file::PROTOCOL,
-        method: file::GET,
-    };
-    loop {
+    while file::get(FILES, name, bytes.len() as u64, &mut bytes)? > 0 {
         if bytes.len() > LARGEST {
-            return Err(Error::NoMemory);
+            return Err(file::Fault::Channel(Error::NoMemory));
         }
-        let offset = u32::try_from(bytes.len()).map_err(|_| Error::NoMemory)?;
-        let mut request = Vec::from(path.as_bytes());
-        request.extend_from_slice(suffix);
-        request.push(0);
-        request.extend_from_slice(&offset.to_le_bytes());
-        let (method, chunk) = call_message(FILES, header, &request, reply)?;
-        if method != file::DONE {
-            return Err(Error::NotFound);
-        }
-        if chunk.is_empty() {
-            return Ok(bytes);
-        }
-        bytes.extend_from_slice(chunk);
     }
+    Ok(bytes)
 }
 
 fn run(launched: &Launch<'_>, reply: &mut [u8; MAX_MESSAGE], console: &mut Console) -> fmt::Result {
-    let mut text = Text::<20>::new();
+    let mut text = Line::<20>::new();
     let _ = write!(text, "{}", launched.argument);
     let Ok(output) = duplicate(CONSOLE, rights::ALL) else {
         return writeln!(console, "error: {:?}", Error::NoMemory);
@@ -141,10 +133,16 @@ fn run(launched: &Launch<'_>, reply: &mut [u8; MAX_MESSAGE], console: &mut Conso
     };
     let name = launched.name;
     let started = if name.starts_with('/') {
-        read(name, b"", reply).and_then(|mut image| {
-            image.extend(read(name, b".sig", reply)?);
-            load(LAUNCHER, &image, &options)
-        })
+        read(name, b"")
+            .and_then(|mut image| {
+                image.extend(read(name, b".sig")?);
+                Ok(image)
+            })
+            .map_err(|fault| match fault {
+                file::Fault::Channel(error) => error,
+                _ => Error::NotFound,
+            })
+            .and_then(|image| load(LAUNCHER, &image, &options))
     } else {
         spawn(LAUNCHER, name, &options)
     };
@@ -155,6 +153,7 @@ fn run(launched: &Launch<'_>, reply: &mut [u8; MAX_MESSAGE], console: &mut Conso
             return writeln!(console, "error: {error:?}");
         }
     };
+    let (mut files, mut sockets) = (protocol::Session::default(), protocol::Session::default());
     let ended = loop {
         match wait_any(&[child.process, child.channel], FOREVER) {
             Ok(0) => {
@@ -173,22 +172,23 @@ fn run(launched: &Launch<'_>, reply: &mut [u8; MAX_MESSAGE], console: &mut Conso
         if let Some(handle) = handle {
             let _ = close(handle);
         }
-        let Some((header, payload)) = Header::decode(&reply[..len]) else {
-            continue;
-        };
-        let payload = Vec::from(payload);
-        if (header.protocol, header.method) == (socket::PROTOCOL, socket::OPEN) {
-            lend(child.channel, launched.grant, reply);
-        } else if header.protocol == file::PROTOCOL {
-            let (method, answer, handle) = granted(launched.grant, header.method, &payload);
-            let header = Header {
-                protocol: file::PROTOCOL,
-                method,
+        if let Ok((header, body)) = wire::Header::decode(&reply[..len])
+            && header.kind == wire::Kind::Request
+        {
+            let body = Vec::from(body);
+            let (session, levels) = match header.protocol {
+                file::PROTOCOL => (&mut files, (file::SINCE, file::SINCE)),
+                socket::PROTOCOL => (&mut sockets, (socket::SINCE, socket::SINCE)),
+                _ => continue,
             };
-            if send_message(child.channel, header, &answer, handle).is_err()
-                && let Some(handle) = handle
-            {
-                let _ = close(handle);
+            let Ok(Some(level)) = protocol::accept(child.channel, session, &header, &body, levels)
+            else {
+                continue;
+            };
+            if header.protocol == file::PROTOCOL {
+                granted(child.channel, launched.grant, &header, (&body, level));
+            } else {
+                lend(child.channel, launched.grant, &header, (&body, level));
             }
         }
     };
@@ -204,208 +204,353 @@ fn run(launched: &Launch<'_>, reply: &mut [u8; MAX_MESSAGE], console: &mut Conso
     }
 }
 
-fn granted(grant: Option<&str>, method: u32, payload: &[u8]) -> (u32, Vec<u8>, Option<u64>) {
-    let denied = (file::FAILED, Vec::from(&b"Denied"[..]), None);
-    let (Some(path), Some((0, data))) = (grant, payload.split_first()) else {
-        return denied;
+/// Answers a child's file request on the file its launch lent it, if any:
+/// `/user/<name>/<item>` through the users service, `/file<path>` through files.
+fn granted(child: u64, grant: Option<&str>, header: &wire::Header, (body, level): (&[u8], u32)) {
+    let mut reply = [0; MAX_MESSAGE];
+    let request = FileRequest::decode(header, body, &[], level);
+    let forwarded = match (grant, request) {
+        (Some(grant), Ok(request)) if file::path(&request).is_empty() => {
+            if let Some(rest) = grant.strip_prefix("/user/") {
+                account_item(child, header, rest, &request)
+            } else if let Some(path) = grant.strip_prefix("/file") {
+                forward(child, header, path, request, &mut reply)
+            } else {
+                Err(file::Failure::Denied.value())
+            }
+        }
+        (_, Err(wire::Error::Method)) => Err(status::UNKNOWN_METHOD),
+        (_, Err(_)) => Err(status::BAD_MESSAGE),
+        _ => Err(file::Failure::Denied.value()),
+    };
+    if let Err(code) = forwarded
+        && header.transaction != 0
+    {
+        let _ = protocol::answer::<u32>(child, header, Err(code), file::SINCE);
+    }
+}
+
+/// Text a child writes to an account item: UTF-8 without NUL bytes.
+fn text<const N: usize>(data: &[u8]) -> Result<Text<'_, N>, u32> {
+    match core::str::from_utf8(data) {
+        Ok(text) if !text.contains('\0') => Ok(Text(text)),
+        _ => Err(file::Failure::Denied.value()),
+    }
+}
+
+/// Reads, sets or writes an account item for a child, which sees it as a file.
+fn account_item(
+    child: u64,
+    header: &wire::Header,
+    rest: &str,
+    request: &FileRequest<'_>,
+) -> Result<(), u32> {
+    let denied = file::Failure::Denied.value();
+    let (name, item) = rest.split_once('/').ok_or(denied)?;
+    let (name, item) = (Text(name), Text(item));
+    let call = match request {
+        FileRequest::Get(_) => accounts::Request::Get(
+            accounts::GetRequest::default()
+                .with_name(name)
+                .with_item(item),
+        ),
+        FileRequest::Set(set) => accounts::Request::Set(
+            accounts::SetRequest::default()
+                .with_name(name)
+                .with_item(item)
+                .with_text(text(set.data.0)?),
+        ),
+        FileRequest::Write(write) => accounts::Request::Write(
+            accounts::WriteRequest::default()
+                .with_name(name)
+                .with_item(item)
+                .with_offset(write.offset)
+                .with_text(text(write.data.0)?),
+        ),
+        _ => return Err(denied),
     };
     let mut reply = [0; MAX_MESSAGE];
-    let answer = if let Some(rest) = path.strip_prefix("/user/") {
-        let Some((name, item)) = rest.split_once('/') else {
-            return denied;
-        };
-        let (method, text) = match (method, core::str::from_utf8(data)) {
-            (file::GET, _) => (accounts::GET, None),
-            (file::SET, Ok(text)) => (accounts::SET, Some(text)),
-            _ => return denied,
-        };
-        let mut request = Vec::from(name.as_bytes());
-        for field in [Some(item), text].into_iter().flatten() {
-            request.push(0);
-            request.extend_from_slice(field.as_bytes());
+    let mut slot = 0;
+    let sent = if let FileRequest::Get(get) = request {
+        let got = accounts::call::<accounts::GetResponse<'_>>(USERS, &call, &mut reply, &mut slot)
+            .map_err(|_| denied)?;
+        let bytes = got.data.0;
+        let start = usize::try_from(get.offset)
+            .ok()
+            .filter(|&start| start <= bytes.len())
+            .ok_or(file::Failure::TooLarge.value())?;
+        if header.transaction == 0 {
+            return Ok(());
         }
-        let header = Header {
-            protocol: accounts::PROTOCOL,
-            method,
-        };
-        call_message(USERS, header, &request, &mut reply).map(|(method, bytes)| {
-            let method = if method == accounts::DONE {
-                file::DONE
-            } else {
-                file::FAILED
-            };
-            (method, bytes, None)
-        })
+        let data = &bytes[start..bytes.len().min(start + file::MAX_DATA)];
+        let response = file::GetResponse::default().with_data(Bytes(data));
+        protocol::answer(child, header, Ok(&response), file::SINCE)
     } else {
-        let Some(path) = path.strip_prefix("/file") else {
-            return denied;
-        };
-        if ![file::GET, file::SET, file::WRITE, file::MAP].contains(&method) {
-            return denied;
+        accounts::call::<accounts::SetResponse>(USERS, &call, &mut reply, &mut slot)
+            .map_err(|_| denied)?;
+        if header.transaction == 0 {
+            return Ok(());
         }
-        let request = [path.as_bytes(), &[0], data].concat();
-        let header = Header {
-            protocol: file::PROTOCOL,
-            method,
-        };
-        call_message_handle(FILES, header, &request, &mut reply)
+        protocol::answer(
+            child,
+            header,
+            Ok(&file::SetResponse::default()),
+            file::SINCE,
+        )
     };
-    match answer {
-        Ok((method, bytes, handle)) => (method, Vec::from(bytes), handle),
-        Err(_) => denied,
-    }
+    sent.map(drop).map_err(|_| denied)
 }
 
-fn lend(child: u64, grant: Option<&str>, reply: &mut [u8; MAX_MESSAGE]) {
-    let network = if grant == Some("/net") {
-        network(reply)
-    } else {
-        None
+/// Passes a child's request on to files with the lent path in place of its
+/// empty one, and its answer back with the child's transaction.
+fn forward(
+    child: u64,
+    header: &wire::Header,
+    path: &str,
+    request: FileRequest<'_>,
+    reply: &mut [u8; MAX_MESSAGE],
+) -> Result<(), u32> {
+    let path = Text(path);
+    let request = match request {
+        FileRequest::Get(get) => FileRequest::Get(get.with_path(path)),
+        FileRequest::Set(set) => FileRequest::Set(set.with_path(path)),
+        FileRequest::Write(write) => FileRequest::Write(write.with_path(path)),
+        FileRequest::Map(_) => FileRequest::Map(file::MapRequest::default().with_path(path)),
+        _ => return Err(file::Failure::Denied.value()),
     };
-    let header = Header {
-        protocol: socket::PROTOCOL,
-        method: if network.is_some() {
-            socket::DONE
-        } else {
-            socket::FAILED
-        },
+    let (answer, body, handle) = protocol::call(
+        FILES,
+        |bytes, handles| request.encode(protocol::CALL, file::SINCE, bytes, handles),
+        reply,
+    )
+    .map_err(|_| file::Failure::Device.value())?;
+    let relayed = wire::Header {
+        transaction: header.transaction,
+        ..answer
     };
-    if send_message(child, header, &[], network).is_err()
-        && let Some(network) = network
+    let sent = (header.transaction != 0).then(|| {
+        let mut message = [0; MAX_MESSAGE];
+        message[..wire::HEADER_SIZE].copy_from_slice(&relayed.encode());
+        let end = wire::HEADER_SIZE + body.len();
+        message[wire::HEADER_SIZE..end].copy_from_slice(body);
+        send(child, &message[..end], handle)
+    });
+    if !matches!(sent, Some(Ok(_)))
+        && let Some(handle) = handle
     {
-        let _ = close(network);
+        let _ = close(handle);
     }
+    Ok(())
 }
 
-const LENT: [u8; 2] = [4, 4];
-
-fn network(reply: &mut [u8; MAX_MESSAGE]) -> Option<u64> {
-    let (near, far) = channel().ok()?;
-    let header = Header {
-        protocol: socket::PROTOCOL,
-        method: socket::OPEN,
+/// Answers a child's `socket` request: `network` gets a channel of its own
+/// to the network service when the child was granted `/net`.
+fn lend(child: u64, grant: Option<&str>, header: &wire::Header, (body, level): (&[u8], u32)) {
+    let answer = match socket::Request::decode(header, body, &[], level) {
+        Ok(socket::Request::Network(_)) if grant == Some("/net") => {
+            network().ok_or(socket::Failure::Refused.value())
+        }
+        Ok(_) => Err(socket::Failure::Refused.value()),
+        Err(wire::Error::Method) => Err(status::UNKNOWN_METHOD),
+        Err(_) => Err(status::BAD_MESSAGE),
     };
-    if send_message(NET, header, &LENT, Some(far)).is_err() {
-        let _ = close(far);
+    if header.transaction == 0 {
+        if let Ok(channel) = answer {
+            let _ = close(channel);
+        }
+        return;
+    }
+    let sent = match answer {
+        Ok(channel) => protocol::answer(
+            child,
+            header,
+            Ok(&socket::NetworkResponse::default().with_channel(wire::Handle(channel))),
+            socket::SINCE,
+        ),
+        Err(code) => protocol::answer::<u32>(child, header, Err(code), socket::SINCE),
+    };
+    if sent.is_err()
+        && let Ok(channel) = answer
+    {
+        let _ = close(channel);
+    }
+}
+
+/// The connections and ports a program gets of the shell's share.
+const LENT: (u8, u8) = (4, 4);
+
+/// A new channel to the network service, lent with a share of the shell's.
+fn network() -> Option<u64> {
+    let (near, far) = channel().ok()?;
+    let request = socket::Request::Open(
+        socket::OpenRequest::default()
+            .with_connections(LENT.0)
+            .with_ports(LENT.1)
+            .with_channel(wire::Handle(far)),
+    );
+    if net_call::<socket::OpenResponse>(&request).is_ok() {
+        Some(near)
+    } else {
         let _ = close(near);
-        return None;
-    }
-    match wait_message(NET, reply) {
-        Ok((answer, _, _)) if answer.method == socket::DONE => Some(near),
-        _ => {
-            let _ = close(near);
-            None
-        }
+        None
     }
 }
 
-fn resolve(name: &str, reply: &mut [u8; MAX_MESSAGE]) -> Result<[u8; 4], Error> {
-    let deadline = clock() + PATIENCE;
-    loop {
-        match socket_call(socket::RESOLVE, name.as_bytes(), reply)? {
-            &[a, b, c, d] => return Ok([a, b, c, d]),
-            [] if clock() < deadline => sleep(POLL),
-            [] => return Err(Error::TimedOut),
-            _ => return Err(Error::BadAddress),
-        }
-    }
+fn net_call<T: for<'b> wire::Wire<'b>>(request: &socket::Request<'_>) -> Result<T, socket::Fault> {
+    let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
+    socket::call(NET, request, &mut buffer, &mut slot)
 }
 
-fn lookup(found: Names<'_>, reply: &mut [u8; MAX_MESSAGE], console: &mut Console) -> fmt::Result {
+fn resolve(name: &str) -> Result<[u8; 4], socket::Fault> {
+    let request = socket::Request::Resolve(
+        socket::ResolveRequest::default()
+            .with_name(Text(name))
+            .with_patience(PATIENCE),
+    );
+    net_call::<socket::ResolveResponse>(&request).map(|found| found.address.to_le_bytes())
+}
+
+fn lookup(found: Names<'_>, console: &mut Console) -> fmt::Result {
     match found {
-        Names::Lookup(name) => match resolve(name, reply) {
+        Names::Lookup(name) => match resolve(name) {
             Ok([a, b, c, d]) => writeln!(console, "{name} {a}.{b}.{c}.{d}"),
-            Err(error) => writeln!(console, "error: {error:?}"),
+            Err(fault) => writeln!(console, "error: {:?}", socket::error(fault)),
         },
         Names::Server(address, port) => {
-            let mut request = Vec::from(address);
-            request.extend_from_slice(&port.to_le_bytes());
-            match socket_call(socket::SERVER, &request, reply) {
+            let request = socket::Request::Server(
+                socket::ServerRequest::default()
+                    .with_address(u32::from_le_bytes(address))
+                    .with_port(port),
+            );
+            match net_call::<socket::ServerResponse>(&request) {
                 Ok(_) => writeln!(console, "ok"),
-                Err(error) => writeln!(console, "error: {error:?}"),
+                Err(fault) => writeln!(console, "error: {:?}", socket::error(fault)),
             }
         }
     }
 }
 
-fn socket_call<'a>(
-    method: u32,
-    payload: &[u8],
-    reply: &'a mut [u8; MAX_MESSAGE],
-) -> Result<&'a [u8], Error> {
-    let header = Header {
-        protocol: socket::PROTOCOL,
-        method,
-    };
-    match call_message(NET, header, payload, reply)? {
-        (socket::DONE, answer) => Ok(answer),
-        _ => Err(Error::NotFound),
-    }
-}
-
-fn exchange(
-    (host, port): Peer<'_>,
-    text: &str,
-    reply: &mut [u8; MAX_MESSAGE],
-) -> Result<Vec<u8>, Error> {
+fn exchange((host, port): Peer<'_>, text: &str) -> Result<Vec<u8>, socket::Fault> {
     let address = match host {
         Host::Address(address) => address,
-        Host::Name(name) => resolve(name, reply)?,
+        Host::Name(name) => resolve(name)?,
     };
-    let deadline = clock() + PATIENCE;
-    let mut request = Vec::from(port.to_le_bytes());
-    request.extend_from_slice(&address);
-    let id = loop {
-        match socket_call(socket::CONNECT, &request, reply) {
-            Ok(&[low, high]) => break [low, high],
-            Ok(_) => return Err(Error::BadAddress),
-            Err(Error::NotFound) if clock() < deadline => sleep(POLL),
-            Err(Error::NotFound) => return Err(Error::TimedOut),
-            Err(error) => return Err(error),
-        }
-    };
-    let result = talk(id, text, deadline, reply);
-    let _ = socket_call(socket::CLOSE, &id, reply);
+    let deadline = clock() + u64::from(PATIENCE);
+    let request = socket::Request::Connect(
+        socket::ConnectRequest::default()
+            .with_address(u32::from_le_bytes(address))
+            .with_port(port)
+            .with_patience(PATIENCE),
+    );
+    let id = net_call::<socket::ConnectResponse>(&request)?.id;
+    let result = talk(id, text, deadline);
+    let close = socket::Request::Close(socket::CloseRequest::default().with_id(id));
+    let _ = net_call::<socket::CloseResponse>(&close);
     result
 }
 
-fn talk(
-    id: [u8; 2],
-    text: &str,
-    deadline: u64,
-    reply: &mut [u8; MAX_MESSAGE],
-) -> Result<Vec<u8>, Error> {
+fn talk(id: u16, text: &str, deadline: u64) -> Result<Vec<u8>, socket::Fault> {
     let mut message = Vec::from(text.as_bytes());
     message.push(b'\n');
+    let (mut buffer, mut slot) = ([0; MAX_MESSAGE], 0);
     let mut sent = 0;
     while sent < message.len() {
-        let mut request = Vec::from(id);
-        request.extend_from_slice(&message[sent..]);
-        match socket_call(socket::WRITE, &request, reply) {
-            Ok(&[low, high]) => sent += usize::from(u16::from_le_bytes([low, high])),
-            Ok(_) => return Err(Error::BadAddress),
-            Err(Error::NotFound) => return Err(Error::PeerClosed),
-            Err(error) => return Err(error),
-        }
-        if clock() >= deadline {
-            return Err(Error::TimedOut);
-        }
+        let end = message.len().min(sent + socket::MAX_DATA);
+        let request = socket::Request::Write(
+            socket::WriteRequest::default()
+                .with_id(id)
+                .with_data(Bytes(&message[sent..end])),
+        );
+        let written = net_call::<socket::WriteResponse>(&request)?.written;
+        sent += usize::from(written);
         if sent < message.len() {
-            sleep(POLL);
+            let left = u32::try_from(deadline.saturating_sub(clock())).unwrap_or(PATIENCE);
+            let request = socket::Request::Writable(
+                socket::WritableRequest::default()
+                    .with_id(id)
+                    .with_patience(left),
+            );
+            if net_call::<socket::WritableResponse>(&request)?.room == 0 {
+                return Err(socket::Fault::Failed(socket::Failure::TimedOut));
+            }
         }
     }
     let mut received = Vec::new();
     loop {
-        match socket_call(socket::READ, &id, reply) {
-            Ok([]) if clock() < deadline => sleep(POLL),
-            Ok([]) => return Err(Error::TimedOut),
-            Ok(bytes) if received.len() + bytes.len() <= LARGEST => {
-                received.extend_from_slice(bytes);
+        let left = u32::try_from(deadline.saturating_sub(clock())).unwrap_or(PATIENCE);
+        let request = socket::Request::Read(
+            socket::ReadRequest::default()
+                .with_id(id)
+                .with_patience(left),
+        );
+        match socket::call::<socket::ReadResponse<'_>>(NET, &request, &mut buffer, &mut slot) {
+            Ok(read) if read.data.0.is_empty() => {
+                return Err(socket::Fault::Failed(socket::Failure::TimedOut));
             }
-            Ok(_) => return Err(Error::NoMemory),
-            Err(Error::NotFound) => return Ok(received),
-            Err(error) => return Err(error),
+            Ok(read) if received.len() + read.data.0.len() <= LARGEST => {
+                received.extend_from_slice(read.data.0);
+            }
+            Ok(_) => return Err(socket::Fault::Channel(Error::NoMemory)),
+            Err(socket::Fault::Failed(socket::Failure::Closed)) => return Ok(received),
+            Err(fault) => return Err(fault),
         }
+    }
+}
+
+/// The call to the users service that `request` asks for.
+fn account_call<'r>(request: &Request<'r>) -> accounts::Request<'r> {
+    let (old, new) = request.text.split_once(' ').unwrap_or_default();
+    let (old, new) = (Text(old), Text(new.trim()));
+    let (name, item, text) = (Text(request.name), Text(request.item), Text(request.text));
+    match request.action {
+        Account::Create => accounts::Request::Create(
+            accounts::CreateRequest::default()
+                .with_name(name)
+                .with_password(text),
+        ),
+        Account::Unlock => accounts::Request::Unlock(
+            accounts::UnlockRequest::default()
+                .with_name(name)
+                .with_password(text),
+        ),
+        Account::Lock => accounts::Request::Lock(accounts::LockRequest::default().with_name(name)),
+        Account::Remove => {
+            accounts::Request::Remove(accounts::RemoveRequest::default().with_name(name))
+        }
+        Account::Erase => accounts::Request::Erase(
+            accounts::EraseRequest::default()
+                .with_name(name)
+                .with_item(item),
+        ),
+        Account::Password => accounts::Request::Password(
+            accounts::PasswordRequest::default()
+                .with_name(name)
+                .with_old(old)
+                .with_new(new),
+        ),
+        Account::Get => accounts::Request::Get(
+            accounts::GetRequest::default()
+                .with_name(name)
+                .with_item(item),
+        ),
+        Account::Set => accounts::Request::Set(
+            accounts::SetRequest::default()
+                .with_name(name)
+                .with_item(item)
+                .with_text(Text(request.text)),
+        ),
+        Account::Keep => accounts::Request::Keep(
+            accounts::KeepRequest::default()
+                .with_name(name)
+                .with_item(item)
+                .with_text(Text(request.text)),
+        ),
+        Account::Recover => accounts::Request::Recover(
+            accounts::RecoverRequest::default()
+                .with_name(name)
+                .with_code(Text(old.0))
+                .with_new(new),
+        ),
     }
 }
 
@@ -426,39 +571,53 @@ fn user(
             return writeln!(console, "cancelled");
         }
     }
-    let (old, new) = request.text.split_once(' ').unwrap_or_default();
-    let (method, fields): (u32, &[&str]) = match request.action {
-        Account::Create => (accounts::CREATE, &[request.text]),
-        Account::Unlock => (accounts::UNLOCK, &[request.text]),
-        Account::Lock => (accounts::LOCK, &[]),
-        Account::Remove => (accounts::REMOVE, &[]),
-        Account::Erase => (accounts::ERASE, &[request.item]),
-        Account::Password => (accounts::PASSWORD, &[old, new.trim()]),
-        Account::Get => (accounts::GET, &[request.item]),
-        Account::Set => (accounts::SET, &[request.item, request.text]),
-        Account::Keep => (accounts::KEEP, &[request.item, request.text]),
-        Account::Recover => (accounts::RECOVER, &[old, new.trim()]),
+    let call = account_call(request);
+    let (name, item) = (request.name, request.item);
+    let mut slot = 0;
+    let shown = match request.action {
+        Account::Create => accounts::call::<accounts::CreateResponse<'_>>(
+            USERS, &call, reply, &mut slot,
+        )
+        .map(|created| {
+            writeln!(
+                console,
+                "created {name}\nrecovery key {}",
+                created.recovery.0
+            )
+        }),
+        Account::Get => accounts::call::<accounts::GetResponse<'_>>(USERS, &call, reply, &mut slot)
+            .map(|got| {
+                core::str::from_utf8(got.data.0)
+                    .unwrap_or("<binary>")
+                    .lines()
+                    .try_for_each(|line| writeln!(console, "{line}"))
+            }),
+        Account::Set | Account::Keep => {
+            accounts::call::<accounts::SetResponse>(USERS, &call, reply, &mut slot)
+                .map(|set| writeln!(console, "stored {item} sealed={}", set.sealed))
+        }
+        action => {
+            accounts::call::<accounts::UnlockResponse>(USERS, &call, reply, &mut slot).map(|_| {
+                match action {
+                    Account::Unlock => writeln!(console, "unlocked {name}"),
+                    Account::Lock => writeln!(console, "locked {name}"),
+                    Account::Remove => writeln!(console, "removed {name}"),
+                    Account::Erase => writeln!(console, "erased {item}"),
+                    Account::Password => writeln!(console, "password changed for {name}"),
+                    _ => writeln!(console, "recovered {name}"),
+                }
+            })
+        }
     };
-    let mut payload = Vec::from(request.name.as_bytes());
-    for field in fields {
-        payload.push(0);
-        payload.extend_from_slice(field.as_bytes());
-    }
-    let header = Header {
-        protocol: accounts::PROTOCOL,
-        method,
-    };
-    match call_message(USERS, header, &payload, reply) {
-        Ok((accounts::DONE, answer)) => core::str::from_utf8(answer)
-            .unwrap_or("<binary>")
-            .lines()
-            .try_for_each(|line| writeln!(console, "{line}")),
-        Ok((_, reason)) => writeln!(
-            console,
-            "error: {}",
-            core::str::from_utf8(reason).unwrap_or_default()
-        ),
-        Err(error) => writeln!(console, "error: {error:?}"),
+    match shown {
+        Ok(written) => written,
+        Err(accounts::Fault::Failed(failure)) => {
+            writeln!(console, "error: {}", accounts::reason(failure))
+        }
+        Err(accounts::Fault::Status(code)) => writeln!(console, "error: status {code:#x}"),
+        // A field past its maximum does not encode.
+        Err(accounts::Fault::Channel(Error::BadCall)) => writeln!(console, "error: too long"),
+        Err(accounts::Fault::Channel(error)) => writeln!(console, "error: {error:?}"),
     }
 }
 
@@ -470,7 +629,7 @@ fn execute(line: &str, reply: &mut [u8; MAX_MESSAGE], console: &mut Console) -> 
     }
     match connection(line) {
         Some(Ok((peer, text))) => {
-            return match exchange(peer, text, reply) {
+            return match exchange(peer, text).map_err(socket::error) {
                 Ok(bytes) => {
                     let text = core::str::from_utf8(&bytes).unwrap_or("<binary reply>");
                     for line in text.lines() {
@@ -485,7 +644,7 @@ fn execute(line: &str, reply: &mut [u8; MAX_MESSAGE], console: &mut Console) -> 
         None => {}
     }
     match names(line) {
-        Some(Ok(found)) => return lookup(found, reply, console),
+        Some(Ok(found)) => return lookup(found, console),
         Some(Err(error)) => return writeln!(console, "error: {error:?}"),
         None => {}
     }
@@ -499,20 +658,19 @@ fn execute(line: &str, reply: &mut [u8; MAX_MESSAGE], console: &mut Console) -> 
         Err(error) => return writeln!(console, "error: {error:?}"),
     };
     let records = match command.file().filter(|_| command.verb != Verb::Help) {
-        Some(path) => match files(&command, path, reply) {
-            Ok((file::DONE, bytes)) => core::str::from_utf8(bytes).unwrap_or_default(),
-            Ok((_, bytes)) => {
-                let reason = core::str::from_utf8(bytes).unwrap_or_default();
-                return writeln!(console, "error: {reason}");
-            }
-            Err(error) => return writeln!(console, "error: {error:?}"),
+        Some(path) => match files(&command, path) {
+            Ok(records) => records,
+            Err(file::Fault::Failed(failure)) => return writeln!(console, "error: {failure:?}"),
+            Err(file::Fault::Status(code)) => return writeln!(console, "error: status {code:#x}"),
+            Err(file::Fault::Channel(error)) => return writeln!(console, "error: {error:?}"),
         },
         None => match command.query().map(|path| query(NAMESPACE, path, reply)) {
-            None => "",
-            Some(Ok(records)) => core::str::from_utf8(records).unwrap_or_default(),
+            None => String::new(),
+            Some(Ok(records)) => String::from(core::str::from_utf8(records).unwrap_or_default()),
             Some(Err(error)) => return writeln!(console, "error: {error:?}"),
         },
     };
+    let records = records.as_str();
     if command.verb == Verb::Get && command.file().is_some() {
         return records
             .lines()
@@ -563,18 +721,9 @@ fn main(_: u64) -> u64 {
 }
 
 fn read_line(line: &mut [u8; LINE]) -> Option<usize> {
-    let mut buffer = [0; 64];
     let mut len = 0;
     loop {
-        let key = match wait_message(INPUT, &mut buffer) {
-            Ok((header, &[key], None))
-                if header.protocol == input::PROTOCOL && header.method == input::KEY =>
-            {
-                key
-            }
-            _ => return None,
-        };
-        match key {
+        match input::receive(INPUT).ok()? {
             b'\n' => return Some(len),
             BACKSPACE => len = len.saturating_sub(1),
             key if len < LINE && (key.is_ascii_graphic() || key == b' ') => {

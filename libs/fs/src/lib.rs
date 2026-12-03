@@ -13,6 +13,7 @@ pub const MAX_BLOCKS: u64 = 1 << 48;
 pub const MAX_FILE: u64 = 1 << 56;
 
 const MAGIC: [u8; 8] = *b"adkfs\0\0\x05";
+const PREVIOUS_MAGIC: [u8; 8] = *b"adkfs\0\0\x04";
 const JOURNAL_MAGIC: [u8; 8] = *b"adkjrnl\x02";
 const JOURNAL_START: u64 = 1;
 const DESCRIPTORS: u64 = 4;
@@ -51,6 +52,9 @@ const _: () = assert!(NODE_HEADER + 4 * FANOUT <= BLOCK);
 pub trait Device {
     fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool;
     fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool;
+    /// Puts every write that returned true on stable storage, past any write
+    /// cache of the disk. Until then a power loss may drop or reorder them.
+    fn flush(&mut self) -> bool;
 
     /// Reads consecutive blocks from `block`; devices that can override it with one request.
     fn read_blocks(&mut self, block: u64, data: &mut [[u8; BLOCK]]) -> bool {
@@ -151,7 +155,7 @@ impl Inode {
     }
 }
 
-/// One device write of a commit, in the order `commit` issues them.
+/// One device operation of a commit, in the order `commit` issues them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     /// Copy pending block `n` into journal slot `n`.
@@ -162,14 +166,20 @@ enum Step {
     Home(usize),
     /// Clear descriptor block 0, ending the transaction.
     Clear,
+    /// Wait until every write before is on stable storage. Between two
+    /// flushes a disk with a write cache may land writes in any order or not
+    /// at all, so the checksum guards the journal and the flushes keep the
+    /// homes after it and the clear after them.
+    Flush,
 }
 
 fn steps(count: usize) -> impl Iterator<Item = Step> {
     (0..count)
         .map(Step::Copy)
         .chain((0..DESCRIPTORS).rev().map(Step::Descriptor))
+        .chain(core::iter::once(Step::Flush))
         .chain((0..count).map(Step::Home))
-        .chain(core::iter::once(Step::Clear))
+        .chain([Step::Flush, Step::Clear])
 }
 
 /// The number of blocks a journal descriptor claims, if it holds a transaction at all.
@@ -199,7 +209,7 @@ pub struct Fs<D> {
     blocks: u64,
     inodes: u32,
     journal: u64,
-    key: [u64; 2],
+    key: Option<[u64; 2]>,
     pending: BTreeMap<u64, [u8; BLOCK]>,
     cache: Vec<Page>,
     cursor: u64,
@@ -231,7 +241,7 @@ impl<D: Device> Fs<D> {
             .max(INODES_PER_BLOCK);
         let journal = (blocks / 8).min(DESCRIPTORS + MAX_TRANSACTION as u64);
         let key = [long(&key, 0), long(&key, 8)];
-        let mut fs = Self::new(device, blocks, inodes, journal, key);
+        let mut fs = Self::new(device, blocks, inodes, journal, Some(key));
         fs.journaling = false;
         if journal < DESCRIPTORS + MIN_TRANSACTION || fs.data_start() + 1 >= blocks {
             return Err(Error::Full);
@@ -251,9 +261,11 @@ impl<D: Device> Fs<D> {
         first[8..16].copy_from_slice(&blocks.to_le_bytes());
         first[16..20].copy_from_slice(&inodes.to_le_bytes());
         first[20..28].copy_from_slice(&journal.to_le_bytes());
-        first[KEY..KEY + 8].copy_from_slice(&fs.key[0].to_le_bytes());
-        first[KEY + 8..KEY + 16].copy_from_slice(&fs.key[1].to_le_bytes());
+        first[KEY..KEY + 8].copy_from_slice(&key[0].to_le_bytes());
+        first[KEY + 8..KEY + 16].copy_from_slice(&key[1].to_le_bytes());
+        fs.barrier()?;
         fs.put(0, &first)?;
+        fs.barrier()?;
         fs.journaling = true;
         Ok(fs)
     }
@@ -263,9 +275,11 @@ impl<D: Device> Fs<D> {
         if !device.read(0, &mut first) {
             return Err(Error::Device);
         }
-        if first[..8] != MAGIC {
-            return Err(Error::Corrupt);
-        }
+        let keyed = match first[..8].try_into() {
+            Ok(MAGIC) => true,
+            Ok(PREVIOUS_MAGIC) => false,
+            _ => return Err(Error::Corrupt),
+        };
         let blocks = long(&first, 8);
         let inodes = word(&first, 16);
         let journal = long(&first, 20);
@@ -274,7 +288,7 @@ impl<D: Device> Fs<D> {
         if inodes < INODES_PER_BLOCK || !journal_fits || blocks > MAX_BLOCKS {
             return Err(Error::Corrupt);
         }
-        let key = [long(&first, KEY), long(&first, KEY + 8)];
+        let key = keyed.then(|| [long(&first, KEY), long(&first, KEY + 8)]);
         let mut fs = Self::new(device, blocks, inodes, journal, key);
         if fs.data_start() >= blocks {
             return Err(Error::Corrupt);
@@ -284,7 +298,12 @@ impl<D: Device> Fs<D> {
         Ok(fs)
     }
 
-    fn new(device: D, blocks: u64, inodes: u32, journal: u64, key: [u64; 2]) -> Self {
+    fn hash(&self, name: &str) -> u64 {
+        self.key
+            .map_or_else(|| unkeyed(name), |key| hash(key, name))
+    }
+
+    fn new(device: D, blocks: u64, inodes: u32, journal: u64, key: Option<[u64; 2]>) -> Self {
         Self {
             device,
             blocks,
@@ -361,6 +380,7 @@ impl<D: Device> Fs<D> {
                 }
                 Step::Home(index) => self.device_write(blocks[index].0, blocks[index].1),
                 Step::Clear => self.device_write(JOURNAL_START, &[0; BLOCK]),
+                Step::Flush => self.device.flush(),
             };
             if !written {
                 self.failed = true;
@@ -397,6 +417,7 @@ impl<D: Device> Fs<D> {
             )?;
             self.raw_put(target, data)?;
         }
+        self.barrier()?;
         self.raw_put(JOURNAL_START, &[0; BLOCK])?;
         self.recovered = true;
         Ok(())
@@ -674,7 +695,7 @@ impl<D: Device> Fs<D> {
         if node.size == 0 {
             return Ok(None);
         }
-        let key = hash(self.key, name);
+        let key = self.hash(name);
         let mut block = 0;
         for level in 0..=LEVELS {
             let data = self.node(directory, block)?;
@@ -700,7 +721,7 @@ impl<D: Device> Fs<D> {
     /// Adds an entry to the directory's hash trie: a full leaf becomes an inner node
     /// whose 16 children split its entries by the next four bits of their hashes.
     fn insert(&mut self, directory: u32, name: &str, inode: u32) -> Result<()> {
-        let key = hash(self.key, name);
+        let key = self.hash(name);
         let mut entry = [0; ENTRY_HEADER + MAX_NAME];
         entry[..4].copy_from_slice(&inode.to_le_bytes());
         entry[4] = u8::try_from(name.len()).map_err(|_| Error::BadName)?;
@@ -738,7 +759,7 @@ impl<D: Device> Fs<D> {
             let mut groups: BTreeMap<usize, Vec<&[u8]>> = BTreeMap::new();
             for (at, _, child_name) in entries(&data)? {
                 groups
-                    .entry(nibble(hash(self.key, child_name), level))
+                    .entry(nibble(self.hash(child_name), level))
                     .or_default()
                     .push(&data[at..at + ENTRY_HEADER + child_name.len()]);
             }
@@ -1176,6 +1197,16 @@ impl<D: Device> Fs<D> {
         Ok(())
     }
 
+    /// Waits until every write so far is on stable storage.
+    fn barrier(&mut self) -> Result<()> {
+        if self.device.flush() {
+            Ok(())
+        } else {
+            self.failed = true;
+            Err(Error::Device)
+        }
+    }
+
     fn raw_put(&mut self, block: u64, data: &[u8; BLOCK]) -> Result<()> {
         if block < self.blocks && self.device_write(block, data) {
             Ok(())
@@ -1278,6 +1309,12 @@ fn valid_name(name: &str) -> bool {
 }
 
 /// SipHash-2-4 of `name` under the volume's key.
+fn unkeyed(name: &str) -> u64 {
+    name.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
 fn hash(key: [u64; 2], name: &str) -> u64 {
     fn round(v: &mut [u64; 4]) {
         v[0] = v[0].wrapping_add(v[1]);
@@ -1377,5 +1414,7 @@ fn entries(leaf: &[u8; BLOCK]) -> Result<Vec<(usize, u32, &str)>> {
 
 #[cfg(kani)]
 mod proofs;
+#[cfg(test)]
+mod props;
 #[cfg(test)]
 mod tests;

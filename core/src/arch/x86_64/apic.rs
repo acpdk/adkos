@@ -1,5 +1,5 @@
 use core::arch::asm;
-use core::arch::x86_64::__cpuid;
+use core::arch::x86_64::{__cpuid, __cpuid_count, CpuidResult};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use adkos_acpi::PmTimer;
@@ -15,6 +15,7 @@ const MESSAGE_ADDRESS: u64 = 0xfee0_0000;
 const GLOBAL_ENABLE: u64 = 1 << 11;
 const X2APIC_ENABLE: u64 = 1 << 10;
 const X2APIC_SUPPORTED: u32 = 1 << 21;
+const TOPOLOGY_EXTENSIONS: u32 = 1 << 22;
 const X2APIC_REGISTERS: u32 = 0x800;
 const BASE_ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 const SPURIOUS: u32 = 0xf0;
@@ -79,6 +80,7 @@ pub extern "sysv64" fn tick(frame: *const u64) {
     crate::scheduler::preempt();
     // SAFETY: the timer stub passes the stack pointer below the nine registers it saved, so the code segment the CPU pushed is ten words above it.
     if unsafe { frame.add(10).read() } & 3 == 3 {
+        crate::user::unmap_expired();
         crate::user::stop_if_killed();
     }
 }
@@ -153,6 +155,32 @@ pub fn id() -> u32 {
     } else {
         read(ID) >> 24
     }
+}
+
+pub fn initial_id() -> u32 {
+    topology().map_or_else(|| __cpuid(1).ebx >> 24, |leaf| leaf.edx)
+}
+
+/// How many low APIC ID bits number the threads of one core: the SMT level of
+/// CPUID leaf 0xB or, on AMD CPUs without it, the threads per compute unit of
+/// leaf 0x8000001E; zero when the CPU reports neither.
+pub fn smt_bits() -> u32 {
+    if let Some(leaf) = topology().filter(|leaf| (leaf.ecx >> 8) & 0xff == 1) {
+        return leaf.eax & 0x1f;
+    }
+    if __cpuid(0x8000_0000).eax < 0x8000_001e || __cpuid(0x8000_0001).ecx & TOPOLOGY_EXTENSIONS == 0
+    {
+        return 0;
+    }
+    (((__cpuid(0x8000_001e).ebx >> 8) & 0xff) + 1)
+        .next_power_of_two()
+        .trailing_zeros()
+}
+
+fn topology() -> Option<CpuidResult> {
+    (__cpuid(0).eax >= 0xb)
+        .then(|| __cpuid_count(0xb, 0))
+        .filter(|leaf| leaf.ebx != 0)
 }
 
 pub fn x2apic() -> bool {

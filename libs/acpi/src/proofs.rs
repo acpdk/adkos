@@ -5,7 +5,7 @@ use super::{MAX_HOPS, amd_devices, parse_fadt, parse_madt, scope};
 fn dmar_device_scopes_from_firmware_never_overrun() {
     let bytes: [u8; 24] = kani::any();
     let len = kani::any_where(|len: &usize| *len <= 24);
-    let scopes = scope::<2>(&bytes[..len]);
+    let (scopes, _) = scope::<2>(&bytes[..len]);
     assert!(
         scopes
             .iter()
@@ -41,6 +41,6 @@ fn hostile_madt_entries_never_overrun() {
 fn ivrs_device_entries_from_firmware_never_overrun() {
     let bytes: [u8; 24] = kani::any();
     let len = kani::any_where(|len: &usize| *len <= 24);
-    let ranges = amd_devices::<4>(&bytes[..len]);
+    let (ranges, _) = amd_devices::<4>(&bytes[..len]);
     assert!(ranges.iter().flatten().all(|&(first, last)| first <= last));
 }

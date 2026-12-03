@@ -6,6 +6,7 @@ mod interrupts;
 mod port;
 mod serial;
 mod smp;
+mod speculation;
 mod user;
 
 use core::arch::asm;
@@ -14,12 +15,14 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_kernel::Fault;
 pub use apic::{
-    id as apic_id, message_address, start_timer, ticks, usage, wait_for_interrupt, x2apic,
+    id as apic_id, initial_id as initial_apic_id, message_address, start_timer, ticks, usage,
+    wait_for_interrupt, x2apic,
 };
 pub use context::{enable_interrupts, initial_frame, switch};
 pub use interrupts::{claim as claim_vector, take as take_interrupt};
 pub use serial::Serial;
 pub use smp::{MAX_CPUS, start_processors};
+pub use speculation::report_line as speculation;
 pub use user::{AddressSpace, LARGE, PAGE, enter_user, leave_user, set_kernel_stack, set_root};
 
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
@@ -57,6 +60,7 @@ pub fn init(physical_offset: u64) {
         NO_EXECUTE_FLAG.store(NO_EXECUTE, Ordering::Relaxed);
     }
     HAS_RDRAND.store(__cpuid(1).ecx & RDRAND != 0, Ordering::Relaxed);
+    speculation::detect();
     protect();
 }
 
@@ -76,6 +80,7 @@ fn protect() {
     unsafe {
         asm!("mov {scratch}, cr4", "or {scratch}, {wanted}", "mov cr4, {scratch}", wanted = in(reg) wanted, scratch = out(reg) _, options(nomem, nostack, preserves_flags));
     }
+    speculation::apply();
 }
 
 pub fn protections() -> [(&'static str, bool); 4] {
@@ -107,18 +112,23 @@ pub fn share_kernel_half(mut allocate: impl FnMut() -> Option<u64>) -> bool {
         })
 }
 
-pub fn random() -> u64 {
-    if HAS_RDRAND.load(Ordering::Relaxed) {
-        for _ in 0..16 {
-            let (value, ok): (u64, u8);
-            // SAFETY: RDRAND is reported by CPUID and only writes its output registers.
-            unsafe {
-                asm!("rdrand {}", "setc {}", out(reg) value, out(reg_byte) ok, options(nomem, nostack));
-            }
-            if ok != 0 && value != 0 && value != u64::MAX {
-                return value;
-            }
+pub fn hardware_random() -> Option<u64> {
+    if !HAS_RDRAND.load(Ordering::Relaxed) {
+        return None;
+    }
+    (0..16).find_map(|_| {
+        let (value, ok): (u64, u8);
+        // SAFETY: RDRAND is reported by CPUID and only writes its output registers.
+        unsafe {
+            asm!("rdrand {}", "setc {}", out(reg) value, out(reg_byte) ok, options(nomem, nostack));
         }
+        (ok != 0 && value != 0 && value != u64::MAX).then_some(value)
+    })
+}
+
+pub fn random() -> u64 {
+    if let Some(value) = hardware_random() {
+        return value;
     }
     // SAFETY: RDTSC exists on every x86_64 CPU and has no side effects.
     let mut value = unsafe { core::arch::x86_64::_rdtsc() };
@@ -170,7 +180,7 @@ pub fn cpu() -> usize {
 
 fn read_msr(msr: u32) -> u64 {
     let (low, high): (u32, u32);
-    // SAFETY: callers only read architectural MSRs that exist on every x86_64 CPU.
+    // SAFETY: callers only read MSRs that exist on every x86_64 CPU or that CPUID reports.
     unsafe {
         asm!("rdmsr", in("ecx") msr, out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags));
     }
@@ -178,7 +188,7 @@ fn read_msr(msr: u32) -> u64 {
 }
 
 fn write_msr(msr: u32, value: u64) {
-    // SAFETY: callers only write architectural MSRs with values that keep the CPU state valid.
+    // SAFETY: callers only write MSRs that exist on every x86_64 CPU or that CPUID reports, with values that keep the CPU state valid.
     unsafe {
         asm!("wrmsr", in("ecx") msr, in("eax") value as u32, in("edx") (value >> 32) as u32, options(nostack, preserves_flags));
     }

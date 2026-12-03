@@ -4,7 +4,9 @@
 # The stages of `cargo xtask ci-full` run as parallel jobs. On pull requests,
 # lint and host tests are left to ci-fast and each crate's Kani proofs run
 # only when something they build from changed; pushes to main, the nightly
-# schedule and manual runs prove everything. The `ci-full` job sums up.
+# schedule and manual runs prove everything. A pull request that changes only
+# Markdown files skips every job but the summary. The `ci-full` job sums up and
+# always reports, so it can stay a required check.
 name: ci-full
 
 on:
@@ -13,7 +15,8 @@ on:
   pull_request:
     branches: [main]
   schedule:
-    - cron: "30 2 * * *"
+    # Off the hour: GitHub delays or drops scheduled runs at busy times.
+    - cron: "47 2 * * *"
   workflow_dispatch:
 
 permissions:
@@ -28,6 +31,35 @@ env:
   SAVE_CACHE: ${{ github.event_name != 'pull_request' }}
 
 jobs:
+  # `code` is false only for a pull request whose changed files all end in
+  # `.md`, a rename counting as a deletion and an addition. Any doubt (an
+  # empty or failed diff) runs everything or fails.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          code=true
+          if [ "$EVENT" = pull_request ]; then
+            files=$(git diff --name-only --no-renames "origin/$BASE...HEAD")
+            # grep: 0 found a non-Markdown file, 1 found none, 2 or more failed.
+            status=0
+            grep -qvE '\.md$' <<<"$files" || status=$?
+            case $status in 0) ;; 1) code=false ;; *) exit "$status" ;; esac
+          fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
   checks:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -43,6 +75,8 @@ jobs:
       - run: cargo xtask ci-fast
 
   scenarios:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: scenarios (${{ matrix.profile }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -60,9 +94,14 @@ jobs:
           save-cache: ${{ env.SAVE_CACHE }}
           qemu: "true"
           tools: ""
+      # A missing tool fails here instead of skipping its scenarios.
       - run: cargo xtask scenarios ${{ matrix.profile == 'release' && '--release' || '' }}
+        env:
+          ADKOS_REQUIRE_TOOLS: "1"
 
   coverage:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -77,21 +116,65 @@ jobs:
       - run: cargo xtask coverage
 
   miri:
+    name: miri (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          cache-key: ci-full-miri
+          cache-key: ci-full-miri-${{ matrix.shard }}
           save-cache: ${{ env.SAVE_CACHE }}
           nightly: "true"
           tools: ""
-      - run: cargo xtask miri
+      - run: cargo xtask miri --shard "$SHARD/$SHARDS"
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+
+  loom:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: ci-full-loom
+          save-cache: ${{ env.SAVE_CACHE }}
+          tools: ""
+      - run: cargo xtask loom
+
+  timing:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: ci-full-timing
+          save-cache: ${{ env.SAVE_CACHE }}
+          tools: ""
+      - run: cargo xtask timing
 
   fuzz:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -118,6 +201,8 @@ jobs:
           if-no-files-found: ignore
 
   kani:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: kani (${{ matrix.crate }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -125,7 +210,7 @@ jobs:
       fail-fast: false
       # VERIFIED in xtask/src/main.rs; a unit test keeps the two in step.
       matrix:
-        crate: [libs/net, libs/acpi, libs/fs, libs/ring, kernel, libs/keys, libs/initrd, libs/bootinfo, libs/wire]
+        crate: [libs/net, libs/acpi, libs/fs, libs/gpt, libs/ring, kernel, libs/keys, libs/initrd, libs/bootinfo, libs/wire]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -150,7 +235,7 @@ jobs:
 
   ci-full:
     if: always()
-    needs: [checks, scenarios, coverage, miri, fuzz, kani]
+    needs: [changes, checks, scenarios, coverage, miri, loom, timing, fuzz, kani]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

@@ -35,8 +35,8 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
 (RFC 8032) and ML-DSA-65 (FIPS 204), checked against the RFC vectors and
 against keys and signatures made by OpenSSL. The loader embeds one hybrid
 public key (32 bytes of Ed25519 and 1952 of ML-DSA-65). The signed message is
-`adkos-boot-1`, a zero byte, the SHA-512 of the kernel and the SHA-512 of the
-initrd; `\adkos\signature` holds the Ed25519 signature followed by the
+`adkos-boot-2`, a zero byte, the release record, the SHA-512 of the kernel and
+the SHA-512 of the initrd; `\adkos\signature` holds the Ed25519 signature followed by the
 ML-DSA-65 signature (context `adkos`, 3373 bytes in all). Both must verify, so
 the images stay protected if either algorithm is broken. Any change to the
 kernel, the initrd or the signature stops the boot with `kernel or initrd
@@ -55,6 +55,23 @@ stored version. The kernel and initrd must then be signed by a boot key in
 the list that is not revoked. The verified list goes to the kernel in the boot
 information, and programs must be signed by one of its program keys.
 
+`\adkos\release` is the release record: the version of the base and its
+security floor, two little-endian `u64`, signed with the images. The loader
+refuses a record whose floor is above its version, and a version below the
+highest floor it has recorded, kept in the `AdkosBaseFloor` UEFI variable
+(boot services only, like the key list version), with `base version N is below
+the security floor M`; a higher floor raises it. The floor is not the version:
+a release that fixes nothing urgent keeps the old floor, so the previous
+release can still boot, and one that closes a vulnerability raises it so no
+earlier release ever runs again ([updates](updates.md)). Both variables are
+trusted only with exactly the boot-only attributes and their size; a variable
+of the same name created from the running system with other attributes is
+deleted and treated as absent, so it cannot block the loader from recording
+the real value. `cargo xtask` writes version 1 with floor 0, and the
+`enforces_the_base_security_floor` scenario boots version 3 with floor 2,
+version 2 (allowed by the floor), version 1 (refused), a record whose floor is
+above its version (refused) and a record edited after signing (refused).
+
 Rotating a signing key is publishing a new list, with a higher version, that
 adds the new key and revokes the old one; the root key stays offline.
 `cargo xtask` keeps a development root seed in `target/keys/boot.seed`
@@ -71,6 +88,62 @@ on the build host; it is not hardened against timing attacks.
 Not covered yet: the loader itself is trusted as it is, so its own signature
 by UEFI Secure Boot (with our key enrolled) and a measured boot into the TPM
 are still to come; the boot options in `\adkos\cmdline` are not signed.
+
+## Base slots (A/B)
+
+The base can live in two or more slots: GPT partitions of type
+`adkos-base-slot` (the 16 bytes of that name) on one disk, read through the
+firmware's block I/O with our own GPT code (`libs/gpt`, tested on the host and
+with Kani). The loader checks the header and entry checksums of both copies of
+the table, uses the primary and falls back to the backup, and writes every
+change to every valid copy. A copy counts only where the standard puts it (the
+primary at block 1 pointing to the last block, the backup at the last block
+pointing to block 1) with its entries inside its own metadata area (before the usable blocks for the primary, after them for the backup), and a
+backup whose layout differs from the primary is ignored, so a write never lands
+outside the table. A slot holds `adkos-slot-1` padded to 16 bytes,
+the kernel and initrd lengths, the release record, the boot signature at byte
+512, the kernel at byte 4096 and the initrd after it; lengths beyond the
+partition are refused.
+
+Each slot keeps its boot state in the type-specific attribute bits of its
+entry, as ChromeOS does: priority (bits 48 to 51), tries left (52 to 55),
+successful (56) and trying (57). The loader picks the bootable slot with the
+highest priority (successful, or with tries left); a slot that is not yet
+successful spends one try and is marked trying, and that change, with the
+clearing of any stale trying mark, is written before the slot is read (if it
+cannot be written the boot stops), so a release that never confirms runs out of tries
+and the previous slot boots again. A slot whose image, signature, release or
+kernel ELF is refused prints `slot N refused: <reason>` and loses its priority, unless it
+was successful, in which case it is only skipped for this boot so a passing
+read error cannot disable a good slot; if that refusal cannot be written the
+boot stops, so `files` never confirms a refused trial. The security floor is raised only by a
+successful slot, so a release on trial cannot lock out the one before it.
+
+The running system confirms the slot. The loader hands the kernel a token of
+the slot on trial (`base_slot` in the boot information: the unique partition
+GUID folded to 56 bits, 0 when no slot is on trial), and the kernel passes it to
+`files` above the block device count. `files` reads the table of every disk
+when it starts and marks successful only the trying slot whose token matches,
+flushing the disk before it reports it (`files confirmed base slot N`), so a
+trying mark left by an earlier boot, for example by a trial that crashed before
+a boot from the ESP files, is never confirmed. Nothing else changes the table, and the loader trusts it only to
+choose among signed releases at or above the floor. With no disk holding
+slots the loader boots the files on the ESP as before; more than one such disk
+stops the boot.
+
+`cargo xtask` builds a slot image from the ESP and a GPT disk with a
+protective MBR. The `boots_the_base_from_ab_slots` scenario boots an old
+release in slot 0 and a new one with a flipped byte in slot 1 (slot 1 refused
+and disabled, slot 0 boots), then a valid new release with one try (it boots
+on trial, `files` confirms it, the floor stays at 0), boots again (slot 1
+confirmed, floor raised to 2), and finally gives the old release the highest
+priority (refused below the floor, slot 1 boots).
+
+Not covered yet: a healthy boot means only that `files` started; a refused image's pages stay allocated until
+the kernel reclaims loader memory; the update client that writes a new slot; a table copy found invalid is not rewritten
+from the valid one; the slot disk is not tied to the disk the loader came
+from; and `files` confirms only disks the kernel hands it (virtio, NVMe, AHCI),
+so a trial on USB storage falls back once its tries run out.
 
 ## Signed programs
 
@@ -96,10 +169,18 @@ Not covered yet: per-user keys, and a TPM counter for the list version.
 
 | Virtual range | Maps | Rights |
 |---|---|---|
-| `0xffff_8000_0000_0000` + physical | All physical memory (at least 4 GiB): 1 GiB pages for each gibibyte that RAM fills entirely when the CPU has them (CPUID `pdpe1gb`), 2 MiB pages elsewhere, so no page spans memory of two cache types; the loader prints how many | read, write, no execute |
-| `0xffff_ffff_8000_0000` plus a random 2 MiB step inside 1 GiB (KASLR, from `RDRAND`; none without it) | Kernel segments, relocated by the loader, 4 KiB pages | per segment: code read and execute, rodata read, data read and write |
+| `0xffff_8000_0000_0000` plus a random 1 GiB step that keeps the window inside 64 TiB (KASLR), + physical | All physical memory (at least 4 GiB): 1 GiB pages for each gibibyte that RAM fills entirely when the CPU has them (CPUID `pdpe1gb`), 2 MiB pages elsewhere, so no page spans memory of two cache types; the loader prints how many | read, write, no execute |
+| `0xffff_c000_0000_0000` plus a random 2 MiB step inside 16 TiB (KASLR) | Kernel heap, mapped by the kernel as it grows | read, write, no execute |
+| `0xffff_e000_0000_0000` plus a random 2 MiB step inside 8 TiB (KASLR) | Kernel thread stacks, mapped by the kernel | read, write, no execute |
+| `0xffff_f000_0000_0000` plus a random 2 MiB step inside 8 TiB (KASLR) | Device registers the kernel uses (I/O APIC, interrupt tables), up to 256 pages | read, write, uncached |
+| `0xffff_ffff_8000_0000` plus a random 2 MiB step inside 1 GiB (KASLR) | Kernel segments, relocated by the loader, 4 KiB pages | per segment: code read and execute, rodata read, data read and write |
 | One unmapped page below the kernel stack | Guard: overflow raises a double fault on its own stack | none |
 | Lower half | The loader trampoline (read, execute) until the kernel unmaps the whole half, so null pointers fault | none after boot |
+
+Every KASLR step comes from `RDRAND`; without it each region stays at its base.
+The loader chooses the kernel image and the physical window and passes the
+window's start in the boot information; the kernel chooses its heap, stacks and
+register pages before its first allocation.
 
 ## Boot information (`libs/bootinfo`)
 
@@ -107,11 +188,18 @@ All addresses are virtual, inside the physical memory window.
 
 | Field | Meaning |
 |---|---|
-| `magic`, `version` | Protocol identity; the kernel refuses anything else |
+| `magic`, `version` | Protocol identity; the kernel refuses another magic or a version below 6 |
 | `memory_map` | Sorted, merged `MemoryRegion` table |
 | `command_line` | UTF-8 boot options |
 | `physical_offset` | Base of the physical memory window |
 | `acpi_rsdp` | Physical address of the ACPI RSDP, or 0 |
+| `base_slot` | Token of the base slot on trial, or 0 (see [base slots](#base-slots-ab)) |
+
+From version 6 the structure only grows at its end: a kernel accepts any
+version from 6 on and reads the fields it knows, so the loader on the ESP,
+which slots do not replace, boots every slot built since. A version 5 kernel is
+refused; slots with one existed only in tests, since no update client has
+installed a slot yet.
 
 Memory kinds: `Usable`, `Kernel`, `Bootloader` (reclaimable once the kernel no
 longer needs the boot information), `AcpiReclaimable`, `AcpiNonVolatile`,
@@ -147,8 +235,13 @@ jumps to the kernel. There it switches to the kernel page tables and its own
 stack, GDT, TSS with a double fault stack, and starts its local APIC timer in
 the same mode as the bootstrap CPU. After 10 of its own ticks it reports ready,
 stops its timer and halts. The kernel reports `cpus=` (enabled in the MADT)
-and `online=` (CPUs that reported ready). Up to 64 CPUs are started; xAPIC
-mode cannot address APIC IDs above 255.
+and `online=` (CPUs that reported ready). Only the first thread of each core
+is started (the SMT level of CPUID leaf 0xB, or leaf 0x8000001E on AMD CPUs
+without it, says which APIC ID bits number the threads), so two processes never
+run at once on siblings that share buffers. A CPU or hypervisor that reports
+neither leaf is taken as one thread per core, and a guest trusts the topology
+its hypervisor reports. Up to 64 CPUs are
+started; xAPIC mode cannot address APIC IDs above 255.
 
 Each of those stacks sits above an unmapped guard page, so an overflow raises a
 double fault on that CPU's own fault stack. If a CPU does not arrive, no
@@ -159,7 +252,7 @@ CPUs halt until the scheduler exists.
 
 `core` owns the frame allocator behind a spin lock that also disables
 interrupts, and provides the global allocator for Rust's `alloc` crate. The
-heap lives in its own virtual range starting at `0xffff_c000_0000_0000`. Every
+heap lives in its own virtual range, at a random start (see the table above). Every
 request is rounded up to a power of two (at least 16 bytes and at least its
 alignment) and served from a free list per size. An empty list is refilled by
 mapping fresh frames into the range with 4 KiB pages (read, write, no execute):
@@ -175,7 +268,7 @@ run reuses the memory of the first without mapping more.
 ## Threads and scheduling
 
 Kernel threads run on every CPU from one global run queue. Each thread has a
-64 KiB stack in its own virtual range starting at `0xffff_e000_0000_0000`,
+64 KiB stack in its own virtual range, at a random start,
 above an unmapped guard page, and stacks of finished threads are reused. A
 switch saves the callee-saved registers on the old stack and loads the new
 stack pointer; the thread that was switched out is put back on the queue (or
@@ -213,6 +306,15 @@ kernel stack of the next thread on every switch.
   and boot prints which ones are active (`adkos: protections ...`). The kernel
   never reads user memory through user addresses: it checks each page in the
   process tables and copies it through the physical window.
+- **Speculation.** The boot processor reads CPUID and `IA32_ARCH_CAPABILITIES`
+  and every CPU applies what they ask for (`adkos-kernel::speculation` decides,
+  with host tests): enhanced IBRS (Intel) or automatic IBRS (AMD) so user
+  branch predictions do not steer the kernel, `BHI_DIS_S` against branch
+  history injection, IBPB and a refilled return stack whenever another
+  process's address space is loaded, and VERW before every return to user
+  mode against MDS-class leaks and AMD TSA. Boot prints them
+  (`adkos: speculation ibrs=... bhi=... ibpb=... verw=...`); what is still
+  missing is listed in Known debt.
 - **Syscalls.** `int 0x80` (the only gate user code may raise) takes the call
   number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and
   returns in `rax`; negative values are errors. Only `queue`, `submit` and
@@ -221,28 +323,39 @@ kernel stack of the next thread on every switch.
   entries in order and writes their results to the completion queue; each
   entry carries the call number and up to four arguments. Calls act on
   handles that carry rights: `write`, `duplicate` (rights can only shrink,
-  and an optional clock deadline revokes the copy), `close`, `send`,
+  and an optional clock deadline revokes the copy and closes the memory
+  mapped through it), `close`, `send`,
   `receive`, `wait`, `map`, `describe`, `port_in`, `port_out` (1, 2 or 4
   bytes), `query`, `spawn`, `load`, `kill` and `pressure` on a process
   handle; `version`, `yield`, `clock`, `entropy`, `allocate`, `share`,
-  `channel` and `pressure` for the caller itself need none. The numbers, rights
+  `channel`, `pressure` and `free` for the caller itself need none. The numbers, rights
   and errors live in `libs/abi`, versioned.
   Denied calls, bad handles and expired handles are written to the audit log.
 - **Heap.** `allocate` maps 1 to 1024 fresh pages (4 MiB), cleared, writable
   and never executable, at a random address, and counts them, together with
-  shared memory and DMA pages, against the process's memory budget. Services
-  started at boot have no budget of their own. A parent grants each program
-  it launches a budget out of its own when it calls `spawn` or `load`, and
-  gets it back when the program ends; asking for none gives a sixteenth of the
-  free memory, never more than the parent has left. The shell grants one with
-  `run <program> ... memory <MiB>`. No allocation may leave less than 8 MiB free for the
+  shared memory and DMA pages, against the process's memory budget. The
+  kernel gives each service started at boot a share of the memory free at
+  boot: half to the shell, which lends from it to the programs it runs, a
+  quarter to `files`, an eighth to `users` and a sixteenth to every other
+  service. A parent grants each program it launches a budget out of its
+  own when it calls `spawn` or `load`, and gets it back when the program
+  ends, less what the program still has out: its queued messages and its
+  shared memory stay charged to the parent until they are received or
+  freed. Asking for none gives a sixteenth of the free memory, never more
+  than the parent has left. The shell grants one with `run <program> ...
+  memory <MiB>`. Shared memory stays charged to its creator until its
+  frames are freed, and a restarted service keeps being charged for what
+  its last run lent. No allocation may leave less than 8 MiB free for the
   kernel. Going over is audited. An allocation of 2 MiB or more starts on a
   2 MiB boundary, and each whole 2 MiB of it is one large page when the frame
   allocator has 512 free frames aligned to their size; anything else, and
   every page when no such run is free, is a 4 KiB page. A process that got
   large pages is reported as `adkos: process <id> large-pages=<n>` when it
-  ends. The pages are
-  freed with the process.
+  ends. `free` returns any whole pages of an allocation, which leave the
+  budget and the address space at once, with the page tables they emptied; a
+  large page goes back only whole, and the page holding the registered
+  system call queue is never freed. The user runtime gives back freed blocks
+  of 64 KiB or more. The rest is freed with the process.
 - **Memory pressure.** `pressure` returns a handle (read, duplicate,
   transfer) that tells how tight memory is for the caller, or for a child
   through its process handle: `none`, `low` when the process has used three
@@ -312,11 +425,12 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   access, so no process gets I/O privilege. `input` gets the PS/2 controller
   (read and write) and the serial port (read only, the kernel still writes
   logs there), sleeps until one of them interrupts, translates PS/2 scancodes (set 1, US layout with
-  shift) and sends each key over a channel to the shell.
+  shift) and sends each key to the shell as a `key` event of
+  the `input` protocol (`idl/input.adl`).
 
 - **Text on screen.** After its self-test, `display` clears the framebuffer
-  and becomes the text console: it receives lines over a channel (screen
-  protocol) and draws them with an 8x8 font (`libs/console`, scaled 2x from
+  and becomes the text console: it receives lines over a one-way channel (the
+  `screen` protocol, `idl/screen.adl`) and draws them with an 8x8 font (`libs/console`, scaled 2x from
   1024 pixels wide), wrapping long lines and scrolling. Scrolling moves the pixels up one text
   row in a single copy and clears the last row, instead of redrawing glyphs. The shell sends every line it prints to the screen
   as well as to the serial port.
@@ -358,28 +472,43 @@ multi-function devices) and lists each function under `/dev` as
   The boot check supervises the code-writing fault program with two restarts
   and expects `restarted 1 of 2`, `2 of 2` and then the final kill.
 - **Block driver.** For every legacy virtio block device (`1af4:1001`, up to
-  four) the kernel sizes its I/O BAR, turns on I/O decoding and bus mastering,
-  and starts a `block` process with a ports handle for that BAR, a DMA handle
-  and the console. Ports accept 1, 2 and 4 byte accesses, aligned and inside
-  the range.
+  four) the kernel sizes its I/O BAR, turns on I/O decoding and starts a
+  `block` process with a ports handle for that BAR, a DMA handle and the
+  console. Ports accept 1, 2 and 4 byte accesses, aligned and inside the range.
+- **Bus mastering.** A claimed device gets bus mastering, and so DMA, only
+  once the IOMMU has isolated it, or when the machine has no IOMMU. Otherwise
+  the kernel clears any bus mastering the firmware left on, prints
+  `dma refused` with its address, and the driver gets no DMA. A DMAR or IVRS
+  table the kernel cannot read still counts as an IOMMU, and then no device
+  falls back to an include-all unit.
 - **DMA memory.** `map` on a DMA handle allocates 1 to 16 physically
   contiguous frames, clears them, maps them writable and never executable at
   a random address, and returns their physical address too. They are freed
   with the process.
 - **Driver.** `block` sets up one virtqueue and sends each request as one
   descriptor chain, polling the used ring. It reads the first page, reports the
-  size and the start of sector 0, then serves the block protocol (4) on a lane
-  (`user::lane`, two 8 KiB shared-memory rings per client with a channel
-  message as the doorbell): `size`, `read <sector> <count>` and
-  `write <sector> <count> <data>` for 1 to 8 sectors (`adkos_abi::block`),
-  answered with `done` or `failed`. `nvme` and `ahci` serve the same protocol
-  and move each request in one command. The device
-  is reset before the driver exits, so it can no longer reach the DMA memory
-  that is freed with the process.
+  size and the start of sector 0, then serves the `block` protocol of
+  `idl/block.adl` (`adkos_user::block`): `size`, `read`, `write` and
+  `flush` travel on a lane (`user::lane`, the `lane` protocol of
+  `idl/lane.adl`: two 8 KiB shared-memory rings per client with `kick` on the
+  channel as the doorbell). Sectors travel inside the messages, up to 7 per call, so the
+  protocol works with copies alone; a local client such as `files` lends one
+  shared page with `buffer` on the channel, and then up to 8 sectors per call
+  move through that page instead. The driver answers `hello` too. A client that sends what does not
+  decode gets an error, and one that stops reading its answers only loses
+  them: the driver keeps serving. `nvme` and `ahci` serve the same protocol
+  and move each request in one command. `flush` answers once the disk's
+  write cache is on stable storage: a virtio flush request when the device
+  offers `VIRTIO_BLK_F_FLUSH` (without it the device writes through and
+  nothing is sent), the NVMe flush command, or ATA `FLUSH CACHE EXT`, each
+  given up to 60 s. A request that times out may still own the driver's
+  buffers, so the driver then refuses every later request. The device is reset
+  before the driver exits, so it can no longer reach the DMA memory that is
+  freed with the process.
 
-Each driver's DMA is confined to its own IOMMU domain (Intel VT-d, with
-interrupt remapping where every unit supports it, or AMD-Vi); the limits are
-in [Known debt](FOUNDATIONS.md#known-debt). Without an IOMMU a driver with a
+Each driver's DMA is confined to its own IOMMU domain (Intel VT-d or AMD-Vi,
+with interrupt remapping where every unit supports it); the limits are
+in [Known debt](debt.md#known-debt). Without an IOMMU a driver with a
 DMA handle can make its device reach any memory, so DMA is only given to
 drivers.
 
@@ -416,16 +545,18 @@ key repeat, and keyboards that only speak the report protocol.
 
 ## File system
 
-`libs/fs` is our own file system (`adkfs` v2, format 5) on 512-byte blocks
+`libs/fs` is our own file system (`adkfs` format 5) on 512-byte blocks
 with 64-bit block numbers, tested on the host. Block 0 holds the magic, the
 size, the inode count, the journal length, the head of the orphan list and
 the 128-bit key of the directory hash, then come the journal, the
 free-block bitmap and the inode table. An inode takes 128 bytes and maps its
 data with extents, five inline and the rest in chained extent blocks. A
 directory is a hash trie of 16-way nodes over leaves of names up to 255 bytes,
-indexed by SipHash-2-4 of the name under the volume's key (`Fs::format_with_key`;
-`Fs::format` uses an all-zero key); the root is inode 0. Format 5 is not
-compatible with format 4, whose hash had no key: older volumes are refused. Writing replaces the whole content, spread over several
+indexed by SipHash-2-4 of the name under the volume's key (`files` draws it from `entropy`;
+`Fs::format` uses an all-zero key); the root is inode 0. A format 4
+volume, whose hash had no key, still mounts and keeps hashing names with
+unkeyed FNV-1a, so it stays readable by both releases; it is never converted
+in place, and only new volumes get a key. Older formats are refused. Writing replaces the whole content, spread over several
 transactions and swapped in atomically; writing at an offset extends or
 changes part of a file; `rename` is atomic; removing a directory needs it
 empty, and large removals survive a crash through an orphan list. A cache of
@@ -434,33 +565,41 @@ request (`Device::read_blocks`), a failed page read falls back to the one
 block, and writes go through to the disk and update the cached page.
 
 Every create, write and remove is one transaction. Its blocks are kept in
-memory, then written to the journal, which is two descriptor blocks with the
+memory, then written to the journal, which is four descriptor blocks with the
 target block numbers and a CRC-32 over the descriptor and the data, followed
-by the data. Only then are the blocks written in place and the descriptor
-cleared. Mounting replays a journal whose checksum matches and ignores any
-other, so a crash leaves either the old or the new state. A transaction
-holds at most 253 blocks or the journal length, whichever is smaller. A failed operation
-changes nothing on disk. The disk's write cache is not flushed yet, so the
-guarantee holds only for devices that write in order.
+by the data. A flush puts the journal on stable storage; only then are the
+blocks written in place, and a second flush comes before the descriptor is
+cleared. Between two flushes a disk with a write cache may land writes in any
+order, torn or not at all, and the checksum turns away a journal that did not
+land whole. Mounting replays a journal whose checksum matches and ignores any
+other, so a power loss leaves either the old or the new state, and once the
+first flush returns the new one. Replaying flushes the blocks it wrote before
+it clears the descriptor, and formatting flushes before and after it writes
+the superblock. A transaction holds at most 253 blocks or the journal length,
+whichever is smaller. An operation refused before it writes changes nothing on
+disk. A failed write or flush stops the volume: the next mount finds the old
+state, or the new one if the journal's flush had returned.
 
 The `files` process holds one lane to each block driver and a channel to the
 shell. It mounts the first disk with a file system, and formats a disk only
 when its first sector starts with `adkos-scratch`, so a real disk is never
-written by accident. It serves the file protocol (5): `list`, `get`, `new`,
-`new directory`, `set`, `remove`, `rename`, `write` and `map`, each with a path relative to `/file`, a
-zero byte and the data. `get` takes an optional 4- or 8-byte little-endian offset
-as its data and answers with up to one message of content from there, so
-larger files are read in pieces. `write` takes an 8-byte offset, at most the
-file's size, and the bytes to write there, in as many transactions as they
-need, so larger files are written in pieces. `map` answers with the file's
-size (8 bytes) and moves a shared-memory handle without the write right that
-holds a copy of the file, up to 1 MiB (256 shared pages); mapping it gives a
-read-only view, and a store into it faults. `files` keeps up to eight such
-copies and hands the same one to every reader until any request other than
-`list` or `get` drops them all, so a copy is a snapshot: later writes do not
-change it, and the next `map` makes a new one. The shell forwards `map` for
-files lent from `/file` only. The answer is `done` with the records or
-content, or `failed` with the error name.
+written by accident. It serves the `file` protocol of `idl/file.adl` over the
+[wire format](wire.md): `list`, `get`, `new`, `new_directory`, `set`, `remove`,
+`rename`, `write` and `map`, each with a path relative to `/file`. `list`
+answers a page of at most twelve entries from a given index, and whether more
+follow, so a directory of any size is listed in pages; a file lists as
+itself. `get` answers up to 3 KiB of content from an offset, so larger files
+are read in pieces. `write` takes an offset, at most the file's size, and up
+to 3 KiB to write there, so larger files are written in pieces. `map` answers
+with the file's size and lends a shared-memory handle without the write right
+that holds a copy of the file, up to 1 MiB (256 shared pages); mapping it
+gives a read-only view, and a store into it faults. `files` keeps up to eight
+such copies and hands the same one to every reader until any request other
+than `list` or `get` drops them all, so a copy is a snapshot: later writes do
+not change it, and the next `map` makes a new one. The shell forwards `map`
+for files lent from `/file` only. A failure answers with the `Failure` code
+of the file system error, which the shell prints by name; a request that does
+not decode answers with a common status code, and `files` goes on serving.
 
 The boot scenarios attach a 1 MiB scratch disk next to the boot disk: both
 block drivers must report and `files` must format the scratch disk.
@@ -472,10 +611,10 @@ request answers `Denied`.
 ## Encrypted users and the TPM
 
 `libs/crypto` is our own AES-256 (and XTS), SHA-256, BLAKE2b, Argon2id (one
-lane), HMAC-SHA-512, a one-block HKDF and `seal`/`open` (AES-256-CTR, then
-HMAC-SHA-512 over the nonce and ciphertext cut to 32 bytes, compared in
-constant time). Its tests check the published vectors and values computed
-with Python's `cryptography` and `hashlib`.
+lane), HMAC-SHA-512, P-256 ECDH in constant time, a one-block HKDF and
+`seal`/`open` (AES-256-CTR, then HMAC-SHA-512 over the nonce and ciphertext
+cut to 32 bytes, compared in constant time). Its tests check the published
+vectors and values computed with Python's `cryptography` and `hashlib`.
 
 After verifying the kernel and initrd, the loader extends PCR 12 with the
 public key that verified them, through the firmware's TCG2 protocol when it
@@ -495,7 +634,8 @@ After unsealing it, `users` extends PCR 15 and checks that a second unseal
 fails, so no later program can get the secret before a reboot. Without a TPM
 the machine secret is zero and only the password protects the keys.
 
-`files` asks `users` for the volume key before mounting (volume protocol 9):
+`files` asks `users` for the volume key before mounting, with one call of the
+`volume` protocol of `idl/volume.adl` (`none`, `new` or `open`):
 
 - a disk whose first sector starts with `adkos-scratch` is formatted
   encrypted: `users` makes and seals a new machine secret, `files` writes
@@ -507,20 +647,28 @@ the machine secret is zero and only the password protects the keys.
 - a plain `adkfs` disk mounts unencrypted (`encrypted=no`), and `users` keeps
   its sealed blob in `/file/users/machine`.
 
-The shell talks to `users` over the account protocol (8):
+The shell talks to `users` over the `account` protocol of `idl/account.adl`,
+whose failures are a typed code that the shell prints as a short reason
+(`wrong password`, `locked`, `not found`), while `users` keeps the detailed
+one to itself:
 `do /user/<name> create <password>`, `do /user/<name> unlock <password>`,
 `do /user/<name> lock`, `do /user/<name> password <old> <new>`,
 `set /user/<name>/<file> <text>` and
 `get /user/<name>/<file>`. It echoes those lines with the password replaced by
 `***`. Every boot scenario expects `users ok tpm=no`; the
-`keeps_users_encrypted_with_a_tpm` scenario (skipped without swtpm) attaches a
+`keeps_users_encrypted_with_a_tpm` scenario (skipped without swtpm, except in
+CI, which installs it and sets `ADKOS_REQUIRE_TOOLS` so that a missing tool
+fails the run) attaches a
 `tpm-tis` backed by swtpm and a blank scratch disk, expects the measurement,
 an encrypted format and `users ok tpm=yes`, creates a user, stores a note,
 locks, fails with a wrong password, unlocks, reads the note back, checks that
 the shell cannot read `/file/users`, hits the attempt limit, changes the
 password and unlocks with the new one, and checks that neither the note, the
 file system magic, the names nor the passwords reach the disk or the console
-in clear text.
+in clear text. `users` creates each user's attempt counter with the user, records
+each attempt before it checks the password, and refuses the attempt when the
+counter cannot be written; `throttles_passwords_on_a_full_volume` fills the
+volume and still expects the attempt limit, and the right password afterwards.
 
 ### Sessions, the powerbox and confirmations
 
@@ -528,8 +676,12 @@ The shell is the session: it holds the only channels to `files` and `users`,
 and every program it starts gets just the console and a channel back to the
 shell (handle 1). `run <program> [number] with <path>` is the powerbox: the
 person picks one file under `/file` or `/user/<name>`, and the shell answers
-`get` and `set` from that child (file protocol with an empty path) for that
-file only, and `write` too for a file under `/file`; any request that names a path, or comes from a child given no file,
+`get`, `set` and `write` from that child (`file` requests with an empty path)
+for that file only, and `map` too for a file under `/file`; for a file under
+`/user/<name>` it turns them into the `account` calls `get`, `set` and
+`write`, and `users` opens the sealed file, writes at the offset (at most its
+size, at most 256 bytes in all) and seals it again in the same class; any
+request that names a path, or comes from a child given no file,
 answers `Denied`. `shout`, an allowed program, tries another path, then
 reads its file, writes it back in capitals and appends `!` with `write_at`; the boot scenarios run it on
 `/file/shout.txt`, and the TPM scenario on an encrypted note.
@@ -582,18 +734,24 @@ checksum before it trusts a byte, and drops IPv4 fragments.
 - **DNS.** Names of up to 253 bytes resolve to an IPv4 address (A records)
   through the server the DHCP lease names, which `set /net/dns` can replace.
 
-**Sockets.** `net` serves the socket protocol (6) to any program the shell
-hands a network channel, one request and one answer at a time; a program opens
-a lane on that channel (`app::Network`) so payloads skip the kernel, while the
-shell's own calls and handle moves stay on the channel: `listen`,
-`accept`, `connect`, `read`, `write` and `close` for TCP, and `bind`,
-`receive from` and `send to` for UDP. Every port and connection belongs to the
-client that claimed or opened it: another client cannot listen or bind on the
-same port, accept on it, or read, write or close the connection, and gets the
-same answer as for one that does not exist. A connection is named
-by its slot and a generation number, so a stale name never reaches a newer
-connection. Nothing is pushed to the client: it asks, and an empty answer
-means nothing is waiting yet.
+**Sockets.** `net` serves the socket protocol of `idl/socket.adl` to any
+program the shell hands a network channel, one request and one answer at a
+time, keeps the level each channel's first request fixes (`hello` or the
+first level), and answers bad requests and a late `hello` instead of stopping. A program
+opens a lane on that channel (`app::Network`) so payloads skip the kernel; the
+lane carries every call but `open` and `network`, which lend channels, while
+the shell's own calls stay on the channel: `listen`, `accept`, `connect`,
+`read`, `write`, `writable` and `close` for TCP, `bind`, `receive_from` and
+`send_to` for UDP, and `resolve` and `server` for names. Failures are typed
+(`refused`, `closed`, `unreachable`, `not_found`, `timed_out`). Every port and
+connection belongs to the client that claimed or opened it: another client
+cannot listen or bind on the same port, accept on it, or read, write or close
+the connection, and gets the same answer as for one that does not exist. A
+connection is named by its slot and a generation number, so a stale name never
+reaches a newer connection. Nothing is pushed to the client: it asks, and an
+empty answer means nothing is waiting yet; `connect`, `read`, `writable` and
+`resolve` take a patience in milliseconds (at most 30 s) and `net` answers them
+once something happens or the patience runs out.
 
 The `echo` program is the first client. It listens on TCP and UDP port 7 and
 sends every byte back. `net` reports `net ok mac=... ip=... mask=...

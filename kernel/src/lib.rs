@@ -4,11 +4,13 @@
 extern crate alloc;
 
 pub mod amd_iommu;
+pub mod cores;
 pub mod iommu;
 mod memory;
 pub mod pci;
 pub mod process;
 mod random;
+pub mod speculation;
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -23,7 +25,8 @@ pub use memory::{FRAME_SIZE, Frame, FrameAllocator, LARGE_FRAMES, MemorySummary}
 
 const DMA_PROBE: (u16, u16) = (0x1234, 0x11e8);
 const CHECKED_FRAMES: usize = 8;
-const HEAP_CHECK_ITEMS: u64 = 65_536;
+/// Fewer under Miri, which runs the heap check on every simulated boot.
+const HEAP_CHECK_ITEMS: u64 = if cfg!(miri) { 4_096 } else { 65_536 };
 const IMPOSSIBLE_ALLOCATION: usize = 1 << 43;
 const THREADS: usize = 16;
 const THREAD_CHECK_SECONDS: u64 = 10;
@@ -97,6 +100,7 @@ pub trait Platform: Write {
     fn message(&mut self, pci: &process::Pci, owner: u32) -> Option<(u64, u8)>;
     fn legacy_interrupt(&mut self, line: u8, owner: u32) -> Option<u8>;
     fn isolate(&mut self, pci: &process::Pci) -> bool;
+    fn allows_dma(&mut self, pci: &process::Pci) -> bool;
     fn probe_isolation(&mut self, pci: &process::Pci) -> Option<(bool, bool)>;
 }
 
@@ -120,6 +124,8 @@ pub struct Boot<'a> {
     pub display: Option<process::Display>,
     pub hardware: Option<Hardware>,
     pub program_keys: &'static [u8],
+    /// Token of the base slot on trial, handed to `files` so it confirms only that slot.
+    pub base_slot: u64,
 }
 
 pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
@@ -177,6 +183,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 boot.display,
                 adkos_keys::List::parse(boot.program_keys).map(|(keys, _)| keys),
                 hardware.tpm,
+                boot.base_slot,
             ) {
                 Ok(started) => writeln!(platform, "adkos: drivers started {started}")?,
                 Err(error) => writeln!(platform, "adkos: drivers failed: {error:?}")?,
@@ -341,7 +348,7 @@ const FAULT_RESTARTED: u32 = 4;
 const FAULT_RESTARTS: u8 = 2;
 const DRIVER_RESTARTS: u8 = 3;
 const SERVICE: process::Quota = process::Quota {
-    pages: process::UNBOUNDED,
+    pages: 0,
     handles: 1024,
     messages: 256,
     programs: 64,
@@ -403,6 +410,19 @@ const AHCI_BAR: u8 = 0x24;
 const KEYBOARD_PORTS: (u16, u16) = (0x60, 5);
 const SERIAL_PORTS: (u16, u16) = (0x3f8, 6);
 
+fn service(free: u64, id: u32) -> process::Quota {
+    let share = match id {
+        SHELL => 2,
+        FILES => 4,
+        USERS => 8,
+        _ => 16,
+    };
+    process::Quota {
+        pages: free / share,
+        ..SERVICE
+    }
+}
+
 fn driver(id: u32, pci: &process::Pci) -> &'static str {
     match pci.class {
         NVME_CLASS => "nvme",
@@ -443,6 +463,7 @@ fn start_drivers(
     display: Option<process::Display>,
     program_keys: Option<adkos_keys::List<'static>>,
     tpm: Option<(u64, bool)>,
+    base_slot: u64,
 ) -> Result<String, UserCheckError> {
     use process::{Object, Rights};
     let functions = pci::enumerate(platform);
@@ -465,11 +486,12 @@ fn start_drivers(
         .map(|&(_, name)| program(initrd, name))
         .collect::<Result<Vec<_>, _>>()?;
     let (isolated, interrupts) = protect(platform, &hardware, &functions);
+    let free = platform.free_frames() as u64;
     platform.system(&mut |system| {
         let [keys, reader] = system.channel();
         let both = Rights::READ.with(Rights::WRITE);
         for &(id, _) in &drivers {
-            system.create(id, SERVICE);
+            system.create(id, service(free, id));
         }
         terminal(system, keys, reader);
         system.programs(initrd, program_keys);
@@ -531,7 +553,7 @@ fn start_drivers(
         }
     });
     let arguments = [
-        (FILES, blocks as u64),
+        (FILES, files_argument(blocks, base_slot)),
         (USERS, tpm.map_or(0, |(_, crb)| 1 + u64::from(crb))),
     ];
     launch(platform, &drivers, images, &arguments, &interrupts)?;
@@ -621,6 +643,13 @@ fn hardware(
     (hardware, blocks, net)
 }
 
+/// `files` gets the number of block devices in the low byte and the base slot
+/// token above it.
+fn files_argument(blocks: usize, base_slot: u64) -> u64 {
+    let blocks = u64::try_from(blocks).unwrap_or(u64::MAX).min(0xff);
+    blocks | (base_slot & ((1 << 56) - 1)) << 8
+}
+
 fn summary(display: bool, blocks: usize, net: bool, counts: [usize; 3]) -> String {
     let answer = |present: bool| if present { "yes" } else { "no" };
     let [pci, isolated, interrupts] = counts;
@@ -638,10 +667,19 @@ fn protect(
     hardware: &[Driven],
     functions: &[process::Pci],
 ) -> (usize, Vec<(u32, u8)>) {
-    let isolated = hardware
-        .iter()
-        .filter(|(_, _, pci)| platform.isolate(pci))
-        .count();
+    let mut isolated = 0;
+    for (_, _, pci) in hardware {
+        isolated += usize::from(platform.isolate(pci));
+        let allowed = platform.allows_dma(pci);
+        pci::set_bus_master(platform, pci, allowed);
+        if !allowed {
+            let _ = writeln!(
+                platform,
+                "adkos: dma refused for {:02x}:{:02x}.{}",
+                pci.bus, pci.device, pci.function
+            );
+        }
+    }
     probe_isolation(platform, functions);
     let mut interrupts: Vec<_> = hardware
         .iter()
@@ -723,11 +761,12 @@ fn check_user(
         .iter()
         .map(|&(_, name, _, _)| program(initrd, name))
         .collect::<Result<Vec<_>, _>>()?;
+    let free = platform.free_frames() as u64;
     platform.system(&mut |system| {
         let [left, right] = system.channel();
         let both = process::Rights::READ.with(process::Rights::WRITE);
         for (id, ..) in PROCESSES {
-            system.create(id, SERVICE);
+            system.create(id, service(free, id));
             system.watch(id);
             if id != PONG {
                 system.grant(id, process::Object::Console, process::Rights::ALL);
@@ -816,9 +855,11 @@ fn check_heap(platform: &impl Platform) -> Result<usize, HeapCheckError> {
         return Err(HeapCheckError::Grew { before, after });
     }
     let frames = platform.free_frames();
-    if Vec::<u8>::new()
-        .try_reserve_exact(IMPOSSIBLE_ALLOCATION)
-        .is_ok()
+    // Miri stops on an allocation it cannot make instead of failing it.
+    if !cfg!(miri)
+        && Vec::<u8>::new()
+            .try_reserve_exact(IMPOSSIBLE_ALLOCATION)
+            .is_ok()
         || platform.free_frames() != frames
     {
         return Err(HeapCheckError::FailedAllocationKeptFrames);
@@ -884,7 +925,7 @@ mod tests {
         forgetful: bool,
         injected: Option<Fault>,
         ticks: u64,
-        frames: Option<FrameAllocator<'static>>,
+        frames: KeptFrames,
         growing_heap: bool,
         spawned: usize,
         heap_reads: std::cell::Cell<usize>,
@@ -897,6 +938,7 @@ mod tests {
         routed: bool,
         masks: HashMap<u32, u32>,
         launched: Vec<(u32, u64)>,
+        iommu: Option<Vec<u8>>,
     }
 
     #[derive(Clone, Copy, PartialEq)]
@@ -914,12 +956,45 @@ mod tests {
         kind: MemoryKind::Usable,
     }];
 
+    /// Free maps of finished fakes, held by a static so Miri does not count
+    /// them as leaks: the allocator borrows its map for `'static`.
+    static KEPT: std::sync::Mutex<Vec<&'static mut [u64]>> = std::sync::Mutex::new(Vec::new());
+
+    #[derive(Default)]
+    struct KeptFrames(Option<FrameAllocator<'static>>);
+
+    impl Drop for KeptFrames {
+        fn drop(&mut self) {
+            if let Some(frames) = self.0.take() {
+                KEPT.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(frames.into_map());
+            }
+        }
+    }
+
+    /// Leaks `value` into a static, so it lives for `'static` without counting
+    /// as a leak under Miri.
+    pub(crate) fn keep(value: Vec<u8>) -> &'static [u8] {
+        static KEPT_BYTES: std::sync::Mutex<Vec<&'static [u8]>> = std::sync::Mutex::new(Vec::new());
+        let bytes: &'static [u8] = value.leak();
+        KEPT_BYTES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(bytes);
+        bytes
+    }
+
+    pub(crate) fn keep_str(value: String) -> &'static str {
+        core::str::from_utf8(keep(value.into_bytes())).unwrap()
+    }
+
     impl FakePlatform {
         fn with_memory(memory: &'static [MemoryRegion]) -> Self {
             let storage = FrameAllocator::storage(memory).unwrap();
             let words = vec![0; FrameAllocator::words(memory)].leak();
             Self {
-                frames: Some(FrameAllocator::new(memory, words, &storage)),
+                frames: KeptFrames(Some(FrameAllocator::new(memory, words, &storage))),
                 ..Self::default()
             }
         }
@@ -929,7 +1004,7 @@ mod tests {
         }
 
         fn frames(&mut self) -> &mut FrameAllocator<'static> {
-            self.frames.as_mut().unwrap()
+            self.frames.0.as_mut().unwrap()
         }
     }
 
@@ -958,7 +1033,7 @@ mod tests {
 
         fn yield_now(&mut self) {
             self.ticks += 1;
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
 
         fn allocate_frame(&mut self) -> Option<Frame> {
@@ -970,7 +1045,7 @@ mod tests {
         }
 
         fn free_frames(&self) -> usize {
-            self.frames.as_ref().unwrap().free_frames()
+            self.frames.0.as_ref().unwrap().free_frames()
         }
 
         fn heap_mapped(&self) -> usize {
@@ -1043,8 +1118,14 @@ mod tests {
             }
         }
 
-        fn isolate(&mut self, _: &process::Pci) -> bool {
-            false
+        fn isolate(&mut self, pci: &process::Pci) -> bool {
+            self.iommu
+                .as_ref()
+                .is_some_and(|isolated| isolated.contains(&pci.device))
+        }
+
+        fn allows_dma(&mut self, pci: &process::Pci) -> bool {
+            self.iommu.is_none() || self.isolate(pci)
         }
 
         fn probe_isolation(&mut self, _: &process::Pci) -> Option<(bool, bool)> {
@@ -1084,7 +1165,7 @@ mod tests {
         .into_iter()
         .map(|name| (name, name.as_bytes()))
         .collect();
-        adkos_initrd::archive(&files).leak()
+        keep(adkos_initrd::archive(&files))
     }
 
     fn boot(platform: &mut FakePlatform, command_line: &str) -> fmt::Result {
@@ -1103,10 +1184,18 @@ mod tests {
                 command_line,
                 initrd: initrd(),
                 program_keys: &[],
+                base_slot: 0,
                 display: None,
                 hardware,
             },
         )
+    }
+
+    #[test]
+    fn files_gets_the_block_count_and_the_base_slot() {
+        assert_eq!(files_argument(3, 0), 3);
+        assert_eq!(files_argument(2, 0xabc) >> 8, 0xabc);
+        assert_eq!(files_argument(1000, u64::MAX), u64::MAX);
     }
 
     #[test]
@@ -1192,7 +1281,7 @@ mod tests {
             Err(UserCheckError::Leftovers(1, 0))
         ));
         let mut platform = FakePlatform::new();
-        let missing = adkos_initrd::archive(&[("hello", b"x")]).leak();
+        let missing = keep(adkos_initrd::archive(&[("hello", b"x")]));
         assert!(matches!(
             check_user(&mut platform, missing, 10),
             Err(UserCheckError::MissingProgram("fault"))
@@ -1342,6 +1431,16 @@ mod tests {
     }
 
     #[test]
+    fn boot_services_get_a_share_of_the_free_memory() {
+        let pages = |id| service(1600, id).pages;
+        assert_eq!(
+            [SHELL, FILES, USERS, NET, 1].map(pages),
+            [800, 400, 200, 100, 100]
+        );
+        assert_eq!(service(1600, SHELL).handles, SERVICE.handles);
+    }
+
+    #[test]
     fn memory_registers_are_sized_and_enabled() {
         let pci = process::Pci {
             bus: 0,
@@ -1365,7 +1464,7 @@ mod tests {
             pci::claim_memory(&mut platform, &pci, NVME_BAR),
             Some((0x1_febd_0000, 0x4000))
         );
-        assert_eq!(platform.config[&at(0x04)], 0x0000_0006);
+        assert_eq!(platform.config[&at(0x04)], 0x0000_0002);
         assert_eq!(platform.config[&at(0x10)], 0xfebd_0004);
         platform.config.insert(at(0x10), 0xc001);
         assert_eq!(pci::claim_memory(&mut platform, &pci, NVME_BAR), None);
@@ -1378,5 +1477,36 @@ mod tests {
             Some((0xfebd_5000, 0x1000))
         );
         assert_eq!(pci::claim_memory(&mut platform, &pci, 0x28), None);
+    }
+
+    #[test]
+    fn only_isolated_devices_or_machines_without_an_iommu_get_dma() {
+        let pci = process::Pci {
+            bus: 0,
+            device: 4,
+            function: 0,
+            vendor: 0x1b36,
+            id: 0x0010,
+            class: NVME_CLASS,
+        };
+        let command = 0x8000_2004;
+        let hardware = [(1, process::Object::Console, pci)];
+        let cases = [(None, true), (Some(vec![4]), true), (Some(vec![5]), false)];
+        for ((iommu, allowed), firmware) in cases
+            .into_iter()
+            .flat_map(|case| [(case.clone(), 0x0010_0002), (case, 0x0010_0006)])
+        {
+            let mut platform = FakePlatform {
+                iommu,
+                ..FakePlatform::new()
+            };
+            platform.config.insert(command, firmware);
+            protect(&mut platform, &hardware, &[]);
+            assert_eq!(platform.config[&command] & 4 != 0, allowed);
+            assert_eq!(
+                platform.console.contains("dma refused for 00:04.0"),
+                !allowed
+            );
+        }
     }
 }

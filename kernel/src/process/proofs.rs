@@ -143,3 +143,27 @@ fn pressure_never_falls_as_memory_tightens() {
         assert_eq!(level, pressure::NONE);
     }
 }
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn memory_is_freed_once_after_its_last_reference() {
+    let count = kani::any_where(|count: &usize| (1..=3).contains(count));
+    let frame: u64 = kani::any();
+    let mut system = System::new();
+    system.memories.push(Some(Memory {
+        frames: Vec::from([frame]),
+        references: 0,
+        owner: (0, 0),
+    }));
+    for _ in 0..count {
+        system.retain(Object::Memory { id: 0 });
+    }
+    for left in (0..count).rev() {
+        system.release(Object::Memory { id: 0 });
+        let references = system.memories[0].as_ref().map(|memory| memory.references);
+        assert_eq!(references, (left > 0).then_some(left));
+        assert_eq!(system.freed.len(), usize::from(left == 0));
+    }
+    system.release(Object::Memory { id: 0 });
+    assert!(system.freed.len() == 1 && system.freed[0] == frame);
+}

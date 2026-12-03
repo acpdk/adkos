@@ -11,13 +11,16 @@ use adkos_net::{
     Address, DATAGRAM, Event, FRAME, Limit, Mac, Owner, Stack,
     dns::{self, Answer, LONGEST},
 };
+use adkos_serve::socket::{self as serve, Answered, Outcome, handle, patience, ready};
+use adkos_user::socket::{self, Failure, Request};
 use adkos_user::{
-    Dma, Error, Header, MAX_MESSAGE, Text, clock, close, entropy,
-    lane::{self, Lane},
-    pause, port_in, receive, send_message, socket,
+    Dma, Error, MAX_MESSAGE, Text, clock, close, entropy,
+    lane::{self, Bell, Lane},
+    pause, port_in, protocol, receive, send,
     virtio::{self, DEVICE_WRITES, Queue},
     wait_any, write, yield_now,
 };
+use adkos_wire::{Header, Kind, status};
 
 adkos_user::entry!(main);
 
@@ -35,9 +38,8 @@ const TRIES: u8 = 3;
 const REMEMBER_MISSING: u64 = 5000;
 const REMEMBER_FOUND: (u64, u64) = (5000, 3_600_000);
 const EPHEMERAL: u32 = 49152;
-const WAITING: usize = 256;
+const WAITING: usize = 264;
 const LONGEST_WAIT: u64 = 30_000;
-const CHUNK: usize = MAX_MESSAGE - 16;
 const MAC_FEATURE: u32 = 1 << 5;
 const HEADER: usize = 10;
 const SLOT: usize = 2048;
@@ -224,7 +226,7 @@ fn run(interrupts: bool) -> Result<(), Error> {
             owner,
             pending: None,
             lane: None,
-            carried: false,
+            session: protocol::Session::default(),
         })
         .collect();
     let mut issued = SHELL;
@@ -282,12 +284,6 @@ fn run(interrupts: bool) -> Result<(), Error> {
     }
 }
 
-fn word(payload: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(
-        payload.get(at..at + 2)?.try_into().ok()?,
-    ))
-}
-
 struct Net<'a> {
     stack: &'a mut Stack,
     card: &'a mut Card,
@@ -297,53 +293,42 @@ struct Net<'a> {
     issued: &'a mut Owner,
 }
 
+/// A call that waits for something to happen, kept as its message.
 #[derive(Clone, Copy)]
 struct Deferred {
-    method: u32,
-    payload: [u8; WAITING],
+    header: Header,
+    body: [u8; WAITING],
     len: usize,
+    carried: bool,
     deadline: u64,
 }
 
 impl Deferred {
-    fn parse(payload: &[u8]) -> Option<Self> {
-        let method = u32::from_le_bytes(payload.get(..4)?.try_into().ok()?);
-        let patience = u32::from_le_bytes(payload.get(4..8)?.try_into().ok()?);
-        let inner = &payload[8..];
-        if !matches!(
-            method,
-            socket::READ | socket::RESOLVE | socket::CONNECT | socket::WRITABLE
-        ) || inner.len() > WAITING
-        {
-            return None;
-        }
+    fn new(header: Header, body: &[u8], carried: bool, patience: u32) -> Option<Self> {
         let mut deferred = Self {
-            method,
-            payload: [0; WAITING],
-            len: inner.len(),
+            header,
+            body: [0; WAITING],
+            len: body.len(),
+            carried,
             deadline: clock() + u64::from(patience).min(LONGEST_WAIT),
         };
-        deferred.payload[..inner.len()].copy_from_slice(inner);
+        deferred.body.get_mut(..body.len())?.copy_from_slice(body);
         Some(deferred)
-    }
-
-    fn ready(&self, answer: Option<usize>) -> bool {
-        match self.method {
-            socket::CONNECT => answer.is_some(),
-            _ => answer != Some(0),
-        }
     }
 }
 
-fn respond(client: &Client, answer: Option<usize>, reply: &[u8]) {
-    let (method, len) = answer.map_or((socket::FAILED, 0), |len| (socket::DONE, len));
-    let header = Header {
-        protocol: socket::PROTOCOL,
-        method,
+/// Sends `answer` to `request`, on the lane when the request came on it.
+fn respond(client: &Client, request: &Header, carried: bool, answer: Result<Outcome<'_>, u32>) {
+    if request.transaction == 0 {
+        return;
+    }
+    let mut bytes = [0; MAX_MESSAGE];
+    let Ok(len) = serve::encode(request, answer, &mut bytes) else {
+        return;
     };
-    let _ = match client.lane.as_ref().filter(|_| client.carried) {
-        Some(lane) => lane.send(client.channel, header, &reply[..len]),
-        None => send_message(client.channel, header, &reply[..len], None).map(drop),
+    let _ = match client.lane.as_ref().filter(|_| carried) {
+        Some(lane) => lane.push(client.channel, &bytes[..len]),
+        None => send(client.channel, &bytes[..len], None).map(drop),
     };
 }
 
@@ -352,16 +337,21 @@ fn settle(clients: &mut [Client], net: &mut Net<'_>) {
         let Some(wait) = client.pending else {
             continue;
         };
-        let mut reply = [0; CHUNK];
-        let answer = net.answer(
-            client.owner,
-            wait.method,
-            &wait.payload[..wait.len],
-            &mut reply,
-        );
-        if wait.ready(answer) || clock() >= wait.deadline {
+        let level = client.session.speak(socket::SINCE);
+        let Ok(request) = Request::decode(&wait.header, &wait.body[..wait.len], &[], level) else {
             client.pending = None;
-            respond(client, answer, &reply);
+            continue;
+        };
+        let mut data = [0; socket::MAX_DATA];
+        let answer = net.answer(client.owner, &request, &mut data);
+        if ready(&answer) || clock() >= wait.deadline {
+            client.pending = None;
+            respond(
+                client,
+                &wait.header,
+                wait.carried,
+                answer.map_err(Failure::value),
+            );
         }
     }
 }
@@ -371,7 +361,7 @@ struct Client {
     owner: Owner,
     pending: Option<Deferred>,
     lane: Option<Lane>,
-    carried: bool,
+    session: protocol::Session,
 }
 
 enum Served {
@@ -402,8 +392,8 @@ fn fresh(clients: &[Client], issued: &mut Owner) -> Owner {
 
 fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
     let (channel, owner) = (clients[index].channel, clients[index].owner);
-    let mut request = [0; MAX_MESSAGE];
-    let (len, moved) = match receive(channel, &mut request) {
+    let mut received = [0; MAX_MESSAGE];
+    let (len, moved) = match receive(channel, &mut received) {
         Ok(received) => received,
         Err(Error::WouldBlock) => return Served::Idle,
         Err(_) if usize::from(owner) >= FIXED.len() => return Served::Ended,
@@ -412,111 +402,136 @@ fn serve(clients: &mut Vec<Client>, index: usize, net: &mut Net<'_>) -> Served {
             return Served::Busy;
         }
     };
-    let mut message = [0; lane::MESSAGE];
-    let (decoded, carried) = match (Header::decode(&request[..len]), moved) {
-        (Some((header, _)), Some(memory))
-            if header == lane::header(lane::OPEN) && clients[index].lane.is_none() =>
-        {
+    let mut taken = [0; lane::MESSAGE];
+    let (bytes, carried) = match Bell::read(&received[..len], moved) {
+        Some(Bell::Open(memory)) if clients[index].lane.is_none() => {
             clients[index].lane = Lane::accept(memory).ok();
             return Served::Busy;
         }
-        (Some((header, _)), None) if Lane::is_kick(header) => (
-            clients[index]
-                .lane
-                .as_ref()
-                .and_then(|lane| lane.take(&mut message)),
-            true,
-        ),
-        (decoded, _) => (decoded, false),
+        Some(Bell::Kick) => match clients[index].lane.as_ref() {
+            Some(lane) => (lane.take(&mut taken), true),
+            None => (None, true),
+        },
+        Some(Bell::Open(_)) => (None, false),
+        None => (Some(&received[..len]), false),
     };
-    clients[index].carried = carried;
-    let Some((header, payload)) = decoded.filter(|(header, _)| header.protocol == socket::PROTOCOL)
-    else {
+    let decoded = bytes
+        .and_then(|bytes| Header::decode(bytes).ok())
+        .filter(|(header, _)| header.protocol == socket::PROTOCOL && header.kind == Kind::Request);
+    let Some((header, body)) = decoded.filter(|_| !carried || moved.is_none()) else {
         if let Some(moved) = moved {
             let _ = close(moved);
         }
         return Served::Busy;
     };
-    let mut reply = [0; CHUNK];
-    let answer = match (header.method, moved) {
-        (socket::OPEN, Some(moved)) => {
-            let asked = match payload {
-                [connections, ports, ..] => Limit::new(*connections, *ports),
-                _ => Limit::NONE,
+    let session = &mut clients[index].session;
+    let level = if carried {
+        Some(session.speak(socket::SINCE))
+    } else {
+        let levels = (socket::SINCE, socket::SINCE);
+        protocol::accept(channel, session, &header, body, levels).unwrap_or(None)
+    };
+    let Some(level) = level else {
+        if let Some(moved) = moved {
+            let _ = close(moved);
+        }
+        return Served::Busy;
+    };
+    let client = &clients[index];
+    let request = match Request::decode(&header, body, moved.as_slice(), level) {
+        Ok(request) if !carried || socket::on_lane(request.method()) => request,
+        failed => {
+            if let Some(moved) = moved {
+                let _ = close(moved);
+            }
+            let code = match failed {
+                Err(adkos_wire::Error::Method) => status::UNKNOWN_METHOD,
+                Err(_) => status::BAD_MESSAGE,
+                Ok(_) => Failure::Refused.value(),
             };
+            respond(client, &header, carried, Err(code));
+            return Served::Busy;
+        }
+    };
+    let mut data = [0; socket::MAX_DATA];
+    let answer = match request {
+        Request::Open(socket::OpenRequest {
+            connections,
+            ports,
+            channel: adkos_wire::Handle(moved),
+            ..
+        }) => {
             let child = fresh(clients, net.issued);
-            net.stack.lend(owner, child, asked);
+            net.stack.lend(owner, child, Limit::new(connections, ports));
             clients.push(Client {
                 channel: moved,
                 owner: child,
                 pending: None,
                 lane: None,
-                carried: false,
+                session: protocol::Session::default(),
             });
-            Some(0)
+            Ok(Outcome::Done)
         }
-        (_, Some(moved)) => {
-            let _ = close(moved);
-            None
-        }
-        (socket::WAIT, None) => match Deferred::parse(payload) {
-            Some(wait) => {
-                clients[index].pending = Some(wait);
-                return Served::Busy;
+        Request::Network(_) => Err(Failure::Refused),
+        request if patience(&request) > 0 => {
+            match Deferred::new(header, body, carried, patience(&request)) {
+                Some(wait) => {
+                    clients[index].pending = Some(wait);
+                    return Served::Busy;
+                }
+                None => Err(Failure::Refused),
             }
-            None => None,
-        },
-        (method, None) => net.answer(owner, method, payload, &mut reply),
+        }
+        request => net.answer(owner, &request, &mut data),
     };
-    respond(&clients[index], answer, &reply);
+    respond(
+        &clients[index],
+        &header,
+        carried,
+        answer.map_err(Failure::value),
+    );
     Served::Busy
 }
 
 impl Net<'_> {
-    fn answer(
+    fn answer<'r>(
         &mut self,
         owner: Owner,
-        method: u32,
-        payload: &[u8],
-        reply: &mut [u8; CHUNK],
-    ) -> Option<usize> {
-        match method {
-            socket::RESOLVE => self.resolve(payload, reply),
-            socket::SERVER if owner == SHELL => self.resolver.set(payload),
-            socket::SERVER => None,
+        request: &Request<'_>,
+        data: &'r mut [u8; socket::MAX_DATA],
+    ) -> Answered<'r> {
+        match request {
+            Request::Resolve(call) => self.resolve(call.name.0.as_bytes()),
+            Request::Server(call) if owner == SHELL => {
+                self.resolver.set(call.address.to_le_bytes(), call.port);
+                Ok(Outcome::Done)
+            }
+            Request::Server(_) => Err(Failure::Refused),
             _ => {
-                if method == socket::CONNECT
+                if matches!(request, Request::Connect(_))
                     && let Ok(seed) = self.pool.next()
                 {
                     self.stack.seed(seed);
                 }
                 let mut frame = 0;
-                let answer = handle(
-                    (self.stack, owner),
-                    method,
-                    payload,
-                    reply,
-                    (self.out, &mut frame),
-                );
+                let answer = handle((self.stack, owner), request, data, (self.out, &mut frame));
                 if frame > 0 && self.card.send(&self.out[..frame]).is_err() {
-                    return None;
+                    return Err(Failure::Refused);
                 }
                 answer
             }
         }
     }
 
-    fn resolve(&mut self, name: &[u8], reply: &mut [u8; CHUNK]) -> Option<usize> {
+    fn resolve(&mut self, name: &[u8]) -> Answered<'static> {
         let found = self
             .resolver
-            .ask(name, (self.stack, self.card, self.pool, self.out))?;
-        Some(match found {
-            Resolution::Known(address) => {
-                reply[..4].copy_from_slice(&address);
-                4
-            }
-            Resolution::Waiting => 0,
-        })
+            .ask(name, (self.stack, self.card, self.pool, self.out))
+            .ok_or(Failure::NotFound)?;
+        match found {
+            Resolution::Known(address) => Ok(Outcome::Address(address)),
+            Resolution::Waiting => Err(Failure::TimedOut),
+        }
     }
 }
 
@@ -562,12 +577,9 @@ impl Resolver {
         })
     }
 
-    fn set(&mut self, payload: &[u8]) -> Option<usize> {
-        let address: Address = payload.get(..4)?.try_into().ok()?;
-        let port = word(payload, 4)?;
+    fn set(&mut self, address: Address, port: u16) {
         self.server = (port != 0).then_some((address, port));
         self.names = [None; NAMES];
-        Some(0)
     }
 
     fn target(&self, stack: &Stack) -> Option<(Address, u16)> {
@@ -689,74 +701,6 @@ impl Resolver {
             };
             self.names[index] = Some(entry);
         }
-    }
-}
-
-fn handle(
-    (stack, owner): (&mut Stack, Owner),
-    method: u32,
-    payload: &[u8],
-    reply: &mut [u8; CHUNK],
-    (out, frame): (&mut [u8; FRAME], &mut usize),
-) -> Option<usize> {
-    let first = word(payload, 0)?;
-    match method {
-        socket::LISTEN => stack.listen(owner, first).then_some(0),
-        socket::BIND => stack.bind(owner, first).then_some(0),
-        socket::CONNECT => {
-            let address: Address = payload.get(2..6)?.try_into().ok()?;
-            let (id, sent) = stack.connect(owner, (address, first), out);
-            *frame = sent;
-            reply[..2].copy_from_slice(&id?.to_le_bytes());
-            Some(2)
-        }
-        socket::ACCEPT => Some(stack.accept(owner, first).map_or(0, |(id, address, port)| {
-            reply[..2].copy_from_slice(&id.to_le_bytes());
-            reply[2..6].copy_from_slice(&address);
-            reply[6..8].copy_from_slice(&port.to_le_bytes());
-            8
-        })),
-        socket::READ => {
-            let (read, sent) = stack.read(owner, first, &mut reply[..], out);
-            *frame = sent;
-            read.ok()
-        }
-        socket::WRITE => {
-            let (written, sent) = stack.write(owner, first, &payload[2..], out);
-            *frame = sent;
-            let written = u16::try_from(written.ok()?).ok()?;
-            reply[..2].copy_from_slice(&written.to_le_bytes());
-            Some(2)
-        }
-        socket::WRITABLE => match stack.writable(owner, first).ok()? {
-            0 => Some(0),
-            room => {
-                let room = u16::try_from(room).unwrap_or(u16::MAX);
-                reply[..2].copy_from_slice(&room.to_le_bytes());
-                Some(2)
-            }
-        },
-        socket::CLOSE => {
-            *frame = stack.close(owner, first, out).0;
-            Some(0)
-        }
-        socket::RECEIVE_FROM => Some(
-            stack
-                .receive_from(owner, first, &mut reply[6..6 + DATAGRAM])
-                .map_or(0, |(address, port, len)| {
-                    reply[..4].copy_from_slice(&address);
-                    reply[4..6].copy_from_slice(&port.to_le_bytes());
-                    6 + len
-                }),
-        ),
-        socket::SEND_TO => {
-            let address: Address = payload.get(2..6)?.try_into().ok()?;
-            let remote = word(payload, 6)?;
-            let (sent, len) = stack.send_to(owner, first, (address, remote), &payload[8..], out);
-            *frame = len;
-            sent.then_some(0)
-        }
-        _ => None,
     }
 }
 

@@ -6,9 +6,11 @@ Every system protocol is described once, in an `.adl` file under `idl/`, and
 language that reads and writes these bytes can talk to the system, without
 Rust and without a runtime of ours.
 
-Protocols move to this format one by one; until then the others still use the
-hand-written messages and the version 1 header of `libs/abi`
-([Known debt](FOUNDATIONS.md#known-debt)).
+`echo`, `file`, `account`, `volume`, `screen`, `input`, `socket`, `block`,
+`lane` and `process` (the kernel's notices of a child's arguments and end)
+already use this format. The others move to it one by one; until then they
+still use the hand-written messages and the version 1 header of `libs/abi`
+([Known debt](debt.md#known-debt)).
 
 ## Messages
 
@@ -34,6 +36,7 @@ common codes below. A decoder refuses any other header version or kind.
 | `0xFFFF_0000` | the method does not exist at the negotiated level |
 | `0xFFFF_0001` | the request did not decode                      |
 | `0xFFFF_0002` | the two ends share no level                     |
+| `0xFFFF_0003` | a `hello` came after the channel's level was fixed |
 
 ## Body
 
@@ -71,13 +74,19 @@ The system has one API level, a number that goes up with each release, as on
 Android. Every protocol, method, event, field, enum value, bit and union
 variant states the level it appeared in with `@since(N)`; without it, it is as
 old as its protocol. Level 0 is the unstable level used until the first
-public release; from then on a level never changes once released.
+public release; from then on a level never changes once released, and the
+level and the release share one number ([names and versions](naming.md)).
 
 - **Negotiation.** The first message on a channel is the control method
   `hello` (ordinal `0xFFFF_0000`, body: lowest and highest level, both `u32`).
   The server answers with the highest level both support (one `u32`), or with
   error `0xFFFF_0002`. Both ends then use that level for the life of the
-  channel.
+  channel. A client that sends no `hello` speaks the protocol's first level.
+  The first request fixes the level for good: a `hello` that comes after it,
+  or a second one, gets error `0xFFFF_0003`, and a `hello` that fails fixes
+  nothing. Servers keep the level of each channel in
+  `adkos_wire::control::Session`, which the user runtime's
+  `protocol::accept` uses.
 - **Layout by level.** Fields are only ever added at the end of a struct or a
   parameter list, with a higher `@since`. At level L a field from a later
   level is left out when encoding and takes its default value when decoding.
@@ -120,6 +129,21 @@ protocol file = 5 @since(0) {
 }
 ```
 
+A protocol whose bulk calls travel on a lane (`idl/lane.adl`: two rings in
+shared memory, with `kick` on the channel as the doorbell) lists them in one
+`lane` block, after their declarations:
+
+```
+lane { read, write }
+```
+
+Each entry of a ring is a whole message in this format, up to 4096 bytes,
+with no handles: a listed method must be a call with a reply, and nothing in
+its parameters or reply may hold a handle. Calls left out of the lane, such as
+those that move handles, travel only on the channel. The generator adds
+`LANE`, the listed ordinals, and `on_lane(method)`, which a server uses to
+refuse the rest when they arrive on the lane.
+
 Types are `CamelCase`, everything else `snake_case`, constants `UPPER_CASE`.
 A type must be declared before it is used, so no type can contain itself and
 decoding depth is bounded. `///` comments become documentation in the
@@ -135,10 +159,24 @@ and `Event` that decode a message by its ordinal and encode it with its
 header. Text and bytes are borrowed from the message and lists are kept
 inline, so nothing allocates. The generated files are committed: `cargo xtask
 idl` writes them, and `cargo xtask ci-fast` fails if they differ from the IDL.
-`libs/proto/sample.adl` uses every feature and is compiled only for tests.
+Each module also gets generated tests: every type, value and message round-trips at the protocol's first and latest level, what an earlier level lacks is refused there, and every message decodes back by its ordinal. `libs/proto/sample.adl` uses every feature and is compiled only for tests.
+
+With the `arbitrary` feature, which only the fuzzers enable, every type, request and event also implements `adkos_wire::arbitrary::Arbitrary`: it builds a value valid at a given level from fuzzer input, picking only the members, variants, methods and fields that level has. The `protocols` fuzzer round-trips every message built this way, and the `serve_*` fuzzers send runs of them to the code of the services in `libs/serve`.
+
+Every generated struct and enum is `#[non_exhaustive]`, so adding a method, an event, a field, a member or a union variant does not break code built against an older version: outside `adkos-proto` a struct is built from `default()` and its `with_<field>` setters, read with `..` in patterns, and a `match` on an enum has a `_` arm (a service answers a method it does not know with `UNKNOWN_METHOD`). Only removing or changing something is a break. `adkos-proto` and `adkos-user` have versions of their own, and `cargo xtask semver` (cargo-semver-checks) fails a pull request that breaks their public API without a new version (a new minor version before 1.0).
 
 Programs send and receive these messages with `adkos_user::protocol`:
 `send_with` sends whatever an encoder writes, and `wait_message` returns the
 header, the body and the handle that came with it. `user/src/bin/ping.rs` and
 `pong.rs` show a whole exchange: `hello`, one-way requests that lend handles,
-and calls answered by transaction.
+and calls answered by transaction. `call` sends a request and waits for its
+answer, `ask` also decodes the answer or its typed failure, `answer`
+replies to a request, and `accept` answers a `hello` or returns the level
+of the channel a request is served at. `adkos_user::file`
+wraps the `file` protocol in one function per method,
+`adkos_user::account` gives `account` calls their failure reasons, and
+`adkos_user::socket` calls `socket` on the channel or, with `ask_lane`
+underneath, on a lane, and `adkos_user::block` does the same for `block`,
+with the sectors inside the messages or, once `buffer` lends a page, in that page. `adkos_user::screen` and `adkos_user::input` send and
+receive on the one-way channels of the text console, waiting while a channel
+is full.

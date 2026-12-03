@@ -9,10 +9,13 @@ use core::fmt::Write;
 
 use adkos_crypto::Xts;
 use adkos_fs::{BLOCK, Device, Error, Fs, Kind, MAX_BLOCKS};
+use adkos_proto::file::{self, Request};
+use adkos_serve::file::{self as serve, Reply};
 use adkos_user::{
-    FOREVER, Header, MAX_MESSAGE, MAX_SHARED_PAGES, Shared, Text, block, call_message, close,
-    duplicate, file, rights, send_message, volume, wait_any, wait_message, write,
+    FOREVER, MAX_MESSAGE, MAX_SHARED_PAGES, Shared, Text, block, close, duplicate, protocol,
+    rights, volume, wait_any, write,
 };
+use adkos_wire::{self as wire, Bytes, status};
 
 adkos_user::entry!(main);
 
@@ -22,7 +25,6 @@ const FIRST_DISK: u64 = 2;
 const MAX_DISKS: u64 = 4;
 const SCRATCH: &[u8] = b"adkos-scratch";
 const BODY: usize = MAX_MESSAGE - 12;
-const PRIVATE: &str = "users";
 const CRYPT: &[u8] = b"adkos-crypt\0";
 const KEY: usize = 64;
 
@@ -43,9 +45,65 @@ impl Device for Disk {
             .zip((block..).step_by(block::MAX_SECTORS))
             .all(|(chunk, first)| self.0.transfer(false, first, chunk.as_flattened_mut()))
     }
+
+    fn flush(&mut self) -> bool {
+        self.0.flush()
+    }
 }
 
-type Reply = Text<BODY>;
+struct Whole<'a>(&'a mut Disk, u64);
+
+impl adkos_gpt::Disk for Whole<'_> {
+    fn read(&mut self, block: u64, data: &mut [u8]) -> bool {
+        let mut whole = [0; BLOCK];
+        data.chunks_mut(BLOCK).zip(block..).all(|(chunk, at)| {
+            self.0.read(at, &mut whole) && {
+                chunk.copy_from_slice(&whole[..chunk.len()]);
+                true
+            }
+        })
+    }
+
+    fn write(&mut self, block: u64, data: &[u8]) -> bool {
+        let mut whole = [0; BLOCK];
+        data.chunks(BLOCK).zip(block..).all(|(chunk, at)| {
+            whole.fill(0);
+            whole[..chunk.len()].copy_from_slice(chunk);
+            self.0.write(at, &whole)
+        })
+    }
+
+    fn last_block(&self) -> u64 {
+        self.1.saturating_sub(1)
+    }
+}
+
+fn confirm(disk: &mut Disk, sectors: u64, token: u64) -> Result<(), ()> {
+    if token == 0 {
+        return Ok(());
+    }
+    let mut whole = Whole(disk, sectors);
+    let mut buffer = alloc::vec![0; adkos_gpt::TABLE_BUFFER];
+    let Some(mut table) = adkos_gpt::Table::load(&mut whole, &mut buffer) else {
+        return Ok(());
+    };
+    let trying = table.slots().find_map(|(index, partition)| {
+        let slot = adkos_gpt::Slot::from_attributes(partition.attributes);
+        (slot.trying && partition.token() == token)
+            .then(|| (index, slot.confirmed().attributes(partition.attributes)))
+    });
+    let Some((index, attributes)) = trying else {
+        return Ok(());
+    };
+    let mut line = Text::<64>::new();
+    if !table.set(&mut whole, index, attributes)
+        || !whole.0.flush()
+        || write!(line, "files confirmed base slot {index}").is_err()
+    {
+        return Err(());
+    }
+    write(CONSOLE, line.as_bytes()).map(drop).map_err(drop)
+}
 
 struct Volume {
     disk: Disk,
@@ -80,18 +138,68 @@ impl Device for Volume {
         cipher.encrypt(block, &mut sealed);
         self.disk.write(block + self.first, &sealed)
     }
+
+    fn flush(&mut self) -> bool {
+        self.disk.flush()
+    }
 }
 
-fn ask(users: u64, method: u32, blob: &[u8]) -> Option<Vec<u8>> {
-    let mut reply = [0; MAX_MESSAGE];
-    let header = Header {
-        protocol: volume::PROTOCOL,
-        method,
+/// Asks users for the key of the volume, and for a new volume the secret
+/// sealed to store in it.
+fn ask(users: u64, request: &volume::Request<'_>) -> Option<([u8; KEY], Vec<u8>)> {
+    let mut buffer = [0; MAX_MESSAGE];
+    let mut slot = 0;
+    let encode = |bytes: &mut [u8], handles: &mut [u64]| {
+        request.encode(protocol::CALL, volume::SINCE, bytes, handles)
     };
-    match call_message(users, header, blob, &mut reply) {
-        Ok((volume::KEY, answer)) => Some(Vec::from(answer)),
-        _ => None,
-    }
+    let (key, sealed) = match request {
+        volume::Request::New(_) => {
+            let answer: volume::NewResponse<'_> = protocol::ask(
+                users,
+                encode,
+                (&mut buffer, &mut slot),
+                volume::SINCE,
+                no_failure,
+            )
+            .ok()?;
+            (answer.key.0, answer.sealed.0)
+        }
+        volume::Request::Open(_) => {
+            let answer: volume::OpenResponse<'_> = protocol::ask(
+                users,
+                encode,
+                (&mut buffer, &mut slot),
+                volume::SINCE,
+                no_failure,
+            )
+            .ok()?;
+            (answer.key.0, &[][..])
+        }
+        volume::Request::None(_) => {
+            let _: Result<volume::NoneResponse, _> = protocol::ask(
+                users,
+                encode,
+                (&mut buffer, &mut slot),
+                volume::SINCE,
+                no_failure,
+            );
+            return None;
+        }
+        _ => return None,
+    };
+    Some((key.try_into().ok()?, Vec::from(sealed)))
+}
+
+fn no_failure(_: u32) -> Option<()> {
+    None
+}
+
+/// Tells users that no volume is encrypted.
+fn tell_none(users: u64) {
+    let _ = ask(
+        users,
+        &volume::Request::None(volume::NoneRequest::default()),
+    );
 }
 
 fn open(users: u64, disk: Disk, first: &[u8; BLOCK], sectors: u64) -> Option<Fs<Volume>> {
@@ -103,9 +211,15 @@ fn open(users: u64, disk: Disk, first: &[u8; BLOCK], sectors: u64) -> Option<Fs<
             rest.get(2..2 + len)
         })
         .filter(|_| !fresh);
-    let method = if fresh { volume::NEW } else { volume::OPEN };
-    let answer = ask(users, method, blob.unwrap_or_default())?;
-    let (key, sealed) = answer.split_first_chunk::<KEY>()?;
+    let request = if fresh {
+        volume::Request::New(volume::NewRequest::default())
+    } else {
+        volume::Request::Open(
+            volume::OpenRequest::default().with_sealed(Bytes(blob.unwrap_or_default())),
+        )
+    };
+    let (key, sealed) = ask(users, &request)?;
+    let key = &key;
     let mut volume = Volume {
         disk,
         cipher: Some(Xts::new(key)),
@@ -120,24 +234,38 @@ fn open(users: u64, disk: Disk, first: &[u8; BLOCK], sectors: u64) -> Option<Fs<
     header[CRYPT.len()..CRYPT.len() + 2].copy_from_slice(&len.to_le_bytes());
     header
         .get_mut(CRYPT.len() + 2..CRYPT.len() + 2 + sealed.len())?
-        .copy_from_slice(sealed);
+        .copy_from_slice(&sealed);
     volume.disk.write(0, &header).then_some(())?;
-    Fs::format(volume, (sectors - 1).min(MAX_BLOCKS)).ok()
+    let mut key = [0; 16];
+    adkos_user::entropy(&mut key).ok()?;
+    Fs::format_with_key(volume, (sectors - 1).min(MAX_BLOCKS), key).ok()
 }
 
-fn main(disks: u64) -> u64 {
+fn main(argument: u64) -> u64 {
+    let disks = argument & 0xff;
+    let token = argument >> 8;
     let users = FIRST_DISK + disks;
     let clients = [SHELL, users];
     let mut asked = false;
+    let mut found = Vec::new();
     for index in 0..disks.min(MAX_DISKS) {
         let Ok(client) = block::Client::open(FIRST_DISK + index) else {
             continue;
         };
         let mut disk = Disk(client);
-        let mut first = [0; BLOCK];
-        let (Some(sectors), true) = (disk.0.sectors(), disk.read(0, &mut first)) else {
+        let Some(sectors) = disk.0.sectors() else {
             continue;
         };
+        if confirm(&mut disk, sectors, token).is_err() {
+            let _ = write(CONSOLE, b"files cannot confirm the base slot");
+        }
+        found.push((index, disk, sectors));
+    }
+    for (index, mut disk, sectors) in found {
+        let mut first = [0; BLOCK];
+        if !disk.read(0, &mut first) {
+            continue;
+        }
         let encrypted = first.starts_with(SCRATCH) || first.starts_with(CRYPT);
         let mounted = if encrypted {
             if asked {
@@ -154,7 +282,7 @@ fn main(disks: u64) -> u64 {
             .ok()
             .inspect(|_| {
                 asked = true;
-                let _ = ask(users, volume::NONE, &[]);
+                tell_none(users);
             })
         };
         if let Some(fs) = mounted {
@@ -177,7 +305,7 @@ fn main(disks: u64) -> u64 {
         }
     }
     if !asked {
-        let _ = ask(users, volume::NONE, &[]);
+        tell_none(users);
     }
     if write(CONSOLE, b"files found no file system").is_err() {
         return 1;
@@ -192,7 +320,7 @@ struct Copies(Vec<(u32, u64)>);
 const COPIES: usize = 8;
 const PAGE: u64 = 4096;
 
-impl Copies {
+impl serve::Copies<Volume> for Copies {
     fn hand_out(&mut self, fs: &mut Fs<Volume>, path: &str) -> Result<(u64, u64), Error> {
         let (inode, kind, size) = fs.lookup(path)?;
         if kind == Kind::Directory {
@@ -214,6 +342,14 @@ impl Copies {
         Ok((handle, size))
     }
 
+    fn forget(&mut self) {
+        for (_, handle) in self.0.drain(..) {
+            let _ = close(handle);
+        }
+    }
+}
+
+impl Copies {
     fn copy(fs: &mut Fs<Volume>, inode: u32, size: u64) -> Result<u64, Error> {
         let pages = size.div_ceil(PAGE).max(1);
         if pages > MAX_SHARED_PAGES {
@@ -239,161 +375,110 @@ impl Copies {
         }
         Ok(handle)
     }
-
-    fn forget(&mut self) {
-        for (_, handle) in self.0.drain(..) {
-            let _ = close(handle);
-        }
-    }
 }
 
 fn serve(mut fs: Fs<Volume>, clients: [u64; 2]) -> u64 {
     let mut request = [0; MAX_MESSAGE];
-    let mut reply = Reply::new();
+    let mut data = [0; file::MAX_DATA];
+    let mut listed = Vec::new();
     let mut copies = Copies::default();
+    let mut sessions = [protocol::Session::default(); 2];
     loop {
-        let Some(&client) = wait_any(&clients, FOREVER)
+        let Some(ready) = wait_any(&clients, FOREVER)
             .ok()
-            .and_then(|ready| clients.get(ready))
+            .filter(|&ready| ready < clients.len())
         else {
             return 0;
         };
-        let (method, payload) = match wait_message(client, &mut request) {
-            Ok((header, payload, None)) if header.protocol == file::PROTOCOL => {
-                (header.method, payload)
-            }
-            _ => return 0,
+        let client = clients[ready];
+        let Ok((header, body, handle)) = protocol::wait_message(client, &mut request) else {
+            return 0;
         };
-        let (path, data) = payload
-            .iter()
-            .position(|&byte| byte == 0)
-            .map_or((payload, &[][..]), |at| {
-                (&payload[..at], &payload[at + 1..])
-            });
-        reply.len = 0;
-        let mut transfer = None;
-        let result = core::str::from_utf8(path)
-            .map_err(|_| Error::BadName)
-            .and_then(|path| {
-                let private = |path: &[u8]| {
-                    path.split(|&byte| byte == b'/')
-                        .find(|part| !part.is_empty())
-                        == Some(PRIVATE.as_bytes())
-                };
-                let owned = private(path.as_bytes()) == (client == clients[1]);
-                if owned && method == file::MAP {
-                    let (handle, size) = copies.hand_out(&mut fs, path)?;
-                    transfer = Some(handle);
-                    reply.bytes[..8].copy_from_slice(&size.to_le_bytes());
-                    reply.len = 8;
-                    Ok(())
-                } else if owned
-                    && (method != file::RENAME || private(data) == private(path.as_bytes()))
-                {
-                    if ![file::LIST, file::GET].contains(&method) {
-                        copies.forget();
+        if let Some(handle) = handle {
+            let _ = close(handle);
+        }
+        if header.kind != wire::Kind::Request {
+            continue;
+        }
+        let levels = (file::SINCE, file::SINCE);
+        let level = match protocol::accept(client, &mut sessions[ready], &header, body, levels) {
+            Ok(Some(level)) => level,
+            Ok(None) => continue,
+            Err(_) => return 0,
+        };
+        let sent = match Request::decode(&header, body, &[], level) {
+            Ok(request) => {
+                let owner = client == clients[1];
+                let reply = serve::answer(
+                    &mut fs,
+                    &mut copies,
+                    owner,
+                    &request,
+                    &mut data,
+                    &mut listed,
+                );
+                if header.transaction == 0 {
+                    // One-way: nothing goes back, not even the handle it would lend.
+                    if let Reply::Map(_, copy) = reply {
+                        let _ = close(copy);
                     }
-                    handle(&mut fs, method, path, data, &mut reply)
-                } else {
-                    Err(Error::Denied)
+                    continue;
                 }
-            });
-        let answer = match result {
-            Ok(()) => file::DONE,
-            Err(error) => {
-                reply.len = 0;
-                let _ = write!(reply, "{error:?}");
-                file::FAILED
+                send(client, &header, reply)
+            }
+            Err(_) if header.transaction == 0 => continue,
+            Err(wire::Error::Method) => {
+                protocol::answer::<u32>(client, &header, Err(status::UNKNOWN_METHOD), file::SINCE)
+            }
+            Err(_) => {
+                protocol::answer::<u32>(client, &header, Err(status::BAD_MESSAGE), file::SINCE)
             }
         };
-        let header = Header {
-            protocol: file::PROTOCOL,
-            method: answer,
-        };
-        if send_message(client, header, reply.as_bytes(), transfer).is_err() {
+        if sent.is_err() {
             return 0;
         }
     }
 }
 
-fn handle(
-    fs: &mut Fs<Volume>,
-    method: u32,
-    path: &str,
-    data: &[u8],
-    out: &mut Reply,
-) -> Result<(), Error> {
-    let kind_name = |kind| {
-        if kind == Kind::Directory {
-            "dir"
-        } else {
-            "file"
-        }
-    };
-    match method {
-        file::LIST => {
-            let (inode, kind, size) = fs.lookup(path)?;
-            if kind == Kind::File {
-                let name = path.rsplit('/').next().unwrap_or(path);
-                return writeln!(out, "name={name} kind=file size={size}")
-                    .map_err(|_| Error::TooLarge);
+fn send(client: u64, header: &wire::Header, reply: Reply<'_>) -> Result<u64, adkos_user::Error> {
+    let level = file::SINCE;
+    match reply {
+        Reply::Done => protocol::answer(client, header, Ok(&file::NewResponse::default()), level),
+        Reply::List(listed, more) => {
+            let mut entries = wire::List::default();
+            for (name, kind, size) in listed {
+                let entry = file::Entry::default()
+                    .with_name(wire::Text(name))
+                    .with_kind(*kind)
+                    .with_size(*size);
+                if entries.push(entry).is_err() {
+                    break;
+                }
             }
-            let mut fits = true;
-            fs.list(inode, |entry| {
-                fits &= writeln!(
-                    out,
-                    "name={} kind={} size={}",
-                    entry.name,
-                    kind_name(entry.kind),
-                    entry.size
-                )
-                .is_ok();
-            })?;
-            if fits { Ok(()) } else { Err(Error::TooLarge) }
+            let response = file::ListResponse::default()
+                .with_entries(entries)
+                .with_more(more);
+            protocol::answer(client, header, Ok(&response), level)
         }
-        file::GET => {
-            let (inode, kind, size) = fs.lookup(path)?;
-            if kind == Kind::Directory {
-                return Err(Error::IsDirectory);
-            }
-            let offset = match data {
-                [] => 0,
-                [a, b, c, d] => u64::from(u32::from_le_bytes([*a, *b, *c, *d])),
-                long => u64::from_le_bytes(long.try_into().map_err(|_| Error::BadName)?),
-            };
-            if offset > size {
-                return Err(Error::TooLarge);
-            }
-            out.len = fs.read(inode, offset, &mut out.bytes)?;
-            Ok(())
+        Reply::Get(data) => {
+            let response = file::GetResponse::default().with_data(Bytes(data));
+            protocol::answer(client, header, Ok(&response), level)
         }
-        file::NEW => fs.create(path, Kind::File).map(drop),
-        file::NEW_DIRECTORY => fs.create(path, Kind::Directory).map(drop),
-        file::SET => {
-            let inode = match fs.lookup(path) {
-                Ok((inode, _, _)) => inode,
-                Err(Error::NotFound) => fs.create(path, Kind::File)?,
-                Err(error) => return Err(error),
-            };
-            fs.write(inode, data)
-        }
-        file::WRITE => {
-            let (offset, data) = data.split_first_chunk::<8>().ok_or(Error::BadName)?;
-            let (inode, kind, size) = fs.lookup(path)?;
-            if kind == Kind::Directory {
-                return Err(Error::IsDirectory);
+        Reply::Map(size, copy) => {
+            let response = file::MapResponse::default()
+                .with_size(size)
+                .with_copy(wire::Handle(copy));
+            let sent = protocol::answer(client, header, Ok(&response), level);
+            if sent.is_err() {
+                let _ = close(copy);
             }
-            let offset = u64::from_le_bytes(*offset);
-            if offset > size {
-                return Err(Error::TooLarge);
-            }
-            fs.write_at(inode, offset, data)
+            sent
         }
-        file::REMOVE => fs.remove(path),
-        file::RENAME => fs.rename(
-            path,
-            core::str::from_utf8(data).map_err(|_| Error::BadName)?,
-        ),
-        _ => Err(Error::BadName),
+        Reply::Failed(failure) => {
+            protocol::answer::<u32>(client, header, Err(failure.value()), level)
+        }
+        Reply::Unknown => {
+            protocol::answer::<u32>(client, header, Err(status::UNKNOWN_METHOD), level)
+        }
     }
 }

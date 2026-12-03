@@ -29,8 +29,16 @@ const WAIT: u64 = 1 << 60 | 1;
 const INVALIDATE_DEVICE: u64 = 2 << 60;
 const INVALIDATE_PAGES: u64 = 3 << 60;
 const ALL_PAGES: u64 = 0x7fff_ffff_ffff_f000 | 0b11;
+const INVALIDATE_INTERRUPTS: u64 = 5 << 60;
 const PAGE_FAULT: u64 = 2;
-const SPINS: u32 = 1_000_000;
+const INTERRUPT_FAULT: u64 = 1 << 51;
+const INTERRUPT_ADDRESSES: core::ops::Range<u64> = 0xfee0_0000..0xfef0_0000;
+const INTERRUPTS_CHECKED: u64 = 1;
+const INTERRUPTS_256: u64 = 8 << 1;
+const INTERRUPTS_REMAPPED: u64 = 2 << 60;
+const REMAP: u32 = 1;
+/// Polls before a unit counts as hung; fewer under Miri, where each is slow.
+const SPINS: u32 = if cfg!(miri) { 1_000 } else { 1_000_000 };
 
 #[derive(Debug)]
 struct Domain {
@@ -47,7 +55,9 @@ pub struct AmdIommu {
     status: u64,
     command_tail: u64,
     event_head: u64,
+    waits: u64,
     domains: Vec<Domain>,
+    interrupts: Option<Vec<(u16, u64)>>,
     enabled: bool,
 }
 
@@ -78,7 +88,9 @@ impl AmdIommu {
             status,
             command_tail: 0,
             event_head: 0,
+            waits: 0,
             domains: Vec::new(),
+            interrupts: None,
             enabled: false,
         })
     }
@@ -103,6 +115,8 @@ impl AmdIommu {
         for register in [COMMAND_HEAD, COMMAND_TAIL, EVENT_HEAD, EVENT_TAIL] {
             hardware.write(register, 0, true);
         }
+        self.command_tail = 0;
+        self.event_head = 0;
         hardware.write(
             CONTROL,
             COMMANDS_ON | EVENT_LOG_ON | COHERENT | ENABLE,
@@ -124,6 +138,85 @@ impl AmdIommu {
                 ],
             )
         })
+    }
+
+    #[must_use]
+    pub const fn remapping(&self) -> bool {
+        self.interrupts.is_some()
+    }
+
+    #[must_use]
+    pub const fn can_remap(destination: u32) -> bool {
+        destination < 0xff
+    }
+
+    pub fn start_remapping(
+        &mut self,
+        hardware: &mut impl Hardware,
+        destination: u32,
+    ) -> Result<(), Error> {
+        if self.interrupts.is_some() {
+            return Ok(());
+        }
+        if self.enabled || !Self::can_remap(destination) {
+            return Err(Error::Unsupported);
+        }
+        self.check_interrupts(hardware, INTERRUPTS_CHECKED);
+        if let Err(error) = self.enable(hardware) {
+            hardware.write(CONTROL, 0, true);
+            self.enabled = false;
+            self.check_interrupts(hardware, 0);
+            return Err(error);
+        }
+        self.interrupts = Some(Vec::new());
+        Ok(())
+    }
+
+    fn check_interrupts(&self, hardware: &mut impl Hardware, control: u64) {
+        for page in 0..u64::from(DEVICE_PAGES) {
+            let table = hardware.table(self.devices + page * PAGE);
+            for entry in table.chunks_exact_mut(4) {
+                entry[2] = control;
+            }
+            hardware.flush(self.devices + page * PAGE);
+        }
+    }
+
+    pub fn remap(
+        &mut self,
+        hardware: &mut impl Hardware,
+        source: u16,
+        vector: u8,
+        destination: u32,
+    ) -> Result<(), Error> {
+        if !Self::can_remap(destination) {
+            return Err(Error::Unsupported);
+        }
+        let tables = self.interrupts.as_mut().ok_or(Error::Unsupported)?;
+        let known = tables.iter().find(|&&(owner, _)| owner == source);
+        let (table, fresh) = match known {
+            Some(&(_, table)) => (table, false),
+            None => (hardware.allocate().ok_or(Error::NoMemory)?, true),
+        };
+        let entry = REMAP | destination << 8 | u32::from(vector) << 16;
+        let slot = &mut hardware.table(table)[usize::from(vector / 2)];
+        let shift = u32::from(vector % 2) * 32;
+        *slot = *slot & !(0xffff_ffff << shift) | u64::from(entry) << shift;
+        hardware.flush(table);
+        if fresh {
+            tables.push((source, table));
+            let (frame, index) = self.entry(source);
+            hardware.table(frame)[index + 2] =
+                INTERRUPTS_CHECKED | INTERRUPTS_256 | table | INTERRUPTS_REMAPPED;
+            hardware.flush(frame);
+        }
+        self.submit(
+            hardware,
+            &[
+                [INVALIDATE_DEVICE | u64::from(source), 0],
+                [INVALIDATE_INTERRUPTS | u64::from(source), 0],
+            ],
+        )
     }
 
     pub fn attach(&mut self, hardware: &mut impl Hardware, source: u16) -> Result<(), Error> {
@@ -236,7 +329,8 @@ impl AmdIommu {
                 hardware.load(self.events, index + 1),
             );
             self.event_head = (self.event_head + 16) % RING;
-            if event >> 60 == PAGE_FAULT && found.is_none() {
+            let interrupt = event & INTERRUPT_FAULT != 0 && INTERRUPT_ADDRESSES.contains(&address);
+            if event >> 60 == PAGE_FAULT && !interrupt && found.is_none() {
                 found = Some((
                     u16::try_from(event & 0xffff).unwrap_or(0),
                     address & ADDRESS,
@@ -251,9 +345,9 @@ impl AmdIommu {
         if !self.enabled {
             return Ok(());
         }
-        hardware.table(self.status)[0] = 0;
-        hardware.flush(self.status);
-        for &[low, high] in commands.iter().chain(&[[WAIT | self.status, 1]]) {
+        self.waits = self.waits.wrapping_add(1).max(1);
+        let token = self.waits;
+        for &[low, high] in commands.iter().chain(&[[WAIT | self.status, token]]) {
             let index = (self.command_tail / 8) as usize;
             let ring = hardware.table(self.commands);
             ring[index] = low;
@@ -263,7 +357,7 @@ impl AmdIommu {
         hardware.flush(self.commands);
         hardware.write(COMMAND_TAIL, self.command_tail, true);
         let status = self.status;
-        if (0..SPINS).any(|_| hardware.load(status, 0) == 1) {
+        if (0..SPINS).any(|_| hardware.load(status, 0) == token) {
             Ok(())
         } else {
             Err(Error::Timeout)

@@ -1,0 +1,55 @@
+/// User accounts, served by `users` to the shell: each account holds a key
+/// sealed by its password and its recovery code, and items sealed with it.
+protocol account = 8 @since(0) {
+    const MAX_NAME = 32;
+    const MAX_SECRET = 128;
+    const MAX_CODE = 64;
+    const MAX_ITEM = 256;
+
+    /// Why a request failed; the shell prints each as a short reason.
+    enum Failure : u32 {
+        bad_request = 1,
+        bad_name = 2,
+        exists = 3,
+        not_found = 4,
+        locked = 5,
+        wrong_password = 6,
+        too_many_attempts = 7,
+        too_many_unlocked = 8,
+        too_large = 9,
+        past_the_end = 10,
+        tampered = 11,
+        storage = 12,
+        storage_full = 13,
+        storage_device = 14,
+        storage_corrupt = 15,
+        no_storage = 16,
+        unavailable = 17,
+    }
+
+    /// Creates an account and unlocks it; answers its recovery code, shown once.
+    @0 create(name: string<MAX_NAME>, password: string<MAX_SECRET>)
+        -> (recovery: string<MAX_CODE>) ! Failure;
+    @1 unlock(name: string<MAX_NAME>, password: string<MAX_SECRET>) -> () ! Failure;
+    @2 lock(name: string<MAX_NAME>) -> () ! Failure;
+    /// The plain contents of an item.
+    @3 get(name: string<MAX_NAME>, item: string<MAX_NAME>) -> (data: bytes<MAX_ITEM>) ! Failure;
+    /// Replaces an item, readable only while the account is unlocked; answers
+    /// the size of what was stored.
+    @4 set(name: string<MAX_NAME>, item: string<MAX_NAME>, text: string<MAX_ITEM>)
+        -> (sealed: u32) ! Failure;
+    @7 password(name: string<MAX_NAME>, old: string<MAX_SECRET>, new: string<MAX_SECRET>)
+        -> () ! Failure;
+    /// Removes an account and everything it holds.
+    @8 remove(name: string<MAX_NAME>) -> () ! Failure;
+    @9 erase(name: string<MAX_NAME>, item: string<MAX_NAME>) -> () ! Failure;
+    /// Like `set`, but readable after the first unlock since boot.
+    @10 keep(name: string<MAX_NAME>, item: string<MAX_NAME>, text: string<MAX_ITEM>)
+        -> (sealed: u32) ! Failure;
+    /// Sets a new password with the recovery code, and unlocks.
+    @11 recover(name: string<MAX_NAME>, code: string<MAX_CODE>, new: string<MAX_SECRET>)
+        -> () ! Failure;
+    /// Writes `text` at `offset`, at most the item's size, sealed in its class.
+    @12 write(name: string<MAX_NAME>, item: string<MAX_NAME>, offset: u64, text: string<MAX_ITEM>)
+        -> (sealed: u32) ! Failure;
+}

@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use super::check::Context;
-use super::parse::{Decl, Field, Method, Protocol, Scalar, Size, Type, Variant};
+use super::parse::{Decl, Field, Method, Position, Protocol, Scalar, Size, Type, Variant};
 
 /// A number as Rust source: decimal when short, else hex in groups of four.
 pub fn literal(value: u64) -> String {
@@ -50,6 +50,8 @@ struct Writer<'p> {
     protocol: &'p Protocol,
     context: &'p Context,
     out: String,
+    /// One check per struct that its setters build what `default()` holds.
+    setters: Vec<String>,
 }
 
 /// The module for `protocol`, unformatted; `source` names the IDL file.
@@ -58,6 +60,7 @@ pub fn generate(protocol: &Protocol, context: &Context, source: &str) -> String 
         protocol,
         context,
         out: String::new(),
+        setters: Vec::new(),
     };
     writer.module(source);
     writer.out
@@ -154,6 +157,9 @@ impl Writer<'_> {
                     self.union(name, variants);
                 }
                 Decl::Method(method) => self.method(method),
+                Decl::Lane {
+                    docs: d, methods, ..
+                } => self.lane(d, methods),
             }
         }
         let calls: Vec<&Method> = methods(protocol).filter(|method| !method.event).collect();
@@ -164,6 +170,22 @@ impl Writer<'_> {
         if !events.is_empty() {
             self.dispatch("Event", "Event", &events);
         }
+        self.tests();
+    }
+
+    fn lane(&mut self, d: &[String], methods: &[(String, Position)]) {
+        let names: Vec<String> = methods
+            .iter()
+            .map(|(name, _)| name.to_uppercase())
+            .collect();
+        docs(&mut self.out, d, "/// ");
+        let _ = writeln!(
+            self.out,
+            "pub const LANE: [u32; {}] = [{}];\n\n/// Whether calls with this ordinal may travel on the lane.\n#[must_use]\npub const fn on_lane(method: u32) -> bool {{\n    matches!(method, {})\n}}\n",
+            names.len(),
+            names.join(", "),
+            names.join(" | "),
+        );
     }
 
     fn lifetime(borrows: bool) -> (&'static str, &'static str) {
@@ -176,7 +198,7 @@ impl Writer<'_> {
         let impl_params = if borrows { "<'a>" } else { "" };
         let _ = write!(
             self.out,
-            "#[derive(Debug, Clone, Copy, PartialEq, Default)]\npub struct {name}{params}"
+            "#[derive(Debug, Clone, Copy, PartialEq, Default)]\n#[non_exhaustive]\npub struct {name}{params}"
         );
         if fields.is_empty() {
             self.out.push_str(";\n\n");
@@ -187,6 +209,7 @@ impl Writer<'_> {
                 let _ = writeln!(self.out, "    pub {}: {},", field.name, self.ty(&field.ty));
             }
             self.out.push_str("}\n\n");
+            self.setters(name, fields, borrows);
         }
         let (encoder, decoder) = if fields.is_empty() {
             ("_encoder", "_decoder")
@@ -232,6 +255,94 @@ impl Writer<'_> {
             self.out.push_str("        })\n");
         }
         self.out.push_str("    }\n}\n\n");
+        self.arbitrary_header(name, borrows, (!fields.is_empty(), !fields.is_empty()));
+        if fields.is_empty() {
+            self.out.push_str("        Self\n");
+        } else {
+            self.out.push_str("        Self {\n");
+            for field in fields {
+                let value = "wire::arbitrary::Arbitrary::arbitrary(source, level)";
+                let value = match self.later(field.since) {
+                    Some(since) => format!(
+                        "if level >= {since} {{ {value} }} else {{ <{}>::default() }}",
+                        self.ty(&field.ty)
+                    ),
+                    None => value.to_owned(),
+                };
+                let _ = writeln!(self.out, "            {}: {value},", field.name);
+            }
+            self.out.push_str("        }\n");
+        }
+        self.out.push_str("    }\n}\n\n");
+    }
+
+    /// `with_<field>` for each field: built from `default()` and these, a
+    /// value keeps compiling when a later level adds a field.
+    fn setters(&mut self, name: &str, fields: &[Field], borrows: bool) {
+        let (params, _) = Self::lifetime(borrows);
+        let impl_params = if borrows { "<'a>" } else { "" };
+        let mut built = String::new();
+        for field in fields {
+            let ty = self.ty(&field.ty).replace("'a", "'_");
+            let _ = write!(built, ".with_{}(<{ty}>::default())", field.name);
+        }
+        self.setters.push(format!(
+            "        assert_eq!({name}::default(){built}, {name}::default());"
+        ));
+        let _ = writeln!(self.out, "impl{impl_params} {name}{params} {{");
+        for (index, field) in fields.iter().enumerate() {
+            let separator = if index == 0 { "" } else { "\n" };
+            let _ = writeln!(
+                self.out,
+                "{separator}    /// Sets `{0}`.\n    #[must_use]\n    pub const fn with_{0}(mut self, {0}: {1}) -> Self {{\n        self.{0} = {0};\n        self\n    }}",
+                field.name,
+                self.ty(&field.ty)
+            );
+        }
+        self.out.push_str("}\n\n");
+    }
+
+    /// The start of an `Arbitrary` impl for `name`, up to its body.
+    fn arbitrary_header(&mut self, name: &str, borrows: bool, (source, level): (bool, bool)) {
+        let (params, life) = Self::lifetime(borrows);
+        let impl_params = if borrows { "<'a>" } else { "" };
+        let source = if source { "source" } else { "_source" };
+        let level = if level { "level" } else { "_level" };
+        let _ = writeln!(
+            self.out,
+            "#[cfg(feature = \"arbitrary\")]\nimpl{impl_params} wire::arbitrary::Arbitrary<{life}> for {name}{params} {{\n    fn arbitrary({source}: &mut wire::arbitrary::Source<{life}>, {level}: u32) -> Self {{"
+        );
+    }
+
+    /// The body of an `Arbitrary` impl that picks one of `choices`, each a
+    /// value and the level it needs, among those `level` has.
+    fn arbitrary_choice(&mut self, choices: &[(String, Option<u64>)]) {
+        if let [(only, _)] = choices {
+            let _ = writeln!(self.out, "        {only}\n    }}\n}}\n");
+            return;
+        }
+        let available: Vec<String> = choices
+            .iter()
+            .map(|(_, since)| match self.later(*since) {
+                Some(since) => format!("level >= {since}"),
+                None => "true".to_owned(),
+            })
+            .collect();
+        let _ = writeln!(
+            self.out,
+            "        match source.pick(&[{}]) {{",
+            available.join(", ")
+        );
+        for (index, (value, _)) in choices.iter().enumerate().skip(1) {
+            let _ = writeln!(self.out, "            {index} => {value},");
+        }
+        let first = choices
+            .first()
+            .map_or("Self::default()", |(value, _)| value);
+        let _ = writeln!(
+            self.out,
+            "            _ => {first},\n        }}\n    }}\n}}\n"
+        );
     }
 
     /// Members added after the protocol, grouped by level in order.
@@ -255,7 +366,7 @@ impl Writer<'_> {
         let base = base.rust();
         let _ = writeln!(
             self.out,
-            "#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]\npub enum {name} {{"
+            "#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]\n#[non_exhaustive]\npub enum {name} {{"
         );
         for (index, member) in members.iter().enumerate() {
             docs(&mut self.out, &member.docs, "    /// ");
@@ -323,6 +434,15 @@ impl Writer<'_> {
             );
         }
         self.out.push_str("        Ok(value)\n    }\n}\n\n");
+        let later = members
+            .iter()
+            .any(|member| self.later(member.since).is_some());
+        self.arbitrary_header(name, false, (members.len() > 1, later));
+        let choices: Vec<(String, Option<u64>)> = members
+            .iter()
+            .map(|member| (format!("Self::{}", camel(&member.name)), member.since))
+            .collect();
+        self.arbitrary_choice(&choices);
     }
 
     fn bits(&mut self, name: &str, base: Scalar, members: &[super::parse::Member]) {
@@ -371,6 +491,11 @@ impl Writer<'_> {
             "        Self({})\n    }}\n\n    fn check(self, level: u32) -> Result<Self, wire::Error> {{\n        if self.0 & !Self::ALL.0 != 0 || self.0 & Self::later(level).0 != 0 {{\n            return Err(wire::Error::Enum);\n        }}\n        Ok(self)\n    }}\n}}\n\nimpl wire::Wire<'_> for {name} {{\n    fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {{\n        wire::Wire::encode(&self.check(encoder.level())?.0, encoder)\n    }}\n\n    fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {{\n        Self(wire::Wire::decode(decoder)?).check(decoder.level())\n    }}\n}}\n",
             if groups.is_empty() { "0" } else { "later" }
         );
+        self.arbitrary_header(name, false, (true, true));
+        let _ = writeln!(
+            self.out,
+            "        Self(<{base} as wire::arbitrary::Arbitrary>::arbitrary(source, level) & Self::ALL.0 & !Self::later(level).0)\n    }}\n}}\n"
+        );
     }
 
     fn union(&mut self, name: &str, variants: &[Variant]) {
@@ -380,7 +505,7 @@ impl Writer<'_> {
         let (params, life) = Self::lifetime(borrows);
         let _ = writeln!(
             self.out,
-            "#[derive(Debug, Clone, Copy, PartialEq)]\npub enum {name}{params} {{"
+            "#[derive(Debug, Clone, Copy, PartialEq)]\n#[non_exhaustive]\npub enum {name}{params} {{"
         );
         for variant in variants {
             docs(&mut self.out, &variant.docs, "    /// ");
@@ -441,6 +566,18 @@ impl Writer<'_> {
         }
         self.out
             .push_str("            _ => Err(wire::Error::Tag),\n        }\n    }\n}\n\n");
+        self.arbitrary_header(name, borrows, (true, true));
+        let choices: Vec<(String, Option<u64>)> = variants
+            .iter()
+            .map(|variant| {
+                let value = format!(
+                    "Self::{}(wire::arbitrary::Arbitrary::arbitrary(source, level))",
+                    camel(&variant.name)
+                );
+                (value, variant.since)
+            })
+            .collect();
+        self.arbitrary_choice(&choices);
     }
 
     fn method(&mut self, method: &Method) {
@@ -474,7 +611,7 @@ impl Writer<'_> {
         let kind = if name == "Event" { "Event" } else { "Request" };
         let _ = writeln!(
             self.out,
-            "/// Every {} of this protocol.\n#[derive(Debug, Clone, Copy, PartialEq)]\npub enum {name}{params} {{",
+            "/// Every {} of this protocol.\n#[derive(Debug, Clone, Copy, PartialEq)]\n#[non_exhaustive]\npub enum {name}{params} {{",
             name.to_lowercase()
         );
         for method in methods {
@@ -537,5 +674,317 @@ impl Writer<'_> {
             );
         }
         self.out.push_str("        }\n    }\n}\n\n");
+        self.arbitrary_header(name, borrows, (true, true));
+        let choices: Vec<(String, Option<u64>)> = methods
+            .iter()
+            .map(|method| {
+                let value = format!(
+                    "Self::{}(wire::arbitrary::Arbitrary::arbitrary(source, level))",
+                    camel(&method.name)
+                );
+                (value, method.since)
+            })
+            .collect();
+        self.arbitrary_choice(&choices);
     }
 }
+
+/// Tests generated with each protocol: every type, value and message
+/// round-trips at the first and the latest level, and what a level lacks is
+/// refused there.
+impl Writer<'_> {
+    /// The highest `@since` anywhere in the protocol.
+    fn latest(&self) -> u64 {
+        let mut levels = Vec::new();
+        for decl in &self.protocol.decls {
+            match decl {
+                Decl::Enum { members, .. } => {
+                    levels.extend(members.iter().map(|member| member.since));
+                }
+                Decl::Struct { fields, .. } => {
+                    levels.extend(fields.iter().map(|field| field.since));
+                }
+                Decl::Union { variants, .. } => {
+                    levels.extend(variants.iter().map(|variant| variant.since));
+                }
+                Decl::Method(method) => {
+                    levels.push(method.since);
+                    let fields = method.params.iter().chain(method.reply.iter().flatten());
+                    levels.extend(fields.map(|field| field.since));
+                }
+                Decl::Const { .. } | Decl::Lane { .. } => {}
+            }
+        }
+        levels
+            .into_iter()
+            .flatten()
+            .fold(self.protocol.since, u64::max)
+    }
+
+    /// A default value of a struct with these fields.
+    fn default(name: &str, fields: &[Field]) -> String {
+        if fields.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{name}::default()")
+        }
+    }
+
+    /// `if level >= N {` for something added later, or nothing.
+    fn guard(&self, since: Option<u64>) -> (String, &'static str) {
+        match self.later(since) {
+            Some(level) => (format!("if level >= {level} {{ "), " }"),
+            None => (String::new(), ""),
+        }
+    }
+
+    fn tests(&mut self) {
+        let latest = self.latest();
+        let _ = writeln!(
+            self.out,
+            "#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    const LATEST: u32 = {latest};\n\n{ROUND_TRIP}\n    #[test]\n    fn every_value_round_trips_at_the_first_and_latest_level() {{\n        for level in [SINCE, LATEST] {{"
+        );
+        let mut refused = String::new();
+        let protocol = self.protocol;
+        for decl in &protocol.decls {
+            self.test_decl(decl, &mut refused);
+        }
+        self.out.push_str("        }\n    }\n\n");
+        if refused.contains("later!") {
+            self.out.push_str(LATER);
+        }
+        if !refused.is_empty() {
+            let _ = writeln!(
+                self.out,
+                "    #[test]\n    fn what_a_level_lacks_is_refused_there() {{\n{refused}    }}\n"
+            );
+        }
+        for (name, event) in [("Request", false), ("Event", true)] {
+            let chosen: Vec<&Method> = methods(protocol)
+                .filter(|method| method.event == event)
+                .collect();
+            if !chosen.is_empty() {
+                self.dispatch_test(name, event, &chosen);
+            }
+        }
+        // In groups, so that no test function grows past Clippy's limit.
+        for (index, group) in self.setters.chunks(8).enumerate() {
+            let _ = writeln!(
+                self.out,
+                "\n    #[test]\n    fn setters_build_values_{index}() {{\n{}\n    }}",
+                group.join("\n")
+            );
+        }
+        self.out.push_str("}\n");
+    }
+
+    /// Round trips of one declaration into the test body, and what earlier
+    /// levels must refuse into `refused`.
+    fn test_decl(&mut self, decl: &Decl, refused: &mut String) {
+        match decl {
+            Decl::Struct { name, fields, .. } => {
+                let _ = writeln!(
+                    self.out,
+                    "            round_trip!({}, level);",
+                    Self::default(name, fields)
+                );
+            }
+            Decl::Enum {
+                name,
+                base,
+                members,
+                bits: false,
+                ..
+            } => {
+                self.test_enum(name, *base, members, refused);
+            }
+            Decl::Enum {
+                name,
+                base,
+                members,
+                bits: true,
+                ..
+            } => {
+                self.test_bits(name, *base, members, refused);
+            }
+            Decl::Union { name, variants, .. } => {
+                for variant in variants {
+                    let (open, close) = self.guard(variant.since);
+                    let value = format!(
+                        "{name}::{}(<{}>::default())",
+                        camel(&variant.name),
+                        self.ty(&variant.ty).replace("'a", "'_")
+                    );
+                    let _ = writeln!(
+                        self.out,
+                        "            {open}round_trip!({value}, level);{close}"
+                    );
+                    if self.later(variant.since).is_some() {
+                        let _ = writeln!(
+                            refused,
+                            "        later!({value}, wire::Error::Level, wire::Error::Tag);"
+                        );
+                    }
+                }
+                let _ = writeln!(
+                    refused,
+                    "        assert_eq!(wire::decode::<{name}>(&u32::MAX.to_le_bytes(), &[], LATEST), Err(wire::Error::Tag));"
+                );
+            }
+            Decl::Method(method) => {
+                let (open, close) = self.guard(method.since);
+                let camel = camel(&method.name);
+                let suffix = if method.event { "Event" } else { "Request" };
+                let mut values = vec![Self::default(&format!("{camel}{suffix}"), &method.params)];
+                if let Some(reply) = &method.reply {
+                    values.push(Self::default(&format!("{camel}Response"), reply));
+                }
+                for value in values {
+                    let _ = writeln!(
+                        self.out,
+                        "            {open}round_trip!({value}, level);{close}"
+                    );
+                }
+            }
+            Decl::Const { .. } | Decl::Lane { .. } => {}
+        }
+    }
+
+    fn test_enum(
+        &mut self,
+        name: &str,
+        base: Scalar,
+        members: &[super::parse::Member],
+        refused: &mut String,
+    ) {
+        for member in members {
+            let (open, close) = self.guard(member.since);
+            let value = format!("{name}::{}", camel(&member.name));
+            let _ = writeln!(
+                self.out,
+                "            {open}round_trip!({value}, level);{close}"
+            );
+            if self.later(member.since).is_some() {
+                let _ = writeln!(
+                    refused,
+                    "        later!({value}, wire::Error::Level, wire::Error::Enum);"
+                );
+            }
+        }
+        let max = base.unsigned_max().unwrap_or(0);
+        if let Some(unused) =
+            (0..=max.min(1 << 16)).find(|value| members.iter().all(|member| member.value != *value))
+        {
+            let base = base.rust();
+            let _ = writeln!(
+                refused,
+                "        assert_eq!({name}::from_value({}), None);\n        assert_eq!(wire::decode::<{name}>(&{}_{base}.to_le_bytes(), &[], LATEST), Err(wire::Error::Enum));",
+                literal(unused),
+                literal(unused)
+            );
+        }
+    }
+
+    fn test_bits(
+        &mut self,
+        name: &str,
+        base: Scalar,
+        members: &[super::parse::Member],
+        refused: &mut String,
+    ) {
+        let _ = writeln!(
+            self.out,
+            "            round_trip!({name}({name}::ALL.0 & !{name}::later(level).0), level);"
+        );
+        let all = members.iter().fold(0, |all, member| all | member.value);
+        let _ = writeln!(
+            refused,
+            "        assert!({name}::ALL.contains({name}::default().union({name}::ALL)));"
+        );
+        if let Some(bit) = (0..base.size() * 8)
+            .map(|bit| 1_u64 << bit)
+            .find(|bit| all & bit == 0)
+        {
+            let _ = writeln!(
+                refused,
+                "        assert_eq!(wire::encode(&{name}({}), LATEST, &mut [0; 8], &mut []), Err(wire::Error::Enum));",
+                literal(bit)
+            );
+        }
+        for member in members
+            .iter()
+            .filter(|member| self.later(member.since).is_some())
+        {
+            let _ = writeln!(
+                refused,
+                "        later!({name}::{}, wire::Error::Enum, wire::Error::Enum);",
+                member.name.to_uppercase()
+            );
+        }
+    }
+
+    fn dispatch_test(&mut self, name: &str, event: bool, chosen: &[&Method]) {
+        let suffix = if event { "Event" } else { "Request" };
+        let (transaction, other) = if event {
+            ("", "Request")
+        } else {
+            ("7, ", "Response")
+        };
+        let value = |method: &Method| {
+            let camel = camel(&method.name);
+            format!(
+                "{name}::{camel}({})",
+                Self::default(&format!("{camel}{suffix}"), &method.params)
+            )
+        };
+        let list: Vec<String> = chosen.iter().map(|method| value(method)).collect();
+        let _ = writeln!(
+            self.out,
+            "    #[test]\n    fn every_{lower}_decodes_by_its_ordinal() {{\n        let messages = [{list}];\n        for message in messages {{\n            let mut bytes = [0; wire::MAX_MESSAGE];\n            let mut handles = [0; wire::MAX_HANDLES];\n            let (len, count) = message.encode({transaction}LATEST, &mut bytes, &mut handles).unwrap();\n            let (header, body) = wire::Header::decode(&bytes[..len]).unwrap();\n            let handles = &handles[..count];\n            assert_eq!(header.method, message.method());\n            assert_eq!({name}::decode(&header, body, handles, LATEST), Ok(message));\n            let unknown = wire::Header {{ method: wire::CONTROL, ..header }};\n            assert_eq!({name}::decode(&unknown, body, handles, LATEST), Err(wire::Error::Method));\n            let wrong = wire::Header {{ kind: wire::Kind::{other}, ..header }};\n            assert_eq!({name}::decode(&wrong, body, handles, LATEST), Err(wire::Error::Header));\n        }}",
+            lower = name.to_lowercase(),
+            list = list.join(", ")
+        );
+        let later: Vec<String> = chosen
+            .iter()
+            .filter(|method| self.later(method.since).is_some())
+            .map(|method| value(method))
+            .collect();
+        for message in later {
+            let _ = writeln!(
+                self.out,
+                "        {{\n        let message = {message};\n        let mut bytes = [0; wire::MAX_MESSAGE];\n        let mut handles = [0; wire::MAX_HANDLES];\n        assert_eq!(message.encode({transaction}SINCE, &mut bytes, &mut handles), Err(wire::Error::Level));\n        let (len, count) = message.encode({transaction}LATEST, &mut bytes, &mut handles).unwrap();\n        let (header, body) = wire::Header::decode(&bytes[..len]).unwrap();\n        assert_eq!({name}::decode(&header, body, &handles[..count], SINCE), Err(wire::Error::Method));\n        }}"
+            );
+        }
+        self.out.push_str("    }\n");
+    }
+}
+
+const ROUND_TRIP: &str = "    macro_rules! round_trip {
+        ($value:expr, $level:expr) => {{
+            let value = $value;
+            let mut bytes = [0; wire::MAX_MESSAGE];
+            let mut handles = [0; wire::MAX_HANDLES];
+            let (len, count) = wire::encode(&value, $level, &mut bytes, &mut handles).unwrap();
+            assert_eq!(wire::decode(&bytes[..len], &handles[..count], $level), Ok(value));
+        }};
+    }
+";
+
+const LATER: &str = "    /// Refused when encoded at the first level, and when decoded there after
+    /// being encoded at the latest.
+    macro_rules! later {
+        ($value:expr, $encode:expr, $decode:expr) => {{
+            fn like<T>(_: &T, result: Result<T, wire::Error>) -> Option<wire::Error> {
+                result.err()
+            }
+            let value = $value;
+            let mut bytes = [0; wire::MAX_MESSAGE];
+            let mut handles = [0; wire::MAX_HANDLES];
+            assert_eq!(wire::encode(&value, SINCE, &mut bytes, &mut handles), Err($encode));
+            let (len, count) = wire::encode(&value, LATEST, &mut bytes, &mut handles).unwrap();
+            let decoded = wire::decode(&bytes[..len], &handles[..count], SINCE);
+            assert_eq!(like(&value, decoded), Some($decode));
+        }};
+    }
+
+";

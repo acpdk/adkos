@@ -13,6 +13,7 @@ mod iommu;
 mod scheduler;
 mod sync;
 mod user;
+use alloc::vec::Vec;
 
 use core::fmt::{self, Write};
 use core::ptr::with_exposed_provenance_mut;
@@ -147,6 +148,10 @@ impl Platform for Machine {
         iommu::isolate(pci)
     }
 
+    fn allows_dma(&mut self, pci: &adkos_kernel::process::Pci) -> bool {
+        iommu::allows_dma(pci)
+    }
+
     fn probe_isolation(&mut self, pci: &adkos_kernel::process::Pci) -> Option<(bool, bool)> {
         let base = 0x8000_0000
             | u32::from(pci.bus) << 16
@@ -204,8 +209,11 @@ fn clock() -> u64 {
 
 const TIMER_HZ: u32 = 100;
 const PAGE: u64 = 4096;
-const REGISTERS_END: u64 = 0xffff_f000_0010_0000;
-static REGISTER_PAGES: AtomicU64 = AtomicU64::new(0xffff_f000_0000_0000);
+const REGISTERS_START: u64 = 0xffff_f000_0000_0000;
+const REGISTERS_ROOM: u64 = 1 << 43;
+const REGISTERS_SIZE: u64 = 256 * PAGE;
+static REGISTERS: AtomicU64 = AtomicU64::new(REGISTERS_START);
+static REGISTERS_NEXT: AtomicU64 = AtomicU64::new(REGISTERS_START);
 static ROUTING: sync::SpinLock<Option<Topology>> = sync::SpinLock::new(None);
 const SELECT: usize = 0;
 const WINDOW: usize = 4;
@@ -214,9 +222,16 @@ const REDIRECTIONS: u32 = 0x10;
 const LOW_ACTIVE: u32 = 1 << 13;
 const LEVEL: u32 = 1 << 15;
 
+fn place_registers(random: Option<u64>) {
+    let start = REGISTERS_START + adkos_bootinfo::slide(random, REGISTERS_ROOM, arch::LARGE);
+    REGISTERS.store(start, Ordering::Relaxed);
+    REGISTERS_NEXT.store(start, Ordering::Relaxed);
+}
+
 fn map_page(physical: u64) -> Option<u64> {
-    let page = REGISTER_PAGES.fetch_add(PAGE, Ordering::Relaxed);
-    (page < REGISTERS_END && arch::map_registers(page, physical & !(PAGE - 1), allocate_frame))
+    let page = REGISTERS_NEXT.fetch_add(PAGE, Ordering::Relaxed);
+    let end = REGISTERS.load(Ordering::Relaxed) + REGISTERS_SIZE;
+    (page < end && arch::map_registers(page, physical & !(PAGE - 1), allocate_frame))
         .then_some(page + physical % PAGE)
 }
 
@@ -304,21 +319,15 @@ fn discover(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) -> Option
         physical_offset: machine.physical_offset,
         memory,
     };
-    let mut processors = [0; arch::MAX_CPUS];
-    let mut listed = 0;
-    let topology = adkos_acpi::topology(&firmware, rsdp, |id| {
-        if let Some(slot) = processors.get_mut(listed) {
-            *slot = id;
-            listed += 1;
-        }
-    })
-    .unwrap_or_else(|error| {
-        let _ = writeln!(machine, "adkos: acpi error {error:?}, assuming one cpu");
-        Topology {
-            processors: 1,
-            ..Topology::new()
-        }
-    });
+    let mut processors = Vec::new();
+    let topology =
+        adkos_acpi::topology(&firmware, rsdp, |id| processors.push(id)).unwrap_or_else(|error| {
+            let _ = writeln!(machine, "adkos: acpi error {error:?}, assuming one cpu");
+            Topology {
+                processors: 1,
+                ..Topology::new()
+            }
+        });
     *ROUTING.lock() = Some(topology);
     let pm_timer = adkos_acpi::pm_timer(&firmware, rsdp).ok().flatten();
     let tpm = adkos_acpi::tpm(&firmware, rsdp)
@@ -326,14 +335,17 @@ fn discover(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) -> Option
         .flatten()
         .map(|tpm| (tpm.base, tpm.crb));
     let (mut units, mut started) = (0, 0);
-    let _ = adkos_acpi::remapping(&firmware, rsdp, |unit| {
+    let intel = adkos_acpi::remapping(&firmware, rsdp, |unit| {
         units += 1;
         started += usize::from(iommu::start(&unit));
     });
-    let _ = adkos_acpi::amd_remapping(&firmware, rsdp, |unit| {
+    let amd = adkos_acpi::amd_remapping(&firmware, rsdp, |unit| {
         units += 1;
         started += usize::from(iommu::start_amd(&unit));
     });
+    if [intel, amd].iter().any(|found| *found != Ok(false)) {
+        iommu::mark_present(intel.is_ok() && amd.is_ok());
+    }
     let _ = writeln!(
         machine,
         "adkos: iommu units={units} active={}",
@@ -351,7 +363,7 @@ fn discover(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) -> Option
             let _ = writeln!(machine, "adkos: no timer: {reason}");
         })
         .ok()?;
-    let online = arch::start_processors(machine.physical_offset, memory, &processors[..listed])
+    let online = arch::start_processors(machine.physical_offset, memory, &processors)
         .unwrap_or_else(|reason| {
             let _ = writeln!(machine, "adkos: cannot start other cpus: {reason}");
             1
@@ -382,6 +394,9 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         halt()
     };
     arch::init(info.physical_offset);
+    heap::place(arch::hardware_random());
+    scheduler::place_stacks(arch::hardware_random());
+    place_registers(arch::hardware_random());
     let mut machine = Machine {
         serial,
         line: [0; LINE],
@@ -411,6 +426,11 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         let _ = write!(machine, " {name}={}", if enabled { "on" } else { "off" });
     }
     let _ = writeln!(machine);
+    let _ = write!(machine, "adkos: speculation");
+    for (name, state) in arch::speculation() {
+        let _ = write!(machine, " {name}={state}");
+    }
+    let _ = writeln!(machine);
     let hardware = discover(&mut machine, memory, info.acpi_rsdp);
     let _ = adkos_kernel::start(
         &mut machine,
@@ -419,6 +439,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
             command_line,
             initrd: slice::<u8>(info.initrd),
             program_keys: slice::<u8>(info.keys),
+            base_slot: info.base_slot,
             display: info
                 .display
                 .is_usable()

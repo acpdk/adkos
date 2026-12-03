@@ -1,6 +1,7 @@
-use core::sync::atomic::AtomicU32;
+use core::sync::atomic::{AtomicU32, Ordering};
 
-use super::{DATA, HEAD, Ring, TAIL};
+use super::Ring;
+use super::ring::{DATA, HEAD, LOCK, TAIL};
 
 const WORDS: usize = DATA + 4;
 const LONGEST: usize = 8;
@@ -31,6 +32,8 @@ fn a_pushed_message_pops_unchanged() {
     let words: [AtomicU32; WORDS] = core::array::from_fn(|index| {
         AtomicU32::new(if index == HEAD || index == TAIL {
             start
+        } else if index == LOCK {
+            0
         } else {
             kani::any()
         })
@@ -75,5 +78,31 @@ fn two_producers_interleaved_both_pop_unchanged() {
     assert_eq!(out[..first_len], first[..first_len]);
     assert_eq!(ring.pop(&mut out), Some(second_len));
     assert_eq!(out[..second_len], second[..second_len]);
+    assert_eq!(ring.pop(&mut out), None);
+}
+
+#[kani::proof]
+#[kani::unwind(40)]
+fn a_producer_stalled_mid_message_never_hides_a_published_one() {
+    let start: u32 = kani::any();
+    let words: [AtomicU32; WORDS] = core::array::from_fn(|index| {
+        AtomicU32::new(if index == HEAD || index == TAIL {
+            start
+        } else {
+            0
+        })
+    });
+    let Some(ring) = Ring::new(&words) else {
+        return;
+    };
+    let (bytes, len) = message();
+    assert!(ring.push(&bytes[..len]));
+    words[LOCK].store(kani::any_where(|lock: &u32| *lock != 0), Ordering::Relaxed);
+    let free = (start as usize + 1 + len.div_ceil(4)) % (WORDS - DATA);
+    words[DATA + free].store(kani::any(), Ordering::Relaxed);
+    assert!(!ring.push(b"x"));
+    let mut out = [0; LONGEST];
+    assert_eq!(ring.pop(&mut out), Some(len));
+    assert_eq!(out[..len], bytes[..len]);
     assert_eq!(ring.pop(&mut out), None);
 }

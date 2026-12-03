@@ -2,6 +2,7 @@ extern crate std;
 
 use std::vec::Vec;
 
+use super::ring::{DATA, HEAD, LOCK};
 use super::*;
 
 fn words(count: usize) -> Vec<AtomicU32> {
@@ -108,13 +109,21 @@ fn several_producers_deliver_every_message_intact() {
 }
 
 #[test]
-fn a_reserved_but_unwritten_message_is_not_read() {
+fn a_producer_stalled_mid_message_hides_nothing_already_published() {
     let memory = words(DATA + 8);
     let ring = Ring::new(&memory).unwrap();
-    memory[HEAD].store(2, Ordering::Relaxed);
-    assert_eq!(ring.pop(&mut [0; 8]), None);
+    assert!(ring.push(b"first"));
+    memory[LOCK].store(1, Ordering::Relaxed);
+    for word in &memory[DATA + 3..] {
+        word.store(u32::MAX, Ordering::Relaxed);
+    }
+    assert!(!ring.push(b"blocked"));
+    let mut out = [0; 8];
+    assert_eq!(ring.pop(&mut out), Some(5));
+    assert_eq!(&out[..5], b"first");
+    assert_eq!(ring.pop(&mut out), None);
+    memory[LOCK].store(0, Ordering::Relaxed);
     assert!(ring.push(b"next"));
-    memory[DATA].store(READY | 3, Ordering::Release);
-    assert_eq!(ring.pop(&mut [0; 8]), Some(3));
-    assert_eq!(ring.pop(&mut [0; 8]), Some(4));
+    assert_eq!(ring.pop(&mut out), Some(4));
+    assert_eq!(&out[..4], b"next");
 }

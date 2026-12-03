@@ -4,6 +4,8 @@ mod build;
 mod idl;
 mod qemu;
 mod scenarios;
+mod size;
+mod slots;
 
 use std::error::Error;
 use std::process::{Command, ExitCode};
@@ -15,6 +17,8 @@ type Result<T = ()> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 const USAGE: &str = "\
 usage: cargo xtask <command> [--release]
        cargo xtask verify [<crate> [--since <rev>]]
+       cargo xtask semver [--since <rev>]
+       cargo xtask miri [--shard <n>/<count>]
 
 commands:
   build      build the loader and the kernel into an EFI system partition
@@ -24,20 +28,30 @@ commands:
   idl        generate libs/proto from the protocols in idl/; `idl --check`
              only fails if the generated code is out of date
   lint       check formatting and run clippy for every target
+  size       fail if the kernel's lines or the unsafe sites exceed their budget
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>` proves
              one crate, and `--since <rev>` skips it when nothing it builds
              from changed since <rev>
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
-  miri       run the library unit tests under Miri (needs the nightly miri component)
+  miri       run the kernel and library unit tests under Miri (needs the nightly miri component);
+             `--shard <n>/<count>` runs only shard n (from 0) of count, for parallel runners
   coverage   fail if host unit tests reach fewer lines than before (needs cargo-llvm-cov)
   fuzz       fuzz the parsers, a minute each (needs cargo-fuzz and nightly)
   fuzz-short the short fuzz of ci-full: ten seconds per parser
   mutants    find parser and handle changes that no test notices (needs cargo-mutants)
-  ci-fast    idl --check, lint, deny and host unit tests: minutes, for every pull request
+  loom       explore every interleaving of the shared-memory ring under Loom
+  timing     check in a release build that AES and P-256 ECDH take the same time for every key, block and secret
+  sanitize   host unit tests under AddressSanitizer and ThreadSanitizer (needs
+             the nightly rust-src component)
+  semver     fail if the public API of the app library or the protocols breaks
+             without a new version, against where HEAD left <rev> (default
+             origin/main; needs cargo-semver-checks)
+  ci-fast    idl --check, size, lint, deny and host unit tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug and release, coverage, miri,
-             a short fuzz, then verify: for every merge
+             loom, timing, a short fuzz, then verify: for every merge
   ci         same as ci-full
-  nightly    ten minutes of fuzzing per target, then mutants";
+  nightly    ten minutes of fuzzing per target, long property tests, sanitizers,
+             then mutants";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -53,12 +67,22 @@ fn main() -> ExitCode {
 fn execute(args: &[String]) -> Result {
     let profile = Profile::from_flag(args.iter().any(|arg| arg == "--release"));
     let command = args.first().map(String::as_str);
+    let mut shard = None;
     let proofs = if command == Some("verify") {
         Proofs::parse(&args[1..])?
+    } else if command == Some("miri") {
+        shard = Shard::parse(&args[1..])?;
+        Proofs::default()
     } else {
         let allowed =
             |arg: &str| arg == "--release" || (command == Some("idl") && arg == "--check");
-        if let Some(unknown) = args.iter().skip(1).find(|arg| !allowed(arg)) {
+        // `semver` checks its own options.
+        let options = if command == Some("semver") {
+            &[]
+        } else {
+            &args[1..]
+        };
+        if let Some(unknown) = options.iter().find(|arg| !allowed(arg)) {
             return Err(format!("unknown option {unknown}\n\n{USAGE}").into());
         }
         Proofs::default()
@@ -71,26 +95,35 @@ fn execute(args: &[String]) -> Result {
         Some("scenarios") => scenarios::run_all(profile),
         Some("idl") => idl::run(&build::workspace(), args.iter().any(|arg| arg == "--check")),
         Some("lint") => lint(),
+        Some("size") => size::check(&build::workspace()),
         Some("verify") => proofs.verify(),
         Some("deny") => deny(),
-        Some("miri") => miri(),
+        Some("miri") => miri(shard),
         Some("coverage") => coverage(),
         Some("fuzz") => fuzz(60),
         Some("fuzz-short") => fuzz(SHORT_FUZZ_SECONDS),
         Some("mutants") => mutants(),
+        Some("loom") => loom(),
+        Some("timing") => timing(),
+        Some("sanitize") => sanitize(),
+        Some("semver") => semver(&args[1..]),
         Some("ci-fast") => ci_fast(),
         Some("ci" | "ci-full") => {
             ci_fast()?;
             scenarios::run_all(Profile::from_flag(false))?;
             scenarios::run_all(Profile::from_flag(true))?;
             coverage()?;
-            miri()?;
+            miri(None)?;
+            loom()?;
+            timing()?;
             fuzz(SHORT_FUZZ_SECONDS)?;
             Proofs::default().verify()
         }
         Some("nightly") => {
             let fuzzed = fuzz(600);
-            mutants().and(fuzzed)
+            let properties = long_properties();
+            let sanitized = sanitize();
+            mutants().and(fuzzed).and(properties).and(sanitized)
         }
         _ => Err(USAGE.into()),
     }
@@ -98,6 +131,7 @@ fn execute(args: &[String]) -> Result {
 
 fn ci_fast() -> Result {
     idl::run(&build::workspace(), true)?;
+    size::check(&build::workspace())?;
     lint()?;
     deny()?;
     host_tests()
@@ -118,10 +152,11 @@ fn test(profile: Profile) -> Result {
     scenarios::run_all(profile)
 }
 
-const VERIFIED: [&str; 9] = [
+const VERIFIED: [&str; 10] = [
     "libs/bootinfo",
     "libs/ring",
     "libs/fs",
+    "libs/gpt",
     "libs/keys",
     "libs/initrd",
     "libs/acpi",
@@ -288,7 +323,7 @@ fn lint() -> Result {
         .iter()
         .flat_map(|package| ["--package", package]);
     run(build::cargo()
-        .args(["clippy", "--all-targets"])
+        .args(["clippy", "--all-targets", "--all-features"])
         .args(host_packages)
         .args(["--", "-D", "warnings"]))?;
     for (package, target) in build::TARGET_PACKAGES {
@@ -308,16 +343,82 @@ fn lint() -> Result {
 
 fn deny() -> Result {
     run(build::cargo().args(["deny", "--workspace", "check"]))?;
-    // The fuzz crate is its own workspace; this same deny.toml applies to it.
-    run(build::cargo().args(["deny", "--manifest-path", "fuzz/Cargo.toml", "check"])).map_err(
-        |error| format!("{error}\ndeny needs cargo-deny: cargo install --locked cargo-deny").into(),
-    )
+    // fuzz/ and loom/ are workspaces of their own; this same deny.toml applies.
+    for manifest in ["fuzz/Cargo.toml", "loom/Cargo.toml"] {
+        run(build::cargo().args(["deny", "--manifest-path", manifest, "check"])).map_err(
+            |error| format!("{error}\ndeny needs cargo-deny: cargo install --locked cargo-deny"),
+        )?;
+    }
+    Ok(())
 }
 
-/// Libraries whose unit tests Miri interprets, each in seconds (crypto in
-/// about two minutes, its Argon2 test ignored). fs, keys, sign, vault and the
-/// kernel are too slow under Miri (see Known debt).
-const MIRI_PACKAGES: [&str; 15] = [
+/// Loom runs on the stable toolchain, in its own workspace; optimised, since
+/// it replays each model once per interleaving.
+fn loom() -> Result {
+    run(build::cargo().args(["test", "--release", "--manifest-path", "loom/Cargo.toml"]))
+}
+
+/// One test at a time, so the timings do not disturb each other.
+fn timing() -> Result {
+    run(build::cargo().args([
+        "test",
+        "--release",
+        "--package",
+        "adkos-crypto",
+        "--test",
+        "timing",
+        "--",
+        "--ignored",
+        "--test-threads=1",
+    ]))
+}
+
+/// The sanitizers instrument the standard library too, so it is rebuilt with
+/// them (`-Zbuild-std`), each into a target directory of its own.
+fn sanitize() -> Result {
+    let toolchain = nightly_toolchain();
+    for sanitizer in ["thread", "address"] {
+        let flags = format!("-Zsanitizer={sanitizer}");
+        let mut test = nightly_cargo(&toolchain);
+        test.env("RUSTFLAGS", &flags)
+            .env("RUSTDOCFLAGS", &flags)
+            .env("CARGO_TARGET_DIR", format!("target/sanitize-{sanitizer}"))
+            // Tests unwind anyway, and build-std must agree on one strategy.
+            .env("CARGO_PROFILE_DEV_PANIC", "unwind")
+            // The heap check asks for an impossible block on purpose and
+            // expects it to fail, not to abort the process. Kernel tests leak
+            // their fixtures to get `'static` data, so leaks are not checked.
+            .env("ASAN_OPTIONS", "allocator_may_return_null=1:detect_leaks=0")
+            .env("TSAN_OPTIONS", "allocator_may_return_null=1")
+            .args([
+                "test",
+                "-Zbuild-std",
+                "--target",
+                HOST_TARGET,
+                "--no-fail-fast",
+            ])
+            .args(["--lib", "--tests"])
+            // xtask is build tooling that runs rustfmt and QEMU, not adkos code.
+            .args(
+                build::HOST_PACKAGES
+                    .iter()
+                    .filter(|package| **package != "xtask")
+                    .flat_map(|package| ["--package", package]),
+            );
+        run(&mut test).map_err(|error| {
+            format!(
+                "{error}\nsanitize needs: rustup toolchain install {toolchain} --component rust-src"
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// The sanitizers need an explicit target so `-Zsanitizer` skips build scripts.
+const HOST_TARGET: &str = "x86_64-unknown-linux-gnu";
+
+/// Libraries whose unit tests Miri interprets in seconds, run as one job.
+const MIRI_PACKAGES: [&str; 17] = [
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
@@ -330,9 +431,45 @@ const MIRI_PACKAGES: [&str; 15] = [
     "adkos-net",
     "adkos-proto",
     "adkos-ring",
+    "adkos-serve",
     "adkos-shell",
     "adkos-tpm",
+    "adkos-user",
     "adkos-wire",
+];
+
+/// Slower tests (minutes each under Miri, even at the reduced sizes their
+/// tests pick with `cfg(miri)`), each job its own process so they run side by
+/// side. A job that names a test filter is paired with one that skips it, so
+/// no test is lost.
+/// The fast job, then each of `MIRI_SLOW`.
+const MIRI_JOBS: usize = 1 + MIRI_SLOW.len();
+
+const MIRI_SLOW: [&[&str]; 10] = [
+    &["--package", "adkos-kernel", "--", "random_system_calls"],
+    &[
+        "--package",
+        "adkos-kernel",
+        "--",
+        "--skip",
+        "random_system_calls",
+    ],
+    &["--package", "adkos-fs", "--", "crash"],
+    &["--package", "adkos-fs", "--", "--skip", "crash"],
+    &["--package", "adkos-vault"],
+    &["--package", "adkos-keys", "--", "only_lists"],
+    &["--package", "adkos-keys", "--", "--skip", "only_lists"],
+    &["--package", "adkos-sign", "--", "either_broken_half"],
+    &["--package", "adkos-sign", "--", "hybrid_keys"],
+    &[
+        "--package",
+        "adkos-sign",
+        "--",
+        "--skip",
+        "either_broken_half",
+        "--skip",
+        "hybrid_keys",
+    ],
 ];
 
 /// Miri and cargo-fuzz need a nightly toolchain; `ADKOS_NIGHTLY` picks which one.
@@ -350,27 +487,102 @@ fn nightly_cargo(toolchain: &str) -> Command {
     command
 }
 
-fn miri() -> Result {
+/// One of `count` parts of the Miri jobs, so CI can spread them over
+/// runners; job `i` belongs to shard `i % count`, so no shard is empty.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Shard {
+    index: usize,
+    count: usize,
+}
+
+impl Shard {
+    fn parse(args: &[String]) -> Result<Option<Self>> {
+        let [flag, value] = args else {
+            return match args {
+                [] => Ok(None),
+                _ => Err(format!("miri takes only --shard <n>/<count>\n\n{USAGE}").into()),
+            };
+        };
+        let parsed = value
+            .split_once('/')
+            .and_then(|(index, count)| Some((index.parse().ok()?, count.parse().ok()?)));
+        match parsed {
+            Some((index, count)) if flag == "--shard" && index < count && count <= MIRI_JOBS => {
+                Ok(Some(Self { index, count }))
+            }
+            _ => Err(format!(
+                "bad shard {flag} {value}: want --shard <n>/<count>, n < count <= {MIRI_JOBS}"
+            )
+            .into()),
+        }
+    }
+
+    fn holds(self, job: usize) -> bool {
+        job % self.count == self.index
+    }
+}
+
+fn miri(shard: Option<Shard>) -> Result {
     let toolchain = nightly_toolchain();
-    let mut miri = nightly_cargo(&toolchain);
-    miri.args(["miri", "test"]).args(
-        MIRI_PACKAGES
-            .iter()
-            .flat_map(|package| ["--package", package]),
-    );
-    run(&mut miri).map_err(|error| {
-        format!("{error}\nmiri needs: rustup toolchain install {toolchain} --component miri").into()
-    })
+    let fast: Vec<&str> = MIRI_PACKAGES
+        .iter()
+        .flat_map(|package| ["--package", package])
+        .collect();
+    let jobs: Vec<&[&str]> = std::iter::once(&fast[..])
+        .chain(MIRI_SLOW)
+        .enumerate()
+        .filter(|(job, _)| shard.is_none_or(|shard| shard.holds(*job)))
+        .map(|(_, job)| job)
+        .collect();
+    let packages = jobs
+        .iter()
+        .flat_map(|job| job.iter().take_while(|arg| **arg != "--"));
+    // Build everything first, so the jobs below do not wait on Cargo's lock.
+    let mut build = nightly_cargo(&toolchain);
+    build.args(["miri", "test", "--no-run"]).args(packages);
+    if let Err(error) = run(&mut build) {
+        return Err(format!(
+            "{error}\nmiri needs: rustup toolchain install {toolchain} --component miri"
+        )
+        .into());
+    }
+    let children = jobs
+        .iter()
+        .map(|job| {
+            let mut command = nightly_cargo(&toolchain);
+            command.args(["miri", "test"]).args(*job);
+            let child = command
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()?;
+            Ok((command, child))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut failed = Vec::new();
+    for (command, child) in children {
+        let output = child.wait_with_output()?;
+        print!("{}", String::from_utf8_lossy(&output.stdout));
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        if !output.status.success() {
+            failed.push(format!("{command:?} failed with {}", output.status));
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("\n").into())
+    }
 }
 
 /// Line coverage of the host unit tests may only go up; raise it as tests grow.
 const COVERAGE_FLOOR: &str = "96";
 
-/// xtask is left out: the boot scenarios exercise it, not unit tests.
+/// xtask and the user runtime are left out: the boot scenarios exercise
+/// them, and the runtime's host tests cover only its `unsafe` memory access.
 fn coverage() -> Result {
     let packages = build::HOST_PACKAGES
         .iter()
-        .filter(|package| **package != "xtask")
+        .filter(|package| !["xtask", "adkos-user"].contains(package))
         .flat_map(|package| ["--package", package]);
     run(build::cargo()
         .args(["llvm-cov", "--summary-only", "--fail-under-lines"])
@@ -384,11 +596,16 @@ fn coverage() -> Result {
 
 /// Fuzz targets in `fuzz/`, each run for `seconds`. Crashes land in
 /// `fuzz/artifacts/<target>/`.
-const FUZZ_TARGETS: [&str; 5] = [
+const FUZZ_TARGETS: [&str; 10] = [
     "dns_answer",
     "fs_image",
     "message_header",
     "net_frames",
+    "protocols",
+    "ring_ops",
+    "serve_block",
+    "serve_file",
+    "serve_socket",
     "wire_echo",
 ];
 
@@ -423,6 +640,51 @@ fn fuzz(seconds: u32) -> Result {
     Ok(())
 }
 
+/// Crates whose public API apps build against: the app library and the
+/// protocols generated from the IDL.
+const PUBLIC_API: [&str; 2] = ["adkos-user", "adkos-proto"];
+
+/// Compares the public API with the one at the merge base of HEAD and
+/// `--since` (default `origin/main`), with cargo-semver-checks. A break needs a
+/// new minor version of the crate (`0.x` rules).
+fn semver(options: &[String]) -> Result {
+    let since = match options {
+        [] => "origin/main",
+        [flag, revision] if flag == "--since" => revision,
+        _ => return Err(format!("semver takes only --since <rev>\n\n{USAGE}").into()),
+    };
+    let base = Command::new("git")
+        .args(["merge-base", "HEAD", since])
+        .output()?;
+    if !base.status.success() {
+        return Err(format!("no merge base of HEAD and {since}; fetch it first").into());
+    }
+    let base = String::from_utf8(base.stdout)?;
+    let mut check = build::cargo();
+    check.args([
+        "semver-checks",
+        "check-release",
+        "--baseline-rev",
+        base.trim(),
+    ]);
+    for package in PUBLIC_API {
+        check.args(["--package", package]);
+    }
+    run(&mut check).map_err(|error| {
+        format!(
+            "{error}\nsemver needs cargo-semver-checks: cargo install --locked cargo-semver-checks"
+        )
+        .into()
+    })
+}
+
+/// The property tests, with many more cases than the host tests run.
+fn long_properties() -> Result {
+    run(build::cargo()
+        .args(["test", "--release", "--package", "adkos-fs", "props::"])
+        .env("PROPTEST_CASES", "200000"))
+}
+
 /// Which files are mutated is set in `.cargo/mutants.toml`.
 fn mutants() -> Result {
     run(build::cargo().arg("mutants")).map_err(|error| {
@@ -445,6 +707,34 @@ mod tests {
 
     fn options(text: &str) -> Vec<String> {
         text.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn miri_shards_split_every_job_once() -> Result {
+        assert_eq!(Shard::parse(&[])?, None);
+        for count in 1..=MIRI_JOBS {
+            let shards = (0..count)
+                .map(|index| Shard::parse(&options(&format!("--shard {index}/{count}"))))
+                .collect::<Result<Vec<_>>>()?;
+            for job in 0..MIRI_JOBS {
+                let owners = shards.iter().flatten().filter(|shard| shard.holds(job));
+                assert_eq!(owners.count(), 1, "job {job} of {count} shards");
+            }
+        }
+        let too_many = format!("--shard 0/{}", MIRI_JOBS + 1);
+        for bad in [
+            "--shard",
+            "--shard 6/6",
+            "--shard 0/0",
+            "--shard 1",
+            "--part 0/2",
+            "--shard 0/2 x",
+            "--release",
+            &too_many,
+        ] {
+            assert!(Shard::parse(&options(bad)).is_err(), "{bad}");
+        }
+        Ok(())
     }
 
     #[test]

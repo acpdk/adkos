@@ -1,0 +1,9 @@
+/// Text for the screen: the shell sends every line it prints, and `display`
+/// draws it in a grid of cells. The channel runs one way, so `text` gets no
+/// answer and nobody sends `hello`.
+protocol screen = 3 @since(0) {
+    const MAX_TEXT = 1024;
+
+    /// Bytes to draw at the cursor; a newline starts the next row.
+    @0 text(data: bytes<MAX_TEXT>);
+}

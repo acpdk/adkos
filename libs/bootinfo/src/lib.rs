@@ -4,10 +4,15 @@
 use core::ops::Range;
 
 pub const MAGIC: u64 = u64::from_le_bytes(*b"adkosBI\0");
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
+/// From this version on fields are only appended, so a kernel accepts any
+/// later version and reads the fields it knows; a loader on the ESP can then
+/// boot every slot built since.
+pub const MINIMUM_VERSION: u32 = 6;
 pub const PAGE_SIZE: u64 = 4096;
 pub const PHYSICAL_OFFSET: u64 = 0xffff_8000_0000_0000;
 pub const MINIMUM_PHYSICAL_WINDOW: u64 = 1 << 32;
+pub const PHYSICAL_WINDOW_AREA: u64 = 1 << 46;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +26,8 @@ pub struct BootInfo {
     pub display: Display,
     pub physical_offset: u64,
     pub acpi_rsdp: u64,
+    /// Token of the base slot on trial this boot (`adkos_gpt::Partition::token`), 0 if none.
+    pub base_slot: u64,
 }
 
 impl BootInfo {
@@ -32,6 +39,7 @@ impl BootInfo {
         keys: Span,
         display: Display,
         acpi_rsdp: u64,
+        base_slot: u64,
     ) -> Self {
         Self {
             magic: MAGIC,
@@ -43,12 +51,13 @@ impl BootInfo {
             display,
             physical_offset: PHYSICAL_OFFSET,
             acpi_rsdp,
+            base_slot,
         }
     }
 
     #[must_use]
     pub const fn is_compatible(&self) -> bool {
-        self.magic == MAGIC && self.version == VERSION
+        self.magic == MAGIC && self.version >= MINIMUM_VERSION
     }
 }
 
@@ -175,6 +184,17 @@ pub fn covers(ranges: &(impl Iterator<Item = Range<u64>> + Clone), wanted: &Rang
     true
 }
 
+#[must_use]
+pub const fn slide(random: Option<u64>, room: u64, align: u64) -> u64 {
+    match random {
+        Some(value) if align > 0 => match (room / align).checked_add(1) {
+            Some(slots) => value % slots * align,
+            None => value,
+        },
+        _ => 0,
+    }
+}
+
 #[cfg(kani)]
 mod proofs;
 
@@ -241,11 +261,19 @@ mod tests {
             Span::default(),
             Display::NONE,
             0,
+            0,
         );
         assert!(info.is_compatible());
         assert!(
-            !BootInfo {
+            BootInfo {
                 version: VERSION + 1,
+                ..info
+            }
+            .is_compatible()
+        );
+        assert!(
+            !BootInfo {
+                version: MINIMUM_VERSION - 1,
                 ..info
             }
             .is_compatible()
@@ -265,5 +293,16 @@ mod tests {
         assert!(!covers(0x7fff..0x8001));
         assert!(!covers(0x8000..0x8001));
         assert!(!super::covers(&core::iter::empty(), &(0..1)));
+    }
+
+    #[test]
+    fn slides_are_aligned_and_stay_inside_the_room() {
+        assert_eq!(slide(None, 1 << 30, 1 << 21), 0);
+        assert_eq!(slide(Some(7), 1 << 30, 0), 0);
+        assert_eq!(slide(Some(3), 1 << 30, 1 << 21), 3 << 21);
+        assert_eq!(slide(Some(512), 1 << 30, 1 << 21), 1 << 30);
+        assert_eq!(slide(Some(513), 1 << 30, 1 << 21), 0);
+        assert_eq!(slide(Some(u64::MAX), 0, 1 << 30), 0);
+        assert_eq!(slide(Some(u64::MAX), u64::MAX, 1), u64::MAX);
     }
 }

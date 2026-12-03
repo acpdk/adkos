@@ -87,6 +87,7 @@ pub struct Machine {
     options: Vec<&'static str>,
     scratch: &'static str,
     tpm: Option<&'static str>,
+    slots: bool,
 }
 
 impl Machine {
@@ -98,7 +99,19 @@ impl Machine {
             options: Vec::new(),
             scratch: "virtio-blk-pci,drive=scratch,disable-legacy=off",
             tpm: None,
+            slots: false,
         }
+    }
+
+    pub fn slots(self) -> Self {
+        Self {
+            slots: true,
+            ..self
+        }
+    }
+
+    pub fn slot_disk(&self) -> PathBuf {
+        sibling(&self.esp, "slots.img")
     }
 
     pub fn cpus(self, cpus: u32) -> Self {
@@ -263,6 +276,14 @@ impl Machine {
                 "-device",
                 "virtio-net-pci,netdev=net,disable-legacy=off,romfile=",
             ])
+            .args(if self.slots {
+                vec![
+                    "-drive".to_owned(),
+                    format!("if=virtio,format=raw,file={}", escape(&self.slot_disk())),
+                ]
+            } else {
+                Vec::new()
+            })
             .args(&self.options)
             .args(if let Some(device) = self.tpm {
                 vec![
@@ -630,6 +651,10 @@ impl adkos_fs::Device for &mut Disk {
             .ok()
             .and_then(|block| self.0.get_mut(block));
         found.map(|stored| stored.copy_from_slice(data)).is_some()
+    }
+
+    fn flush(&mut self) -> bool {
+        true
     }
 }
 

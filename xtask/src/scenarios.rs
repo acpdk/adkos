@@ -6,12 +6,15 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
-use std::{fmt, fs};
+use std::{env, fmt, fs};
 
 use crate::Result;
 use crate::build::{self, COMMAND_LINE_PATH, KERNEL_PATH, Profile};
 use crate::qemu::{self, Machine, Screen, Session};
+use crate::slots;
+use adkos_gpt::Slot;
 
+const PROTECTED_CPU: &str = "qemu64,+smep,+smap,+umip,+rdrand";
 const IOMMU: &str = "intel-iommu,intremap=on";
 
 /// QEMU 10 and later translate DMA from emulated devices behind an AMD IOMMU only with `dma-remap=on`; older versions always do and reject the option.
@@ -20,15 +23,15 @@ fn amd_iommu() -> &'static str {
         .args(["-device", "amd-iommu,help"])
         .output();
     if help.is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains("dma-remap")) {
-        "amd-iommu,dma-remap=on"
+        "amd-iommu,intremap=on,dma-remap=on"
     } else {
-        "amd-iommu"
+        "amd-iommu,intremap=on"
     }
 }
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 23] = [
+const SCENARIOS: [(&str, Check); 27] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -39,6 +42,15 @@ const SCENARIOS: [(&str, Check); 23] = [
         boots(
             Machine::new(esp.to_path_buf()).memory(512).cpus(4),
             "cpus=4 online=4 io-apics=1 apic=any clock=acpi-pm",
+        )
+    }),
+    ("keeps_smt_siblings_offline", |esp| {
+        boots(
+            Machine::new(esp.to_path_buf())
+                .memory(512)
+                .cpus(4)
+                .option("-smp", "4,sockets=1,cores=2,threads=2"),
+            "cpus=4 online=2 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
     ("uses_x2apic_when_the_cpu_has_it", |esp| {
@@ -69,7 +81,7 @@ const SCENARIOS: [(&str, Check); 23] = [
         boots_with(
             Machine::new(esp.to_path_buf())
                 .cpus(2)
-                .option("-cpu", "qemu64,+smep,+smap,+umip,+rdrand"),
+                .option("-cpu", PROTECTED_CPU),
             "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
             "adkos: protections nx=on smep=on smap=on umip=on",
         )
@@ -99,6 +111,7 @@ const SCENARIOS: [(&str, Check); 23] = [
         boots(
             Machine::new(esp.to_path_buf())
                 .cpus(2)
+                .option("-machine", "kernel-irqchip=split")
                 .option("-device", amd_iommu())
                 .option("-device", "edu")
                 .nvme(),
@@ -121,6 +134,10 @@ const SCENARIOS: [(&str, Check); 23] = [
         keeps_users_encrypted_with_a_tpm,
     ),
     (
+        "throttles_passwords_on_a_full_volume",
+        throttles_passwords_on_a_full_volume,
+    ),
+    (
         "keeps_users_sealed_with_a_crb_tpm",
         keeps_users_sealed_with_a_crb_tpm,
     ),
@@ -128,6 +145,11 @@ const SCENARIOS: [(&str, Check); 23] = [
         "rotates_and_revokes_signing_keys",
         rotates_and_revokes_signing_keys,
     ),
+    (
+        "enforces_the_base_security_floor",
+        enforces_the_base_security_floor,
+    ),
+    ("boots_the_base_from_ab_slots", boots_the_base_from_ab_slots),
     ("reports_missing_kernel", reports_missing_kernel),
     (
         "rejects_kernel_that_is_not_elf",
@@ -161,16 +183,26 @@ const SCENARIOS: [(&str, Check); 23] = [
     }),
 ];
 
+/// A scenario that cannot run here: the host CPU lacks a feature, or a tool
+/// (`tool` is true) is not installed.
 #[derive(Debug)]
-struct Skipped(String);
+struct Skipped {
+    reason: String,
+    tool: bool,
+}
 
 impl fmt::Display for Skipped {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
+        formatter.write_str(&self.reason)
     }
 }
 
 impl std::error::Error for Skipped {}
+
+fn skip(reason: &str, tool: bool) -> Result {
+    let reason = reason.to_owned();
+    Err(Box::new(Skipped { reason, tool }))
+}
 
 const FIRMWARE_MEMORY_MIB: u64 = 24;
 const SCREEN_ATTEMPTS: usize = 20;
@@ -212,11 +244,19 @@ pub fn run_all(profile: Profile) -> Result {
             )
         })
         .collect();
+    // CI sets ADKOS_REQUIRE_TOOLS so that a missing tool fails instead of skipping.
+    let strict = env::var_os("ADKOS_REQUIRE_TOOLS").is_some();
     let mut failed = 0;
     for (name, result) in &results {
         match result {
             Ok(()) => println!("scenario {name} ... ok"),
-            Err(error) if error.is::<Skipped>() => println!("scenario {name} ... skipped: {error}"),
+            Err(error)
+                if error
+                    .downcast_ref::<Skipped>()
+                    .is_some_and(|skipped| !(strict && skipped.tool)) =>
+            {
+                println!("scenario {name} ... skipped: {error}");
+            }
             Err(error) => {
                 failed += 1;
                 println!("scenario {name} ... FAILED\n{error}");
@@ -284,10 +324,24 @@ fn boots(machine: Machine, hardware: &str) -> Result {
     boots_with(machine, hardware, "adkos: protections nx=")
 }
 
+fn loads_kernel(session: &mut Session, rdrand: bool, huge_pages: bool) -> Result {
+    session.expect("adkos-boot: loading \\adkos\\kernel")?;
+    session.expect("adkos-boot: kernel and initrd signatures verified (ed25519 + ml-dsa-65)")?;
+    let placed = session.expect("adkos-boot: kernel at 0x")?;
+    if rdrand && !placed.ends_with("kaslr=yes") {
+        return Err(format!("no KASLR on a CPU with RDRAND: {placed:?}").into());
+    }
+    let window = session.expect("adkos-boot: physical window ")?;
+    if huge_pages && window.contains(" 0 in 1 GiB pages") {
+        return Err(format!("no 1 GiB pages on a CPU that has them: {window:?}").into());
+    }
+    session.expect("adkos-boot: starting kernel")?;
+    Ok(())
+}
+
 fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     let memory_mib = machine.memory_mib();
-    let remapping = machine.uses(IOMMU);
-    let iommu = remapping || machine.uses(amd_iommu());
+    let iommu = machine.uses(IOMMU) || machine.uses(amd_iommu());
     let disk = if machine.uses("nvme") {
         "nvme"
     } else if machine.uses("ide-hd") {
@@ -296,19 +350,16 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         "block"
     };
     let huge_pages = machine.uses("max") && memory_mib > 4096;
+    let rdrand = ["max", "max,+x2apic", PROTECTED_CPU]
+        .into_iter()
+        .any(|cpu| machine.uses(cpu));
     let mut session = machine.boot()?;
-    session.expect("adkos-boot: loading \\adkos\\kernel")?;
-    session.expect("adkos-boot: kernel and initrd signatures verified (ed25519 + ml-dsa-65)")?;
-    session.expect("adkos-boot: kernel at 0x")?;
-    let window = session.expect("adkos-boot: physical window ")?;
-    if huge_pages && window.contains(" 0 in 1 GiB pages") {
-        return Err(format!("no 1 GiB pages on a CPU that has them: {window:?}").into());
-    }
-    session.expect("adkos-boot: starting kernel")?;
+    loads_kernel(&mut session, rdrand, huge_pages)?;
     session.expect(protections)?;
+    session.expect("adkos: speculation ibrs=")?;
     session.expect("adkos: hello from the kernel")?;
     if let Some(warning) = session.saw("doesn't support requested feature") {
-        return Err(Box::new(Skipped(warning.clone())));
+        return skip(warning, false);
     }
     let report = session.expect("adkos: memory usable=")?;
     session.expect("adkos: frames free=")?;
@@ -339,7 +390,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         }
     }
     session.expect("adkos: user mode ok processes=6 aslr=yes")?;
-    session.sees("adkos: process 1 large-pages=1")?;
+    session.sees("adkos: process 1 large-pages=2")?;
     for attempt in 1..=2 {
         session.sees(&format!("adkos: process 4 restarted {attempt} of 2"))?;
     }
@@ -367,7 +418,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     } else {
         2
     };
-    starts_drivers(&mut session, (iommu, remapping), disk, legacy)?;
+    starts_drivers(&mut session, iommu, disk, legacy)?;
     uses_the_console(&mut session)?;
     uses_the_network(&mut session)?;
     stays_idle(&mut session)?;
@@ -387,12 +438,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     }
 }
 
-fn starts_drivers(
-    session: &mut Session,
-    (iommu, remapping): (bool, bool),
-    disk: &str,
-    legacy: usize,
-) -> Result {
+fn starts_drivers(session: &mut Session, iommu: bool, disk: &str, legacy: usize) -> Result {
     let blocks = 2;
     let started = session.expect(&format!(
         "adkos: drivers started display=yes blocks={blocks} net=yes pci="
@@ -403,9 +449,7 @@ fn starts_drivers(
     }
     let isolated = if iommu {
         session.sees("adkos: iommu units=1 active=yes")?;
-        if remapping {
-            session.sees("adkos: interrupt remapping=yes")?;
-        }
+        session.sees("adkos: interrupt remapping=yes")?;
         session.sees("adkos: iommu mapped dma=yes stray dma blocked=yes")?;
         blocks + 1
     } else {
@@ -782,7 +826,7 @@ fn reads_usb_storage_behind_a_hub(esp: &Path) -> Result {
 
 fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
-        return Err(Box::new(Skipped("swtpm is not installed".to_owned())));
+        return skip("swtpm is not installed", true);
     }
     let mut session = Machine::new(esp.to_path_buf()).crb_tpm().boot()?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
@@ -818,7 +862,7 @@ fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
 
 fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
-        return Err(Box::new(Skipped("swtpm is not installed".to_owned())));
+        return skip("swtpm is not installed", true);
     }
     let machine = Machine::new(esp.to_path_buf()).tpm();
     let disk = machine.disk();
@@ -888,7 +932,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     session.expect("says shout wrote its file")?;
     for line in [
         "exited code=0",
-        "TOP SECRET",
+        "TOP SECRET!",
         "erased notes",
         "error: not found",
         "confirm: remove user ana? type yes",
@@ -912,6 +956,34 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
             .into());
         }
     }
+    Ok(())
+}
+
+/// Filling the volume must not stop failed passwords being counted.
+fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
+    let mut session = Machine::new(esp.to_path_buf()).boot()?;
+    session.sees("adkos: process 18 says users ok tpm=no")?;
+    session.sees("adkos: process 9 says shell ready")?;
+    session.type_serial("do /user/ana create hunter2\ryes\r")?;
+    session.expect("created ana")?;
+    for index in 0..200 {
+        session.type_serial(&format!("new /file/fill{index} dir\r"))?;
+    }
+    session.expect("adkos: process 9 says error: Full")?;
+    session.type_serial("help /dev\r")?;
+    session.expect("fields: name kind base count")?;
+    session.type_serial("do /user/ana unlock a\rdo /user/ana unlock b\rdo /user/ana unlock c\rdo /user/ana unlock d\r")?;
+    for line in [
+        "error: wrong password",
+        "error: wrong password",
+        "error: wrong password",
+        "error: too many attempts, wait",
+    ] {
+        session.expect(&format!("adkos: process 9 says {line}"))?;
+    }
+    thread::sleep(Duration::from_millis(1500));
+    session.type_serial("do /user/ana unlock hunter2\r")?;
+    session.expect("adkos: process 9 says unlocked ana")?;
     Ok(())
 }
 
@@ -960,6 +1032,96 @@ fn rotates_and_revokes_signing_keys(esp: &Path) -> Result {
     let mut session = boot(esp, 128)?;
     session.expect("adkos-boot: error: key list is not signed by the root key")?;
     session.reject("adkos: hello")
+}
+
+fn enforces_the_base_security_floor(esp: &Path) -> Result {
+    let seed = build::signing_seed()?;
+    let attempts: [(u64, u64, &str); 4] = [
+        (3, 2, "adkos-boot: base version=3 floor=2"),
+        (2, 0, "adkos-boot: base version=2 floor=2"),
+        (
+            1,
+            0,
+            "adkos-boot: error: base version 1 is below the security floor 2",
+        ),
+        (4, 5, "adkos-boot: error: release record is invalid"),
+    ];
+    for (version, floor, expected) in attempts {
+        build::sign_release(esp, &seed, (version, floor))?;
+        let mut session = boot(esp, 128)?;
+        session.expect(expected)?;
+        if expected.contains("error") {
+            session.reject("adkos: hello")?;
+        } else {
+            session.expect("adkos: drivers started")?;
+        }
+    }
+    build::sign_release(esp, &seed, (3, 2))?;
+    let mut release = fs::read(esp.join(build::RELEASE_PATH))?;
+    release[0] = 9;
+    fs::write(esp.join(build::RELEASE_PATH), release)?;
+    let mut session = boot(esp, 128)?;
+    session.expect("adkos-boot: error: kernel or initrd signature is invalid")?;
+    session.reject("adkos: hello")
+}
+
+const fn slot(priority: u8, tries: u8, successful: bool) -> Slot {
+    Slot {
+        priority,
+        tries,
+        successful,
+        trying: false,
+    }
+}
+
+fn boots_the_base_from_ab_slots(esp: &Path) -> Result {
+    let seed = build::signing_seed()?;
+    let machine = || Machine::new(esp.to_path_buf()).memory(128).slots();
+    let disk = machine().slot_disk();
+    build::sign_release(esp, &seed, (1, 0))?;
+    let old = slots::image(esp)?;
+    build::sign_release(esp, &seed, (2, 2))?;
+    let new = slots::image(esp)?;
+    let mut broken = new.clone();
+    *broken.last_mut().ok_or("empty image")? ^= 1;
+    slots::write_disk(
+        &disk,
+        &[(&old, slot(1, 0, true)), (&broken, slot(2, 2, false))],
+    )?;
+    let mut session = machine().boot()?;
+    session.expect("adkos-boot: slot 1 refused: kernel or initrd signature is invalid")?;
+    session.expect("adkos-boot: base version=1 floor=0")?;
+    session.expect("adkos-boot: slot 0 confirmed")?;
+    session.expect("adkos: drivers started")?;
+    drop(session);
+    let states = slots::states(&disk)?;
+    if states[1].priority != 0 || states.iter().any(|slot| slot.trying) {
+        return Err(format!("a refused slot stays bootable: {states:?}").into());
+    }
+    slots::write_disk(
+        &disk,
+        &[(&old, slot(1, 0, true)), (&new, slot(2, 1, false))],
+    )?;
+    let mut session = machine().boot()?;
+    session.expect("adkos-boot: base version=2 floor=0")?;
+    session.expect("adkos-boot: slot 1 on trial")?;
+    session.expect("adkos-boot: tries left=0")?;
+    session.expect("files confirmed base slot 1")?;
+    drop(session);
+    if slots::states(&disk)?[1] != slot(2, 0, true) {
+        return Err("the new slot was not confirmed".into());
+    }
+    let mut session = machine().boot()?;
+    session.expect("adkos-boot: base version=2 floor=2")?;
+    session.expect("adkos-boot: slot 1 confirmed")?;
+    session.expect("files ok")?;
+    session.reject("files confirmed")?;
+    drop(session);
+    slots::set(&disk, 0, slot(3, 1, false))?;
+    let mut session = machine().boot()?;
+    session.expect("adkos-boot: slot 0 refused: base version 1 is below the security floor 2")?;
+    session.expect("adkos-boot: slot 1 confirmed")?;
+    session.expect("adkos: drivers started").map(drop)
 }
 
 fn reports_missing_kernel(esp: &Path) -> Result {

@@ -3,7 +3,8 @@
 #![forbid(unsafe_code)]
 
 use adkos_console::{GLYPH, Grid, Screen, lit};
-use adkos_user::{Framebuffer, MAX_MESSAGE, display, screen, wait_message, write};
+use adkos_user::screen::{Request, SINCE, TextRequest};
+use adkos_user::{Framebuffer, MAX_MESSAGE, display, protocol, write};
 
 adkos_user::entry!(main);
 
@@ -81,17 +82,21 @@ fn main(_: u64) -> u64 {
     }
     let mut buffer = [0; MAX_MESSAGE];
     loop {
-        match wait_message(TEXT, &mut buffer) {
-            Ok((header, text, None))
-                if header.protocol == screen::PROTOCOL && header.method == screen::TEXT =>
-            {
-                let mut cells = Cells {
-                    framebuffer: &mut framebuffer,
-                    scale,
-                };
-                grid.write(text, &mut cells);
-            }
-            _ => return 4,
+        let Ok((header, body, handle)) = protocol::wait_message(TEXT, &mut buffer) else {
+            return 4;
+        };
+        if let Some(handle) = handle {
+            let _ = adkos_user::close(handle);
+            continue;
+        }
+        if let Ok(Request::Text(TextRequest { data, .. })) =
+            Request::decode(&header, body, &[], SINCE)
+        {
+            let mut cells = Cells {
+                framebuffer: &mut framebuffer,
+                scale,
+            };
+            grid.write(data.0, &mut cells);
         }
     }
 }

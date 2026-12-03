@@ -16,9 +16,26 @@ pub const LEND: u32 = 0;
 
 /// The request of [`LEND`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct LendRequest<'a> {
     pub label: wire::Text<'a, MAX_LABEL>,
     pub handle: wire::Handle,
+}
+
+impl<'a> LendRequest<'a> {
+    /// Sets `label`.
+    #[must_use]
+    pub const fn with_label(mut self, label: wire::Text<'a, MAX_LABEL>) -> Self {
+        self.label = label;
+        self
+    }
+
+    /// Sets `handle`.
+    #[must_use]
+    pub const fn with_handle(mut self, handle: wire::Handle) -> Self {
+        self.handle = handle;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for LendRequest<'a> {
@@ -36,13 +53,33 @@ impl<'a> wire::Wire<'a> for LendRequest<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for LendRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            label: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            handle: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Asks the peer to send `round` back.
 pub const PING: u32 = 1;
 
 /// The request of [`PING`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct PingRequest {
     pub round: u64,
+}
+
+impl PingRequest {
+    /// Sets `round`.
+    #[must_use]
+    pub const fn with_round(mut self, round: u64) -> Self {
+        self.round = round;
+        self
+    }
 }
 
 impl wire::Wire<'_> for PingRequest {
@@ -58,10 +95,29 @@ impl wire::Wire<'_> for PingRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for PingRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            round: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`PING`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct PingResponse {
     pub round: u64,
+}
+
+impl PingResponse {
+    /// Sets `round`.
+    #[must_use]
+    pub const fn with_round(mut self, round: u64) -> Self {
+        self.round = round;
+        self
+    }
 }
 
 impl wire::Wire<'_> for PingResponse {
@@ -77,8 +133,18 @@ impl wire::Wire<'_> for PingResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for PingResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            round: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request<'a> {
     Lend(LendRequest<'a>),
     Ping(PingRequest),
@@ -129,5 +195,95 @@ impl<'a> Request<'a> {
             Self::Lend(body) => wire::message(header, body, level, bytes, handles),
             Self::Ping(body) => wire::message(header, body, level, bytes, handles),
         }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        match source.pick(&[true, true]) {
+            1 => Self::Ping(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Lend(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LATEST: u32 = 0;
+
+    macro_rules! round_trip {
+        ($value:expr, $level:expr) => {{
+            let value = $value;
+            let mut bytes = [0; wire::MAX_MESSAGE];
+            let mut handles = [0; wire::MAX_HANDLES];
+            let (len, count) = wire::encode(&value, $level, &mut bytes, &mut handles).unwrap();
+            assert_eq!(
+                wire::decode(&bytes[..len], &handles[..count], $level),
+                Ok(value)
+            );
+        }};
+    }
+
+    #[test]
+    fn every_value_round_trips_at_the_first_and_latest_level() {
+        for level in [SINCE, LATEST] {
+            round_trip!(LendRequest::default(), level);
+            round_trip!(PingRequest::default(), level);
+            round_trip!(PingResponse::default(), level);
+        }
+    }
+
+    #[test]
+    fn every_request_decodes_by_its_ordinal() {
+        let messages = [
+            Request::Lend(LendRequest::default()),
+            Request::Ping(PingRequest::default()),
+        ];
+        for message in messages {
+            let mut bytes = [0; wire::MAX_MESSAGE];
+            let mut handles = [0; wire::MAX_HANDLES];
+            let (len, count) = message.encode(7, LATEST, &mut bytes, &mut handles).unwrap();
+            let (header, body) = wire::Header::decode(&bytes[..len]).unwrap();
+            let handles = &handles[..count];
+            assert_eq!(header.method, message.method());
+            assert_eq!(Request::decode(&header, body, handles, LATEST), Ok(message));
+            let unknown = wire::Header {
+                method: wire::CONTROL,
+                ..header
+            };
+            assert_eq!(
+                Request::decode(&unknown, body, handles, LATEST),
+                Err(wire::Error::Method)
+            );
+            let wrong = wire::Header {
+                kind: wire::Kind::Response,
+                ..header
+            };
+            assert_eq!(
+                Request::decode(&wrong, body, handles, LATEST),
+                Err(wire::Error::Header)
+            );
+        }
+    }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            LendRequest::default()
+                .with_label(<wire::Text<'_, MAX_LABEL>>::default())
+                .with_handle(<wire::Handle>::default()),
+            LendRequest::default()
+        );
+        assert_eq!(
+            PingRequest::default().with_round(<u64>::default()),
+            PingRequest::default()
+        );
+        assert_eq!(
+            PingResponse::default().with_round(<u64>::default()),
+            PingResponse::default()
+        );
     }
 }

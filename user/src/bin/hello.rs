@@ -42,6 +42,8 @@ fn main(_: u64) -> u64 {
         write(one, MESSAGE) == Err(Error::BadHandle),
         checked(99, [0; 4]) == Err(Error::BadCall),
         expires(),
+        mapping_expires(),
+        heap_returns(),
     ];
     checks
         .iter()
@@ -70,6 +72,30 @@ fn expires() -> bool {
     let live = wait_any(&[lent], 0) == Err(Error::WrongObject);
     sleep(30);
     live && wait_any(&[lent], 0) == Err(Error::BadHandle)
+}
+
+fn mapping_expires() -> bool {
+    let Ok(memory) = checked(call::SHARE, [1, 0, 0, 0]) else {
+        return false;
+    };
+    let lent = duplicate_until(memory, rights::MAP | rights::WRITE, clock() + 200);
+    let mut pages = 0_u64;
+    let pages_at = (&raw mut pages).addr() as u64;
+    let Ok(address) = lent.and_then(|lent| checked(call::MAP, [lent, 0, pages_at, 0])) else {
+        return false;
+    };
+    let fill = || checked(call::ENTROPY, [address, 8, 0, 0]);
+    let mapped = fill() == Ok(8);
+    sleep(250);
+    mapped && fill() == Err(Error::BadAddress) && close(memory) == Ok(0)
+}
+
+fn heap_returns() -> bool {
+    let large = alloc::vec![7_u8; 3 << 20];
+    let address = large.as_ptr().addr() as u64;
+    let filled = checked(call::ENTROPY, [address, 8, 0, 0]) == Ok(8);
+    drop(large);
+    filled && checked(call::ENTROPY, [address, 8, 0, 0]) == Err(Error::BadAddress)
 }
 
 fn heap() -> bool {

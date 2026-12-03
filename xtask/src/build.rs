@@ -6,7 +6,7 @@ use std::process::Command;
 
 use crate::{Result, run};
 
-pub const HOST_PACKAGES: [&str; 21] = [
+pub const HOST_PACKAGES: [&str; 24] = [
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
@@ -14,6 +14,7 @@ pub const HOST_PACKAGES: [&str; 21] = [
     "adkos-crypto",
     "adkos-elf",
     "adkos-fs",
+    "adkos-gpt",
     "adkos-heap",
     "adkos-hid",
     "adkos-initrd",
@@ -22,9 +23,11 @@ pub const HOST_PACKAGES: [&str; 21] = [
     "adkos-net",
     "adkos-proto",
     "adkos-ring",
+    "adkos-serve",
     "adkos-shell",
     "adkos-sign",
     "adkos-tpm",
+    "adkos-user",
     "adkos-vault",
     "adkos-wire",
     "xtask",
@@ -70,7 +73,9 @@ pub const SIGNATURE_PATH: &str = "adkos/signature";
 const SEED_VARIABLE: &str = "ADKOS_SIGNING_SEED";
 const ROOT_VARIABLE: &str = "ADKOS_ROOT_SEED";
 pub const KEYS_PATH: &str = "adkos/keys";
-const BOOT_DOMAIN: &[u8] = b"adkos-boot-1\0";
+pub const RELEASE_PATH: &str = "adkos/release";
+const BOOT_DOMAIN: &[u8] = b"adkos-boot-2\0";
+const BASE_RELEASE: (u64, u64) = (1, 0);
 const PROGRAM_DOMAIN: &[u8] = b"adkos-program-1\0";
 
 #[derive(Debug, Clone, Copy)]
@@ -183,7 +188,19 @@ pub fn sign_images(esp: &Path) -> Result {
 }
 
 pub fn sign_images_with(esp: &Path, seed: &[u8; adkos_sign::SEED]) -> Result {
+    sign_release(esp, seed, BASE_RELEASE)
+}
+
+pub fn sign_release(
+    esp: &Path,
+    seed: &[u8; adkos_sign::SEED],
+    (version, floor): (u64, u64),
+) -> Result {
+    let mut release = version.to_le_bytes().to_vec();
+    release.extend_from_slice(&floor.to_le_bytes());
+    fs::write(esp.join(RELEASE_PATH), &release)?;
     let mut message = Vec::from(BOOT_DOMAIN);
+    message.extend_from_slice(&release);
     for path in [KERNEL_PATH, INITRD_PATH] {
         let bytes = fs::read(esp.join(path)).unwrap_or_default();
         message.extend_from_slice(&adkos_sign::sha512(&bytes));

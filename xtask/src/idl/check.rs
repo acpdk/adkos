@@ -206,22 +206,88 @@ pub fn check(protocol: &Protocol, testing: bool) -> Result<Context, Error> {
                 self::method(protocol, &context, method)?;
                 unique(method.at, &method.name)?;
                 unique(method.at, &method.name.to_uppercase())?;
-                if !variants.insert(camel(&method.name)) {
-                    return Err(Error::at(
-                        method.at,
-                        format!("{} has the same Rust name as another method", method.name),
-                    ));
-                }
-                if !ordinals.insert(method.ordinal) {
-                    return Err(Error::at(
-                        method.at,
-                        format!("{} repeats ordinal {}", method.name, method.ordinal),
-                    ));
-                }
+                let n = &method.name;
+                once(&mut variants, camel(n), method.at, || {
+                    format!("{n} has the same Rust name as another method")
+                })?;
+                once(&mut ordinals, method.ordinal, method.at, || {
+                    format!("{n} repeats ordinal {}", method.ordinal)
+                })?;
+            }
+            Decl::Lane { methods, at, .. } => {
+                unique(*at, "LANE").and_then(|()| lane(protocol, methods, *at))?;
             }
         }
     }
     Ok(context)
+}
+
+/// Adds `value` to `set`, or fails with `message` if it was there.
+fn once<T: Ord>(
+    set: &mut BTreeSet<T>,
+    value: T,
+    at: Position,
+    message: impl FnOnce() -> String,
+) -> Result<(), Error> {
+    if set.insert(value) {
+        Ok(())
+    } else {
+        Err(Error::at(at, message()))
+    }
+}
+
+/// Every method of a lane is a call declared before it whose messages carry
+/// no handle, since a ring moves bytes only.
+fn lane(protocol: &Protocol, methods: &[(String, Position)], at: Position) -> Result<(), Error> {
+    if methods.is_empty() {
+        return Err(Error::at(at, "a lane needs at least one method".into()));
+    }
+    let mut seen = BTreeSet::new();
+    for (n, at) in methods {
+        let declared = protocol
+            .decls
+            .iter()
+            .take_while(|decl| !matches!(decl, Decl::Lane { .. }));
+        let found = declared.filter_map(|decl| match decl {
+            Decl::Method(method) => Some(method),
+            _ => None,
+        });
+        let Some(method) = found.into_iter().find(|method| method.name == *n) else {
+            return Err(Error::at(
+                *at,
+                format!("{n} is not a method declared before the lane"),
+            ));
+        };
+        if method.event || method.reply.is_none() {
+            return Err(Error::at(*at, format!("{n} must be a call with a reply")));
+        }
+        let mut fields = method.params.iter().chain(method.reply.iter().flatten());
+        if fields.any(|field| handles(protocol, &field.ty)) {
+            return Err(Error::at(*at, format!("{n} carries a handle")));
+        }
+        if !seen.insert(n) {
+            return Err(Error::at(*at, format!("{n} is on the lane twice")));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a value of `ty` can hold a handle.
+fn handles(protocol: &Protocol, ty: &Type) -> bool {
+    match ty {
+        Type::Handle => true,
+        Type::Scalar(_) | Type::Text(_) | Type::Bytes(_) => false,
+        Type::List(item, _) | Type::Optional(item) => handles(protocol, item),
+        Type::Named(n) => protocol.decls.iter().any(|decl| match decl {
+            Decl::Struct { name, fields, .. } if name == n => {
+                fields.iter().any(|field| handles(protocol, &field.ty))
+            }
+            Decl::Union { name, variants, .. } if name == n => variants
+                .iter()
+                .any(|variant| handles(protocol, &variant.ty)),
+            _ => false,
+        }),
+    }
 }
 
 fn type_name(at: Position, n: &str) -> Result<(), Error> {
@@ -374,6 +440,7 @@ fn enumeration(
     if members.is_empty() {
         return Err(Error::at(at, format!("{n} has no members")));
     }
+    default(protocol, n, members[0].since, at)?;
     for member in members {
         name(member.at, &member.name, is_snake(&member.name), "member")?;
         since(protocol, member.at, member.since)?;
@@ -420,6 +487,7 @@ fn union(
     if variants.is_empty() {
         return Err(Error::at(at, format!("{n} has no variants")));
     }
+    default(protocol, n, variants[0].since, at)?;
     let mut seen = BTreeSet::new();
     let mut tags = BTreeSet::new();
     let mut shape = Shape {
@@ -453,4 +521,18 @@ fn union(
     }
     shape.max = shape.max.saturating_add(4);
     Ok(shape)
+}
+
+/// The first member or variant is the default, so every level must have it.
+fn default(protocol: &Protocol, n: &str, since: Option<u64>, at: Position) -> Result<(), Error> {
+    if since.is_some_and(|since| since > protocol.since) {
+        return Err(Error::at(
+            at,
+            format!(
+                "the first entry of {n} is its default and must exist from level {}",
+                protocol.since
+            ),
+        ));
+    }
+    Ok(())
 }
