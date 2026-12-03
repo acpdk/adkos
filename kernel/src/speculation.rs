@@ -213,6 +213,7 @@ const TSA_MICROCODE: [(u32, u32); 16] = [
     (0x00a7_0fc0, 0x0a70_c008),
     (0x00aa_0f02, 0x0aa0_0216),
 ];
+/// The bits of CPUID leaf 1 EAX that give family, model and stepping.
 const SIGNATURE: u32 = 0x0fff_0fff;
 
 fn verw_clears_with_microcode(report: CpuReport) -> bool {
@@ -536,6 +537,14 @@ mod tests {
         assert!(!milan(0));
         assert!(!milan(0x0a00_11d6));
         assert!(milan(0x0a00_11d7));
+        assert!(
+            !Mitigations::for_cpu(CpuReport {
+                leaf_1_eax: 0x00a0_0f10,
+                microcode: u32::MAX,
+                ..CpuReport::default()
+            })
+            .clear_buffers
+        );
         assert!(
             !Mitigations::for_cpu(CpuReport {
                 leaf_1_eax: ZEN_5,

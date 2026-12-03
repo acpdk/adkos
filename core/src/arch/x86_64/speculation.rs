@@ -23,7 +23,9 @@ const INTEL_VENDOR: u32 = 0x756e_6547;
 const AMD_VENDOR: u32 = 0x6874_7541;
 /// Leaf 1, ECX: set when running under a hypervisor.
 const HYPERVISOR: u32 = 1 << 31;
-/// The AMD microcode patch level.
+/// AMD Zen 3 and 4, whose microcode is checked against TSA.
+const TSA_FAMILY: u32 = 0x19;
+/// The AMD microcode patch level, present on every AMD CPU of `TSA_FAMILY`.
 const PATCH_LEVEL: u32 = 0x8b;
 /// Bits of `ENTRY_WORK`, written as literals in `entry_barrier!` and
 /// `exit_barrier!`.
@@ -217,10 +219,11 @@ fn report() -> CpuReport {
     let leaf_0 = __cpuid(0);
     let basic = leaf_0.eax;
     let extended = __cpuid(EXTENDED).eax;
+    let leaf_1 = __cpuid(1);
     let leaf_7 = (basic >= 7).then(|| __cpuid_count(7, 0));
     let mut report = CpuReport {
         intel: leaf_0.ebx == INTEL_VENDOR,
-        leaf_1_eax: __cpuid(1).eax,
+        leaf_1_eax: leaf_1.eax,
         leaf_7_edx: leaf_7.map_or(0, |leaf| leaf.edx),
         leaf_7_2_edx: leaf_7
             .filter(|leaf| leaf.eax >= 2)
@@ -238,8 +241,9 @@ fn report() -> CpuReport {
         capabilities: 0,
         microcode: 0,
     };
-    if leaf_0.ebx == AMD_VENDOR && __cpuid(1).ecx & HYPERVISOR == 0 {
-        report.microcode = u32::try_from(read_msr(PATCH_LEVEL) & 0xffff_ffff).unwrap_or(0);
+    let bare_metal = leaf_1.ecx & HYPERVISOR == 0;
+    if leaf_0.ebx == AMD_VENDOR && report.family() == TSA_FAMILY && bare_metal {
+        report.microcode = read_msr(PATCH_LEVEL) as u32;
     }
     if report.has_capabilities() {
         report.capabilities = read_msr(ARCH_CAPABILITIES);

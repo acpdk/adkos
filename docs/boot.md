@@ -321,10 +321,10 @@ kernel stack of the next thread on every switch.
   loop of taken branches overwrites the history on every entry from user
   mode instead), IBPB and a refilled return stack whenever another
   process's address space is loaded, and VERW before every return to user
-  mode against MDS-class leaks and AMD TSA (Zen 3 and 4 never report that
-  VERW clears buffers, so on bare metal the kernel compares the microcode
-  patch level with the one AMD lists for each CPU signature). On AMD CPUs open to Retbleed
-  (families 0x15 to 0x17 and Hygon 0x18) or SRSO (Zen 3 to 5, families 0x19
+  mode against MDS-class leaks and AMD TSA (Zen 3 and 4 never report
+  that VERW clears buffers, so on bare metal the kernel compares the
+  microcode patch level with the one AMD lists for each CPU signature).
+  On AMD CPUs open to Retbleed (families 0x15 to 0x17 and Hygon 0x18) or SRSO (Zen 3 to 5, families 0x19
   and 0x1a, unless the CPU reports `SRSO_NO` or `SRSO_USER_KERNEL_NO`), IBPB
   also runs on every entry from user mode, before the kernel's first return;
   it costs a few thousand cycles per system call and interrupt from user
