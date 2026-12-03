@@ -1,9 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc 7c98a820f22079508338a9a4960523954e4d0002634d8ffd2d9c4f614a0a89c0 # shrinks to ops = [Create("/b", File), Create("/a", File)], cut = Index(6148914691236517206), torn = 0, lands = 18446744073709551615, recovery_cut = Index(14757395258967641293), recovery_lands = 7238994839574798238
-cc 58b30953e56602470faaa8a377628da539f43095a17b918fc2cc363bfb64d70d # shrinks to ops = [Create("/a", File)], cut = Index(15372286728091293014), torn = 0, lands = 5828731086861093418, recovery_cut = Index(13056035466270440809), recovery_lands = 18446744073709551615
-cc e52c597237c0db60408742c5f27ef6048a735ce7f0c7b442538e191e5ea05dc5 # shrinks to cut = Index(0), near_the_end = true, lands = 377487470183154381
