@@ -154,11 +154,8 @@ fn slhdsa_matches_the_nist_vector() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "an SLH-DSA signature takes hours under Miri")]
 fn root_signatures_need_all_three_algorithms() {
-    if cfg!(miri) {
-        // An SLH-DSA signature takes hours under Miri; the NIST vector covers verification.
-        return;
-    }
     let seed: [u8; ROOT_SEED] = core::array::from_fn(|index| index as u8);
     let public = root_public_key(&seed);
     let message = b"adkos-keys-2";

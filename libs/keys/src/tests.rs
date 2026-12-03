@@ -39,11 +39,8 @@ fn signed(root: u8, version: u32, keys: &[(u8, &Key)]) -> Vec<u8> {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "an SLH-DSA key and signature take hours under Miri")]
 fn only_lists_signed_by_the_root_are_accepted() {
-    if cfg!(miri) {
-        // A root signature takes hours under Miri; parsing is checked below and by Kani.
-        return;
-    }
     let root = adkos_sign::root_public_key(&root_seed(1));
     let first = key(2);
     let bytes = signed(1, 3, &[(BOOT | PROGRAMS, &first)]);
@@ -55,6 +52,13 @@ fn only_lists_signed_by_the_root_are_accepted() {
     let mut tampered = bytes.clone();
     tampered[DOMAIN.len()] ^= 1;
     assert!(List::verify(&root, &tampered).is_none());
+}
+
+#[test]
+fn lists_without_a_whole_root_signature_are_refused() {
+    let root = [0; adkos_sign::ROOT_PUBLIC_KEY];
+    let mut bytes = encoded(3, &[(BOOT, &key(2))], &[]);
+    bytes.resize(bytes.len() + adkos_sign::ROOT_SIGNATURE, 0);
     assert!(List::verify(&root, &bytes[..bytes.len() - 1]).is_none());
     assert!(List::verify(&root, &bytes[..40]).is_none());
 }

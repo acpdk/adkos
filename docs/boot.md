@@ -640,10 +640,12 @@ lane), HMAC-SHA-512, P-256 ECDH in constant time, a one-block HKDF and
 cut to 32 bytes, compared in constant time). Its tests check the published
 vectors and values computed with Python's `cryptography` and `hashlib`.
 
-After verifying the kernel and initrd, the loader extends PCR 12 with the
-public key that verified them, through the firmware's TCG2 protocol when it
-has one (`signing key measured into pcr 12`). Measuring the key instead of the
-images keeps the seal valid across signed updates.
+After verifying the kernel and initrd, the loader extends PCR 12 with its
+root public key, through the firmware's TCG2 protocol when it has one
+(`signing key measured into pcr 12`). Measuring the key instead of the images
+keeps the seal valid across signed updates; a new root key, such as the one
+that added SLH-DSA, changes PCR 12, so secrets sealed before it must be sealed
+again.
 
 When the ACPI `TPM2` table names the FIFO interface (start method 6), the
 kernel hands the TPM registers at `0xfed40000` (locality 0, 4 KiB) to

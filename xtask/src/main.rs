@@ -472,10 +472,10 @@ const MIRI_SLOW: [&[&str]; 10] = [
     &["--package", "adkos-fs", "--", "crash"],
     &["--package", "adkos-fs", "--", "--skip", "crash"],
     &["--package", "adkos-vault"],
-    &["--package", "adkos-keys", "--", "only_lists"],
-    &["--package", "adkos-keys", "--", "--skip", "only_lists"],
+    &["--package", "adkos-keys"],
     &["--package", "adkos-sign", "--", "either_broken_half"],
     &["--package", "adkos-sign", "--", "hybrid_keys"],
+    &["--package", "adkos-sign", "--", "slhdsa"],
     &[
         "--package",
         "adkos-sign",
@@ -484,6 +484,8 @@ const MIRI_SLOW: [&[&str]; 10] = [
         "either_broken_half",
         "--skip",
         "hybrid_keys",
+        "--skip",
+        "slhdsa",
     ],
 ];
 
