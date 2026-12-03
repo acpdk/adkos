@@ -28,8 +28,8 @@ spots.
 
 Each finding becomes a small pull request that fixes it and keeps the
 reproducer as a regression test, following the usual rules. A critical
-finding (see the prompt) is reported to the maintainer at once, and fixed
-without waiting. Leads the attacker could not reproduce are dropped, not
+finding (see the prompt) is reported to the maintainer as soon as the run
+that found it ends, and fixed without waiting. Leads the attacker could not reproduce are dropped, not
 filed.
 
 ## The prompt
@@ -43,8 +43,8 @@ see only the repository at this commit. Your goal is to break its security
 guarantees, not to review style. Read docs/FOUNDATIONS.md (Security model and
 Known debt) and docs/capsules.md first to learn what is promised.
 
-Scope: <SCOPE: "the diff of this pull request and everything it reaches", or
-"the changes since <rev>, then the area <AREA>">.
+Scope: <SCOPE: "the changes from <base> to this commit and everything they
+reach", or "the changes since <rev>, then the area <AREA>">.
 
 Attacker positions, from weakest to strongest:
 1. An ordinary user program or capsule holding only the handles it was given.
