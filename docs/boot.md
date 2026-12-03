@@ -564,7 +564,9 @@ cleared. Between two flushes a disk with a write cache may land writes in any
 order, torn or not at all, and the checksum turns away a journal that did not
 land whole. Mounting replays a journal whose checksum matches and ignores any
 other, so a power loss leaves either the old or the new state, and once the
-first flush returns the new one. Replaying flushes the blocks it wrote before
+first flush returns the new one; a sealed volume also checks the journal
+against its superblock first, and turns away one changed or put back by hand
+(below). Replaying flushes the blocks it wrote before
 it clears the descriptor, and formatting flushes before and after it writes
 the superblock. A transaction holds at most 253 blocks or the journal length,
 whichever is smaller; on a sealed volume that count includes the tree path and
