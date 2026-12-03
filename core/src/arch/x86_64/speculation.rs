@@ -2,7 +2,7 @@ use core::arch::asm;
 use core::arch::x86_64::{__cpuid, __cpuid_count};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
-use adkos_kernel::speculation::{BranchRestriction, CpuReport, Mitigations};
+use adkos_kernel::speculation::{BranchRestriction, CpuReport, Mitigations, PredictorBarrier};
 
 use super::gdt::KERNEL_DATA;
 use super::{EFER, read_msr, write_msr};
@@ -31,6 +31,41 @@ macro_rules! clear_buffers {
 }
 pub(super) use clear_buffers;
 
+/// Runs IBPB when the interrupt frame whose code segment sits `$cs` bytes
+/// above `rsp` came from user mode and the CPU needs it, before the kernel's
+/// first return. The LFENCE keeps a mispredicted user mode check from running
+/// ahead without the barrier. Keeps every register and changes only the
+/// flags. The `global_asm!` that uses it passes `entry`.
+macro_rules! entry_barrier {
+    ($cs:literal) => {
+        concat!(
+            "cmp byte ptr [rip + {entry}], 0\n",
+            "je 8f\n",
+            "test byte ptr [rsp + ",
+            $cs,
+            "], 3\n",
+            "jz 7f\n",
+            "push rax\n",
+            "push rcx\n",
+            "push rdx\n",
+            "mov ecx, 0x49\n",
+            "mov eax, 1\n",
+            "xor edx, edx\n",
+            "wrmsr\n",
+            "pop rdx\n",
+            "pop rcx\n",
+            "pop rax\n",
+            "7:\n",
+            "lfence\n",
+            "8:",
+        )
+    };
+}
+pub(super) use entry_barrier;
+
+/// Read by `entry_barrier!`.
+pub(super) static ENTRY_BARRIER: AtomicBool = AtomicBool::new(false);
+
 /// Read by `clear_buffers!`.
 pub(super) static CLEAR_BUFFERS: AtomicBool = AtomicBool::new(false);
 /// The VERW operand: any valid, writable data selector.
@@ -52,8 +87,15 @@ pub(super) fn detect() {
     BRANCH_RESTRICTION.store(restriction, Ordering::Relaxed);
     BRANCH_HISTORY.store(mitigations.branch_history, Ordering::Relaxed);
     SPEC_CTRL_VALUE.store(mitigations.spec_ctrl(), Ordering::Relaxed);
-    PREDICTOR_BARRIER.store(mitigations.predictor_barrier, Ordering::Relaxed);
+    PREDICTOR_BARRIER.store(
+        mitigations.predictor_barrier != PredictorBarrier::Missing,
+        Ordering::Relaxed,
+    );
     CLEAR_BUFFERS.store(mitigations.clear_buffers, Ordering::Relaxed);
+    ENTRY_BARRIER.store(
+        mitigations.predictor_barrier == PredictorBarrier::OnSwitchAndEntry,
+        Ordering::Relaxed,
+    );
 }
 
 fn report() -> CpuReport {
@@ -61,6 +103,7 @@ fn report() -> CpuReport {
     let extended = __cpuid(EXTENDED).eax;
     let leaf_7 = (basic >= 7).then(|| __cpuid_count(7, 0));
     let mut report = CpuReport {
+        leaf_1_eax: __cpuid(1).eax,
         leaf_7_edx: leaf_7.map_or(0, |leaf| leaf.edx),
         leaf_7_2_edx: leaf_7
             .filter(|leaf| leaf.eax >= 2)
@@ -121,7 +164,7 @@ pub(super) fn barrier() {
 }
 
 /// The mitigations in use, for the boot line.
-pub fn report_line() -> [(&'static str, &'static str); 4] {
+pub fn report_line() -> [(&'static str, &'static str); 5] {
     let on = |flag: &AtomicBool| {
         if flag.load(Ordering::Relaxed) {
             "on"
@@ -139,5 +182,6 @@ pub fn report_line() -> [(&'static str, &'static str); 4] {
         ("bhi", on(&BRANCH_HISTORY)),
         ("ibpb", on(&PREDICTOR_BARRIER)),
         ("verw", on(&CLEAR_BUFFERS)),
+        ("entry-ibpb", on(&ENTRY_BARRIER)),
     ]
 }

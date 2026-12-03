@@ -312,9 +312,14 @@ kernel stack of the next thread on every switch.
   branch predictions do not steer the kernel, `BHI_DIS_S` against branch
   history injection, IBPB and a refilled return stack whenever another
   process's address space is loaded, and VERW before every return to user
-  mode against MDS-class leaks and AMD TSA. Boot prints them
-  (`adkos: speculation ibrs=... bhi=... ibpb=... verw=...`); what is still
-  missing is listed in Known debt.
+  mode against MDS-class leaks and AMD TSA. On AMD CPUs open to Retbleed
+  (families 0x15 to 0x17 and Hygon 0x18) or SRSO (Zen 3 to 5, families 0x19
+  and 0x1a, unless the CPU reports `SRSO_NO` or `SRSO_USER_KERNEL_NO`), IBPB
+  also runs on every entry from user mode, before the kernel's first return;
+  it costs a few thousand cycles per system call and interrupt from user
+  mode, because return thunks need a compiler option stable Rust lacks. Boot
+  prints them (`adkos: speculation ibrs=... bhi=... ibpb=... verw=...
+  entry-ibpb=...`); what is still missing is listed in Known debt.
 - **Syscalls.** `int 0x80` (the only gate user code may raise) takes the call
   number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and
   returns in `rax`; negative values are errors. Only `queue`, `submit` and
