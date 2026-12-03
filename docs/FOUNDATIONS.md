@@ -462,7 +462,7 @@ adkos/
 
 adkos is a minimal, solid base in Rust; building native software on it must be easy and safe, for desktop and mobile alike.
 
-- **The app-system boundary is IPC, not libraries.** Rust has no stable ABI, so apps link their dependencies statically and talk to the system only through protocols defined in an IDL, versioned by API level as on Android. An app built today keeps running years later, and there are no shared system libraries to break.
+- **The app-system boundary is IPC, not libraries.** Rust has no stable ABI, so apps link their dependencies statically and talk to the system only through protocols defined in an IDL, versioned by API level as on Android ([names and versions](naming.md)). An app built today keeps running years later, and there are no shared system libraries to break.
 - **Other languages come from the wire format, not a runtime.** Every protocol has a documented, stable binary encoding; any language that reads and writes it can talk to the system. Rust is the only official SDK; SDKs for other languages can be generated later from the same IDL, and WebAssembly can run as an ordinary app, never as part of the base.
 - **Apps declare what they need** in a manifest, and the user grants it through the powerbox, never by category. Apps, desktops, services and drivers are all capsules, and a signed profile decides which run and what each may reach; a kiosk is a profile with one capsule ([capsules](capsules.md)).
 - **Mobile lifecycle from day one.** The system can suspend or stop an app at any time and the app restores its state. Background work runs only as tasks the system schedules, so battery and memory stay under control. Actions between apps, such as share or open with, go through the system.

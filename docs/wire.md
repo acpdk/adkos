@@ -74,7 +74,8 @@ The system has one API level, a number that goes up with each release, as on
 Android. Every protocol, method, event, field, enum value, bit and union
 variant states the level it appeared in with `@since(N)`; without it, it is as
 old as its protocol. Level 0 is the unstable level used until the first
-public release; from then on a level never changes once released.
+public release; from then on a level never changes once released, and the
+level and the release share one number ([names and versions](naming.md)).
 
 - **Negotiation.** The first message on a channel is the control method
   `hello` (ordinal `0xFFFF_0000`, body: lowest and highest level, both `u32`).
