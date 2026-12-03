@@ -105,9 +105,11 @@ Pieces that make this safe and fast:
 
 What still cannot be survived: a bug in the kernel itself, which is why it stays
 small, in Rust and verified where possible; faults in the CPU, RAM or interrupt
-controller; and devices that hang the bus or have no way to reset. Losing the
-driver that holds the root file system pauses the system until it restarts,
-instead of crashing it.
+controller, including a core that silently computes wrong results (periodic
+self-tests catch some of these and take the core out of service, roadmap item
+18, but not what it corrupted before); and devices that hang the bus or have
+no way to reset. Losing the driver that holds the root file
+system pauses the system until it restarts, instead of crashing it.
 
 ### Native interface
 
@@ -121,6 +123,7 @@ instead of crashing it.
 
 - **core** (privileged, unsafe), **kernel** (privileged, safe) and **user space** (isolated processes) are the only three levels.
 - Each boundary is a small, typed and verifiable interface: `core` exposes the `Platform` trait to `kernel`, `kernel` exposes versioned system calls on handles to user space. Nothing crosses a level except through these interfaces.
+- Operations that commute are specified so they can be served without shared state: an interface never promises an order or a choice nobody needs, such as the lowest free handle or a global counter, because any operations that commute have an implementation that scales across cores ([the scalable commutativity rule](https://people.csail.mit.edu/nickolai/papers/clements-sc.pdf)). New system calls and IDL protocols are reviewed against it.
 - Interfaces between services are versioned: every IPC protocol carries a version, and a service states which versions it speaks, so components can be updated independently.
 - Every handle operation checks the rights carried by the handle, and grants, transfers and denials can be audited per process.
 
@@ -352,7 +355,8 @@ after, and the simple path stays as the reference it must match.
 5. **Zero copy**: multi-producer rings and memory regions registered once and
    granted as capabilities, with disk and NIC DMA into them through the IOMMU.
    A server copies a header before validating it, so the client cannot change
-   it after the check.
+   it after the check. A region granted for DMA covers whole pages that hold
+   nothing else, since the IOMMU protects pages, not bytes.
 6. **Scheduler affinity**: the server runs on the client's core for synchronous
    IPC, cross-core rings carry asynchronous work, and preemption avoids IPIs
    where it can.
@@ -429,7 +433,9 @@ adkos/
 
 - W^X everywhere: no page is writable and executable at once, in the kernel and in user space.
 - ASLR for user space; KASLR for the kernel: the loader places the image at a random 2 MiB step inside 1 GiB using RDRAND, applies its relocations and maps them read-only.
-- Process isolation by address space, capabilities and the IOMMU; no ambient authority.
+- Process isolation by address space, capabilities and the IOMMU; no ambient authority. The IOMMU is only a boundary when nothing goes around it: every IOTLB invalidation completes before a frame is reused, devices get no address translation service (ATS), and devices that can reach each other without the IOMMU (no PCIe access control services, ACS, on the path between them) share one domain and one driver ([Thunderclap](https://www.ndss-symposium.org/ndss-paper/thunderclap/)). (started: invalidations are waited for and ATS is never enabled; ACS and frames kept after a failed clear are open debt, roadmap item 4.)
+- Control flow protected in hardware where the CPU has it: CET shadow stacks and indirect branch tracking on `x86_64`, pointer authentication and branch target identification on `aarch64`, in the kernel and in user space, for the `unsafe` core and the assembly that Rust does not cover (planned: roadmap items 12 and 25).
+- Time protection between domains of different trust: besides the transient execution mitigations, the last-level cache is partitioned (Intel CAT or page colours) and core state is flushed on a switch between them, so one cannot time the other through shared caches ([time protection](https://arxiv.org/abs/1810.05345)) (planned: roadmap item 16).
 - Secrets and keys are kernel objects reached only through handles with explicit rights, never stored in plain files; a key service arrives with the drivers that need it.
 - Signed boot first: the loader verifies every image before running it, with a hybrid signature (ML-DSA-65 + Ed25519, or SLH-DSA for the root of trust), and measures each stage into the TPM. (started: a root key signs a versioned list of boot and program keys with revocations, checked by the loader against a version kept in a boot-only UEFI variable; the images are signed with a release record, a base version and a security floor, and the loader refuses any version below the highest floor seen.)
 - Users are encrypted by default: each user key combines Argon2id over the password with a key sealed in the TPM to the measured boot, so a stolen disk or an offline brute force gets nothing. Each file has its own key wrapped by the user key, with protection classes such as "only while the session is open"; erasing a file destroys its key. Disks use AES-256-XTS, or Adiantum on CPUs without AES instructions. (started: the loader measures its signing key into PCR 12; `users` seals a machine secret to PCRs 12 and 15 through the TPM FIFO or CRB interface and caps PCR 15 after unsealing it; the file system is encrypted with AES-256-XTS under a key derived from it; user keys combine it with Argon2id, passwords can change, attempts are rate-limited and every file has its own sealed key; files are sealed in the "only while unlocked" class with `set` or the "after first unlock" class with `keep`, whose key stays until the user is removed or the system restarts; a printed recovery key, wrapped like the password and bound to the machine, resets the password; CRB TPMs whose buffers lie outside the register page, such as AMD firmware TPMs, and FIDO2 pending).
@@ -546,11 +552,15 @@ An entry is **critical** when software on the machine (any process, a driver or 
 | `adkfs` limits, and format 4 volumes keep an unkeyed directory hash | Minor | Names chosen to collide slow one directory on old volumes only; new ones use a keyed hash | 2 (item 8) |
 | Bulk traffic: one call per `submit`, one disk request in flight, sectors copied for clients without a lane, messages over 4 KiB copied by the kernel, NVMe with one queue | Minor | Throughput only; copies are charged to the sender | 2 (items 5 and 7) |
 | VT-d interrupt remapping only when every unit supports it and lists every I/O APIC | Critical | Without it a driver's device can write the interrupt range and inject interrupts | 1 (item 4) |
+| An IOMMU domain that cannot be cleared (the invalidation times out) only logs it, and the driver's frames are freed anyway | Critical | A device that ignores bus mastering being turned off can still write frames already reused by others; such frames must be kept out of use instead | 1 (item 4) |
+| No PCIe ACS: the kernel neither enables nor checks it, so devices behind one switch, given to different drivers, can send each other DMA that never reaches the IOMMU | Critical | One driver's device can write another device's memory | 1 (item 4) |
+| No hardware control-flow protection (CET, pointer authentication) | Minor | It hardens the `unsafe` core and assembly; no known bug depends on it | 2 (item 12), `aarch64` with item 25 |
+| No time protection: domains of different trust share the last-level cache | Minor | A cache timing channel needs a co-resident attacker and a secret-dependent access; constant-time code closes the known ones | 3 (item 16) |
 | VT-d bridge aliases; all device interrupts on the boot processor; HPET not remapped; AMD-Vi interrupt limits (APIC IDs below 255, no NMI, ExtINT, HPET or IVRS aliases, interrupt tables never freed, item 18); QEMU's AMD-Vi probe checks the device but not the address | Minor | A device loses DMA or interrupts rather than escaping; a stale vector only lets the same device interrupt again; one CPU for interrupts costs throughput | 3 (item 16) and 4 (item 18) |
 | xHCI without SuperSpeed hubs, mass storage not mounted, CRB TPMs only with buffers in the register page | Minor | Devices are left unused | 4 (item 19) |
 | Recovery key shown once, not printable or replaceable | Minor | A lost key costs the data of a machine whose TPM fails, but nobody gains access | 2 (item 10) |
 | `unsafe` outside the three allowed places (23 blocks) | Minor | Each has a `// SAFETY:` comment and Miri runs its tests; no known bug | 2 (item 13) |
-| Verification gaps: Kani bounds, the Loom `tail` pair, sanitizers without leak detection, Miri runs shrunk, line coverage leaves the user runtime out | Minor | Gaps in coverage, not known defects | 2 (item 13) |
+| Verification gaps: Kani bounds, the Loom `tail` pair, sanitizers without leak detection, Miri runs shrunk, line coverage leaves the user runtime out, drivers not fuzzed from the device side | Minor | Gaps in coverage, not known defects | 2 (item 13) |
 | Handle expiry is not an exact cutoff, its sweep runs inside the timer interrupt, and `Shared` cannot tell an expiring handle | Minor | A revoked mapping lives at most one more call or tick; the sweep costs latency and the fault hits only the program that mapped the handle | 2 (item 7) |
 | Protocols outside the IDL, one handle per message, untyped handles, everything at API level 0 | Minor | Hand-written parsers are older, not known to be wrong; fuzzing covers the IDL ones | 2 (item 6) |
 | TPM bus: the machine secret is unsealed in clear over the bus | Minor | A probe on a discrete TPM needs the machine in hand; user files stay behind their password | 2 (item 11) |
@@ -632,7 +642,10 @@ The debt that puts the pillars at risk is closed before anything else is built.
    (AES-NI, with a bitsliced fallback) and a constant-time check in CI for
    every primitive that handles a secret; bus mastering enabled only for a
    device inside a DMA domain, so a device past an IOMMU limit or behind a unit
-   that cannot start gets no DMA; and device interrupts only through interrupt
+   that cannot start gets no DMA; devices that can reach each other without the
+   IOMMU (no ACS on the path) put in one domain and given to one driver, ACS enabled where the ports
+   offer it, ATS left off, and the frames of a domain that could not be
+   cleared kept out of use; and device interrupts only through interrupt
    remapping.
 
 **Exit**: items 1 to 4 done; every entry in Known debt carries its class,
@@ -650,10 +663,10 @@ The whole base on `x86_64`, checked in QEMU.
 9. TLS in the base, as security rather than an application: links between nodes, updates and device sync.
 10. Signed, declarative configuration, the same on a headless server and a laptop (the profile of [capsules](capsules.md)); logs and metrics always on, and a remote console as an optional app; a recovery key that can be printed and replaced.
 11. Atomic system updates with A/B images and rollback, packages as blobs addressed by hash, TUF roles with threshold keys, a transparency log and staged rollout, as designed in [updates](updates.md); firmware PCRs sealed through signed policies, encrypted TPM sessions and remote attestation; reproducible builds with vendored host crates. (started: images are signed with a base version and a security floor that the loader enforces, and the loader boots A/B slots with tries and a confirmation from the running system.)
-12. Measurement first: steps 1 and 2 of the [performance path](#performance-path), the benchmark suite with the energy counter and a warning in CI when a result gets worse, then the CPU features of step 2, each with a generic fallback. IPC is measured on the [test machine](#test-machine), with the system started on one CPU (a boot option this item adds), against a numeric target: the median round trip of a call and its reply between two processes within twice the round trip (call plus reply-receive, about twice the per-message figure of step 1) of seL4's own IPC benchmark on the same CPU, and below the median round trip of a pipe ping-pong between two Linux processes pinned to one core on the same machine. The item is done when the measurement runs and the gap is recorded; the direct switch from caller to server without the scheduler (step 4) and adaptive polling per CPU (step 7) close it in item 16, and stage 3 closes only when the target is met.
-13. Deeper verification: a symbolic proof of channel collection, which needs a smaller model than CBMC gets today or another tool. Once the kernel design stops changing, Verus for the frame allocator, page tables and IOMMU mappings, as Atmosphere and Asterinas do, and Aeneas with Lean for cryptography and parsers that need full proofs. Creusot and Prusti are not used, being less mature for kernel code. The whole kernel is out of reach (seL4 took about 20 person-years for 9,000 lines designed for the proof); drivers, hardware and configuration stay outside the proofs.
+12. Measurement first: steps 1 and 2 of the [performance path](#performance-path), the benchmark suite with the energy counter and a warning in CI when a result gets worse, then the CPU features of step 2, each with a generic fallback, and hardware control-flow protection (CET shadow stacks and indirect branch tracking) where the CPU has it. IPC is measured on the [test machine](#test-machine), with the system started on one CPU (a boot option this item adds), against a numeric target: the median round trip of a call and its reply between two processes within twice the round trip (call plus reply-receive, about twice the per-message figure of step 1) of seL4's own IPC benchmark on the same CPU, and below the median round trip of a pipe ping-pong between two Linux processes pinned to one core on the same machine. The item is done when the measurement runs and the gap is recorded; the direct switch from caller to server without the scheduler (step 4) and adaptive polling per CPU (step 7) close it in item 16, and stage 3 closes only when the target is met.
+13. Deeper verification: a symbolic proof of channel collection, which needs a smaller model than CBMC gets today or another tool. Drivers fuzzed from the device side: a model of a hostile device returns corrupt completions, descriptors and events (NVMe, virtio, xHCI) to each driver, and the oracle is that no client ever gets another client's buffer or data, as [PeriScope](https://ndss-symposium.org/ndss-paper/periscope-an-effective-probing-and-fuzzing-framework-for-the-hardware-os-boundary) does for Linux drivers. Refinement types with Flux on the code as it stands (handle rights, page table and ring invariants), as [TickTock](https://doi.org/10.1145/3731569.3764856) did for Tock's isolation, since they need no frozen design. Once the kernel design stops changing, Verus for the frame allocator, page tables and IOMMU mappings, as Atmosphere and Asterinas do, and Aeneas with Lean for cryptography and parsers that need full proofs. Creusot and Prusti are not used, being less mature for kernel code. The whole kernel is out of reach (seL4 took about 20 person-years for 9,000 lines designed for the proof); drivers, hardware and configuration stay outside the proofs.
 
-**Exit**: items 5 to 12 done and the symbolic proof of item 13 in CI; every
+**Exit**: items 5 to 12 done and the symbolic proof and device-side driver fuzzing of item 13 in CI; every
 boot scenario passes across the CPU matrix of [Real hardware
 first](#real-hardware-first); the nightly run is clean seven nights in a
 row; the benchmark baseline and the IPC gap to the target of item 12 are
@@ -672,7 +685,7 @@ The platforms of [Servers and virtual machines](#servers-and-virtual-machines).
 
 14. Device manager with class interfaces: it builds the device tree, binds drivers by standard identifiers and hands each one only its resources.
 15. Server platforms, as complete as possible: modern virtio with multiqueue, virtio-mmio with PVH boot (also the fast boot for the cloud and for tests), vsock, rng, balloon and paravirtual clocks, then ENA, VMBus and the VMware devices.
-16. Throughput, measured at every step: steps 3 to 7 of the [performance path](#performance-path), and items 1 to 4 of [Clusters, HPC and large models](#clusters-hpc-and-large-models) (lazy TLB invalidation, NUMA, huge pages reserved at boot and isolated cores).
+16. Throughput, measured at every step: steps 3 to 7 of the [performance path](#performance-path), and items 1 to 4 of [Clusters, HPC and large models](#clusters-hpc-and-large-models) (lazy TLB invalidation, NUMA, huge pages reserved at boot and isolated cores); time protection between domains of different trust, through Intel CAT where the CPU has it, measured against the huge pages it can conflict with; CAT splits only where lines are allocated, and channels through shared cache directories survive it, so domains that must not time each other also avoid running at once on cores that share a last-level cache.
 17. A node service whose encrypted channels serve both a server cluster and syncing a phone with a desktop.
 
 **Exit**: items 14 to 17 done; the signed image boots on every platform of the table and passes
@@ -683,7 +696,7 @@ no benchmark median is more than 5 % worse than the stage 2 baseline; the IPC ta
 
 ### Stage 4: real hardware
 
-18. Platform: the AML interpreter as an isolated user-space service, so interrupts are routed as the firmware describes and devices that only ACPI lists (such as I2C touchpads) are found; generic PCI Express with MSI-X for every driver; UEFI runtime services; AMD-Vi interrupt tables freed when their driver exits; corrected ECC errors reported, and a warning on machines without ECC or an IOMMU.
+18. Platform: the AML interpreter as an isolated user-space service, so interrupts are routed as the firmware describes and devices that only ACPI lists (such as I2C touchpads) are found; generic PCI Express with MSI-X for every driver; UEFI runtime services; AMD-Vi interrupt tables freed when their driver exits; corrected ECC errors reported, and a warning on machines without ECC or an IOMMU; periodic self-tests of each core on idle time (integer, vector, cryptography and CRC units against known answers), and a core that fails taken out of the scheduler and reported, since a defective core corrupts data silently ([silent data corruption at scale](https://arxiv.org/abs/2102.11245)).
 19. The base's class drivers from the [standards table](#drivers-by-standard-not-by-product) proved on real machines, including xHCI SuperSpeed hubs and USB mass storage mounted as a volume.
 20. Power in the scheduler: a tickless kernel, deep idle states and frequency that follows load (step 9 of the [performance path](#performance-path)), work gathered on few CPUs so the rest sleep and are woken on demand, and thermal limits.
 
@@ -699,5 +712,5 @@ measured on them and recorded; no critical debt is open.
 22. Clusters and HPC: items 5 to 7 of [Clusters, HPC and large models](#clusters-hpc-and-large-models) (RDMA, CXL memory tiers and open accelerators).
 23. The `adk` tool on cargo (`new`, `build`, `test`, `run`, `sign`) as designed in [developing](developers.md), starting with templates, clear errors and the host simulator; the capsule manifest and lifecycle ([capsules](capsules.md)) and system-scheduled background tasks; capsules ship as the packages of item 11, with atomic install and per-app storage.
 24. The official Rust UI toolkit, and the compositor and input services that isolate windows and input; they join the base as small services when the first screen-based profile needs them ([capsules](capsules.md#compositor-and-input)).
-25. Second and third architectures: `aarch64` with Devicetree, starting with the Raspberry Pi 4 and 5 (UEFI firmware, GIC, generic timer, PL011 serial, PSCI), then `riscv64`.
+25. Second and third architectures: `aarch64` with Devicetree, starting with the Raspberry Pi 4 and 5 (UEFI firmware, GIC, generic timer, PL011 serial, PSCI), with pointer authentication and branch target identification, then `riscv64`.
 26. A minimal POSIX layer as an optional capsule outside the base: an API for porting C and Rust programs (files, sockets, time, and threads once the base has threads in user space), translated to the base's protocols and confined to the capsule's capabilities. It is not Linux, emulates no Linux ABI or system calls, and adds no `fork`, signals or global namespace to the base ([left out on purpose](#native-applications)).
