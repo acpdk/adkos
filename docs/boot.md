@@ -235,8 +235,13 @@ jumps to the kernel. There it switches to the kernel page tables and its own
 stack, GDT, TSS with a double fault stack, and starts its local APIC timer in
 the same mode as the bootstrap CPU. After 10 of its own ticks it reports ready,
 stops its timer and halts. The kernel reports `cpus=` (enabled in the MADT)
-and `online=` (CPUs that reported ready). Up to 64 CPUs are started; xAPIC
-mode cannot address APIC IDs above 255.
+and `online=` (CPUs that reported ready). Only the first thread of each core
+is started (the SMT level of CPUID leaf 0xB, or leaf 0x8000001E on AMD CPUs
+without it, says which APIC ID bits number the threads), so two processes never
+run at once on siblings that share buffers. A CPU or hypervisor that reports
+neither leaf is taken as one thread per core, and a guest trusts the topology
+its hypervisor reports. Up to 64 CPUs are
+started; xAPIC mode cannot address APIC IDs above 255.
 
 Each of those stacks sits above an unmapped guard page, so an overflow raises a
 double fault on that CPU's own fault stack. If a CPU does not arrive, no
