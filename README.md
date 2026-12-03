@@ -32,7 +32,8 @@ programs, without changing the kernel.
   rings, parsers) are checked with Kani proofs, fuzzing, Miri and mutation
   testing.
 - **Solidity before features.** Every shortcut and fixed limit is recorded as
-  known debt, and that list is emptied before new features are added.
+  known debt; critical entries are closed before new features are added, and
+  the rest carry the stage of the roadmap that removes them.
 
 The full design is in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md).
 
