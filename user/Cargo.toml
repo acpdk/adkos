@@ -101,6 +101,7 @@ adkos-crypto.workspace = true
 adkos-console.workspace = true
 adkos-hid.workspace = true
 adkos-fs.workspace = true
+adkos-gpt.workspace = true
 adkos-heap.workspace = true
 adkos-net.workspace = true
 adkos-proto.workspace = true

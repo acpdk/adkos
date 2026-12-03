@@ -16,6 +16,7 @@ version = "0.1.0"
 dependencies = [
  "adkos-bootinfo",
  "adkos-elf",
+ "adkos-gpt",
  "adkos-keys",
  "adkos-sign",
 ]
@@ -55,6 +56,10 @@ version = "0.1.0"
 dependencies = [
  "proptest",
 ]
+
+[[package]]
+name = "adkos-gpt"
+version = "0.1.0"
 
 [[package]]
 name = "adkos-heap"
@@ -137,6 +142,7 @@ dependencies = [
  "adkos-console",
  "adkos-crypto",
  "adkos-fs",
+ "adkos-gpt",
  "adkos-heap",
  "adkos-hid",
  "adkos-net",
@@ -296,6 +302,7 @@ version = "0.1.0"
 dependencies = [
  "adkos-console",
  "adkos-fs",
+ "adkos-gpt",
  "adkos-initrd",
  "adkos-keys",
  "adkos-sign",

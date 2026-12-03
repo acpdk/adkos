@@ -342,7 +342,7 @@ const FAULT_RESTARTED: u32 = 4;
 const FAULT_RESTARTS: u8 = 2;
 const DRIVER_RESTARTS: u8 = 3;
 const SERVICE: process::Quota = process::Quota {
-    pages: process::UNBOUNDED,
+    pages: 0,
     handles: 1024,
     messages: 256,
     programs: 64,
@@ -403,6 +403,19 @@ const LEGACY_LINES: [u8; 2] = [1, 4];
 const AHCI_BAR: u8 = 0x24;
 const KEYBOARD_PORTS: (u16, u16) = (0x60, 5);
 const SERIAL_PORTS: (u16, u16) = (0x3f8, 6);
+
+fn service(free: u64, id: u32) -> process::Quota {
+    let share = match id {
+        SHELL => 2,
+        FILES => 4,
+        USERS => 8,
+        _ => 16,
+    };
+    process::Quota {
+        pages: free / share,
+        ..SERVICE
+    }
+}
 
 fn driver(id: u32, pci: &process::Pci) -> &'static str {
     match pci.class {
@@ -466,11 +479,12 @@ fn start_drivers(
         .map(|&(_, name)| program(initrd, name))
         .collect::<Result<Vec<_>, _>>()?;
     let (isolated, interrupts) = protect(platform, &hardware, &functions);
+    let free = platform.free_frames() as u64;
     platform.system(&mut |system| {
         let [keys, reader] = system.channel();
         let both = Rights::READ.with(Rights::WRITE);
         for &(id, _) in &drivers {
-            system.create(id, SERVICE);
+            system.create(id, service(free, id));
         }
         terminal(system, keys, reader);
         system.programs(initrd, program_keys);
@@ -724,11 +738,12 @@ fn check_user(
         .iter()
         .map(|&(_, name, _, _)| program(initrd, name))
         .collect::<Result<Vec<_>, _>>()?;
+    let free = platform.free_frames() as u64;
     platform.system(&mut |system| {
         let [left, right] = system.channel();
         let both = process::Rights::READ.with(process::Rights::WRITE);
         for (id, ..) in PROCESSES {
-            system.create(id, SERVICE);
+            system.create(id, service(free, id));
             system.watch(id);
             if id != PONG {
                 system.grant(id, process::Object::Console, process::Rights::ALL);
@@ -1375,6 +1390,16 @@ mod tests {
         platform.config.insert(at(0x80), 0x0000_a805);
         assert_eq!(interrupt(&mut platform, &pci, 0), None);
         assert_eq!(platform.config[&at(0x80)], 0x0000_a805);
+    }
+
+    #[test]
+    fn boot_services_get_a_share_of_the_free_memory() {
+        let pages = |id| service(1600, id).pages;
+        assert_eq!(
+            [SHELL, FILES, USERS, NET, 1].map(pages),
+            [800, 400, 200, 100, 100]
+        );
+        assert_eq!(service(1600, SHELL).handles, SERVICE.handles);
     }
 
     #[test]
