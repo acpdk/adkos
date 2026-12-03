@@ -633,8 +633,8 @@ no benchmark median is more than 5 % worse than the stage 2 baseline; no critica
 
 **Exit**: items 18 to 20 done; three distinct physical machines (at least
 one Intel, one AMD and one laptop) boot from USB and pass the boot scenarios
-that fit them plus the server scenarios of stage 3 on their own disks and
-network; cycle counts and energy are
+that fit them plus the server scenarios of stage 3 that need no hypervisor
+(all but vsock) on their own disks and network; cycle counts and energy are
 measured on them and recorded; no critical debt is open.
 
 ### On top of the base
