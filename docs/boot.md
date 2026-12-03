@@ -313,7 +313,9 @@ kernel stack of the next thread on every switch.
 - **Speculation.** The boot processor reads CPUID and `IA32_ARCH_CAPABILITIES`
   and every CPU applies what they ask for (`adkos-kernel::speculation` decides,
   with host tests): enhanced IBRS (Intel) or automatic IBRS (AMD) so user
-  branch predictions do not steer the kernel, `BHI_DIS_S` against branch
+  branch predictions do not steer the kernel, or on CPUs with only plain
+  IBRS (Intel before Cascade Lake), IBRS set on every entry from user mode
+  and cleared on every return, which also covers Retbleed on Intel, `BHI_DIS_S` against branch
   history injection (on Intel CPUs without it and without `BHI_NO`, Intel's
   loop of taken branches overwrites the history on every entry from user
   mode instead), IBPB and a refilled return stack whenever another

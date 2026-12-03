@@ -12,6 +12,7 @@ const ARCH_CAPABILITIES: u32 = 1 << 29;
 const BHI_CTRL: u32 = 1 << 4;
 /// CPUID leaf `0x8000_0008`, EBX.
 const AMD_IBPB: u32 = 1 << 12;
+const AMD_IBRS: u32 = 1 << 14;
 /// CPUID leaf `0x8000_0021`, EAX.
 const LFENCE_ALWAYS_SERIALIZING: u32 = 1 << 2;
 const VERW_CLEAR: u32 = 1 << 5;
@@ -81,6 +82,9 @@ pub enum BranchRestriction {
     Enhanced,
     /// AMD automatic IBRS: `EFER.AIBRSE` set once on each CPU.
     Automatic,
+    /// `IA32_SPEC_CTRL.IBRS` set on every entry from user mode and cleared on
+    /// every return to it, on CPUs with IBRS but neither of the above.
+    OnEntry,
     /// Neither; see docs/debt.md.
     Missing,
 }
@@ -112,14 +116,6 @@ pub enum PredictorBarrier {
 impl Mitigations {
     #[must_use]
     pub fn for_cpu(report: CpuReport) -> Self {
-        let branch_restriction = if report.has_capabilities() && report.capabilities & IBRS_ALL != 0
-        {
-            BranchRestriction::Enhanced
-        } else if report.extended_21_eax & AUTOMATIC_IBRS != 0 {
-            BranchRestriction::Automatic
-        } else {
-            BranchRestriction::Missing
-        };
         let family = report.family();
         let return_predictions_leak = RETBLEED_FAMILIES.contains(&family)
             || (SRSO_FAMILIES.contains(&family)
@@ -132,6 +128,7 @@ impl Mitigations {
             } else {
                 PredictorBarrier::OnSwitch
             };
+        let branch_restriction = branch_restriction(report, predictor_barrier);
         let serialize_lfence = predictor_barrier == PredictorBarrier::OnSwitchAndEntry
             && RETBLEED_FAMILIES.contains(&family)
             && report.extended_21_eax & LFENCE_ALWAYS_SERIALIZING == 0;
@@ -145,10 +142,14 @@ impl Mitigations {
         }
     }
 
-    /// The value to write to `IA32_SPEC_CTRL`, or zero to leave it alone.
+    /// The value to write to `IA32_SPEC_CTRL` while the kernel runs, or zero
+    /// to leave it alone.
     #[must_use]
     pub fn spec_ctrl(&self) -> u64 {
-        let ibrs = if self.branch_restriction == BranchRestriction::Enhanced {
+        let ibrs = if matches!(
+            self.branch_restriction,
+            BranchRestriction::Enhanced | BranchRestriction::OnEntry
+        ) {
             SPEC_CTRL_IBRS
         } else {
             0
@@ -159,6 +160,31 @@ impl Mitigations {
             0
         };
         ibrs | history
+    }
+
+    /// The value of `IA32_SPEC_CTRL` while user code runs.
+    #[must_use]
+    pub fn user_spec_ctrl(&self) -> u64 {
+        if self.branch_restriction == BranchRestriction::OnEntry {
+            self.spec_ctrl() & !SPEC_CTRL_IBRS
+        } else {
+            self.spec_ctrl()
+        }
+    }
+}
+
+/// IBPB on every entry already discards user predictions, so IBRS on entry
+/// is only needed without it.
+fn branch_restriction(report: CpuReport, barrier: PredictorBarrier) -> BranchRestriction {
+    let has_ibrs = report.leaf_7_edx & IBRS_IBPB != 0 || report.extended_8_ebx & AMD_IBRS != 0;
+    if report.has_capabilities() && report.capabilities & IBRS_ALL != 0 {
+        BranchRestriction::Enhanced
+    } else if report.extended_21_eax & AUTOMATIC_IBRS != 0 {
+        BranchRestriction::Automatic
+    } else if has_ibrs && barrier != PredictorBarrier::OnSwitchAndEntry {
+        BranchRestriction::OnEntry
+    } else {
+        BranchRestriction::Missing
     }
 }
 
@@ -212,15 +238,44 @@ mod tests {
     }
 
     #[test]
-    fn an_old_intel_cpu_without_enhanced_ibrs_gets_only_ibpb_and_verw() {
+    fn an_old_intel_cpu_without_enhanced_ibrs_sets_ibrs_on_entry() {
         let mitigations = Mitigations::for_cpu(CpuReport {
             leaf_7_edx: MD_CLEAR | IBRS_IBPB,
             ..CpuReport::default()
         });
-        assert_eq!(mitigations.branch_restriction, BranchRestriction::Missing);
+        assert_eq!(mitigations.branch_restriction, BranchRestriction::OnEntry);
         assert_eq!(mitigations.predictor_barrier, PredictorBarrier::OnSwitch);
         assert!(mitigations.clear_buffers);
-        assert_eq!(mitigations.spec_ctrl(), 0);
+        assert_eq!(mitigations.spec_ctrl(), SPEC_CTRL_IBRS);
+        assert_eq!(mitigations.user_spec_ctrl(), 0);
+    }
+
+    #[test]
+    fn ibrs_on_entry_keeps_bhi_dis_s_in_user_mode() {
+        let mitigations = Mitigations::for_cpu(CpuReport {
+            leaf_7_edx: IBRS_IBPB,
+            leaf_7_2_edx: BHI_CTRL,
+            ..CpuReport::default()
+        });
+        assert_eq!(
+            mitigations.spec_ctrl(),
+            SPEC_CTRL_IBRS | SPEC_CTRL_BHI_DIS_S
+        );
+        assert_eq!(mitigations.user_spec_ctrl(), SPEC_CTRL_BHI_DIS_S);
+    }
+
+    #[test]
+    fn amd_cpus_with_ibpb_on_entry_need_no_ibrs_on_entry() {
+        let amd_ibrs = |leaf_1_eax| {
+            Mitigations::for_cpu(CpuReport {
+                leaf_1_eax,
+                extended_8_ebx: AMD_IBPB | AMD_IBRS,
+                ..CpuReport::default()
+            })
+            .branch_restriction
+        };
+        assert_eq!(amd_ibrs(ZEN_2), BranchRestriction::Missing);
+        assert_eq!(amd_ibrs(INTEL), BranchRestriction::OnEntry);
     }
 
     #[test]
