@@ -47,6 +47,59 @@ impl Device for Disk {
     }
 }
 
+struct Whole<'a>(&'a mut Disk, u64);
+
+impl adkos_gpt::Disk for Whole<'_> {
+    fn read(&mut self, block: u64, data: &mut [u8]) -> bool {
+        let mut whole = [0; BLOCK];
+        data.chunks_mut(BLOCK).zip(block..).all(|(chunk, at)| {
+            self.0.read(at, &mut whole) && {
+                chunk.copy_from_slice(&whole[..chunk.len()]);
+                true
+            }
+        })
+    }
+
+    fn write(&mut self, block: u64, data: &[u8]) -> bool {
+        let mut whole = [0; BLOCK];
+        data.chunks(BLOCK).zip(block..).all(|(chunk, at)| {
+            whole.fill(0);
+            whole[..chunk.len()].copy_from_slice(chunk);
+            self.0.write(at, &whole)
+        })
+    }
+
+    fn last_block(&self) -> u64 {
+        self.1.saturating_sub(1)
+    }
+}
+
+fn confirm(disk: &mut Disk, sectors: u64, token: u64) -> Result<(), ()> {
+    if token == 0 {
+        return Ok(());
+    }
+    let mut whole = Whole(disk, sectors);
+    let mut buffer = alloc::vec![0; adkos_gpt::TABLE_BUFFER];
+    let Some(mut table) = adkos_gpt::Table::load(&mut whole, &mut buffer) else {
+        return Ok(());
+    };
+    let trying = table.slots().find_map(|(index, partition)| {
+        let slot = adkos_gpt::Slot::from_attributes(partition.attributes);
+        (slot.trying && partition.token() == token)
+            .then(|| (index, slot.confirmed().attributes(partition.attributes)))
+    });
+    let Some((index, attributes)) = trying else {
+        return Ok(());
+    };
+    let mut line = Text::<64>::new();
+    if !table.set(&mut whole, index, attributes)
+        || write!(line, "files confirmed base slot {index}").is_err()
+    {
+        return Err(());
+    }
+    write(CONSOLE, line.as_bytes()).map(drop).map_err(drop)
+}
+
 struct Volume {
     disk: Disk,
     cipher: Option<Xts>,
@@ -179,19 +232,31 @@ fn open(users: u64, disk: Disk, first: &[u8; BLOCK], sectors: u64) -> Option<Fs<
     Fs::format_with_key(volume, (sectors - 1).min(MAX_BLOCKS), key).ok()
 }
 
-fn main(disks: u64) -> u64 {
+fn main(argument: u64) -> u64 {
+    let disks = argument & 0xff;
+    let token = argument >> 8;
     let users = FIRST_DISK + disks;
     let clients = [SHELL, users];
     let mut asked = false;
+    let mut found = Vec::new();
     for index in 0..disks.min(MAX_DISKS) {
         let Ok(client) = block::Client::open(FIRST_DISK + index) else {
             continue;
         };
         let mut disk = Disk(client);
-        let mut first = [0; BLOCK];
-        let (Some(sectors), true) = (disk.0.sectors(), disk.read(0, &mut first)) else {
+        let Some(sectors) = disk.0.sectors() else {
             continue;
         };
+        if confirm(&mut disk, sectors, token).is_err() {
+            let _ = write(CONSOLE, b"files cannot confirm the base slot");
+        }
+        found.push((index, disk, sectors));
+    }
+    for (index, mut disk, sectors) in found {
+        let mut first = [0; BLOCK];
+        if !disk.read(0, &mut first) {
+            continue;
+        }
         let encrypted = first.starts_with(SCRATCH) || first.starts_with(CRYPT);
         let mounted = if encrypted {
             if asked {

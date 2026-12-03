@@ -16,6 +16,7 @@ version = "0.1.0"
 dependencies = [
  "adkos-bootinfo",
  "adkos-elf",
+ "adkos-gpt",
  "adkos-keys",
  "adkos-sign",
 ]
@@ -57,6 +58,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "adkos-gpt"
+version = "0.1.0"
+
+[[package]]
 name = "adkos-heap"
 version = "0.1.0"
 
@@ -76,7 +81,9 @@ dependencies = [
  "adkos-bootinfo",
  "adkos-initrd",
  "adkos-keys",
+ "adkos-proto",
  "adkos-sign",
+ "adkos-wire",
 ]
 
 [[package]]
@@ -129,12 +136,13 @@ dependencies = [
 
 [[package]]
 name = "adkos-user"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "adkos-abi",
  "adkos-console",
  "adkos-crypto",
  "adkos-fs",
+ "adkos-gpt",
  "adkos-heap",
  "adkos-hid",
  "adkos-net",
@@ -294,6 +302,7 @@ version = "0.1.0"
 dependencies = [
  "adkos-console",
  "adkos-fs",
+ "adkos-gpt",
  "adkos-initrd",
  "adkos-keys",
  "adkos-sign",

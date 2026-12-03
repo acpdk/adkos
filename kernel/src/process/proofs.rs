@@ -153,6 +153,7 @@ fn memory_is_freed_once_after_its_last_reference() {
     system.memories.push(Some(Memory {
         frames: Vec::from([frame]),
         references: 0,
+        owner: (0, 0),
     }));
     for _ in 0..count {
         system.retain(Object::Memory { id: 0 });

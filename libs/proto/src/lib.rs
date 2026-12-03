@@ -14,6 +14,7 @@ pub mod file;
 pub mod input;
 pub mod lane;
 pub mod power_source;
+pub mod process;
 #[cfg(test)]
 pub mod sample;
 pub mod screen;

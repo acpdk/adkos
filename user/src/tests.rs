@@ -139,6 +139,10 @@ impl adkos_heap::Source for Host {
         self.0.push((pages, layout));
         Some(pages)
     }
+
+    fn release(&mut self, _: NonNull<u8>, _: usize) -> bool {
+        false
+    }
 }
 
 impl Drop for Host {

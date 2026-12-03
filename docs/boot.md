@@ -89,6 +89,62 @@ Not covered yet: the loader itself is trusted as it is, so its own signature
 by UEFI Secure Boot (with our key enrolled) and a measured boot into the TPM
 are still to come; the boot options in `\adkos\cmdline` are not signed.
 
+## Base slots (A/B)
+
+The base can live in two or more slots: GPT partitions of type
+`adkos-base-slot` (the 16 bytes of that name) on one disk, read through the
+firmware's block I/O with our own GPT code (`libs/gpt`, tested on the host and
+with Kani). The loader checks the header and entry checksums of both copies of
+the table, uses the primary and falls back to the backup, and writes every
+change to every valid copy. A copy counts only where the standard puts it (the
+primary at block 1 pointing to the last block, the backup at the last block
+pointing to block 1) with its entries inside its own metadata area (before the usable blocks for the primary, after them for the backup), and a
+backup whose layout differs from the primary is ignored, so a write never lands
+outside the table. A slot holds `adkos-slot-1` padded to 16 bytes,
+the kernel and initrd lengths, the release record, the boot signature at byte
+512, the kernel at byte 4096 and the initrd after it; lengths beyond the
+partition are refused.
+
+Each slot keeps its boot state in the type-specific attribute bits of its
+entry, as ChromeOS does: priority (bits 48 to 51), tries left (52 to 55),
+successful (56) and trying (57). The loader picks the bootable slot with the
+highest priority (successful, or with tries left); a slot that is not yet
+successful spends one try and is marked trying, and that change, with the
+clearing of any stale trying mark, is written before the slot is read (if it
+cannot be written the boot stops), so a release that never confirms runs out of tries
+and the previous slot boots again. A slot whose image, signature, release or
+kernel ELF is refused prints `slot N refused: <reason>` and loses its priority, unless it
+was successful, in which case it is only skipped for this boot so a passing
+read error cannot disable a good slot; if that refusal cannot be written the
+boot stops, so `files` never confirms a refused trial. The security floor is raised only by a
+successful slot, so a release on trial cannot lock out the one before it.
+
+The running system confirms the slot. The loader hands the kernel a token of
+the slot on trial (`base_slot` in the boot information: the unique partition
+GUID folded to 56 bits, 0 when no slot is on trial), and the kernel passes it to
+`files` above the block device count. `files` reads the table of every disk
+when it starts and marks successful only the trying slot whose token matches
+(`files confirmed base slot N`), so a trying mark left by an earlier boot, for
+example by a trial that crashed before a boot from the ESP files, is never
+confirmed. Nothing else changes the table, and the loader trusts it only to
+choose among signed releases at or above the floor. With no disk holding
+slots the loader boots the files on the ESP as before; more than one such disk
+stops the boot.
+
+`cargo xtask` builds a slot image from the ESP and a GPT disk with a
+protective MBR. The `boots_the_base_from_ab_slots` scenario boots an old
+release in slot 0 and a new one with a flipped byte in slot 1 (slot 1 refused
+and disabled, slot 0 boots), then a valid new release with one try (it boots
+on trial, `files` confirms it, the floor stays at 0), boots again (slot 1
+confirmed, floor raised to 2), and finally gives the old release the highest
+priority (refused below the floor, slot 1 boots).
+
+Not covered yet: a healthy boot means only that `files` started; a refused image's pages stay allocated until
+the kernel reclaims loader memory; the update client that writes a new slot; a table copy found invalid is not rewritten
+from the valid one; the slot disk is not tied to the disk the loader came
+from; and `files` confirms only disks the kernel hands it (virtio, NVMe, AHCI),
+so a trial on USB storage falls back once its tries run out.
+
 ## Signed programs
 
 Programs on disk run only when signed with the same hybrid key. The shell
@@ -124,11 +180,18 @@ All addresses are virtual, inside the physical memory window.
 
 | Field | Meaning |
 |---|---|
-| `magic`, `version` | Protocol identity; the kernel refuses anything else |
+| `magic`, `version` | Protocol identity; the kernel refuses another magic or a version below 6 |
 | `memory_map` | Sorted, merged `MemoryRegion` table |
 | `command_line` | UTF-8 boot options |
 | `physical_offset` | Base of the physical memory window |
 | `acpi_rsdp` | Physical address of the ACPI RSDP, or 0 |
+| `base_slot` | Token of the base slot on trial, or 0 (see [base slots](#base-slots-ab)) |
+
+From version 6 the structure only grows at its end: a kernel accepts any
+version from 6 on and reads the fields it knows, so the loader on the ESP,
+which slots do not replace, boots every slot built since. A version 5 kernel is
+refused; slots with one existed only in tests, since no update client has
+installed a slot yet.
 
 Memory kinds: `Usable`, `Kernel`, `Bootloader` (reclaimable once the kernel no
 longer needs the boot information), `AcpiReclaimable`, `AcpiNonVolatile`,
@@ -243,24 +306,34 @@ kernel stack of the next thread on every switch.
   `receive`, `wait`, `map`, `describe`, `port_in`, `port_out` (1, 2 or 4
   bytes), `query`, `spawn`, `load`, `kill` and `pressure` on a process
   handle; `version`, `yield`, `clock`, `entropy`, `allocate`, `share`,
-  `channel` and `pressure` for the caller itself need none. The numbers, rights
+  `channel`, `pressure` and `free` for the caller itself need none. The numbers, rights
   and errors live in `libs/abi`, versioned.
   Denied calls, bad handles and expired handles are written to the audit log.
 - **Heap.** `allocate` maps 1 to 1024 fresh pages (4 MiB), cleared, writable
   and never executable, at a random address, and counts them, together with
-  shared memory and DMA pages, against the process's memory budget. Services
-  started at boot have no budget of their own. A parent grants each program
-  it launches a budget out of its own when it calls `spawn` or `load`, and
-  gets it back when the program ends; asking for none gives a sixteenth of the
-  free memory, never more than the parent has left. The shell grants one with
-  `run <program> ... memory <MiB>`. No allocation may leave less than 8 MiB free for the
+  shared memory and DMA pages, against the process's memory budget. The
+  kernel gives each service started at boot a share of the memory free at
+  boot: half to the shell, which lends from it to the programs it runs, a
+  quarter to `files`, an eighth to `users` and a sixteenth to every other
+  service. A parent grants each program it launches a budget out of its
+  own when it calls `spawn` or `load`, and gets it back when the program
+  ends, less what the program still has out: its queued messages and its
+  shared memory stay charged to the parent until they are received or
+  freed. Asking for none gives a sixteenth of the free memory, never more
+  than the parent has left. The shell grants one with `run <program> ...
+  memory <MiB>`. Shared memory stays charged to its creator until its
+  frames are freed, and a restarted service keeps being charged for what
+  its last run lent. No allocation may leave less than 8 MiB free for the
   kernel. Going over is audited. An allocation of 2 MiB or more starts on a
   2 MiB boundary, and each whole 2 MiB of it is one large page when the frame
   allocator has 512 free frames aligned to their size; anything else, and
   every page when no such run is free, is a 4 KiB page. A process that got
   large pages is reported as `adkos: process <id> large-pages=<n>` when it
-  ends. The pages are
-  freed with the process.
+  ends. `free` returns any whole pages of an allocation, which leave the
+  budget and the address space at once, with the page tables they emptied; a
+  large page goes back only whole, and the page holding the registered
+  system call queue is never freed. The user runtime gives back freed blocks
+  of 64 KiB or more. The rest is freed with the process.
 - **Memory pressure.** `pressure` returns a handle (read, duplicate,
   transfer) that tells how tight memory is for the caller, or for a child
   through its process handle: `none`, `low` when the process has used three

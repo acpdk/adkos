@@ -4,12 +4,12 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
-use adkos_abi::message::{HEADER_SIZE, Header};
 use adkos_abi::process::{Launch, Start};
 pub use adkos_abi::{
     Error, FOREVER, MAX_ALLOCATION_PAGES, MAX_DMA_PAGES, MAX_IMAGE, MAX_MAPPINGS, MAX_MESSAGE,
     MAX_SHARED_PAGES, NO_HANDLE, PROGRAM_DOMAIN, Quota, VERSION, call, pressure, queue,
 };
+use adkos_proto::process::{ArgumentsEvent, Event, ExitedEvent, KilledEvent};
 
 mod handles;
 
@@ -145,6 +145,7 @@ pub trait UserAccess {
     fn share(&mut self, pages: u64) -> Option<Vec<u64>>;
     fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64>;
     fn unmap_shared(&mut self, address: u64, pages: u64) -> bool;
+    fn unmap_heap(&mut self, address: u64, pages: u64) -> bool;
     fn start(&mut self, id: u32, image: Image, argument: u64) -> bool;
 }
 
@@ -185,6 +186,7 @@ struct Launched {
 struct Process {
     handles: Table<Object>,
     used: u64,
+    lent: u64,
     budget: u64,
     messages: u64,
     programs: u64,
@@ -192,6 +194,7 @@ struct Process {
     mapped: Vec<Mapping>,
     revoked: Vec<Mapping>,
     closed: usize,
+    heap: BTreeMap<u64, u64>,
     queue: Option<u64>,
     seen: BTreeMap<u64, u64>,
 }
@@ -208,6 +211,7 @@ struct Mapping {
 struct Memory {
     frames: Vec<u64>,
     references: usize,
+    owner: Owner,
 }
 
 #[derive(Debug)]
@@ -284,6 +288,7 @@ impl System {
             Process {
                 handles: Table::new(usize::try_from(quota.handles).unwrap_or(usize::MAX)),
                 used: 0,
+                lent: 0,
                 budget: quota.pages,
                 messages: quota.messages,
                 programs: quota.programs,
@@ -291,6 +296,7 @@ impl System {
                 mapped: Vec::new(),
                 revoked: Vec::new(),
                 closed: 0,
+                heap: BTreeMap::new(),
                 queue: None,
                 seen: BTreeMap::new(),
             },
@@ -375,7 +381,8 @@ impl System {
             .get_mut(&id)
             .filter(|supervision| killed && supervision.left > 0)?;
         let process = self.processes.get_mut(&id)?;
-        process.used = 0;
+        process.used = process.lent;
+        process.heap.clear();
         self.doomed.remove(&id);
         let mut mapped = core::mem::take(&mut process.mapped);
         mapped.append(&mut process.revoked);
@@ -411,7 +418,20 @@ impl System {
             self.report(launched.exit, run.outcome);
             self.release(launched.channel);
             self.release(Object::Process { id: launched.exit });
-            self.repay(launched.parent, launched.lent);
+            let kept = self.hand_over(id, launched.parent);
+            let lent = Quota {
+                messages: launched.lent.messages.saturating_sub(kept.messages),
+                ..launched.lent
+            };
+            self.repay(launched.parent, lent);
+            if let Some(parent) = self
+                .processes
+                .get_mut(&launched.parent.0)
+                .filter(|parent| parent.serial == launched.parent.1)
+            {
+                parent.used += kept.pages;
+                parent.lent += kept.pages;
+            }
         }
         self.doomed.remove(&id);
         let serial = self.processes.get(&id).map(|process| process.serial);
@@ -561,6 +581,7 @@ impl System {
             call::CLOCK => Ok(call.user.clock()),
             call::ENTROPY => self.entropy(&mut call, first, second),
             call::ALLOCATE => self.allocate(&mut call, first),
+            call::FREE => self.free(&mut call, first, second),
             call::SHARE => self.share(&mut call, first),
             call::SPAWN => self.spawn(&mut call, first, second, third, fourth),
             call::LOAD => self.load(&mut call, first, second, third, fourth),
@@ -780,8 +801,17 @@ impl System {
         let handle = if transfer == NO_HANDLE {
             None
         } else {
-            Some(self.take(call, transfer, Rights::TRANSFER, "transfer")?)
+            match self.take(call, transfer, Rights::TRANSFER, "transfer") {
+                Ok(handle) => Some(handle),
+                Err(error) => {
+                    self.refund(call.id, pages);
+                    return Err(error);
+                }
+            }
         };
+        if let Some(process) = self.processes.get_mut(&call.id) {
+            process.lent += pages;
+        }
         if let Some(channel) = self.channels[id].as_mut() {
             channel.inbox[peer].push_back(Message {
                 bytes,
@@ -1116,9 +1146,12 @@ impl System {
         if id == self.memories.len() {
             self.memories.push(None);
         }
+        let process = self.processes.get_mut(&call.id).ok_or(Error::BadHandle)?;
+        process.lent += pages;
         self.memories[id] = Some(Memory {
             frames,
             references: 0,
+            owner: (call.id, process.serial),
         });
         self.grant(call.id, Object::Memory { id }, Rights::ALL)
             .ok_or(Error::NoMemory)
@@ -1129,10 +1162,53 @@ impl System {
             return Err(Error::BadAddress);
         }
         self.charge(call, pages)?;
-        call.user.map_heap(pages).ok_or_else(|| {
+        let Some(address) = call.user.map_heap(pages) else {
             self.refund(call.id, pages);
-            Error::NoMemory
-        })
+            return Err(Error::NoMemory);
+        };
+        if let Some(process) = self.processes.get_mut(&call.id) {
+            process.heap.insert(address, address + pages * PAGE_BYTES);
+        }
+        Ok(address)
+    }
+
+    fn free(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        address: u64,
+        pages: u64,
+    ) -> Result<u64, Error> {
+        let end = (1..=MAX_ALLOCATION_PAGES)
+            .contains(&pages)
+            .then(|| address.checked_add(pages * PAGE_BYTES))
+            .flatten()
+            .filter(|_| address.is_multiple_of(PAGE_BYTES))
+            .ok_or(Error::BadAddress)?;
+        let process = self.processes.get_mut(&call.id).ok_or(Error::BadHandle)?;
+        if process
+            .queue
+            .is_some_and(|queue| (address..end).contains(&queue))
+        {
+            return Err(Error::BadAddress);
+        }
+        let (&start, &stop) = process
+            .heap
+            .range(..=address)
+            .next_back()
+            .filter(|&(_, &stop)| end <= stop)
+            .ok_or(Error::BadAddress)?;
+        if !call.user.unmap_heap(address, pages) {
+            return Err(Error::BadAddress);
+        }
+        process.heap.remove(&start);
+        if start < address {
+            process.heap.insert(start, address);
+        }
+        if end < stop {
+            process.heap.insert(end, stop);
+        }
+        self.refund(call.id, pages);
+        Ok(0)
     }
 
     fn charge(&mut self, call: &mut Call<'_, impl UserAccess>, pages: u64) -> Result<(), Error> {
@@ -1610,16 +1686,12 @@ impl System {
         }
         let text = usize::try_from(len)
             .ok()
-            .filter(|&len| len <= MAX_MESSAGE - HEADER_SIZE)
+            .filter(|&len| len <= adkos_proto::process::MAX_ARGUMENTS)
             .and_then(|len| call.user.read(address, len))
             .ok_or(Error::BadAddress)?;
-        let header = Header {
-            protocol: adkos_abi::process::PROTOCOL,
-            method: adkos_abi::process::ARGUMENTS,
-        };
-        let mut bytes = alloc::vec![0; HEADER_SIZE + text.len()];
-        header.encode(&text, &mut bytes).ok_or(Error::BadAddress)?;
-        Ok(Some(bytes))
+        let text = core::str::from_utf8(&text).map_err(|_| Error::BadAddress)?;
+        let event = Event::Arguments(ArgumentsEvent::default().with_text(adkos_wire::Text(text)));
+        encode(&event).map(Some)
     }
 
     fn lendable(
@@ -1705,6 +1777,7 @@ impl System {
             ..quota
         };
         caller.used += lent.pages;
+        caller.lent += lent.pages;
         caller
             .handles
             .lend(usize::try_from(quota.handles).unwrap_or(usize::MAX));
@@ -1802,21 +1875,26 @@ impl System {
     }
 
     fn report(&mut self, exit: usize, outcome: Option<crate::UserOutcome>) {
-        let (method, code, fault) = match outcome {
-            Some(crate::UserOutcome::Exited(code)) => (adkos_abi::process::EXITED, code, ""),
-            Some(crate::UserOutcome::Killed { fault, code, .. }) => {
-                (adkos_abi::process::KILLED, code, fault)
+        let killed = |code, fault| {
+            Event::Killed(
+                KilledEvent::default()
+                    .with_code(code)
+                    .with_fault(adkos_wire::Text(fault)),
+            )
+        };
+        let event = match outcome {
+            Some(crate::UserOutcome::Exited(code)) => {
+                Event::Exited(ExitedEvent::default().with_code(code))
             }
-            None => (adkos_abi::process::KILLED, 0, "not-started"),
+            Some(crate::UserOutcome::Killed { fault, code, .. }) => killed(code, fault),
+            None => killed(0, "not-started"),
         };
-        let mut payload = Vec::from(code.to_le_bytes());
-        payload.extend_from_slice(fault.as_bytes());
-        let header = Header {
-            protocol: adkos_abi::process::PROTOCOL,
-            method,
-        };
-        let mut bytes = alloc::vec![0; HEADER_SIZE + payload.len()];
-        let _ = header.encode(&payload, &mut bytes);
+        let bytes = encode(&event)
+            .or_else(|_| match event {
+                Event::Killed(KilledEvent { code, .. }) => encode(&killed(code, "")),
+                _ => Err(Error::BadAddress),
+            })
+            .unwrap_or_default();
         if let Some(Some(entry)) = self.exits.get_mut(exit) {
             entry.child = None;
             entry.report = Some(bytes);
@@ -1833,11 +1911,39 @@ impl System {
             return;
         };
         process.used = process.used.saturating_sub(lent.pages);
+        process.lent = process.lent.saturating_sub(lent.pages);
         process
             .handles
             .repay(usize::try_from(lent.handles).unwrap_or(usize::MAX));
         process.messages = process.messages.saturating_add(lent.messages);
         process.programs = process.programs.saturating_add(lent.programs);
+    }
+
+    /// Charges to `parent` what the ending process `id` still has out: messages not yet received and
+    /// shared memory not yet freed. Returns that amount, which stays out of the parent's budget.
+    fn hand_over(&mut self, id: u32, parent: Owner) -> Quota {
+        let mut kept = Quota::default();
+        let Some(serial) = self.processes.get(&id).map(|process| process.serial) else {
+            return kept;
+        };
+        let child = Some((id, serial));
+        let messages = self
+            .channels
+            .iter_mut()
+            .flatten()
+            .flat_map(|channel| channel.inbox.iter_mut().flatten());
+        for message in messages.filter(|message| message.sender == child) {
+            message.sender = Some(parent);
+            kept.messages += 1;
+            kept.pages += message.pages;
+        }
+        for memory in self.memories.iter_mut().flatten() {
+            if Some(memory.owner) == child {
+                memory.owner = parent;
+                kept.pages += memory.frames.len() as u64;
+            }
+        }
+        kept
     }
 
     fn repay_message(&mut self, message: &Message) {
@@ -1877,7 +1983,15 @@ impl System {
         if memory.references == 0
             && let Some(memory) = self.memories[id].take()
         {
+            let pages = memory.frames.len() as u64;
             self.freed.extend(memory.frames);
+            self.repay(
+                memory.owner,
+                Quota {
+                    pages,
+                    ..Quota::default()
+                },
+            );
         }
     }
 }
@@ -1915,6 +2029,16 @@ fn write_words<const N: usize>(user: &mut impl UserAccess, address: u64, words: 
     bytes
         .get(..N * 8)
         .is_some_and(|bytes| user.write(address, bytes))
+}
+
+fn encode(event: &Event<'_>) -> Result<Vec<u8>, Error> {
+    let mut bytes = alloc::vec![0; MAX_MESSAGE];
+    let (len, _) = event
+        .encode(adkos_proto::process::SINCE, &mut bytes, &mut [])
+        .map_err(|_| Error::BadAddress)?;
+    bytes.truncate(len);
+    bytes.shrink_to_fit();
+    Ok(bytes)
 }
 
 #[cfg(test)]
