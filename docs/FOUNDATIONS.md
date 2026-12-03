@@ -436,61 +436,6 @@ adkos/
 - Post-quantum cryptography is hybrid, as in TLS and OpenSSH: key exchange is X25519 + ML-KEM-768 (FIPS 203) and signatures are ML-DSA (FIPS 204) alongside Ed25519. Symmetric primitives use 256-bit keys (AES-256, ChaCha20, SHA-384/512), which already resist quantum attacks.
 - No formal proof of the whole kernel, unlike seL4: Rust rules out memory errors but not logic errors, so the pieces that guard isolation are checked with Kani and fuzzing.
 
-### Known attacks
-
-Isolation by address space and capabilities does not stop every attack that is
-public today. These are the ones that apply to this design, with the answer and
-where it lands in the [roadmap](#roadmap):
-
-- **Transient execution** (Spectre-v2 and its 2026 variant BTR, AMD TSA):
-  `core` enables SMEP, SMAP and UMIP, but applies no other mitigation. Answer
-  (base item 5): read `ARCH_CAPABILITIES` and apply what each CPU needs
-  (eIBRS or IBRS, IBPB and VERW when switching between domains of different
-  trust, and VERW before idle on CPUs with TSA, whose microcode must be
-  current), and never run capsules of different trust on SMT siblings at once.
-  Later, time protection as in seL4: caches flushed or partitioned between
-  domains.
-- **Cache timing in our own cryptography**: `libs/crypto` looks AES up in a
-  table indexed by secret bytes, so the disk key can leak through the cache to
-  a process on the same core. Answer (base item 5): AES-NI where the CPU has
-  it, a constant-time bitsliced fallback, and a constant-time check in CI for
-  every primitive that handles a secret.
-- **TPM bus**: the machine secret is unsealed in clear over the bus, so a probe
-  on a discrete TPM reads it and opens the disk layer; user files stay locked
-  behind their password, though now open to offline guessing. Answer (base
-  item 5): a salted session bound to the verified TPM key, as the user model
-  already plans, and an optional PIN for the machine layer, since published
-  attacks also reach firmware TPMs and sessions alone.
-- **Disk integrity**: AES-XTS hides data but does not authenticate it, so with
-  the disk in hand blocks can be changed or old ones replayed unnoticed.
-  Answer (base item 4): authenticated metadata under a root or counter that
-  cannot be rolled back: a hash tree, or AEAD with a counter per block, whose
-  root or counter is bound to a monotonic counter in TPM NV memory, since a
-  sealed blob alone can be restored with an old disk. A new on-disk format,
-  approved by Ivan.
-- **Firmware**: the seal covers only our signing key (PCR 12) and PCR 15, not
-  the firmware, while UEFI flaws such as PKfail and LogoFAIL keep appearing.
-  Answer (item 10): also seal to the firmware PCRs through signed policies
-  (PolicyAuthorize), so a firmware update does not lock the disk, and remote
-  attestation.
-- **Supply chain**: in 2026 a compromised `arrayref` release pulled in a
-  crate whose build script downloaded malware. Answer
-  (item 10 and [updates](updates.md#supply-chain)): reproducible builds, a
-  transparency log and threshold keys with an offline root; beyond them,
-  vendored host crates and builds without network.
-- **`unsafe`**: the first Rust CVE in Linux (2025) came from `unsafe`. Answer:
-  remove the blocks outside the allowed places ([Known debt](#known-debt)) and
-  prove the frame allocator, page tables and IOMMU mappings (base item 6).
-- **DMA and RAM**: Rowhammer still flips DDR5 bits despite TRR (Phoenix,
-  2025). Answer: close the IOMMU debt, report corrected ECC errors and warn on
-  machines without ECC or IOMMU.
-- **Code written and audited by AI**: author and auditor share blind spots;
-  Kani found the short TCP header crash of #69 that review missed. Answer: the
-  [attacker review](attacker.md) already runs on the trusted core; beyond it,
-  every isolation invariant gets a proof or a property test, since a check
-  that does not depend on a model's judgement is what breaks the shared blind
-  spot.
-
 ### Users
 
 - Identity is separate from authority: a user is a random ID with a key pair and grants nothing by itself. Logging in starts a session service that hands the user's processes only their handles, so system services and guests are principals of the same kind.
@@ -669,13 +614,15 @@ The debt that puts the pillars at risk is closed before anything else is built.
 3. Flush in `block` and its drivers, and the `adkfs` journal ordered by it, so
    that a power loss with the disk's write cache on cannot corrupt a volume;
    the property tests then let writes land in any order between flushes;
-   and authenticated data and metadata (a hash tree whose root is sealed, or
-   AEAD with a counter per block), so any block changed or replayed offline is
-   detected:
+   and authenticated data and metadata (a hash tree, or AEAD with a counter
+   per block, whose root or counter is bound to a monotonic counter in TPM NV
+   memory, since a sealed blob alone can be restored with an old disk), so any
+   block changed or replayed offline is detected:
    a new on-disk format, approved by Ivan.
 4. Complete isolation: KASLR for the physical window, heap and stacks;
    transient execution mitigations chosen per CPU from `ARCH_CAPABILITIES`
-   (eIBRS or IBRS, IBPB and VERW between domains of different trust, no
+   (eIBRS or IBRS, IBPB and VERW between domains of different trust, VERW
+   before idle on CPUs with TSA, whose microcode must be current, no
    capsules of different trust on SMT siblings at once); constant-time AES
    (AES-NI, with a bitsliced fallback) and a constant-time check in CI for
    every primitive that handles a secret; bus mastering enabled only for a
