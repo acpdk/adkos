@@ -1,4 +1,4 @@
-//! Checks that AES takes the same time whatever its key and data, after dudect (Reparaz, Balasch
+//! Checks that AES and P-256 take the same time whatever their keys and data, after dudect (Reparaz, Balasch
 //! and Verbauwhede, 2017): each operation is timed on one fixed input and on random inputs, in a
 //! random order, and Welch's t-test compares the two groups. A leak shows as a large t.
 //!
@@ -14,7 +14,7 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use adkos_crypto::Aes256;
+use adkos_crypto::{Aes256, p256_shared};
 
 const SAMPLES: usize = 200_000;
 /// dudect reports a leak above 4.5; shared CI runners are noisier, so a leak must stand out more.
@@ -58,14 +58,23 @@ fn welch(times: &[(bool, u64)]) -> f64 {
 
 /// Times `operation` on the fixed input and on random ones, interleaved at random.
 fn t_of<const N: usize>(seed: u64, fixed: [u8; N], operation: impl Fn(&[u8; N])) -> f64 {
+    t_over(SAMPLES, seed, fixed, operation)
+}
+
+fn t_over<const N: usize>(
+    samples: usize,
+    seed: u64,
+    fixed: [u8; N],
+    operation: impl Fn(&[u8; N]),
+) -> f64 {
     let mut random = Random(seed);
-    let inputs: Vec<(bool, [u8; N])> = (0..SAMPLES)
+    let inputs: Vec<(bool, [u8; N])> = (0..samples)
         .map(|_| {
             let class = random.next() & 1 == 1;
             (class, if class { random.bytes() } else { fixed })
         })
         .collect();
-    for (_, input) in inputs.iter().take(SAMPLES / 10) {
+    for (_, input) in inputs.iter().take(samples / 10) {
         operation(input);
     }
     let times: Vec<(bool, u64)> = inputs
@@ -112,6 +121,20 @@ fn decryption_takes_the_same_time_for_every_block() {
         black_box(cipher.decrypt(block));
     });
     assert_constant("decryption", t);
+}
+
+/// ECDH is about a thousand times slower than a block, so it gets a quarter of the samples, enough
+/// to catch a branch on each bit. The fixed secret is 1, all leading zero bits.
+#[test]
+#[ignore = "needs a release build; run by cargo xtask timing"]
+fn ecdh_takes_the_same_time_for_every_secret() {
+    let peer = adkos_crypto::p256_public(&[0x42; 32]).unwrap();
+    let mut one = [0; 32];
+    one[31] = 1;
+    let t = t_over(SAMPLES / 4, 5, one, |secret| {
+        black_box(p256_shared(secret, &peer));
+    });
+    assert_constant("ecdh", t);
 }
 
 /// The check is only worth something if it sees a leak: a loop whose length depends on the data.
