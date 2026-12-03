@@ -1,0 +1,129 @@
+# Roadmap
+
+Part of the [foundations](FOUNDATIONS.md).
+
+The base is finished in four stages, in this order: the real technical debt,
+the base complete in QEMU, the server platforms, and real hardware. A stage is
+closed only when its exit criterion is met and its full review is done (see
+[Quality and verification](FOUNDATIONS.md#quality-and-verification)); then the next one
+starts. One thing does not wait:
+a [test machine](#test-machine) runs alongside from stage 2, because emulators
+hide timing, firmware and ACPI bugs. What is built on top of the base comes
+after the four stages.
+
+## Done
+
+- **Boot and tooling**: workspace, `cargo xtask lint`, `test` and `run`, our UEFI loader, boot scenarios across CPU models.
+- **Kernel core**: physical and virtual memory, frame allocator, 1 GiB pages for the physical window and 2 MiB pages for large heap allocations (with 2 MiB and 4 KiB pages as the fallback), exceptions, ACPI discovery, local APIC timer, SMP start-up, kernel heap, preemptive SMP scheduler, I/O APIC routing, MSI and MSI-X.
+- **Objects and user mode**: handles with audited rights that can be narrowed and given an expiry, revoked with their objects released and the mappings made through them closed when it passes, even while queued in a message, channels that move handles, blocking waits, system calls through a per-process submission and completion queue, quotas of pages, handles, messages and programs lent by the parent, memory pressure handles that wake a process or its parent as memory tightens, read-only file snapshots shared between readers through `map` in `files`, lanes (two shared-memory rings per client) for block and socket traffic, shared memory with reference-counted frames and multi-producer rings, user mode, position-independent ELF programs from the initrd with ASLR.
+- **Drivers in user space**: supervisor that restarts crashed drivers and stops their DMA while they are down; Intel VT-d with one DMA domain per driver across several remapping units, with endpoint and bridge scopes and requester IDs aliased by conventional PCI bridges, queued invalidation and interrupt remapping that checks each interrupt's source; AMD-Vi with one DMA domain per driver from the IVRS device ranges and one interrupt table per device; PCI enumeration; display, PS/2 and serial input, virtio block and net, NVMe, AHCI with MSI, xHCI with USB 2 hubs, a USB keyboard and bulk-only mass storage probing.
+- **Storage and network**: `adkfs` format 5 with a write-ahead journal, 64-bit block numbers, names up to 255 bytes, directories indexed by a hash trie, atomic `rename` (`mv`), replacing writes of any size spread over several transactions and swapped in atomically, a cache of 64 pages of 4 KiB, each filled with one disk request, and crash-safe removal of large files, and the `files` service, which programs can also write at an offset; Ethernet, ARP, IPv4, ICMP, UDP, DHCP, TCP, DNS and a socket service open to any program, with outgoing connections.
+- **Verification**: Kani proofs for rings, parsers, handles and shared memory release, an exhaustive test of channel collection, fuzzing of system calls (with unreachable channels freed) and of the services guided by the IDL, property tests of `adkfs` with power loss, public API checks, Miri on the host tests of the kernel, the user runtime and the shared libraries including the cryptography at reduced sizes, a 96 % line coverage floor and mutation testing.
+- **Protocols**: the IDL in `idl/`, its stable wire format ([wire.md](wire.md)) with a 4080-byte body as an invariant, the runtime `libs/wire` and the generated `libs/proto`, used by most system protocols.
+- **Libraries**: a user library for writing programs.
+- **Security**: hybrid Ed25519 + ML-DSA-65 image signatures verified at boot, key rotation and revocation, measured boot, KASLR for the kernel image, physical window, heap, stacks and register pages, TPM through the FIFO and CRB interfaces, encrypted users bound to the TPM, disk encryption, password attempt limits, sessions, powerbox and trusted confirmation.
+
+## Stage 1: real technical debt
+
+The debt that puts the pillars at risk is closed before anything else is built.
+
+1. Inventory: every entry in [Known debt](debt.md#known-debt) is marked critical (it
+   can break security or isolation, corrupt data on disk, or let one process
+   exhaust the system) or minor, with the reason and the stage that removes
+   it; limits and shortcuts in the code that are not yet listed are added.
+   (done: the table in Known debt, which also defines the classes.)
+2. Memory quota for every process: a quota granted as a capability to every
+   process, including the services started at boot, whose shares of free
+   memory today may add up to more than there is, with their handle, message
+   and program quotas granted the same way; the kernel's heap records, page tables and DMA frames
+   charged to a budget; file mapping copies charged to the reader.
+3. Flush in `block` and its drivers, and the `adkfs` journal ordered by it, so
+   that a power loss with the disk's write cache on cannot corrupt a volume;
+   the property tests then let writes land in any order between flushes;
+   and authenticated data and metadata (a hash tree, or AEAD with a counter
+   per block, whose root or counter is bound to a monotonic counter in TPM NV
+   memory, since a sealed blob alone can be restored with an old disk), so any
+   block changed or replayed offline is detected:
+   a new on-disk format, approved by Ivan.
+   (started: `flush` in `block`, `nvme` and `ahci`, and flushes around the
+   `adkfs` journal, its replay and format.)
+4. Complete isolation: transient execution mitigations chosen per CPU from
+   `ARCH_CAPABILITIES` on Intel and from CPUID, family, model and microcode
+   revision on AMD (eIBRS or IBRS, IBPB and VERW between domains of different
+   trust, VERW before idle on CPUs with TSA, whose microcode must be current,
+   no capsules of different trust on SMT siblings at once); constant-time AES
+   (done as a circuit in plain Rust; AES-NI waits for vector registers) and a
+   constant-time check in CI for every primitive that handles a secret; bus
+   mastering enabled only for a device inside a DMA domain, so a device past an
+   IOMMU limit or behind a unit that cannot start gets no DMA; devices that can
+   reach each other without the IOMMU (no ACS on the path) put in one domain
+   and given to one driver, ACS enabled where the ports offer it, ATS left off,
+   and the frames of a domain that could not be cleared kept out of use; and
+   device interrupts only through interrupt remapping.
+
+**Exit**: items 1 to 4 done; every entry in Known debt carries its class,
+reason and stage; no critical entry is open; `ci-fast` and `ci-full` pass and the nightly run is
+clean seven nights in a row.
+
+## Stage 2: the base complete in QEMU
+
+The whole base on `x86_64`, checked in QEMU.
+
+5. Bulk driver traffic: lanes already carry block and socket traffic, disk requests move up to a page, and `files` caches whole pages; batched system calls in the user runtime, several requests in flight per client and multiple queues per device remain. NVMe queues per CPU wait for threads in user space, since today one single-threaded driver serves one client.
+6. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later. (started: the format in [wire.md](wire.md), its runtime `libs/wire`, and `cargo xtask idl`, which generates `libs/proto` and is checked by `ci-fast`; `echo`, `file`, `account`, `volume`, `screen`, `input`, `socket`, `block` and `lane` run on it, each channel keeps the level its `hello` chose, and `device` and the unserved device classes are defined; the rest move to it one at a time.) The item is done with every device class of `idl/device.adl` (`block`, `network`, `display`, `input`, `audio`, `serial`, `clock`, `power_source`, `sensor` and `compute`, with USB devices reaching them through HID, mass storage and CDC) as a versioned protocol in the IDL (`network` and `display` still have none beside `socket` and `screen`), so any profile builds on them without touching the kernel, and with the classes that have a base driver in QEMU (`block`, `network`, `display`, `input` and `serial`) served by it. The other classes are served later: `clock` and `power_source` by the UEFI and AML services of item 18, and `audio`, `sensor` and `compute` by drivers on top of the base.
+7. Memory: large pages for DMA buffers, file mappings backed by the page cache itself rather than a copy, freed heap memory returned whatever its size, fewer fragments, zero-copy transfer of large messages, and handle expiry by a timer per deadline rather than a sweep inside the timer interrupt, with mappings closed at the deadline and the expiry visible to `Shared`.
+8. `adkfs` on top of the page cache, with read-ahead on sequential access.
+9. TLS in the base, as security rather than an application: links between nodes, updates and device sync.
+10. Signed, declarative configuration, the same on a headless server and a laptop (the profile of [capsules](capsules.md)); logs and metrics always on, and a remote console as an optional app; a recovery key that can be printed and replaced.
+11. Atomic system updates with A/B images and rollback, packages as blobs addressed by hash, TUF roles with threshold keys, a transparency log and staged rollout, as designed in [updates](updates.md); firmware PCRs sealed through signed policies, encrypted TPM sessions and remote attestation; reproducible builds with vendored host crates. (started: images are signed with a base version and a security floor that the loader enforces, and the loader boots A/B slots with tries and a confirmation from the running system.)
+12. Measurement first: steps 1 and 2 of the [performance path](architecture.md#performance-path), the benchmark suite with the energy counter and a warning in CI when a result gets worse, then the CPU features of step 2, each with a generic fallback, and hardware control-flow protection (CET shadow stacks and indirect branch tracking) where the CPU has it. IPC is measured on the [test machine](#test-machine), with the system started on one CPU (a boot option this item adds), against a numeric target: the median round trip of a call and its reply between two processes within twice the round trip (call plus reply-receive, about twice the per-message figure of step 1) of seL4's own IPC benchmark on the same CPU, and below the median round trip of a pipe ping-pong between two Linux processes pinned to one core on the same machine. The item is done when the measurement runs and the gap is recorded; the direct switch from caller to server without the scheduler (step 4) and adaptive polling per CPU (step 7) close it in item 16, and stage 3 closes only when the target is met. Efficiency is measured too: a scenario that boots in 64 MiB, and in the least memory the firmware allows, reports the memory in use and sets the memory target of the smallest server profile, and the wakeups per second of an idle system are counted.
+13. Deeper verification: a symbolic proof of channel collection, which needs a smaller model than CBMC gets today or another tool. Drivers fuzzed from the device side: a model of a hostile device returns corrupt completions, descriptors and events (NVMe, virtio, xHCI) to each driver, and the oracle is that no client ever gets another client's buffer or data, as [PeriScope](https://ndss-symposium.org/ndss-paper/periscope-an-effective-probing-and-fuzzing-framework-for-the-hardware-os-boundary) does for Linux drivers. Refinement types with Flux on the code as it stands (handle rights, page table and ring invariants), as [TickTock](https://doi.org/10.1145/3731569.3764856) did for Tock's isolation, since they need no frozen design. Once the kernel design stops changing, Verus for the frame allocator, page tables and IOMMU mappings, as Atmosphere and Asterinas do, and Aeneas with Lean for cryptography and parsers that need full proofs. Creusot and Prusti are not used, being less mature for kernel code. The whole kernel is out of reach (seL4 took about 20 person-years for 9,000 lines designed for the proof); drivers, hardware and configuration stay outside the proofs.
+
+**Exit**: items 5 to 12 done and the symbolic proof and device-side driver fuzzing of item 13 in CI; every
+boot scenario passes across the CPU matrix of [Real hardware
+first](architecture.md#real-hardware-first); the nightly run is clean seven nights in a
+row; the benchmark baseline and the IPC gap to the target of item 12 are
+recorded; no critical debt is open.
+
+## Test machine
+
+From stage 2 on, one physical `x86_64` machine with UEFI, an IOMMU and a TPM
+boots `main` from USB every week and runs the scenarios that fit it. What
+fails there is recorded in Known debt, as critical when it touches the
+pillars.
+
+## Stage 3: servers and virtual machines
+
+The platforms of [Servers and virtual machines](architecture.md#servers-and-virtual-machines).
+
+14. Device manager with class interfaces: it builds the device tree, binds drivers by standard identifiers and hands each one only its resources.
+15. Server platforms, as complete as possible: modern virtio with multiqueue, virtio-mmio with PVH boot (also the fast boot for the cloud and for tests), vsock, rng, balloon and paravirtual clocks, then ENA, VMBus and the VMware devices.
+16. Throughput, measured at every step: steps 3 to 7 of the [performance path](architecture.md#performance-path), and items 1 to 4 of [Clusters, HPC and large models](architecture.md#clusters-hpc-and-large-models) (lazy TLB invalidation, NUMA, huge pages reserved at boot and isolated cores); time protection between domains of different trust, through Intel CAT where the CPU has it, measured against the huge pages it can conflict with; CAT splits only where lines are allocated, and channels through shared cache directories survive it, so domains that must not time each other also avoid running at once on cores that share a last-level cache.
+17. A node service whose encrypted channels serve both a server cluster and syncing a phone with a desktop.
+
+**Exit**: items 14 to 17 done; the signed image boots on every platform of the table and passes
+the server scenarios (disk, network, vsock where the platform offers it, an update with rollback, and a
+clock that does not drift over a day); KVM, Firecracker and Cloud Hypervisor
+run in CI, and Hyper-V, VMware and AWS Nitro are checked by hand to close the stage;
+no benchmark median is more than 5 % worse than the stage 2 baseline; the IPC target of item 12 is met; no critical debt is open.
+
+## Stage 4: real hardware
+
+18. Platform: the AML interpreter as an isolated user-space service, so interrupts are routed as the firmware describes and devices that only ACPI lists (such as I2C touchpads) are found; generic PCI Express with MSI-X for every driver; UEFI runtime services; AMD-Vi interrupt tables freed when their driver exits; corrected ECC errors reported, and a warning on machines without ECC or an IOMMU; periodic self-tests of each core on idle time (integer, vector, cryptography and CRC units against known answers), and a core that fails taken out of the scheduler and reported, since a defective core corrupts data silently ([silent data corruption at scale](https://arxiv.org/abs/2102.11245)).
+19. The base's class drivers from the [standards table](architecture.md#drivers-by-standard-not-by-product) proved on real machines, including xHCI SuperSpeed hubs and USB mass storage mounted as a volume.
+20. Power in the scheduler: a tickless kernel, deep idle states and frequency that follows load (step 9 of the [performance path](architecture.md#performance-path)), work gathered on few CPUs so the rest sleep and are woken on demand, and thermal limits; timer slack on waits with a deadline, so wakeups gather, and background capsules frozen by the session until a message or one of their deadlines arrives (the [mobile lifecycle](FOUNDATIONS.md#native-applications)); on hybrid CPUs, background work placed on the efficient cores from the capacities and hints of [Using all available hardware](architecture.md#using-all-available-hardware); and suspend to RAM (S3) where the firmware offers it, otherwise suspend to idle, reaching S0ix where the platform supports it, with every driver reaching its low-power state. Each is kept only if no benchmark median gets worse.
+
+**Exit**: items 18 to 20 done; three distinct physical machines (at least
+one Intel, one AMD and one laptop) boot from USB and pass the boot scenarios
+that fit them plus the server scenarios of stage 3 that need no hypervisor
+(all but vsock) on their own disks and network; cycle counts and energy are
+measured on them and recorded; no critical debt is open.
+
+## On top of the base
+
+21. Chip-specific drivers for documented hardware: Wi-Fi for a few common chips, with wired or USB-tethered networking until then, and GPU acceleration for one documented family.
+22. Clusters and HPC: items 5 to 7 of [Clusters, HPC and large models](architecture.md#clusters-hpc-and-large-models) (RDMA, CXL memory tiers and open accelerators).
+23. The `adk` tool on cargo (`new`, `build`, `test`, `run`, `sign`) as designed in [developing](developers.md), starting with templates, clear errors and the host simulator; the capsule manifest and lifecycle ([capsules](capsules.md)) and system-scheduled background tasks; capsules ship as the packages of item 11, with atomic install and per-app storage.
+24. The official Rust UI toolkit, and the compositor and input services that isolate windows and input; they join the base as small services when the first screen-based profile needs them ([capsules](capsules.md#compositor-and-input)).
+25. Second and third architectures: `aarch64` with Devicetree, starting with the Raspberry Pi 4 and 5 (UEFI firmware, GIC, generic timer, PL011 serial, PSCI), with pointer authentication and branch target identification, then `riscv64`.
+26. A minimal POSIX layer as an optional capsule outside the base: an API for porting C and Rust programs (files, sockets, time, and threads once the base has threads in user space), translated to the base's protocols and confined to the capsule's capabilities. It is not Linux, emulates no Linux ABI or system calls, and adds no `fork`, signals or global namespace to the base ([left out on purpose](FOUNDATIONS.md#native-applications)).

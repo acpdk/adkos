@@ -67,7 +67,7 @@ pub enum BranchRestriction {
     Enhanced,
     /// AMD automatic IBRS: `EFER.AIBRSE` set once on each CPU.
     Automatic,
-    /// Neither; see Known debt in docs/FOUNDATIONS.md.
+    /// Neither; see docs/debt.md.
     Missing,
 }
 
