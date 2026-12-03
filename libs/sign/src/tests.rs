@@ -3,7 +3,10 @@ extern crate std;
 use std::vec::Vec;
 
 use super::keccak::{SHAKE128, SHAKE256, Shake};
-use super::{PUBLIC_KEY, SEED, SIGNATURE, ed25519, public_key, sha512, sign, verify};
+use super::{
+    PUBLIC_KEY, ROOT_SEED, ROOT_SIGNATURE, SEED, SIGNATURE, ed25519, public_key, root_public_key,
+    root_sign, root_verify, sha512, sign, slhdsa, verify,
+};
 
 fn hex(text: &str) -> Vec<u8> {
     (0..text.len())
@@ -133,4 +136,40 @@ fn either_broken_half_rejects_the_signature() {
     other = seed();
     other[3] ^= 1;
     assert!(!verify(&public_key(&other), message, &signature));
+}
+
+#[test]
+fn slhdsa_matches_the_nist_vector() {
+    let seed: &[u8; slhdsa::SEED] = include_bytes!("vectors/slhdsa_seed.bin");
+    let public: &[u8; slhdsa::PUBLIC_KEY] = include_bytes!("vectors/slhdsa_public.bin");
+    let expected: &[u8; slhdsa::SIGNATURE] = include_bytes!("vectors/slhdsa_signature.bin");
+    assert!(slhdsa::verify(public, b"", &[0x19], expected));
+    assert!(!slhdsa::verify(public, b"", &[0x18], expected));
+    assert!(!slhdsa::verify(public, b"x", &[0x19], expected));
+    if cfg!(miri) {
+        return;
+    }
+    assert_eq!(slhdsa::public_key(seed), *public);
+    assert_eq!(slhdsa::sign(seed, b"", &[0x19]), *expected);
+}
+
+#[test]
+fn root_signatures_need_all_three_algorithms() {
+    if cfg!(miri) {
+        // An SLH-DSA signature takes hours under Miri; the NIST vector covers verification.
+        return;
+    }
+    let seed: [u8; ROOT_SEED] = core::array::from_fn(|index| index as u8);
+    let public = root_public_key(&seed);
+    let message = b"adkos-keys-2";
+    let mut signature = std::vec![0; ROOT_SIGNATURE];
+    let signature: &mut [u8; ROOT_SIGNATURE] = (&mut signature[..]).try_into().unwrap();
+    root_sign(&seed, message, signature);
+    assert!(root_verify(&public, message, signature));
+    assert!(!root_verify(&public, b"adkos-keys-3", signature));
+    for at in [0, 64, SIGNATURE, ROOT_SIGNATURE - 1] {
+        signature[at] ^= 1;
+        assert!(!root_verify(&public, message, signature), "byte {at}");
+        signature[at] ^= 1;
+    }
 }

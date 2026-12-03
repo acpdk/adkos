@@ -53,7 +53,7 @@ The model is [TUF](https://theupdateframework.io/security/), as hardened for
 fleets by [Uptane](https://uptane.org/learn-more/design), on top of the key
 list that already exists.
 
-- **Roles**: root (offline, hybrid ML-DSA-65 + Ed25519 or SLH-DSA, threshold 2
+- **Roles**: root (offline, hybrid ML-DSA-65 + Ed25519 plus SLH-DSA, threshold 2
   of 3) signs the key list; targets keys sign the base and each package source;
   snapshot ties all manifests of one release together; timestamp is the only
   online key and its signature expires in hours.

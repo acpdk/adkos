@@ -165,11 +165,11 @@ pub fn public_key_path() -> PathBuf {
     target_directory().join("keys").join("boot.public")
 }
 
-fn seed(name: &str, variable: &str) -> Result<[u8; adkos_sign::SEED]> {
+fn seed<const LEN: usize>(name: &str, variable: &str) -> Result<[u8; LEN]> {
     let path = std::env::var_os(variable)
         .map_or_else(|| target_directory().join("keys").join(name), PathBuf::from);
     if !path.exists() && std::env::var_os(variable).is_none() {
-        let mut seed = [0; adkos_sign::SEED];
+        let mut seed = [0; LEN];
         fs::File::open("/dev/urandom")?.read_exact(&mut seed)?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
@@ -183,10 +183,10 @@ fn seed(name: &str, variable: &str) -> Result<[u8; adkos_sign::SEED]> {
     }
     fs::read(&path)?
         .try_into()
-        .map_err(|_| format!("{} must hold {} bytes", path.display(), adkos_sign::SEED).into())
+        .map_err(|_| format!("{} must hold {LEN} bytes", path.display()).into())
 }
 
-fn root_seed() -> Result<[u8; adkos_sign::SEED]> {
+fn root_seed() -> Result<[u8; adkos_sign::ROOT_SEED]> {
     seed("boot.seed", ROOT_VARIABLE)
 }
 
@@ -211,14 +211,16 @@ pub fn write_keys(
     let mut bytes = vec![0; 1 << 16];
     let len = adkos_keys::encode(version, &listed, &gone, &mut bytes).ok_or("too many keys")?;
     bytes.truncate(len);
-    let signature = adkos_sign::sign(&root_seed()?, &bytes);
-    bytes.extend_from_slice(&signature);
+    let mut signature = vec![0; adkos_sign::ROOT_SIGNATURE];
+    let signature = <&mut [u8; adkos_sign::ROOT_SIGNATURE]>::try_from(&mut signature[..])?;
+    adkos_sign::root_sign(&root_seed()?, &bytes, signature);
+    bytes.extend_from_slice(signature);
     fs::write(esp.join(KEYS_PATH), bytes)?;
     Ok(())
 }
 
 pub fn prepare_keys() -> Result {
-    let public = adkos_sign::public_key(&root_seed()?);
+    let public = adkos_sign::root_public_key(&root_seed()?);
     let path = public_key_path();
     if fs::read(&path).ok().as_deref() != Some(&public[..]) {
         if let Some(parent) = path.parent() {

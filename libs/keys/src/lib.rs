@@ -1,9 +1,9 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-use adkos_sign::{PUBLIC_KEY, SIGNATURE};
+use adkos_sign::{PUBLIC_KEY, ROOT_PUBLIC_KEY, ROOT_SIGNATURE, SIGNATURE};
 
-pub const DOMAIN: &[u8] = b"adkos-keys-1\0";
+pub const DOMAIN: &[u8] = b"adkos-keys-2\0";
 pub const BOOT: u8 = 1;
 pub const PROGRAMS: u8 = 2;
 pub const FINGERPRINT: usize = 64;
@@ -11,6 +11,7 @@ const ENTRY: usize = 1 + PUBLIC_KEY;
 const HEADER: usize = DOMAIN.len() + 4;
 
 pub type Key = [u8; PUBLIC_KEY];
+pub type RootKey = [u8; ROOT_PUBLIC_KEY];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct List<'a> {
@@ -38,11 +39,11 @@ impl<'a> List<'a> {
     }
 
     #[must_use]
-    pub fn verify(root: &Key, bytes: &'a [u8]) -> Option<Self> {
+    pub fn verify(root: &RootKey, bytes: &'a [u8]) -> Option<Self> {
         let (list, len) = Self::parse(bytes)?;
         let (body, signature) = bytes.split_at(len);
-        let signature: &[u8; SIGNATURE] = signature.try_into().ok()?;
-        adkos_sign::verify(root, body, signature).then_some(list)
+        let signature: &[u8; ROOT_SIGNATURE] = signature.try_into().ok()?;
+        adkos_sign::root_verify(root, body, signature).then_some(list)
     }
 
     pub fn keys(&self, purpose: u8) -> impl Iterator<Item = &'a Key> + '_ {
