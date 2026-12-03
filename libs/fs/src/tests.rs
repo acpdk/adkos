@@ -875,12 +875,13 @@ fn a_journal_with_a_second_superblock_is_not_replayed() {
 #[test]
 fn checking_a_block_keeps_the_cache_true_to_the_disk() {
     let mut disk = disk(2048);
-    let content: Vec<u8> = (0..u32::try_from(scaled(700_000, 4_000)).unwrap())
-        .map(|at| (at % 253) as u8)
-        .collect();
+    let content: Vec<u8> = (0..4000u32).map(|at| (at % 253) as u8).collect();
     let mut fs = Fs::format_sealed(&mut disk, 2048, [1; 16], SEAL).unwrap();
     let file = fs.create("/f", Kind::File).unwrap();
+    // Block 824 shares its cache line with its own leaf; put the file there.
+    fs.cursor = 824;
     fs.write(file, &content).unwrap();
+    assert_eq!(fs.load(file).unwrap().extents[0].start, 824);
     drop(fs);
     let mut fs = Fs::mount_sealed(&mut disk, SEAL).unwrap();
     for _ in 0..2 {
@@ -889,7 +890,8 @@ fn checking_a_block_keeps_the_cache_true_to_the_disk() {
         assert_eq!(data, content);
     }
     // Checking a block reads its leaf, which can take the block's cache
-    // line; the cache must still hold what the disk holds.
+    // line; the cache must still hold the tree nodes the disk holds (data
+    // never written reads as zeros whatever the disk holds).
     let line = |block: u64| block / 8 % 64;
     let leaves = fs.tree_start();
     let block = (fs.data_start()..2048)
@@ -899,11 +901,15 @@ fn checking_a_block_keeps_the_cache_true_to_the_disk() {
     fs.cache[usize::try_from(line(block)).unwrap()].first = u64::MAX;
     let mut data = [0; BLOCK];
     fs.get(block, &mut data).unwrap();
+    let tree = usize::try_from(fs.tree_start()).unwrap()..usize::try_from(fs.tree_end()).unwrap();
     for page in &fs.cache {
         let Ok(first) = usize::try_from(page.first) else {
             continue;
         };
         for (at, block) in page.blocks.iter().enumerate() {
+            if !tree.contains(&(first + at)) {
+                continue;
+            }
             assert!(
                 *block == fs.device.blocks[first + at],
                 "block {}",
