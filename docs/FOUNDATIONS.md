@@ -463,8 +463,9 @@ where it lands in the [roadmap](#roadmap):
 - **Disk integrity**: AES-XTS hides data but does not authenticate it, so with
   the disk in hand blocks can be changed or old ones replayed unnoticed.
   Answer (base item 4): authenticated metadata under a root or counter that
-  cannot be rolled back (a hash tree whose root is sealed in the TPM, or AEAD
-  with a counter per block anchored the same way), a new on-disk format,
+  cannot be rolled back: a hash tree, or AEAD with a counter per block, whose
+  root or counter is bound to a monotonic counter in TPM NV memory, since a
+  sealed blob alone can be restored with an old disk. A new on-disk format,
   approved by Ivan.
 - **Firmware**: the seal covers only our signing key (PCR 12) and PCR 15, not
   the firmware, while UEFI flaws such as PKfail and LogoFAIL keep appearing.
