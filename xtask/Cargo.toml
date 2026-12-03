@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 adkos-console.workspace = true
 adkos-fs.workspace = true
+adkos-gpt.workspace = true
 adkos-initrd.workspace = true
 adkos-keys.workspace = true
 adkos-sign.workspace = true

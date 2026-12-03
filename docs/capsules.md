@@ -4,8 +4,8 @@ How everything above the base is built, started and confined: apps, desktops,
 services and drivers. This is a design: nothing here is built yet beyond what
 [FOUNDATIONS](FOUNDATIONS.md) lists as done (handles with rights, quotas lent by
 the parent, the powerbox, the trusted confirmation, isolated drivers that
-restart). It covers the profile of roadmap item 8, the manifest and lifecycle
-of item 12, the compositor of item 13 and the device manager of the priorities.
+restart). It covers the profile of roadmap item 10, the manifest and lifecycle
+of item 23, the compositor of item 24 and the device manager of item 14.
 
 adkos is a sealed base: one signed A/B image ([updates](updates.md)). Above it
 there are only **capsules**, and one signed **profile** decides which capsules
@@ -40,7 +40,7 @@ every handle.
 
 ## Profiles
 
-A profile is the signed, declarative configuration of roadmap item 8: the whole
+A profile is the signed, declarative configuration of roadmap item 10: the whole
 system above the base, the same format on a server, a laptop and a kiosk.
 
 - **Capsules**: which packages (name, publisher and lowest version) and which
@@ -49,7 +49,7 @@ system above the base, the same format on a server, a laptop and a kiosk.
   to a capsule does not exist in its namespace, so nothing is reached by a
   global name.
 - **Quotas**: what each capsule is lent out of the session's own budget, so the
-  whole tree is bounded by what the profile was given (this needs base item 3,
+  whole tree is bounded by what the profile was given (this needs roadmap item 2,
 since services started at boot are not bounded yet). A profile may also bind
   memory to a NUMA node and grant isolated cores, which are capabilities like
   any other ([performance path](FOUNDATIONS.md#performance-path)).
@@ -204,15 +204,15 @@ Nitpicker and Qubes the trusted screen that no program can imitate.
 
 ## Order of work
 
-These steps order only the capsule work, after the known debt and the base
-items; the device manager itself keeps its place in the
-[priorities](FOUNDATIONS.md#priorities).
+These steps order only the capsule work. Step 1 and the profile belong to item
+10, in stage 2 of the [roadmap](FOUNDATIONS.md#roadmap); the device manager is
+item 14, in stage 3; the rest comes on top of the base.
 
 1. Manifest and profile schemas in `idl/`, and the owner key role that signs
-   profiles (item 8).
+   profiles (item 10).
 2. The session applies a profile's routes and quotas to test capsules.
 3. The `launch` protocol, with the shell as the first launcher.
-4. The compositor with surfaces and focus (item 13), and the kiosk boot
+4. The compositor with surfaces and focus (item 24), and the kiosk boot
    scenario in CI.
 5. A first driver shipped as a separate signed capsule, through the device
    manager.

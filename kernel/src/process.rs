@@ -145,6 +145,7 @@ pub trait UserAccess {
     fn share(&mut self, pages: u64) -> Option<Vec<u64>>;
     fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64>;
     fn unmap_shared(&mut self, address: u64, pages: u64) -> bool;
+    fn unmap_heap(&mut self, address: u64, pages: u64) -> bool;
     fn start(&mut self, id: u32, image: Image, argument: u64) -> bool;
 }
 
@@ -192,6 +193,7 @@ struct Process {
     mapped: Vec<Mapping>,
     revoked: Vec<Mapping>,
     closed: usize,
+    heap: BTreeMap<u64, u64>,
     queue: Option<u64>,
     seen: BTreeMap<u64, u64>,
 }
@@ -291,6 +293,7 @@ impl System {
                 mapped: Vec::new(),
                 revoked: Vec::new(),
                 closed: 0,
+                heap: BTreeMap::new(),
                 queue: None,
                 seen: BTreeMap::new(),
             },
@@ -376,6 +379,7 @@ impl System {
             .filter(|supervision| killed && supervision.left > 0)?;
         let process = self.processes.get_mut(&id)?;
         process.used = 0;
+        process.heap.clear();
         self.doomed.remove(&id);
         let mut mapped = core::mem::take(&mut process.mapped);
         mapped.append(&mut process.revoked);
@@ -561,6 +565,7 @@ impl System {
             call::CLOCK => Ok(call.user.clock()),
             call::ENTROPY => self.entropy(&mut call, first, second),
             call::ALLOCATE => self.allocate(&mut call, first),
+            call::FREE => self.free(&mut call, first, second),
             call::SHARE => self.share(&mut call, first),
             call::SPAWN => self.spawn(&mut call, first, second, third, fourth),
             call::LOAD => self.load(&mut call, first, second, third, fourth),
@@ -1129,10 +1134,53 @@ impl System {
             return Err(Error::BadAddress);
         }
         self.charge(call, pages)?;
-        call.user.map_heap(pages).ok_or_else(|| {
+        let Some(address) = call.user.map_heap(pages) else {
             self.refund(call.id, pages);
-            Error::NoMemory
-        })
+            return Err(Error::NoMemory);
+        };
+        if let Some(process) = self.processes.get_mut(&call.id) {
+            process.heap.insert(address, address + pages * PAGE_BYTES);
+        }
+        Ok(address)
+    }
+
+    fn free(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        address: u64,
+        pages: u64,
+    ) -> Result<u64, Error> {
+        let end = (1..=MAX_ALLOCATION_PAGES)
+            .contains(&pages)
+            .then(|| address.checked_add(pages * PAGE_BYTES))
+            .flatten()
+            .filter(|_| address.is_multiple_of(PAGE_BYTES))
+            .ok_or(Error::BadAddress)?;
+        let process = self.processes.get_mut(&call.id).ok_or(Error::BadHandle)?;
+        if process
+            .queue
+            .is_some_and(|queue| (address..end).contains(&queue))
+        {
+            return Err(Error::BadAddress);
+        }
+        let (&start, &stop) = process
+            .heap
+            .range(..=address)
+            .next_back()
+            .filter(|&(_, &stop)| end <= stop)
+            .ok_or(Error::BadAddress)?;
+        if !call.user.unmap_heap(address, pages) {
+            return Err(Error::BadAddress);
+        }
+        process.heap.remove(&start);
+        if start < address {
+            process.heap.insert(start, address);
+        }
+        if end < stop {
+            process.heap.insert(end, stop);
+        }
+        self.refund(call.id, pages);
+        Ok(0)
     }
 
     fn charge(&mut self, call: &mut Call<'_, impl UserAccess>, pages: u64) -> Result<(), Error> {
