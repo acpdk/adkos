@@ -123,15 +123,15 @@ fn decryption_takes_the_same_time_for_every_block() {
     assert_constant("decryption", t);
 }
 
-/// ECDH is about a thousand times slower than a block, so it gets fewer samples. The fixed secret
-/// is 1: a ladder that skipped leading zero bits would be far faster on it.
+/// ECDH is about a thousand times slower than a block, so it gets a quarter of the samples, enough
+/// to catch a branch on each bit. The fixed secret is 1, all leading zero bits.
 #[test]
 #[ignore = "needs a release build; run by cargo xtask timing"]
 fn ecdh_takes_the_same_time_for_every_secret() {
     let peer = adkos_crypto::p256_public(&[0x42; 32]).unwrap();
     let mut one = [0; 32];
     one[31] = 1;
-    let t = t_over(SAMPLES / 20, 5, one, |secret| {
+    let t = t_over(SAMPLES / 4, 5, one, |secret| {
         black_box(p256_shared(secret, &peer));
     });
     assert_constant("ecdh", t);

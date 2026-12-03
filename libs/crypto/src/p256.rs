@@ -129,12 +129,21 @@ fn invert(value: Field) -> Field {
     result
 }
 
-fn decode(bytes: &[u8]) -> Option<Field> {
-    let limbs: Field = core::array::from_fn(|limb| {
-        let start = 24 - limb * 8;
-        u64::from_be_bytes(bytes[start..start + 8].try_into().unwrap_or_default())
-    });
+fn limbs(bytes: &[u8; 32]) -> Field {
+    core::array::from_fn(|limb| {
+        let mut word = [0; 8];
+        word.copy_from_slice(&bytes[24 - limb * 8..32 - limb * 8]);
+        u64::from_be_bytes(word)
+    })
+}
+
+fn decode(bytes: &[u8; 32]) -> Option<Field> {
+    let limbs = limbs(bytes);
     (subtract(limbs, PRIME).1 == 1).then_some(limbs)
+}
+
+fn is_zero(value: Field) -> bool {
+    value.iter().fold(0, |any, &limb| any | limb) == 0
 }
 
 fn encode(value: Field) -> [u8; 32] {
@@ -160,8 +169,9 @@ const INFINITY: Point = Point {
 
 impl Point {
     fn decode(bytes: &[u8; 64]) -> Option<Self> {
-        let x = mul(decode(&bytes[..32])?, SQUARED_RADIX);
-        let y = mul(decode(&bytes[32..])?, SQUARED_RADIX);
+        let (x, y) = bytes.split_at(32);
+        let x = mul(decode(x.try_into().ok()?)?, SQUARED_RADIX);
+        let y = mul(decode(y.try_into().ok()?)?, SQUARED_RADIX);
         let cube = mul(mul(x, x), x);
         let right = add(sub(cube, add(add(x, x), x)), B);
         (mul(y, y) == right).then_some(Self { x, y, z: ONE })
@@ -174,7 +184,7 @@ impl Point {
         let mut bytes = [0; 64];
         bytes[..32].copy_from_slice(&encode(x));
         bytes[32..].copy_from_slice(&encode(y));
-        (self.z != [0; 4]).then_some(bytes)
+        (!is_zero(self.z)).then_some(bytes)
     }
 
     /// Algorithm 4 of Renes, Costello and Batina: complete for `a = -3`,
@@ -240,13 +250,8 @@ impl Point {
 }
 
 fn valid(scalar: &[u8; 32]) -> bool {
-    let limbs: Field = core::array::from_fn(|limb| {
-        let start = 24 - limb * 8;
-        u64::from_be_bytes(scalar[start..start + 8].try_into().unwrap_or_default())
-    });
-    let below = subtract(limbs, ORDER).1;
-    let nonzero = limbs.iter().fold(0, |any, &limb| any | limb);
-    below & u64::from(nonzero != 0) == 1
+    let limbs = limbs(scalar);
+    subtract(limbs, ORDER).1 & u64::from(!is_zero(limbs)) == 1
 }
 
 /// The public point `secret * G` as `x || y`, big-endian, or `None` when the

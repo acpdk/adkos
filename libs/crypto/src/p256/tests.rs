@@ -69,3 +69,19 @@ fn rejects_points_off_the_curve() {
     big[32..].copy_from_slice(&hex::<32>(RESPONDER_PUBLIC.get(64..).unwrap()));
     assert_eq!(p256_shared(&secret, &big), None);
 }
+
+/// (0, y) is on the curve; x = p encodes the same point, so only the range
+/// check refuses it.
+#[test]
+fn rejects_coordinates_not_below_the_prime() {
+    let y = "66485c780e2f83d72433bd5d84a06bb6541c2af31dae871728bf856a174f93f4";
+    let zero = hex(&["0".repeat(64).as_str(), y].concat());
+    let lifted = hex(&[
+        "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff",
+        y,
+    ]
+    .concat());
+    let secret = hex(INITIATOR);
+    assert!(p256_shared(&secret, &zero).is_some());
+    assert_eq!(p256_shared(&secret, &lifted), None);
+}
