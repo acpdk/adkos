@@ -45,6 +45,10 @@ impl Device for Disk {
             .zip((block..).step_by(block::MAX_SECTORS))
             .all(|(chunk, first)| self.0.transfer(false, first, chunk.as_flattened_mut()))
     }
+
+    fn flush(&mut self) -> bool {
+        self.0.flush()
+    }
 }
 
 struct Whole<'a>(&'a mut Disk, u64);
@@ -74,7 +78,10 @@ impl adkos_gpt::Disk for Whole<'_> {
     }
 }
 
-fn confirm(disk: &mut Disk, sectors: u64) -> Result<(), ()> {
+fn confirm(disk: &mut Disk, sectors: u64, token: u64) -> Result<(), ()> {
+    if token == 0 {
+        return Ok(());
+    }
     let mut whole = Whole(disk, sectors);
     let mut buffer = alloc::vec![0; adkos_gpt::TABLE_BUFFER];
     let Some(mut table) = adkos_gpt::Table::load(&mut whole, &mut buffer) else {
@@ -82,7 +89,7 @@ fn confirm(disk: &mut Disk, sectors: u64) -> Result<(), ()> {
     };
     let trying = table.slots().find_map(|(index, partition)| {
         let slot = adkos_gpt::Slot::from_attributes(partition.attributes);
-        slot.trying
+        (slot.trying && partition.token() == token)
             .then(|| (index, slot.confirmed().attributes(partition.attributes)))
     });
     let Some((index, attributes)) = trying else {
@@ -90,6 +97,7 @@ fn confirm(disk: &mut Disk, sectors: u64) -> Result<(), ()> {
     };
     let mut line = Text::<64>::new();
     if !table.set(&mut whole, index, attributes)
+        || !whole.0.flush()
         || write!(line, "files confirmed base slot {index}").is_err()
     {
         return Err(());
@@ -129,6 +137,10 @@ impl Device for Volume {
         let mut sealed = *data;
         cipher.encrypt(block, &mut sealed);
         self.disk.write(block + self.first, &sealed)
+    }
+
+    fn flush(&mut self) -> bool {
+        self.disk.flush()
     }
 }
 
@@ -229,7 +241,9 @@ fn open(users: u64, disk: Disk, first: &[u8; BLOCK], sectors: u64) -> Option<Fs<
     Fs::format_with_key(volume, (sectors - 1).min(MAX_BLOCKS), key).ok()
 }
 
-fn main(disks: u64) -> u64 {
+fn main(argument: u64) -> u64 {
+    let disks = argument & 0xff;
+    let token = argument >> 8;
     let users = FIRST_DISK + disks;
     let clients = [SHELL, users];
     let mut asked = false;
@@ -242,7 +256,7 @@ fn main(disks: u64) -> u64 {
         let Some(sectors) = disk.0.sectors() else {
             continue;
         };
-        if confirm(&mut disk, sectors).is_err() {
+        if confirm(&mut disk, sectors, token).is_err() {
             let _ = write(CONSOLE, b"files cannot confirm the base slot");
         }
         found.push((index, disk, sectors));

@@ -18,48 +18,115 @@ use super::{BLOCK, Device, Error, Fs, Kind, ORPHAN, ROOT, count, extent_at, long
 const BLOCKS: usize = 2048;
 const NAMES: [&str; 3] = ["a", "b", "c"];
 
-/// A disk that loses power after `writes_left` writes. The write in flight then
-/// lands not at all or, if `torn`, only its first `torn` bytes.
+/// A disk with a volatile write cache that loses power after `writes_left`
+/// writes and flushes, counted together in `writes`, so also inside a flush.
+/// Writes since the last flush sit in the cache; at the power loss each of them
+/// lands or not, as `lands` picks (0 none, `u64::MAX` all, any other
+/// value seeds an independent choice per write), and the write in flight lands,
+/// if at all, only its first `torn` bytes. Nothing written before a flush is
+/// lost once the flush returns.
 #[derive(Clone)]
 struct Disk {
     blocks: Vec<[u8; BLOCK]>,
+    cache: Vec<(usize, [u8; BLOCK])>,
     writes_left: Option<usize>,
     torn: usize,
+    lands: u64,
+    down: bool,
     writes: usize,
+}
+
+impl Disk {
+    fn lose_power(&mut self) {
+        for (index, (block, data)) in core::mem::take(&mut self.cache).into_iter().enumerate() {
+            if self.landed(index) {
+                self.blocks[block] = data;
+            }
+        }
+        self.down = true;
+    }
+
+    fn landed(&self, index: usize) -> bool {
+        match self.lands {
+            0 => false,
+            u64::MAX => true,
+            seed => {
+                let mut mixed = (seed ^ index as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                mixed ^= mixed >> 31;
+                mixed = mixed.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                (mixed ^ mixed >> 29) & 1 == 1
+            }
+        }
+    }
+
+    /// Power is back: the next mount sees what reached the platters.
+    fn restore(&mut self) {
+        self.writes_left = None;
+        self.down = false;
+    }
 }
 
 impl Device for &mut Disk {
     fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool {
-        let found = self
-            .blocks
-            .get(usize::try_from(block).unwrap_or(usize::MAX));
-        found.inspect(|stored| *data = **stored).is_some()
+        let Ok(block) = usize::try_from(block) else {
+            return false;
+        };
+        let cached = self.cache.iter().rev().find(|(at, _)| *at == block);
+        match cached
+            .map(|(_, data)| data)
+            .or_else(|| self.blocks.get(block))
+        {
+            Some(stored) => {
+                *data = *stored;
+                true
+            }
+            None => false,
+        }
     }
 
     fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
         self.writes += 1;
-        let Some(stored) = self
-            .blocks
-            .get_mut(usize::try_from(block).unwrap_or(usize::MAX))
-        else {
+        let block = usize::try_from(block).unwrap_or(usize::MAX);
+        if self.down || block >= self.blocks.len() {
             return false;
-        };
+        }
         match &mut self.writes_left {
             Some(0) => {
-                stored[..self.torn].copy_from_slice(&data[..self.torn]);
-                self.torn = 0;
+                let mut torn = self.blocks[block];
+                torn[..self.torn].copy_from_slice(&data[..self.torn]);
+                self.cache.push((block, torn));
+                self.lose_power();
                 false
             }
             Some(left) => {
                 *left -= 1;
-                *stored = *data;
+                self.cache.push((block, *data));
                 true
             }
             None => {
-                *stored = *data;
+                self.cache.push((block, *data));
                 true
             }
         }
+    }
+
+    fn flush(&mut self) -> bool {
+        self.writes += 1;
+        if self.down {
+            return false;
+        }
+        match &mut self.writes_left {
+            Some(0) => {
+                self.lose_power();
+                return false;
+            }
+            Some(left) => *left -= 1,
+            None => {}
+        }
+        for (block, data) in core::mem::take(&mut self.cache) {
+            self.blocks[block] = data;
+        }
+        true
     }
 }
 
@@ -241,6 +308,10 @@ fn rename(tree: &mut Tree, from: &str, to: &str) -> Result<(), Error> {
 }
 
 fn write_at(contents: &mut Vec<u8>, offset: u64, data: &[u8]) {
+    // Writing nothing changes nothing, even past the end.
+    if data.is_empty() {
+        return;
+    }
     let offset = usize::try_from(offset).unwrap();
     if contents.len() < offset + data.len() {
         contents.resize(offset + data.len(), 0);
@@ -358,19 +429,60 @@ fn run<D: Device>(fs: &mut Fs<D>, op: &Op) -> Result<(), Error> {
     }
 }
 
-fn formatted() -> Disk {
-    let mut disk = Disk {
+fn blank() -> Disk {
+    Disk {
         blocks: vec![[0xee; BLOCK]; BLOCKS],
+        cache: Vec::new(),
         writes_left: None,
         torn: 0,
+        lands: 0,
+        down: false,
         writes: 0,
-    };
+    }
+}
+
+fn formatted() -> Disk {
+    let mut disk = blank();
     Fs::format(&mut disk, BLOCKS as u64).unwrap();
     disk
 }
 
+fn lands() -> impl Strategy<Value = u64> {
+    prop_oneof![1 => Just(u64::MAX), 1 => Just(0), 2 => any::<u64>()]
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
+
+    /// A cut format leaves the disk as it was at block 0, so it can be formatted
+    /// again, or a whole empty volume.
+    #[test]
+    fn a_power_cut_while_formatting_leaves_no_volume_or_an_empty_one(
+        cut: prop::sample::Index,
+        near_the_end: bool,
+        lands in lands(),
+    ) {
+        let total = formatted().writes;
+        let mut disk = blank();
+        disk.writes_left = Some(if near_the_end {
+            total - 1 - cut.index(3)
+        } else {
+            cut.index(total + 1)
+        });
+        disk.lands = lands;
+        drop(Fs::format(&mut disk, BLOCKS as u64));
+        disk.lose_power();
+        disk.restore();
+        let untouched = disk.blocks[0] == blank().blocks[0];
+        match Fs::mount(&mut disk) {
+            Ok(mut fs) => {
+                prop_assert_eq!(read_tree(&mut fs), Tree::new());
+                fs.check();
+                prop_assert!(fs.create("/after", Kind::File).is_ok());
+            }
+            Err(_) => prop_assert!(untouched),
+        }
+    }
 
     #[test]
     fn operations_follow_the_model(ops in prop::collection::vec(op(), 1..40)) {
@@ -407,6 +519,9 @@ proptest! {
         ops in prop::collection::vec(op(), 1..20),
         cut: prop::sample::Index,
         torn in prop_oneof![3 => Just(0), 1 => 1..BLOCK],
+        lands in lands(),
+        recovery_cut: prop::sample::Index,
+        recovery_lands in lands(),
     ) {
         let mut disk = formatted();
         let mut dry = disk.clone();
@@ -421,6 +536,7 @@ proptest! {
         drop(fs);
         disk.writes_left = Some(cut.index(dry.writes - disk.writes + 1));
         disk.torn = torn;
+        disk.lands = lands;
         let mut tree = Tree::new();
         let mut cut_in = None;
         let mut fs = Fs::mount(&mut disk).unwrap();
@@ -443,7 +559,17 @@ proptest! {
             }
         }
         drop(fs);
-        disk.writes_left = None;
+        disk.lose_power();
+        disk.restore();
+        let mut dry = disk.clone();
+        dry.writes = 0;
+        drop(Fs::mount(&mut dry).unwrap());
+        disk.writes_left = Some(recovery_cut.index(dry.writes + 1));
+        disk.lands = recovery_lands;
+        disk.torn = 0;
+        drop(Fs::mount(&mut disk));
+        disk.lose_power();
+        disk.restore();
         let mut fs = Fs::mount(&mut disk).unwrap();
         let found = read_tree(&mut fs);
         if let Some((before, op)) = cut_in {

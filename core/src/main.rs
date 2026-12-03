@@ -208,8 +208,11 @@ fn clock() -> u64 {
 
 const TIMER_HZ: u32 = 100;
 const PAGE: u64 = 4096;
-const REGISTERS_END: u64 = 0xffff_f000_0010_0000;
-static REGISTER_PAGES: AtomicU64 = AtomicU64::new(0xffff_f000_0000_0000);
+const REGISTERS_START: u64 = 0xffff_f000_0000_0000;
+const REGISTERS_ROOM: u64 = 1 << 43;
+const REGISTERS_SIZE: u64 = 256 * PAGE;
+static REGISTERS: AtomicU64 = AtomicU64::new(REGISTERS_START);
+static REGISTERS_NEXT: AtomicU64 = AtomicU64::new(REGISTERS_START);
 static ROUTING: sync::SpinLock<Option<Topology>> = sync::SpinLock::new(None);
 const SELECT: usize = 0;
 const WINDOW: usize = 4;
@@ -218,9 +221,16 @@ const REDIRECTIONS: u32 = 0x10;
 const LOW_ACTIVE: u32 = 1 << 13;
 const LEVEL: u32 = 1 << 15;
 
+fn place_registers(random: Option<u64>) {
+    let start = REGISTERS_START + adkos_bootinfo::slide(random, REGISTERS_ROOM, arch::LARGE);
+    REGISTERS.store(start, Ordering::Relaxed);
+    REGISTERS_NEXT.store(start, Ordering::Relaxed);
+}
+
 fn map_page(physical: u64) -> Option<u64> {
-    let page = REGISTER_PAGES.fetch_add(PAGE, Ordering::Relaxed);
-    (page < REGISTERS_END && arch::map_registers(page, physical & !(PAGE - 1), allocate_frame))
+    let page = REGISTERS_NEXT.fetch_add(PAGE, Ordering::Relaxed);
+    let end = REGISTERS.load(Ordering::Relaxed) + REGISTERS_SIZE;
+    (page < end && arch::map_registers(page, physical & !(PAGE - 1), allocate_frame))
         .then_some(page + physical % PAGE)
 }
 
@@ -389,6 +399,9 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         halt()
     };
     arch::init(info.physical_offset);
+    heap::place(arch::hardware_random());
+    scheduler::place_stacks(arch::hardware_random());
+    place_registers(arch::hardware_random());
     let mut machine = Machine {
         serial,
         line: [0; LINE],
@@ -418,6 +431,11 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         let _ = write!(machine, " {name}={}", if enabled { "on" } else { "off" });
     }
     let _ = writeln!(machine);
+    let _ = write!(machine, "adkos: speculation");
+    for (name, state) in arch::speculation() {
+        let _ = write!(machine, " {name}={state}");
+    }
+    let _ = writeln!(machine);
     let hardware = discover(&mut machine, memory, info.acpi_rsdp);
     let _ = adkos_kernel::start(
         &mut machine,
@@ -426,6 +444,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
             command_line,
             initrd: slice::<u8>(info.initrd),
             program_keys: slice::<u8>(info.keys),
+            base_slot: info.base_slot,
             display: info
                 .display
                 .is_usable()

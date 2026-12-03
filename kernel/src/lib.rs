@@ -9,6 +9,7 @@ mod memory;
 pub mod pci;
 pub mod process;
 mod random;
+pub mod speculation;
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -122,6 +123,8 @@ pub struct Boot<'a> {
     pub display: Option<process::Display>,
     pub hardware: Option<Hardware>,
     pub program_keys: &'static [u8],
+    /// Token of the base slot on trial, handed to `files` so it confirms only that slot.
+    pub base_slot: u64,
 }
 
 pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
@@ -179,6 +182,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 boot.display,
                 adkos_keys::List::parse(boot.program_keys).map(|(keys, _)| keys),
                 hardware.tpm,
+                boot.base_slot,
             ) {
                 Ok(started) => writeln!(platform, "adkos: drivers started {started}")?,
                 Err(error) => writeln!(platform, "adkos: drivers failed: {error:?}")?,
@@ -458,6 +462,7 @@ fn start_drivers(
     display: Option<process::Display>,
     program_keys: Option<adkos_keys::List<'static>>,
     tpm: Option<(u64, bool)>,
+    base_slot: u64,
 ) -> Result<String, UserCheckError> {
     use process::{Object, Rights};
     let functions = pci::enumerate(platform);
@@ -547,7 +552,7 @@ fn start_drivers(
         }
     });
     let arguments = [
-        (FILES, blocks as u64),
+        (FILES, files_argument(blocks, base_slot)),
         (USERS, tpm.map_or(0, |(_, crb)| 1 + u64::from(crb))),
     ];
     launch(platform, &drivers, images, &arguments, &interrupts)?;
@@ -635,6 +640,13 @@ fn hardware(
         hardware.push((USB, Object::Registers { base, size }, pci));
     }
     (hardware, blocks, net)
+}
+
+/// `files` gets the number of block devices in the low byte and the base slot
+/// token above it.
+fn files_argument(blocks: usize, base_slot: u64) -> u64 {
+    let blocks = u64::try_from(blocks).unwrap_or(u64::MAX).min(0xff);
+    blocks | (base_slot & ((1 << 56) - 1)) << 8
 }
 
 fn summary(display: bool, blocks: usize, net: bool, counts: [usize; 3]) -> String {
@@ -1171,10 +1183,18 @@ mod tests {
                 command_line,
                 initrd: initrd(),
                 program_keys: &[],
+                base_slot: 0,
                 display: None,
                 hardware,
             },
         )
+    }
+
+    #[test]
+    fn files_gets_the_block_count_and_the_base_slot() {
+        assert_eq!(files_argument(3, 0), 3);
+        assert_eq!(files_argument(2, 0xabc) >> 8, 0xabc);
+        assert_eq!(files_argument(1000, u64::MAX), u64::MAX);
     }
 
     #[test]

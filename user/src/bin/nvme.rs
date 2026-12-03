@@ -48,6 +48,9 @@ const INTERRUPTS_ON: u32 = 1 << 1;
 const SECTOR_SHIFT: u32 = 9;
 const MIN_TIMEOUT: u64 = 500;
 const LIMIT: u64 = 2000;
+/// Emptying a write cache can take far longer than one transfer.
+const FLUSH_LIMIT: u64 = 60_000;
+const FLUSH: u8 = 0x00;
 const PAUSE: u64 = 10;
 
 struct Queue {
@@ -82,6 +85,9 @@ struct Controller {
     line: Option<u64>,
     next: u16,
     sectors: u64,
+    /// A request timed out and the device may still own its buffers, so no
+    /// other request is sent.
+    stuck: bool,
 }
 
 impl Controller {
@@ -123,6 +129,7 @@ impl Controller {
             line: interrupts.then_some(INTERRUPT),
             next: 0,
             sectors: 0,
+            stuck: false,
         };
         controller.start()?;
         Ok(controller)
@@ -179,7 +186,7 @@ impl Controller {
         words: [u32; 2],
     ) -> Result<(), Error> {
         let command = self.command(opcode, namespace, data, [words[0], words[1], 0]);
-        self.submit(false, &command)
+        self.submit(false, &command, LIMIT)
     }
 
     fn command(&mut self, opcode: u8, namespace: u32, data: u64, words: [u32; 3]) -> [u8; COMMAND] {
@@ -195,7 +202,10 @@ impl Controller {
         command
     }
 
-    fn submit(&mut self, io: bool, command: &[u8; COMMAND]) -> Result<(), Error> {
+    fn submit(&mut self, io: bool, command: &[u8; COMMAND], wait: u64) -> Result<(), Error> {
+        if self.stuck {
+            return Err(Error::WouldBlock);
+        }
         let depth = self.depth;
         let stride = self.stride;
         let queue = if io { &mut self.io } else { &mut self.admin };
@@ -207,7 +217,7 @@ impl Controller {
         barrier();
         let doorbell = DOORBELLS + 2 * usize::from(queue.id) * stride;
         self.registers.write(doorbell, u32::from(queue.tail));
-        let limit = clock() + LIMIT;
+        let limit = clock() + wait;
         while clock() < limit {
             let entry = queue.completions + usize::from(queue.head) * COMPLETION;
             let status = self.memory.word(entry + 12).ok_or(Error::BadAddress)?;
@@ -229,6 +239,7 @@ impl Controller {
                 Err(Error::BadAddress)
             };
         }
+        self.stuck = true;
         Err(Error::WouldBlock)
     }
 
@@ -244,6 +255,9 @@ impl block::Disk for Controller {
 
     fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error> {
         let count = u32::try_from(data.len() / SECTOR).map_err(|_| Error::BadAddress)?;
+        if self.stuck {
+            return Err(Error::WouldBlock);
+        }
         if count == 0 || data.len() > PAGE || write && !self.memory.write(DATA, data) {
             return Err(Error::BadAddress);
         }
@@ -251,12 +265,18 @@ impl block::Disk for Controller {
         let [low, high] = halves(sector);
         let words = [low, high, count - 1];
         let command = self.command(opcode, NAMESPACE, self.address(DATA), words);
-        self.submit(true, &command)?;
+        self.submit(true, &command, LIMIT)?;
         if write || self.memory.read_into(DATA, data) {
             Ok(())
         } else {
             Err(Error::BadAddress)
         }
+    }
+
+    /// Without a volatile write cache the controller completes it at once.
+    fn flush(&mut self) -> Result<(), Error> {
+        let command = self.command(FLUSH, NAMESPACE, 0, [0; 3]);
+        self.submit(true, &command, FLUSH_LIMIT)
     }
 }
 

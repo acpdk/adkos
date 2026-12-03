@@ -6,7 +6,6 @@
 )]
 #![expect(
     clippy::many_single_char_names,
-    clippy::cast_sign_loss,
     reason = "the names and loop counters follow the published specifications"
 )]
 

@@ -159,5 +159,6 @@ fn read(
             .try_into()
             .map_err(|_| BootError::SlotImage)?,
         confirmed,
+        token: if confirmed { 0 } else { partition.token() },
     })
 }

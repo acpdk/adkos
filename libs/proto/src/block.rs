@@ -385,12 +385,62 @@ impl wire::arbitrary::Arbitrary<'_> for WriteResponse {
     }
 }
 
-pub const LANE: [u32; 3] = [SIZE, READ, WRITE];
+/// Returns once every write answered before this call is on stable
+/// storage, past any volatile write cache of the disk.
+///
+/// Fails with [`Failure`].
+pub const FLUSH: u32 = 4;
+
+/// The request of [`FLUSH`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct FlushRequest;
+
+impl wire::Wire<'_> for FlushRequest {
+    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        Ok(())
+    }
+
+    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for FlushRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
+/// The response to [`FLUSH`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct FlushResponse;
+
+impl wire::Wire<'_> for FlushResponse {
+    fn encode(&self, _encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
+        Ok(())
+    }
+
+    fn decode(_decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
+        Ok(Self)
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for FlushResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
+pub const LANE: [u32; 4] = [SIZE, READ, WRITE, FLUSH];
 
 /// Whether calls with this ordinal may travel on the lane.
 #[must_use]
 pub const fn on_lane(method: u32) -> bool {
-    matches!(method, SIZE | READ | WRITE)
+    matches!(method, SIZE | READ | WRITE | FLUSH)
 }
 
 /// Every request of this protocol.
@@ -401,6 +451,7 @@ pub enum Request<'a> {
     Size(SizeRequest),
     Read(ReadRequest),
     Write(WriteRequest<'a>),
+    Flush(FlushRequest),
 }
 
 impl<'a> Request<'a> {
@@ -412,6 +463,7 @@ impl<'a> Request<'a> {
             Self::Size(_) => SIZE,
             Self::Read(_) => READ,
             Self::Write(_) => WRITE,
+            Self::Flush(_) => FLUSH,
         }
     }
 
@@ -430,6 +482,7 @@ impl<'a> Request<'a> {
             SIZE => wire::decode(body, handles, level).map(Self::Size),
             READ => wire::decode(body, handles, level).map(Self::Read),
             WRITE => wire::decode(body, handles, level).map(Self::Write),
+            FLUSH => wire::decode(body, handles, level).map(Self::Flush),
             _ => Err(wire::Error::Method),
         }
     }
@@ -453,6 +506,7 @@ impl<'a> Request<'a> {
             Self::Size(body) => wire::message(header, body, level, bytes, handles),
             Self::Read(body) => wire::message(header, body, level, bytes, handles),
             Self::Write(body) => wire::message(header, body, level, bytes, handles),
+            Self::Flush(body) => wire::message(header, body, level, bytes, handles),
         }
     }
 }
@@ -460,10 +514,11 @@ impl<'a> Request<'a> {
 #[cfg(feature = "arbitrary")]
 impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
-        match source.pick(&[true, true, true, true]) {
+        match source.pick(&[true, true, true, true, true]) {
             1 => Self::Size(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             2 => Self::Read(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             3 => Self::Write(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            4 => Self::Flush(wire::arbitrary::Arbitrary::arbitrary(source, level)),
             _ => Self::Buffer(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
@@ -501,6 +556,8 @@ mod tests {
             round_trip!(ReadResponse::default(), level);
             round_trip!(WriteRequest::default(), level);
             round_trip!(WriteResponse, level);
+            round_trip!(FlushRequest, level);
+            round_trip!(FlushResponse, level);
         }
     }
 
@@ -520,6 +577,7 @@ mod tests {
             Request::Size(SizeRequest),
             Request::Read(ReadRequest::default()),
             Request::Write(WriteRequest::default()),
+            Request::Flush(FlushRequest),
         ];
         for message in messages {
             let mut bytes = [0; wire::MAX_MESSAGE];
