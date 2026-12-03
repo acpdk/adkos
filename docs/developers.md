@@ -106,15 +106,21 @@ virtio device in QEMU, since the simulator has no hardware.
 
 ## Development profile
 
-Everything above that touches a machine needs it, and it changes nothing for
-other profiles:
+Reloading, tracing, detailed errors and installing unpublished builds on a
+machine need it, and it changes nothing for other profiles. The QEMU tests of
+`adk test` need none of it: they boot the profile under test, a kiosk profile
+included, on a throwaway image whose test owner key signs that profile and
+names the development key as a publisher.
 
 - Signed by the device owner like every profile, who turns development on
   explicitly; the trusted screen shows that development is on while it is.
 - Accepts packages signed by a local development key that the profile names,
   separate from the key that publishes, without a source and only on that
   machine; the transparency log and waves apply only to published packages.
-  Turning development off removes everything installed this way.
+  This covers a driver under development too, which keeps every other
+  condition of [drivers as capsules](capsules.md#drivers-as-capsules) (IOMMU,
+  device classes, quotas, the owner's explicit install). Turning development
+  off removes everything installed this way.
 - Grants tracing, reloading and detailed errors to the developer's capsules
   only.
 - A production or kiosk profile cannot include any of it, and the attestation
