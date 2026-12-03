@@ -16,8 +16,18 @@ pub const OPEN: u32 = 0;
 
 /// The request of [`OPEN`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct OpenRequest {
     pub memory: wire::Handle,
+}
+
+impl OpenRequest {
+    /// Sets `memory`.
+    #[must_use]
+    pub const fn with_memory(mut self, memory: wire::Handle) -> Self {
+        self.memory = memory;
+        self
+    }
 }
 
 impl wire::Wire<'_> for OpenRequest {
@@ -33,11 +43,21 @@ impl wire::Wire<'_> for OpenRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for OpenRequest {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            memory: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The sender pushed at least one message into its ring.
 pub const KICK: u32 = 1;
 
 /// The request of [`KICK`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct KickRequest;
 
 impl wire::Wire<'_> for KickRequest {
@@ -50,8 +70,16 @@ impl wire::Wire<'_> for KickRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for KickRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request {
     Open(OpenRequest),
     Kick(KickRequest),
@@ -101,6 +129,16 @@ impl Request {
         match self {
             Self::Open(body) => wire::message(header, body, level, bytes, handles),
             Self::Kick(body) => wire::message(header, body, level, bytes, handles),
+        }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Request {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        match source.pick(&[true, true]) {
+            1 => Self::Kick(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }
@@ -163,5 +201,13 @@ mod tests {
                 Err(wire::Error::Header)
             );
         }
+    }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            OpenRequest::default().with_memory(<wire::Handle>::default()),
+            OpenRequest::default()
+        );
     }
 }

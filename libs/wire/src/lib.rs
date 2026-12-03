@@ -670,6 +670,9 @@ impl<'a, T: Wire<'a> + Copy + Default, const MAX: usize> Wire<'a> for List<T, MA
     }
 }
 
+#[cfg(feature = "arbitrary")]
+pub mod arbitrary;
+
 #[cfg(test)]
 mod tests;
 

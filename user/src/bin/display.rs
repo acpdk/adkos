@@ -89,7 +89,8 @@ fn main(_: u64) -> u64 {
             let _ = adkos_user::close(handle);
             continue;
         }
-        if let Ok(Request::Text(TextRequest { data })) = Request::decode(&header, body, &[], SINCE)
+        if let Ok(Request::Text(TextRequest { data, .. })) =
+            Request::decode(&header, body, &[], SINCE)
         {
             let mut cells = Cells {
                 framebuffer: &mut framebuffer,

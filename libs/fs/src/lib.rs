@@ -1392,4 +1392,6 @@ fn entries(leaf: &[u8; BLOCK]) -> Result<Vec<(usize, u32, &str)>> {
 #[cfg(kani)]
 mod proofs;
 #[cfg(test)]
+mod props;
+#[cfg(test)]
 mod tests;

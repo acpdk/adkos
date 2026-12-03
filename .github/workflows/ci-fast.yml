@@ -22,7 +22,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The base branch, for the public API check.
+          fetch-depth: 0
       - uses: ./.github/actions/setup
         with:
           cache-key: ci-fast
+          tools: cargo-deny,cargo-semver-checks
       - run: cargo xtask ci-fast
+      - if: github.event_name == 'pull_request'
+        run: cargo xtask semver --since "origin/$BASE"
+        env:
+          BASE: ${{ github.base_ref }}
