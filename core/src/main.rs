@@ -458,6 +458,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
             command_line,
             initrd: slice::<u8>(info.initrd),
             program_keys: slice::<u8>(info.keys),
+            base_slot: info.base_slot,
             display: info
                 .display
                 .is_usable()

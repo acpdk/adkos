@@ -351,3 +351,22 @@ fn a_backup_with_its_entries_on_the_primary_side_is_ignored() {
     let mut buffer = vec![0; super::TABLE_BUFFER];
     assert!(super::Table::load(&mut disk, &mut buffer).is_none());
 }
+
+#[test]
+fn a_token_names_one_partition_and_is_never_zero() {
+    let mut disk = memory();
+    let mut buffer = vec![0; super::TABLE_BUFFER];
+    let table = super::Table::load(&mut disk, &mut buffer).unwrap();
+    let with = |unique| super::Partition {
+        unique,
+        ..table.partition(0).unwrap()
+    };
+    let mut unique = [0; 16];
+    unique[..6].copy_from_slice(b"\x01adkos");
+    let first = with(unique).token();
+    unique[0] = 2;
+    let second = with(unique).token();
+    assert_ne!(first, second);
+    assert!(first > 0 && first < 1 << super::TOKEN_BITS);
+    assert_eq!(with([7; 16]).token(), 1);
+}
