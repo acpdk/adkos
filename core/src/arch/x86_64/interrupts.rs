@@ -95,17 +95,20 @@ global_asm!(
     "exception_stub 30, 1",
     "exception_stub 31, 0",
     "3:",
+    super::speculation::entry_barrier!("24"),
     "mov rdi, rsp",
     "and rsp, -16",
     "call {report}",
     "ud2",
     report = sym report,
+    entry = sym super::speculation::ENTRY_BARRIER,
 );
 
 global_asm!(
     ".section .text",
     ".global adkos_timer_stub",
     "adkos_timer_stub:",
+    super::speculation::entry_barrier!("8"),
     "push rax", "push rcx", "push rdx", "push rsi", "push rdi",
     "push r8", "push r9", "push r10", "push r11",
     "pushfq",
@@ -130,6 +133,7 @@ global_asm!(
     "device_stub \\vector",
     ".endr",
     "4:",
+    super::speculation::entry_barrier!("16"),
     "push rcx", "push rdx", "push rsi", "push rdi",
     "push r8", "push r9", "push r10", "push r11",
     "pushfq",
@@ -148,6 +152,7 @@ global_asm!(
     tick = sym super::apic::tick,
     device = sym device,
     clear = sym super::speculation::CLEAR_BUFFERS,
+    entry = sym super::speculation::ENTRY_BARRIER,
     selector = sym super::speculation::DATA_SELECTOR,
 );
 

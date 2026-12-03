@@ -61,10 +61,12 @@ pub fn init(physical_offset: u64) {
     }
     HAS_RDRAND.store(__cpuid(1).ecx & RDRAND != 0, Ordering::Relaxed);
     speculation::detect();
-    protect();
+    let _ = protect();
 }
 
-fn protect() {
+/// False if this CPU cannot apply the boot processor's mitigations.
+#[must_use]
+fn protect() -> bool {
     let features = (__cpuid(0).eax >= 7).then(|| __cpuid_count(7, 0));
     let wanted = features.map_or(0, |leaf| {
         [
@@ -80,7 +82,7 @@ fn protect() {
     unsafe {
         asm!("mov {scratch}, cr4", "or {scratch}, {wanted}", "mov cr4, {scratch}", wanted = in(reg) wanted, scratch = out(reg) _, options(nomem, nostack, preserves_flags));
     }
-    speculation::apply();
+    speculation::apply()
 }
 
 pub fn protections() -> [(&'static str, bool); 4] {
@@ -247,6 +249,25 @@ pub fn map_page(virtual_address: u64, mut allocate: impl FnMut() -> Option<u64>)
         };
         // SAFETY: the entry is valid and the frame belongs to the caller from now on.
         unsafe { *entry = frame | PRESENT | WRITABLE | no_execute() };
+    }
+    true
+}
+
+/// Maps `physical` read-only at `virtual_address`, unless something is mapped there.
+#[cfg(kasan)]
+pub fn map_read_only(
+    virtual_address: u64,
+    physical: u64,
+    allocate: impl FnMut() -> Option<u64>,
+) -> bool {
+    let Some(entry) = leaf(root_table(), virtual_address, false, allocate) else {
+        return false;
+    };
+    // SAFETY: `leaf` returns a valid entry of a mapped page table, and a present entry is kept.
+    unsafe {
+        if *entry & PRESENT == 0 {
+            *entry = physical & ADDRESS | PRESENT | no_execute();
+        }
     }
     true
 }

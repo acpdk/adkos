@@ -1,4 +1,3 @@
-use core::fmt::Write;
 use core::ptr::with_exposed_provenance_mut;
 
 use alloc::vec::Vec;
@@ -9,7 +8,7 @@ use adkos_kernel::iommu::topology::{self, Bridge, Lost, Scope};
 use adkos_kernel::iommu::{Error, Hardware, Iommu};
 use adkos_kernel::process::Pci;
 
-use crate::arch::{self, Serial};
+use crate::arch;
 use crate::sync::SpinLock;
 
 const PROBE_BAR: u8 = 0x10;
@@ -472,12 +471,9 @@ pub fn map(pci: &Pci, physical: u64, pages: u64) -> bool {
     .unwrap_or(true)
 }
 
-pub fn clear(pci: &Pci) {
-    if with_domain(pci, |iommu, unit| iommu.clear(unit, source(pci)))
-        .is_some_and(|done| done.is_err())
-    {
-        let _ = writeln!(Serial::attach(), "adkos: iommu could not clear a domain");
-    }
+#[must_use]
+pub fn clear(pci: &Pci) -> bool {
+    with_domain(pci, |iommu, unit| iommu.clear(unit, source(pci))).is_none_or(|done| done.is_ok())
 }
 
 pub type ProbeFailure = (&'static str, u64);
@@ -571,9 +567,11 @@ pub fn probe(
             None => Err(("fault", 0)),
         }
     };
-    clear(pci);
+    let cleared = clear(pci);
     config(0x04, Some(command));
-    crate::free_frame(from);
-    crate::free_frame(to);
+    if cleared {
+        crate::free_frame(from);
+        crate::free_frame(to);
+    }
     Some((allowed, blocked))
 }
