@@ -30,7 +30,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 25] = [
+const SCENARIOS: [(&str, Check); 26] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -41,6 +41,15 @@ const SCENARIOS: [(&str, Check); 25] = [
         boots(
             Machine::new(esp.to_path_buf()).memory(512).cpus(4),
             "cpus=4 online=4 io-apics=1 apic=any clock=acpi-pm",
+        )
+    }),
+    ("keeps_smt_siblings_offline", |esp| {
+        boots(
+            Machine::new(esp.to_path_buf())
+                .memory(512)
+                .cpus(4)
+                .option("-smp", "4,sockets=1,cores=2,threads=2"),
+            "cpus=4 online=2 io-apics=1 apic=any clock=acpi-pm",
         )
     }),
     ("uses_x2apic_when_the_cpu_has_it", |esp| {

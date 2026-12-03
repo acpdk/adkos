@@ -542,6 +542,7 @@ An entry is **critical** when software on the machine (any process, a driver or 
 | Quotas fixed for services started at boot; a wait covers up to the handle quota; `kill` takes effect at the next system call or tick | Minor | Bounded; the delay is at most one 10 ms tick and stays by design | 1 (item 2, with the memory quota) |
 | Program images up to 1 MiB | Minor | Larger images are refused | 2 (item 11, packages) |
 | 64 CPUs and 4 I/O APICs | Minor | Hardware beyond them is left unused | 3 (item 16) and 4 (item 18) |
+| One thread per core: SMT siblings stay offline until core scheduling runs only threads of one process on a core at once | Minor | Half the logical CPUs of an SMT machine are left unused | 3 (item 16) |
 | Base slots: at most four; a stale trying mark can be confirmed after an ESP boot; a refused image's pages stay allocated until the kernel starts; an invalid table copy is not rewritten; a second disk with slots stops the boot; only virtio, NVMe and AHCI disks confirm | Minor | They cost a fallback, a boot or a little memory, not security; a second disk needs the machine in hand | 2 (item 11) |
 | `adkfs` limits, and format 4 volumes keep an unkeyed directory hash | Minor | Names chosen to collide slow one directory on old volumes only; new ones use a keyed hash | 2 (item 8) |
 | Bulk traffic: one call per `submit`, one disk request in flight, sectors copied for clients without a lane, messages over 4 KiB copied by the kernel, NVMe with one queue | Minor | Throughput only; copies are charged to the sender | 2 (items 5 and 7) |

@@ -164,6 +164,16 @@ pub fn initial_id() -> u32 {
     }
 }
 
+/// How many low APIC ID bits number the threads of one core, from the SMT
+/// level of CPUID leaf 0xB; zero when the CPU does not report it.
+pub fn smt_bits() -> u32 {
+    let topology = (__cpuid(0).eax >= 0xb).then(|| __cpuid_count(0xb, 0));
+    match topology {
+        Some(leaf) if (leaf.ecx >> 8) & 0xff == 1 => leaf.eax & 0x1f,
+        _ => 0,
+    }
+}
+
 pub fn x2apic() -> bool {
     X2APIC.load(Ordering::Relaxed)
 }
