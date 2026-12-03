@@ -60,6 +60,12 @@ unsafe impl GlobalAlloc for KernelHeap {
     }
 }
 
+pub fn place(random: Option<u64>) {
+    let mut heap = HEAP.lock();
+    debug_assert_eq!(heap.mapped, 0);
+    heap.next = START + adkos_bootinfo::slide(random, (END - START) / 2, arch::LARGE);
+}
+
 impl Heap {
     pub const fn mapped(&self) -> usize {
         self.mapped
