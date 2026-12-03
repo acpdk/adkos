@@ -179,7 +179,10 @@ pub fn covers(ranges: &(impl Iterator<Item = Range<u64>> + Clone), wanted: &Rang
 #[must_use]
 pub const fn slide(random: Option<u64>, room: u64, align: u64) -> u64 {
     match random {
-        Some(value) if align > 0 => value % (room / align + 1) * align,
+        Some(value) if align > 0 => match (room / align).checked_add(1) {
+            Some(slots) => value % slots * align,
+            None => value,
+        },
         _ => 0,
     }
 }
@@ -284,5 +287,6 @@ mod tests {
         assert_eq!(slide(Some(512), 1 << 30, 1 << 21), 1 << 30);
         assert_eq!(slide(Some(513), 1 << 30, 1 << 21), 0);
         assert_eq!(slide(Some(u64::MAX), 0, 1 << 30), 0);
+        assert_eq!(slide(Some(u64::MAX), u64::MAX, 1), u64::MAX);
     }
 }
