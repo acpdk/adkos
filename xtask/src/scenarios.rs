@@ -187,7 +187,7 @@ const SCENARIOS: [(&str, Check); 27] = [
 ];
 
 /// A scenario that cannot run here: the host CPU lacks a feature, or a tool
-/// (`tool` is true) is not installed.
+/// (`tool` is true) is missing or too old.
 #[derive(Debug)]
 struct Skipped {
     reason: String,
