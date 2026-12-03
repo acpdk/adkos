@@ -55,6 +55,7 @@ pub struct AmdIommu {
     status: u64,
     command_tail: u64,
     event_head: u64,
+    waits: u64,
     domains: Vec<Domain>,
     interrupts: Option<Vec<(u16, u64)>>,
     enabled: bool,
@@ -87,6 +88,7 @@ impl AmdIommu {
             status,
             command_tail: 0,
             event_head: 0,
+            waits: 0,
             domains: Vec::new(),
             interrupts: None,
             enabled: false,
@@ -343,9 +345,9 @@ impl AmdIommu {
         if !self.enabled {
             return Ok(());
         }
-        hardware.table(self.status)[0] = 0;
-        hardware.flush(self.status);
-        for &[low, high] in commands.iter().chain(&[[WAIT | self.status, 1]]) {
+        self.waits = self.waits.wrapping_add(1).max(1);
+        let token = self.waits;
+        for &[low, high] in commands.iter().chain(&[[WAIT | self.status, token]]) {
             let index = (self.command_tail / 8) as usize;
             let ring = hardware.table(self.commands);
             ring[index] = low;
@@ -355,7 +357,7 @@ impl AmdIommu {
         hardware.flush(self.commands);
         hardware.write(COMMAND_TAIL, self.command_tail, true);
         let status = self.status;
-        if (0..SPINS).any(|_| hardware.load(status, 0) == 1) {
+        if (0..SPINS).any(|_| hardware.load(status, 0) == token) {
             Ok(())
         } else {
             Err(Error::Timeout)
