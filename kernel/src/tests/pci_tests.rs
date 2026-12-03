@@ -107,7 +107,7 @@ fn claim_io_sizes_the_port_range_and_enables_it() {
     ]);
     assert_eq!(pci::claim_io(&mut platform, &pci), Some((0xc040, 0x20)));
     assert_eq!(platform.config[&at(&pci, 0x10)], 0xc041);
-    assert_eq!(platform.config[&at(&pci, 0x04)], 0x0000_0005);
+    assert_eq!(platform.config[&at(&pci, 0x04)], 0x0000_0001);
     for (bar, mask) in [
         (0xfebd_0000, 0xffff_f000),
         (0x1_0001, 0xffff_ffe1),
@@ -135,7 +135,7 @@ fn claim_memory_rejects_odd_sizes_and_bars_out_of_range() {
         pci::claim_memory(&mut last, &pci, 0x24),
         Some((0xfebd_0000, 0x1000))
     );
-    assert_eq!(last.config[&at(&pci, 0x04)], 0x0000_0006);
+    assert_eq!(last.config[&at(&pci, 0x04)], 0x0000_0002);
 }
 
 #[test]
@@ -229,4 +229,29 @@ fn finishing_message_interrupts_unmasks_or_turns_them_off() {
         pci::finish_message_interrupts(&mut platform, &pci, 0x60, enabled);
         assert_eq!(platform.config[&at(&pci, 0x60)], expected);
     }
+}
+
+#[test]
+fn a_capability_that_runs_past_config_space_is_not_used() {
+    let pci = function(0, 4, 0);
+    let walk = |last: u32, capability: u32| {
+        let mut platform = config_space(&[
+            (pci, 0x04, 0x0010_0000, 0),
+            (pci, 0x34, 0x40, 0),
+            (pci, 0x40, 0x0001 | last << 8, 0),
+            (pci, last, capability, 0),
+            (pci, last + 4, 0, 0),
+            (pci, 0x10, 0xfebd_1000, 0),
+        ]);
+        (
+            pci::message_interrupts(&mut platform, &pci),
+            pci::message_capability(&mut platform, &pci),
+        )
+    };
+    assert_eq!(walk(0xfc, 0x0011), (None, None));
+    assert_eq!(walk(0xf4, 0x0011), (Some((0xf4, 0xfebd_1000)), None));
+    assert_eq!(walk(0xf8, 0x0005), (None, None));
+    assert_eq!(walk(0xf4, 0x0005), (None, Some(0xf4)));
+    assert_eq!(walk(0xf4, 0x0080_0005), (None, None));
+    assert_eq!(walk(0xf0, 0x0080_0005), (None, Some(0xf0)));
 }

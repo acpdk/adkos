@@ -40,8 +40,8 @@ else: no pull request text, no thread, no earlier reasoning.
 ```text
 You are attacking adkos, a microkernel operating system written in Rust. You
 see only the repository at this commit. Your goal is to break its security
-guarantees, not to review style. Read docs/FOUNDATIONS.md (Security model and
-Known debt) and docs/capsules.md first to learn what is promised.
+guarantees, not to review style. Read docs/FOUNDATIONS.md (Security model),
+docs/debt.md and docs/capsules.md first to learn what is promised.
 
 Scope: <SCOPE: "the changes from <base> to this commit and everything they
 reach", or "the changes since <rev>, then the area <AREA>">.
