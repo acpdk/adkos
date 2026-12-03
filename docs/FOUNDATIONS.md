@@ -619,7 +619,7 @@ The platforms of [Servers and virtual machines](#servers-and-virtual-machines).
 17. A node service whose encrypted channels serve both a server cluster and syncing a phone with a desktop.
 
 **Exit**: items 14 to 17 done; the signed image boots on every platform of the table and passes
-the server scenarios (disk, network, vsock, an update with rollback, and a
+the server scenarios (disk, network, vsock where the platform offers it, an update with rollback, and a
 clock that does not drift over a day); KVM, Firecracker and Cloud Hypervisor
 run in CI, and Hyper-V, VMware and AWS Nitro are checked by hand to close the stage;
 no benchmark median is more than 5 % worse than the stage 2 baseline; no critical debt is open.
@@ -641,5 +641,5 @@ measured on them and recorded; no critical debt is open.
 21. Chip-specific drivers for documented hardware: Wi-Fi for a few common chips, with wired or USB-tethered networking until then, and GPU acceleration for one documented family.
 22. Clusters and HPC: items 5 to 7 of [Clusters, HPC and large models](#clusters-hpc-and-large-models) (RDMA, CXL memory tiers and open accelerators).
 23. The `adk` tool on cargo (`new`, `build`, `test`, `run`, `sign`) as designed in [developing](developers.md), starting with templates, clear errors and the host simulator; the capsule manifest and lifecycle ([capsules](capsules.md)) and system-scheduled background tasks; capsules ship as the packages of item 11, with atomic install and per-app storage.
-24. The official Rust UI toolkit and a compositor that isolates windows and input ([capsules](capsules.md#compositor-and-input)).
+24. The official Rust UI toolkit, and the compositor and input services that isolate windows and input; they join the base as small services when the first screen-based profile needs them ([capsules](capsules.md#compositor-and-input)).
 25. Second and third architectures: `aarch64` with Devicetree, starting with the Raspberry Pi 4 and 5 (UEFI firmware, GIC, generic timer, PL011 serial, PSCI), then `riscv64`.
