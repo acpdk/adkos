@@ -324,3 +324,30 @@ fn copies_must_sit_at_both_ends_of_the_disk_and_agree() {
         assert_eq!(attributes(&mut disk, 1), 0x7 << 48);
     }
 }
+
+#[test]
+fn a_backup_with_its_entries_on_the_primary_side_is_ignored() {
+    let mut disk = memory();
+    let (_, entries) = table();
+    let last = DISK - 1;
+    let layout = Layout {
+        current: last,
+        alternate: 1,
+        first_usable: 100,
+        last_usable: DISK - 34,
+        entries: 40,
+        disk: [9; 16],
+    };
+    seal(
+        &layout,
+        &mut disk.0[usize::try_from(last).unwrap()],
+        &entries,
+    )
+    .unwrap();
+    for (index, chunk) in entries.chunks(BLOCK).enumerate() {
+        disk.0[40 + index].copy_from_slice(chunk);
+    }
+    disk.0[1][0] ^= 1;
+    let mut buffer = vec![0; super::TABLE_BUFFER];
+    assert!(super::Table::load(&mut disk, &mut buffer).is_none());
+}

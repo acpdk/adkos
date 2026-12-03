@@ -98,7 +98,7 @@ with Kani). The loader checks the header and entry checksums of both copies of
 the table, uses the primary and falls back to the backup, and writes every
 change to every valid copy. A copy counts only where the standard puts it (the
 primary at block 1 pointing to the last block, the backup at the last block
-pointing to block 1) with its entries inside its own metadata area, and a
+pointing to block 1) with its entries inside its own metadata area (before the usable blocks for the primary, after them for the backup), and a
 backup whose layout differs from the primary is ignored, so a write never lands
 outside the table. A slot holds `adkos-slot-1` padded to 16 bytes,
 the kernel and initrd lengths, the release record, the boot signature at byte

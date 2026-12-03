@@ -356,8 +356,15 @@ fn read_copy(disk: &mut impl Disk, at: u64, alternate: u64, entries: &mut [u8]) 
     if !disk.read(at, &mut block) {
         return None;
     }
-    let header = Header::parse(&block, at)
-        .filter(|header| header.alternate == alternate && header.last_usable < disk.last_block())?;
+    let header = Header::parse(&block, at).filter(|header| {
+        header.alternate == alternate
+            && header.last_usable < disk.last_block()
+            && if at < alternate {
+                header.entries < header.first_usable
+            } else {
+                header.entries > header.last_usable
+            }
+    })?;
     let len = header.entries_len();
     let mut whole = [0; BLOCK];
     for (index, chunk) in entries[..len].chunks_mut(BLOCK).enumerate() {
