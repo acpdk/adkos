@@ -10,7 +10,7 @@ Rust and without a runtime of ours.
 `lane` and `process` (the kernel's notices of a child's arguments and end)
 already use this format. The others move to it one by one; until then they
 still use the hand-written messages and the version 1 header of `libs/abi`
-([Known debt](FOUNDATIONS.md#known-debt)).
+([Known debt](debt.md#known-debt)).
 
 ## Messages
 

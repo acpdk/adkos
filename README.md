@@ -35,7 +35,9 @@ programs, without changing the kernel.
   known debt; critical entries are closed before new features are added, and
   the rest carry the stage of the roadmap that removes them.
 
-The full design is in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md).
+The design starts in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md), with the
+[architecture decisions](docs/architecture.md), the [known debt](docs/debt.md)
+and the [roadmap](docs/roadmap.md) in their own files.
 
 ## Status
 
@@ -49,8 +51,8 @@ the TPM, and a small shell.
 
 It is early work. It has only been run in QEMU, never on a physical machine,
 and it still carries the limits listed under
-[Known debt](docs/FOUNDATIONS.md#known-debt). See the
-[roadmap](docs/FOUNDATIONS.md#roadmap) for what is done and what comes next.
+[Known debt](docs/debt.md#known-debt). See the
+[roadmap](docs/roadmap.md#roadmap) for what is done and what comes next.
 
 ## Why adkos
 
@@ -91,7 +93,7 @@ What that means for you:
   anything that matters.
 - **It has only been run in QEMU.** It has never booted on physical hardware.
 - **Its debt is public.** Known shortcuts and limits are listed in
-  [Known debt](docs/FOUNDATIONS.md#known-debt), and the list is kept current.
+  [Known debt](docs/debt.md#known-debt), and the list is kept current.
 
 Bug reports are welcome, especially security ones. So is criticism of the
 code: finding out where LLM-written code falls short is part of the point.
