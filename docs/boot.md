@@ -545,7 +545,7 @@ key repeat, and keyboards that only speak the report protocol.
 
 ## File system
 
-`libs/fs` is our own file system (`adkfs` v2, format 5) on 512-byte blocks
+`libs/fs` is our own file system (`adkfs` format 5) on 512-byte blocks
 with 64-bit block numbers, tested on the host. Block 0 holds the magic, the
 size, the inode count, the journal length, the head of the orphan list and
 the 128-bit key of the directory hash, then come the journal, the
