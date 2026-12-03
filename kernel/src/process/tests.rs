@@ -2891,6 +2891,7 @@ fn a_message_left_by_an_ended_child_stays_charged_to_its_parent() {
         parent.budget = 100;
     }
     let before = system.processes[&A].used;
+    let messages = system.processes[&A].messages;
     let (_, talk) = split(launch(&mut system, &mut user, launcher, (0x2000, 5), 60));
     let child = FIRST_LAUNCHED;
     let sent = call(
@@ -2911,4 +2912,42 @@ fn a_message_left_by_an_ended_child_stays_charged_to_its_parent() {
         [talk, 0x3000, 8192, 0x4000],
     );
     assert_eq!(system.processes[&A].used, before);
+    assert_eq!(system.processes[&A].lent, 0);
+    assert_eq!(system.processes[&A].messages, messages);
+}
+
+#[test]
+fn shared_memory_left_by_an_ended_child_stays_charged_to_its_parent() {
+    let (mut system, mut user, launcher) = launcher();
+    if let Some(parent) = system.processes.get_mut(&A) {
+        parent.budget = 100;
+    }
+    let (_, talk) = split(launch(&mut system, &mut user, launcher, (0x2000, 5), 60));
+    let child = FIRST_LAUNCHED;
+    let memory = call(&mut system, &mut user, child, call::SHARE, [3, 0, 0, 0]);
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            child,
+            call::SEND,
+            [0, 0x5000, 1, memory]
+        ),
+        1
+    );
+    system.finish(child, crate::UserRun::default());
+    assert_eq!(system.processes[&A].used, 3);
+    assert_eq!(system.processes[&A].lent, 3);
+    let received = call(
+        &mut system,
+        &mut user,
+        A,
+        call::RECEIVE,
+        [talk, 0x3000, 8, 0x4000],
+    );
+    assert_eq!(received, 1);
+    let handle = u64::from_le_bytes(user.memory[&0x4000][..8].try_into().unwrap());
+    call(&mut system, &mut user, A, call::CLOSE, [handle, 0, 0, 0]);
+    assert_eq!(system.processes[&A].used, 0);
+    assert_eq!(system.processes[&A].lent, 0);
 }
