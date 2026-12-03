@@ -1006,6 +1006,14 @@ pub mod block {
             size.ok().map(|size| size.sectors)
         }
 
+        /// Puts every write answered so far on stable storage.
+        #[must_use]
+        pub fn flush(&self) -> bool {
+            let mut reply = [0; MESSAGE];
+            self.call::<FlushResponse>(&Request::Flush(FlushRequest::default()), &mut reply)
+                .is_ok()
+        }
+
         /// `data` holds 1 to `MAX_SECTORS` whole sectors.
         pub fn transfer(&self, write: bool, sector: u64, data: &mut [u8]) -> bool {
             let count = data.len() / SECTOR;
@@ -1148,6 +1156,7 @@ pub mod block {
                     );
                 }
                 Answer::Written => self.reply(header, carried, Ok(&WriteResponse::default())),
+                Answer::Flushed => self.reply(header, carried, Ok(&FlushResponse::default())),
                 Answer::Failed(failure) => self.reply::<u32>(header, carried, failed(failure)),
                 Answer::Unknown => {
                     self.reply::<u32>(header, carried, Err(status::UNKNOWN_METHOD));

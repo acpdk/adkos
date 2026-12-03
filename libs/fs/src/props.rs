@@ -18,48 +18,91 @@ use super::{BLOCK, Device, Error, Fs, Kind, ORPHAN, ROOT, count, extent_at, long
 const BLOCKS: usize = 2048;
 const NAMES: [&str; 3] = ["a", "b", "c"];
 
-/// A disk that loses power after `writes_left` writes. The write in flight then
-/// lands not at all or, if `torn`, only its first `torn` bytes.
+/// A disk with a volatile write cache that loses power after `writes_left`
+/// writes. Writes since the last flush sit in the cache; at the power loss each
+/// of them lands or not, as the bits of `lands` pick, and the write in flight
+/// lands, if at all, only its first `torn` bytes. Nothing written after a flush
+/// is lost once the flush returns.
 #[derive(Clone)]
 struct Disk {
     blocks: Vec<[u8; BLOCK]>,
+    cache: Vec<(usize, [u8; BLOCK])>,
     writes_left: Option<usize>,
     torn: usize,
+    lands: u64,
+    down: bool,
     writes: usize,
+}
+
+impl Disk {
+    fn lose_power(&mut self) {
+        for (index, (block, data)) in core::mem::take(&mut self.cache).into_iter().enumerate() {
+            if self.lands >> (index % 64) & 1 == 1 {
+                self.blocks[block] = data;
+            }
+        }
+        self.down = true;
+    }
+
+    /// Power is back: the next mount sees what reached the platters.
+    fn restore(&mut self) {
+        self.writes_left = None;
+        self.down = false;
+    }
 }
 
 impl Device for &mut Disk {
     fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool {
-        let found = self
-            .blocks
-            .get(usize::try_from(block).unwrap_or(usize::MAX));
-        found.inspect(|stored| *data = **stored).is_some()
+        let Ok(block) = usize::try_from(block) else {
+            return false;
+        };
+        let cached = self.cache.iter().rev().find(|(at, _)| *at == block);
+        match cached
+            .map(|(_, data)| data)
+            .or_else(|| self.blocks.get(block))
+        {
+            Some(stored) => {
+                *data = *stored;
+                true
+            }
+            None => false,
+        }
     }
 
     fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
         self.writes += 1;
-        let Some(stored) = self
-            .blocks
-            .get_mut(usize::try_from(block).unwrap_or(usize::MAX))
-        else {
+        let block = usize::try_from(block).unwrap_or(usize::MAX);
+        if self.down || block >= self.blocks.len() {
             return false;
-        };
+        }
         match &mut self.writes_left {
             Some(0) => {
-                stored[..self.torn].copy_from_slice(&data[..self.torn]);
-                self.torn = 0;
+                let mut torn = self.blocks[block];
+                torn[..self.torn].copy_from_slice(&data[..self.torn]);
+                self.cache.push((block, torn));
+                self.lose_power();
                 false
             }
             Some(left) => {
                 *left -= 1;
-                *stored = *data;
+                self.cache.push((block, *data));
                 true
             }
             None => {
-                *stored = *data;
+                self.cache.push((block, *data));
                 true
             }
         }
+    }
+
+    fn flush(&mut self) -> bool {
+        if self.down {
+            return false;
+        }
+        for (block, data) in core::mem::take(&mut self.cache) {
+            self.blocks[block] = data;
+        }
+        true
     }
 }
 
@@ -361,8 +404,11 @@ fn run<D: Device>(fs: &mut Fs<D>, op: &Op) -> Result<(), Error> {
 fn formatted() -> Disk {
     let mut disk = Disk {
         blocks: vec![[0xee; BLOCK]; BLOCKS],
+        cache: Vec::new(),
         writes_left: None,
         torn: 0,
+        lands: 0,
+        down: false,
         writes: 0,
     };
     Fs::format(&mut disk, BLOCKS as u64).unwrap();
@@ -407,6 +453,7 @@ proptest! {
         ops in prop::collection::vec(op(), 1..20),
         cut: prop::sample::Index,
         torn in prop_oneof![3 => Just(0), 1 => 1..BLOCK],
+        lands in prop_oneof![1 => Just(u64::MAX), 1 => Just(0), 2 => any::<u64>()],
     ) {
         let mut disk = formatted();
         let mut dry = disk.clone();
@@ -421,6 +468,7 @@ proptest! {
         drop(fs);
         disk.writes_left = Some(cut.index(dry.writes - disk.writes + 1));
         disk.torn = torn;
+        disk.lands = lands;
         let mut tree = Tree::new();
         let mut cut_in = None;
         let mut fs = Fs::mount(&mut disk).unwrap();
@@ -443,7 +491,7 @@ proptest! {
             }
         }
         drop(fs);
-        disk.writes_left = None;
+        disk.restore();
         let mut fs = Fs::mount(&mut disk).unwrap();
         let found = read_tree(&mut fs);
         if let Some((before, op)) = cut_in {

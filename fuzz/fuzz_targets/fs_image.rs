@@ -22,6 +22,10 @@ impl Device for &mut Image {
             .map(|stored| stored.copy_from_slice(data))
             .is_some()
     }
+
+    fn flush(&mut self) -> bool {
+        true
+    }
 }
 
 fuzz_target!(|data: &[u8]| {

@@ -48,6 +48,9 @@ const INTERRUPTS_ON: u32 = 1 << 1;
 const SECTOR_SHIFT: u32 = 9;
 const MIN_TIMEOUT: u64 = 500;
 const LIMIT: u64 = 2000;
+/// Emptying a write cache can take far longer than one transfer.
+const FLUSH_LIMIT: u64 = 30_000;
+const FLUSH: u8 = 0x00;
 const PAUSE: u64 = 10;
 
 struct Queue {
@@ -196,6 +199,10 @@ impl Controller {
     }
 
     fn submit(&mut self, io: bool, command: &[u8; COMMAND]) -> Result<(), Error> {
+        self.submit_within(io, command, LIMIT)
+    }
+
+    fn submit_within(&mut self, io: bool, command: &[u8; COMMAND], wait: u64) -> Result<(), Error> {
         let depth = self.depth;
         let stride = self.stride;
         let queue = if io { &mut self.io } else { &mut self.admin };
@@ -207,7 +214,7 @@ impl Controller {
         barrier();
         let doorbell = DOORBELLS + 2 * usize::from(queue.id) * stride;
         self.registers.write(doorbell, u32::from(queue.tail));
-        let limit = clock() + LIMIT;
+        let limit = clock() + wait;
         while clock() < limit {
             let entry = queue.completions + usize::from(queue.head) * COMPLETION;
             let status = self.memory.word(entry + 12).ok_or(Error::BadAddress)?;
@@ -257,6 +264,12 @@ impl block::Disk for Controller {
         } else {
             Err(Error::BadAddress)
         }
+    }
+
+    /// Without a volatile write cache the controller completes it at once.
+    fn flush(&mut self) -> Result<(), Error> {
+        let command = self.command(FLUSH, NAMESPACE, 0, [0; 3]);
+        self.submit_within(true, &command, FLUSH_LIMIT)
     }
 }
 

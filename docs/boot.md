@@ -123,8 +123,8 @@ The running system confirms the slot. The loader hands the kernel a token of
 the slot on trial (`base_slot` in the boot information: the unique partition
 GUID folded to 56 bits, 0 when no slot is on trial), and the kernel passes it to
 `files` above the block device count. `files` reads the table of every disk
-when it starts and marks successful only the trying slot whose token matches
-(`files confirmed base slot N`), so a trying mark left by an earlier boot, for
+when it starts and marks successful only the trying slot whose token matches,
+flushing the disk before it reports it (`files confirmed base slot N`), so a trying mark left by an earlier boot, for
 example by a trial that crashed before a boot from the ESP files, is never
 confirmed. Nothing else changes the table, and the loader trusts it only to
 choose among signed releases at or above the floor. With no disk holding
@@ -461,8 +461,8 @@ multi-function devices) and lists each function under `/dev` as
 - **Driver.** `block` sets up one virtqueue and sends each request as one
   descriptor chain, polling the used ring. It reads the first page, reports the
   size and the start of sector 0, then serves the `block` protocol of
-  `idl/block.adl` (`adkos_user::block`): `size`, `read` and `write` travel
-  on a lane (`user::lane`, the `lane` protocol of `idl/lane.adl`: two 8 KiB
+  `idl/block.adl` (`adkos_user::block`): `size`, `read`, `write` and
+  `flush` travel on a lane (`user::lane`, the `lane` protocol of `idl/lane.adl`: two 8 KiB
   shared-memory rings per client with `kick` on the channel as the
   doorbell). Sectors travel inside the messages, up to 7 per call, so the
   protocol works with copies alone; a local client such as `files` lends one
@@ -470,7 +470,11 @@ multi-function devices) and lists each function under `/dev` as
   move through that page instead. The driver answers `hello` too. A client that sends what does not
   decode gets an error, and one that stops reading its answers only loses
   them: the driver keeps serving. `nvme` and `ahci` serve the same protocol
-  and move each request in one command. The device
+  and move each request in one command. `flush` answers once the disk's
+  write cache is on stable storage: a virtio flush request when the device
+  offers `VIRTIO_BLK_F_FLUSH` (without it the device writes through and
+  nothing is sent), the NVMe flush command, or ATA `FLUSH CACHE EXT`, each
+  given up to 30 s. The device
   is reset before the driver exits, so it can no longer reach the DMA memory
   that is freed with the process.
 
@@ -533,14 +537,19 @@ request (`Device::read_blocks`), a failed page read falls back to the one
 block, and writes go through to the disk and update the cached page.
 
 Every create, write and remove is one transaction. Its blocks are kept in
-memory, then written to the journal, which is two descriptor blocks with the
+memory, then written to the journal, which is four descriptor blocks with the
 target block numbers and a CRC-32 over the descriptor and the data, followed
-by the data. Only then are the blocks written in place and the descriptor
-cleared. Mounting replays a journal whose checksum matches and ignores any
-other, so a crash leaves either the old or the new state. A transaction
-holds at most 253 blocks or the journal length, whichever is smaller. A failed operation
-changes nothing on disk. The disk's write cache is not flushed yet, so the
-guarantee holds only for devices that write in order.
+by the data. A flush puts the journal on stable storage; only then are the
+blocks written in place, and a second flush comes before the descriptor is
+cleared. Between two flushes a disk with a write cache may land writes in any
+order, torn or not at all, and the checksum turns away a journal that did not
+land whole. Mounting replays a journal whose checksum matches and ignores any
+other, so a power loss leaves either the old or the new state, and once the
+first flush returns the new one. Replaying flushes the blocks it wrote before
+it clears the descriptor, and formatting flushes before and after it writes
+the superblock. A transaction holds at most 253 blocks or the journal length,
+whichever is smaller. A failed operation changes nothing on disk, and a failed
+flush stops the volume like a failed write.
 
 The `files` process holds one lane to each block driver and a channel to the
 shell. It mounts the first disk with a file system, and formats a disk only

@@ -15,22 +15,29 @@ const CONSOLE: u64 = 2;
 const CLIENT: u64 = 3;
 const READ: u32 = 0;
 const WRITE: u32 = 1;
+const FLUSH: u32 = 4;
+/// The device has a write cache that `FLUSH` empties.
+const FEATURE_FLUSH: u32 = 1 << 9;
 const HEADER: usize = 0;
 const RESULT: usize = 16;
 const DATA: usize = 4096;
 const INTERRUPT: u64 = 4;
 const LIMIT: u64 = 2000;
+/// Emptying a write cache can take far longer than one transfer.
+const FLUSH_LIMIT: u64 = 30_000;
 const PAUSE: u64 = 10;
 
 struct Disk {
     queue: Queue,
     buffer: Dma,
     line: Option<u64>,
+    /// The device offered `FEATURE_FLUSH`; without it, it writes through.
+    flushes: bool,
 }
 
 impl Disk {
     fn open(interrupts: bool) -> Result<Self, Error> {
-        virtio::begin(DEVICE, 0)?;
+        let features = virtio::begin(DEVICE, FEATURE_FLUSH)?;
         let queue = Queue::open(DEVICE, MEMORY, 0, interrupts)?;
         let buffer = Dma::allocate(MEMORY, 2)?;
         virtio::ready(DEVICE)?;
@@ -39,6 +46,7 @@ impl Disk {
             queue,
             buffer,
             line,
+            flushes: features & FEATURE_FLUSH != 0,
         })
     }
 
@@ -52,15 +60,20 @@ impl Disk {
         let (header_at, data_at, result_at) = (at(HEADER), at(DATA), at(RESULT));
         let ready = self.buffer.write(HEADER, &header)
             && self.buffer.write(RESULT, &[0xff])
-            && self.buffer.write(DATA, data)
-            && self.queue.describe(0, header_at, 16, NEXT)
-            && self.queue.describe(1, data_at, len, NEXT | incoming)
-            && self.queue.describe(2, result_at, 1, DEVICE_WRITES);
+            && if data.is_empty() {
+                self.queue.describe(0, header_at, 16, NEXT)
+                    && self.queue.describe(1, result_at, 1, DEVICE_WRITES)
+            } else {
+                self.buffer.write(DATA, data)
+                    && self.queue.describe(0, header_at, 16, NEXT)
+                    && self.queue.describe(1, data_at, len, NEXT | incoming)
+                    && self.queue.describe(2, result_at, 1, DEVICE_WRITES)
+            };
         if !ready {
             return Err(Error::BadAddress);
         }
         self.queue.offer(0)?;
-        let limit = clock() + LIMIT;
+        let limit = clock() + if kind == FLUSH { FLUSH_LIMIT } else { LIMIT };
         while clock() < limit {
             if self.queue.take().is_some() {
                 if self.buffer.read::<1>(RESULT) != Some([0]) {
@@ -110,5 +123,13 @@ impl block::Disk for Sized {
     fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error> {
         self.0
             .request(if write { WRITE } else { READ }, sector, data)
+    }
+
+    fn flush(&mut self) -> Result<(), Error> {
+        if self.0.flushes {
+            self.0.request(FLUSH, 0, &mut [])
+        } else {
+            Ok(())
+        }
     }
 }

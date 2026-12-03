@@ -37,6 +37,10 @@ impl Device for &mut Disk {
             .map(|stored| *stored = *data)
             .is_some()
     }
+
+    fn flush(&mut self) -> bool {
+        !self.broken
+    }
 }
 
 fn disk(blocks: usize) -> Disk {
@@ -480,6 +484,10 @@ impl Device for &mut Sparse {
         self.0.insert(block, stored);
         true
     }
+
+    fn flush(&mut self) -> bool {
+        true
+    }
 }
 
 fn pattern(word: u64, data: &mut [u8]) {
@@ -560,6 +568,10 @@ impl Device for Paged {
     fn read_blocks(&mut self, block: u64, data: &mut [[u8; BLOCK]]) -> bool {
         self.pages += 1;
         !self.refuse && (&mut self.disk).read_blocks(block, data)
+    }
+
+    fn flush(&mut self) -> bool {
+        (&mut self.disk).flush()
     }
 }
 
