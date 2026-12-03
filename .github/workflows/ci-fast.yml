@@ -1,10 +1,11 @@
 # GitHub-hosted runner (free and unlimited in a public repository).
-# Optional self-hosted runner: docs/runner.md.
+# See docs/runner.md.
 name: ci-fast
 
 on:
   pull_request:
     branches: [main]
+  merge_group:
   workflow_dispatch:
 
 permissions:
@@ -12,7 +13,7 @@ permissions:
 
 concurrency:
   group: ci-fast-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   ci-fast:

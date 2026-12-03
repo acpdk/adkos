@@ -62,6 +62,7 @@ global_asm!(
     "ret",
     ".global adkos_syscall_stub",
     "adkos_syscall_stub:",
+    super::speculation::entry_barrier!("8"),
     "push rcx", "push rdx", "push rsi", "push rdi",
     "push r8", "push r9", "push r10", "push r11",
     "sub rsp, 8",
@@ -85,6 +86,7 @@ global_asm!(
     dispatch = sym crate::user::dispatch,
     clear = sym super::speculation::CLEAR_BUFFERS,
     selector = sym super::speculation::DATA_SELECTOR,
+    entry = sym super::speculation::ENTRY_BARRIER,
 );
 
 unsafe extern "sysv64" {
