@@ -27,7 +27,7 @@ what works and where they fall short.
 
 ## Principles
 
-- **Solidity before features.** No stage of the [roadmap](#roadmap) starts while the base has a critical fragility. Every shortcut or fixed limit is recorded in [Known debt](#known-debt); critical entries are closed before new features are added, and the rest carry the reason and the stage that removes them. Work counts as done only with tests, boot scenarios and the audit; otherwise it is started.
+- **Solidity before features.** No stage of the [roadmap](#roadmap) after the first starts while the base has a critical fragility. Every shortcut or fixed limit is recorded in [Known debt](#known-debt); critical entries are closed before new features are added, and the rest carry the reason and the stage that removes them. Work counts as done only with tests, boot scenarios and the audit; otherwise it is started.
 - **Maximum result with minimum code, well organized.** Every part must earn its place; one general mechanism beats many special cases.
 - **Own design, own code.** No third-party kernel code. External crates only for host tooling, and only when audited (`cargo xtask deny`): today libfuzzer-sys for the fuzzers and proptest for the `adkfs` property tests.
 - **Capabilities, not ambient authority.** A process can only touch what it was explicitly handed.
@@ -591,7 +591,7 @@ The whole base on `x86_64`, checked in QEMU.
 5. Bulk driver traffic: lanes already carry block and socket traffic, disk requests move up to a page, and `files` caches whole pages; batched system calls in the user runtime, several requests in flight per client and multiple queues per device remain. NVMe queues per CPU wait for threads in user space, since today one single-threaded driver serves one client.
 6. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later. (started: the format in [wire.md](wire.md), its runtime `libs/wire`, and `cargo xtask idl`, which generates `libs/proto` and is checked by `ci-fast`; `echo`, `file`, `account`, `volume`, `screen`, `input`, `socket`, `block` and `lane` run on it, each channel keeps the level its `hello` chose, and `device` and the unserved device classes are defined; the rest move to it one at a time.)
 7. Memory: large pages for DMA buffers, and file mappings backed by the page cache itself rather than a copy.
-8. `adkfs` on top of the page cache.
+8. `adkfs` on top of the page cache, with read-ahead on sequential access.
 9. TLS in the base, as security rather than an application: links between nodes, updates and device sync.
 10. Signed, declarative configuration, the same on a headless server and a laptop (the profile of [capsules](capsules.md)); logs and metrics always on, and a remote console as an optional app.
 11. Atomic system updates with A/B images and rollback, packages as blobs addressed by hash, TUF roles with threshold keys, a transparency log and staged rollout, as designed in [updates](updates.md). (started: images are signed with a base version and a security floor that the loader enforces.)
@@ -628,11 +628,10 @@ no benchmark median is more than 5 % worse than the stage 2 baseline; no critica
 ### Stage 4: real hardware
 
 18. Platform: the AML interpreter as an isolated user-space service, so interrupts are routed as the firmware describes and devices that only ACPI lists (such as I2C touchpads) are found; generic PCI Express with MSI-X for every driver; UEFI runtime services.
-19. Class drivers from the [standards table](#drivers-by-standard-not-by-product), including xHCI SuperSpeed hubs and USB mass storage mounted as a volume.
+19. The base's class drivers from the [standards table](#drivers-by-standard-not-by-product) proved on real machines, including xHCI SuperSpeed hubs and USB mass storage mounted as a volume.
 20. Power in the scheduler: a tickless kernel, deep idle states and frequency that follows load (step 9 of the [performance path](#performance-path)), work gathered on few CPUs so the rest sleep and are woken on demand, and thermal limits.
-21. Chip-specific drivers for documented hardware: Wi-Fi for a few common chips, with wired or USB-tethered networking until then, and GPU acceleration for one documented family.
 
-**Exit**: items 18 to 21 done; three distinct physical machines (at least
+**Exit**: items 18 to 20 done; three distinct physical machines (at least
 one Intel, one AMD and one laptop) boot from USB and pass the boot scenarios
 that fit them plus the server scenarios of stage 3 on their own disks and
 network; cycle counts and energy are
@@ -640,6 +639,7 @@ measured on them and recorded; no critical debt is open.
 
 ### On top of the base
 
+21. Chip-specific drivers for documented hardware: Wi-Fi for a few common chips, with wired or USB-tethered networking until then, and GPU acceleration for one documented family.
 22. Clusters and HPC: items 5 to 7 of [Clusters, HPC and large models](#clusters-hpc-and-large-models) (RDMA, CXL memory tiers and open accelerators).
 23. The `adk` tool on cargo (`new`, `build`, `test`, `run`, `sign`) as designed in [developing](developers.md), starting with templates, clear errors and the host simulator; the capsule manifest and lifecycle ([capsules](capsules.md)) and system-scheduled background tasks; capsules ship as the packages of item 11, with atomic install and per-app storage.
 24. The official Rust UI toolkit and a compositor that isolates windows and input ([capsules](capsules.md#compositor-and-input)).

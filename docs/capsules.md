@@ -204,9 +204,9 @@ Nitpicker and Qubes the trusted screen that no program can imitate.
 
 ## Order of work
 
-These steps order only the capsule work, after the four stages of the base in the
-[roadmap](FOUNDATIONS.md#roadmap); the device manager itself is item 14,
-in stage 3.
+These steps order only the capsule work. Step 1 and the profile belong to item
+10, in stage 2 of the [roadmap](FOUNDATIONS.md#roadmap); the device manager is
+item 14, in stage 3; the rest comes on top of the base.
 
 1. Manifest and profile schemas in `idl/`, and the owner key role that signs
    profiles (item 10).
