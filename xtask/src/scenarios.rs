@@ -943,6 +943,10 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
             .into());
         }
     }
+    drop(session);
+    let mut again = Machine::new(esp.to_path_buf()).tpm().kept_disk().boot()?;
+    again.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2047 formatted=no encrypted=yes")?;
+    again.sees("adkos: process 18 says users ok tpm=yes")?;
     Ok(())
 }
 

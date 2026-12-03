@@ -228,15 +228,32 @@ impl Tpm {
         adkos_tpm::handle(&self.call(command)?).map_err(|_| "refused")
     }
 
+    fn primary(&mut self) -> Result<adkos_tpm::Primary, Failure> {
+        adkos_tpm::primary_key(&self.call(&adkos_tpm::primary())?).map_err(|_| "refused")
+    }
+
     fn release(&mut self, sealed: &[u8]) -> Result<[u8; SECRET], Failure> {
-        let primary = self.handle(&adkos_tpm::primary())?;
-        let object = adkos_tpm::load(primary, sealed)
-            .ok_or("corrupt seal")
-            .and_then(|load| self.handle(&load));
-        let _ = self.call(&adkos_tpm::flush(primary));
-        let object = object?;
-        let secret = self.unseal(object);
-        let _ = self.call(&adkos_tpm::flush(object));
+        let (object, name, pinned) = adkos_tpm::unpin(sealed).ok_or("corrupt seal")?;
+        let primary = self.primary()?;
+        let secret = if pinned == primary.name {
+            self.release_object(&primary, object, &name)
+        } else {
+            Err("tpm key changed")
+        };
+        let _ = self.call(&adkos_tpm::flush(primary.handle));
+        secret
+    }
+
+    fn release_object(
+        &mut self,
+        primary: &adkos_tpm::Primary,
+        object: &[u8],
+        name: &[u8; adkos_tpm::NAME],
+    ) -> Result<[u8; SECRET], Failure> {
+        let load = adkos_tpm::load(primary.handle, object).ok_or("corrupt seal")?;
+        let item = self.handle(&load)?;
+        let secret = self.unseal(primary, item, name);
+        let _ = self.call(&adkos_tpm::flush(item));
         secret
     }
 
@@ -246,11 +263,13 @@ impl Tpm {
         if values[1] != [0; SECRET] {
             return Err("pcr 15 in use");
         }
-        let primary = self.handle(&adkos_tpm::primary())?;
+        let primary = self.primary()?;
         let policy = adkos_tpm::policy(&values[0]);
-        let created = self.call(&adkos_tpm::create(primary, secret, &policy));
-        let _ = self.call(&adkos_tpm::flush(primary));
-        Ok(Vec::from(adkos_tpm::sealed(&created?).map_err(|_| "seal")?))
+        let created = self.call(&adkos_tpm::create(primary.handle, secret, &policy));
+        let _ = self.call(&adkos_tpm::flush(primary.handle));
+        let created = created?;
+        let object = adkos_tpm::sealed(&created).map_err(|_| "seal")?;
+        Ok(adkos_tpm::pin(object, &primary.name))
     }
 
     fn cap(&mut self, sealed: &[u8]) -> Result<(), Failure> {
@@ -263,22 +282,57 @@ impl Tpm {
         }
     }
 
-    fn unseal(&mut self, object: u32) -> Result<[u8; SECRET], Failure> {
-        let mut nonce = [0; 16];
+    /// Unseals `object` through a policy session salted to the primary key, so
+    /// the secret crosses the bus encrypted with the session key.
+    fn unseal(
+        &mut self,
+        primary: &adkos_tpm::Primary,
+        object: u32,
+        name: &[u8; adkos_tpm::NAME],
+    ) -> Result<[u8; SECRET], Failure> {
+        let (mut nonce, mut fresh) = ([0; adkos_tpm::NONCE], [0; adkos_tpm::NONCE]);
         entropy(&mut nonce).map_err(|_| "entropy")?;
-        let session = self.handle(&adkos_tpm::session(&nonce))?;
+        entropy(&mut fresh).map_err(|_| "entropy")?;
+        let (share, salt) = Self::share(&primary.point)?;
+        let started = self.call(&adkos_tpm::session(primary.handle, &nonce, &share))?;
+        let (handle, theirs) = adkos_tpm::started(&started).map_err(|_| "refused")?;
+        let session = adkos_tpm::Session {
+            handle,
+            key: adkos_tpm::session_key(&salt, theirs, &nonce),
+            nonce: Vec::from(theirs),
+        };
         let answer = self
-            .call(&adkos_tpm::policy_pcr(session))
+            .call(&adkos_tpm::policy_pcr(handle))
             .and_then(|answer| adkos_tpm::done(&answer).map_err(|_| "policy"))
-            .and_then(|()| self.call(&adkos_tpm::unseal(object, session)));
-        let secret = answer.and_then(|answer| match adkos_tpm::unsealed(&answer) {
-            Ok(secret) => secret.try_into().map_err(|_| "corrupt seal"),
-            Err(_) => Err("locked"),
-        });
+            .and_then(|()| self.call(&adkos_tpm::policy_auth_value(handle)))
+            .and_then(|answer| adkos_tpm::done(&answer).map_err(|_| "policy"))
+            .and_then(|()| self.call(&adkos_tpm::unseal(object, name, &session, &fresh)));
+        let secret =
+            answer.and_then(
+                |answer| match adkos_tpm::unsealed(&answer, &session, &fresh) {
+                    Ok(secret) => secret.try_into().map_err(|_| "corrupt seal"),
+                    Err(adkos_tpm::MALFORMED) => Err("tampered"),
+                    Err(code) if adkos_tpm::policy_failed(code) => Err("locked"),
+                    Err(_) => Err("refused"),
+                },
+            );
         if secret.is_err() {
-            let _ = self.call(&adkos_tpm::flush(session));
+            let _ = self.call(&adkos_tpm::flush(handle));
         }
         secret
+    }
+
+    /// An ephemeral ECDH share and its salt, drawing again in the rare case
+    /// that the random secret is not below the group order.
+    fn share(point: &[u8; 64]) -> Result<([u8; 64], [u8; adkos_tpm::DIGEST]), Failure> {
+        for _ in 0..4 {
+            let mut ephemeral = [0; 32];
+            entropy(&mut ephemeral).map_err(|_| "entropy")?;
+            if adkos_crypto::p256_public(&ephemeral).is_some() {
+                return adkos_tpm::salt(&ephemeral, point).ok_or("bad tpm key");
+            }
+        }
+        Err("entropy")
     }
 
     fn random(&mut self, out: &mut [u8]) -> Result<(), Failure> {

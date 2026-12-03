@@ -624,6 +624,20 @@ After unsealing it, `users` extends PCR 15 and checks that a second unseal
 fails, so no later program can get the secret before a reboot. Without a TPM
 the machine secret is zero and only the password protects the keys.
 
+The secret crosses the bus encrypted. `users` unseals through a policy session
+salted with an ephemeral P-256 ECDH share against the storage primary
+(`KDFe`, then the session key by `KDFa`), with the encrypt attribute set, so
+the TPM masks its answer with a `KDFa` stream over the session key and both
+nonces (XOR parameter encryption, which every TPM 2.0 supports). The policy
+also requires `PolicyAuthValue`, so the TPM checks an HMAC of the unseal
+command under the session key, which covers the request to encrypt, and
+`users` checks the HMAC of the answer before decrypting it. When sealing,
+`users` appends the primary's name to the blob; before every unseal it refuses
+a blob without one or a primary whose name differs, so a device on the bus
+cannot answer with its own key. Blobs sealed before this are refused and must
+be sealed again. Sealing itself still sends the new secret in clear, once,
+when the machine or the volume is set up.
+
 `files` asks `users` for the volume key before mounting, with one call of the
 `volume` protocol of `idl/volume.adl` (`none`, `new` or `open`):
 
@@ -681,7 +695,7 @@ user's files, key and counter, destroying their keys, and
 `rm /user/<name>/<file>` erases one file of an unlocked user.
 
 Not done yet: CRB firmware TPMs whose buffers lie outside the register page
-(AMD fTPM), TPM dictionary-attack counters and encrypted TPM sessions, a recovery key,
+(AMD fTPM), TPM dictionary-attack counters, an encrypted `Create` when sealing, a recovery key,
 protection classes, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A restarted `users`
 cannot unseal again until a reboot.
 
