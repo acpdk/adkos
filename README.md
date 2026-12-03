@@ -141,8 +141,8 @@ lacks are still skipped. Run
 
 ## Continuous integration
 
-CI runs in three tiers on GitHub-hosted runners; [docs/runner.md](docs/runner.md)
-describes them and an optional self-hosted runner.
+CI runs in three tiers on GitHub-hosted runners, described in
+[docs/runner.md](docs/runner.md).
 
 | Tier      | When                                   | What it runs                                                      |
 |-----------|----------------------------------------|-------------------------------------------------------------------|

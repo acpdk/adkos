@@ -1,5 +1,5 @@
 # GitHub-hosted runner (free and unlimited in a public repository), with KVM.
-# Optional self-hosted runner: docs/runner.md.
+# See docs/runner.md.
 #
 # The stages of `cargo xtask ci-full` run as parallel jobs. On pull requests,
 # lint and host tests are left to ci-fast and each crate's Kani proofs run
