@@ -16,24 +16,28 @@ Pull requests enter `main` through GitHub's merge queue, which runs both
 again on the pull request applied on top of the latest `main` and of the
 pull requests ahead of it in the queue. There `ci-fast` skips the public API
 check, already done on the pull request, and `ci-full` runs every job and
-proves every crate, even for a Markdown-only change. On
-pull requests, `ci-full` leaves lint and host tests to `ci-fast`, skips every
-heavy job when the pull request changes only Markdown files (`*.md`), and
-proves a crate with Kani only when something it builds from changed
-(`cargo xtask verify <crate> --since <rev>`); the merge queue, merges, the nightly run and
-manual runs prove every crate. `nightly` fuzzes each target for ten minutes, runs the host unit tests under ThreadSanitizer and
-AddressSanitizer, then runs cargo mutants over the files listed in
-`.cargo/mutants.toml`; it goes red on a fuzzer crash, a sanitizer report, an undetected mutant or a
-timeout. Equivalent mutants are excluded by file, column, function and
-mutation, not by line, so moving code keeps the run green; editing one of those
-lines turns it red until its entry is checked. Scheduled times sit off the hour
-because GitHub delays or drops scheduled runs at busy times; a run that never
-starts shows no entry at all, so check the Actions tab the morning after a
-change. The
+proves every crate, even for a Markdown-only change.
+
+On pull requests, `ci-full` leaves lint and host tests to `ci-fast`, skips
+every heavy job when the pull request changes only Markdown files (`*.md`),
+and proves a crate with Kani only when something it builds from changed
+(`cargo xtask verify <crate> --since <rev>`); the merge queue, merges, the
+nightly run and manual runs prove every crate.
+
+`nightly` fuzzes each target for ten minutes, runs the host unit tests under
+ThreadSanitizer and AddressSanitizer, then runs cargo mutants over the files
+listed in `.cargo/mutants.toml`; it goes red on a fuzzer crash, a sanitizer
+report, an undetected mutant or a timeout. Equivalent mutants are excluded by
+file, column, function and mutation, not by line, so moving code keeps the run
+green; editing one of those lines turns it red until its entry is checked. The
 report is kept as an artifact of the run.
 
-The project uses no self-hosted runner. The repository is public, so a pull
-request could run its own code on such a machine.
+Scheduled times sit off the hour because GitHub delays or drops scheduled runs
+at busy times; a run that never starts shows no entry at all, so check the
+Actions tab the morning after a change.
+
+The project uses no self-hosted runner: the repository is public, so any pull
+request could run its own code on that machine.
 
 ## Security
 
