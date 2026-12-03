@@ -262,12 +262,21 @@ fn process_event(bytes: &[u8]) -> Result<ProcessEvent<'_>, Error> {
         .map_err(|_| Error::BadAddress)
 }
 
-fn is_arguments(bytes: &[u8]) -> bool {
-    adkos_wire::Header::decode(bytes).is_ok_and(|(header, _)| {
-        header.protocol == adkos_proto::process::PROTOCOL
-            && header.kind == adkos_wire::Kind::Event
-            && header.method == adkos_proto::process::ARGUMENTS
-    })
+fn wait_past_arguments(handle: u64, buffer: &mut [u8]) -> Result<(usize, Option<u64>), Error> {
+    loop {
+        let (len, received) = wait(handle, buffer)?;
+        let arguments = adkos_wire::Header::decode(&buffer[..len]).is_ok_and(|(header, _)| {
+            header.protocol == adkos_proto::process::PROTOCOL
+                && header.kind == adkos_wire::Kind::Event
+                && header.method == adkos_proto::process::ARGUMENTS
+        });
+        if !arguments {
+            return Ok((len, received));
+        }
+        if let Some(handle) = received {
+            let _ = close(handle);
+        }
+    }
 }
 
 #[must_use]
@@ -1614,7 +1623,7 @@ pub mod protocol {
     use adkos_wire::{Header, Kind, MAX_MESSAGE, Wire, message};
 
     use super::lane::{self, Lane};
-    use super::{Error, close, is_arguments, send, wait};
+    use super::{Error, close, send, wait_past_arguments};
 
     /// The transaction of the calls a program makes one at a time.
     pub const CALL: u32 = 1;
@@ -1649,12 +1658,7 @@ pub mod protocol {
         channel: u64,
         buffer: &mut [u8; MAX_MESSAGE],
     ) -> Result<(Header, &[u8], Option<u64>), Error> {
-        let (len, received) = loop {
-            let (len, received) = wait(channel, buffer)?;
-            if !is_arguments(&buffer[..len]) {
-                break (len, received);
-            }
-        };
+        let (len, received) = wait_past_arguments(channel, buffer)?;
         let (header, body) = Header::decode(&buffer[..len]).map_err(|_| Error::BadAddress)?;
         Ok((header, body, received))
     }
@@ -1794,12 +1798,7 @@ pub fn send_message(
 }
 
 pub fn wait_message(handle: u64, buffer: &mut [u8]) -> Result<(Header, &[u8], Option<u64>), Error> {
-    let (len, received) = loop {
-        let (len, received) = wait(handle, buffer)?;
-        if !is_arguments(&buffer[..len]) {
-            break (len, received);
-        }
-    };
+    let (len, received) = wait_past_arguments(handle, buffer)?;
     let (header, payload) = Header::decode(&buffer[..len]).ok_or(Error::BadAddress)?;
     Ok((header, payload, received))
 }
