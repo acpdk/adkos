@@ -19,7 +19,9 @@ A capsule is a running unit; a package is how it is distributed. Every package
 of [updates](updates.md) (a signed manifest listing blobs by hash) carries one
 capsule manifest:
 
-- **Identity**: name, version, publisher key, `min_level` and `target_level`.
+- **Identity**: a reverse domain identifier, the publisher key, a semver
+  version with a `build` number that only goes up, `min_level` and
+  `target_level` ([names and versions](naming.md#capsules)).
 - **Needs**: the IDL protocols it uses, each with a level and the rights it
   wants on the handle, such as `screen.surface` or `socket.connect`. Never a
   category such as "storage" or "network".
@@ -43,7 +45,7 @@ every handle.
 A profile is the signed, declarative configuration of roadmap item 10: the whole
 system above the base, the same format on a server, a laptop and a kiosk.
 
-- **Capsules**: which packages (name, publisher and lowest version) and which
+- **Capsules**: which packages (identifier, publisher and lowest version) and which
   one is the session root.
 - **Routes**: who serves each protocol to whom. A protocol that is not routed
   to a capsule does not exist in its namespace, so nothing is reached by a
@@ -55,7 +57,7 @@ since services started at boot are not bounded yet). A profile may also bind
   any other ([performance path](FOUNDATIONS.md#performance-path)).
 - **Publishers**: the keys accepted for third-party capsules beyond the
   system's sources.
-- **Policy**: powerbox (open, a fixed list or none), updates (channel and
+- **Policy**: powerbox (open, a fixed list or none), updates (update channel and
   maintenance window) and what happens when the session root fails.
 
 The profile is signed by the **device owner**, a role separate from the adkos
