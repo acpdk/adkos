@@ -13,6 +13,7 @@ mod iommu;
 mod scheduler;
 mod sync;
 mod user;
+use alloc::vec::Vec;
 
 use core::fmt::{self, Write};
 use core::ptr::with_exposed_provenance_mut;
@@ -314,21 +315,15 @@ fn discover(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) -> Option
         physical_offset: machine.physical_offset,
         memory,
     };
-    let mut processors = [0; arch::MAX_CPUS];
-    let mut listed = 0;
-    let topology = adkos_acpi::topology(&firmware, rsdp, |id| {
-        if let Some(slot) = processors.get_mut(listed) {
-            *slot = id;
-            listed += 1;
-        }
-    })
-    .unwrap_or_else(|error| {
-        let _ = writeln!(machine, "adkos: acpi error {error:?}, assuming one cpu");
-        Topology {
-            processors: 1,
-            ..Topology::new()
-        }
-    });
+    let mut processors = Vec::new();
+    let topology =
+        adkos_acpi::topology(&firmware, rsdp, |id| processors.push(id)).unwrap_or_else(|error| {
+            let _ = writeln!(machine, "adkos: acpi error {error:?}, assuming one cpu");
+            Topology {
+                processors: 1,
+                ..Topology::new()
+            }
+        });
     *ROUTING.lock() = Some(topology);
     let pm_timer = adkos_acpi::pm_timer(&firmware, rsdp).ok().flatten();
     let tpm = adkos_acpi::tpm(&firmware, rsdp)
@@ -361,7 +356,7 @@ fn discover(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) -> Option
             let _ = writeln!(machine, "adkos: no timer: {reason}");
         })
         .ok()?;
-    let online = arch::start_processors(machine.physical_offset, memory, &processors[..listed])
+    let online = arch::start_processors(machine.physical_offset, memory, &processors)
         .unwrap_or_else(|reason| {
             let _ = writeln!(machine, "adkos: cannot start other cpus: {reason}");
             1
