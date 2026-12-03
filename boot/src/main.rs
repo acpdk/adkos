@@ -37,9 +37,11 @@ enum BootError {
     KeysUnreadable(Status),
     KeysInvalid,
     KeysRolledBack(u32, u32),
+    KeysUnrecorded,
     ReleaseUnreadable(Status),
     ReleaseInvalid,
     BelowFloor(u64, u64),
+    FloorUnrecorded,
     SlotDisks,
     SlotTable,
     SlotImage,
@@ -71,6 +73,7 @@ impl fmt::Display for BootError {
                 formatter,
                 "key list version {version} is older than version {seen} seen before"
             ),
+            Self::KeysUnrecorded => write!(formatter, "cannot record the key list version"),
             Self::ReleaseUnreadable(status) => {
                 write!(formatter, "cannot read {RELEASE_PATH} ({status})")
             }
@@ -79,6 +82,7 @@ impl fmt::Display for BootError {
                 formatter,
                 "base version {version} is below the security floor {floor}"
             ),
+            Self::FloorUnrecorded => write!(formatter, "cannot record the security floor"),
             Self::SlotDisks => write!(formatter, "more than one disk holds base slots"),
             Self::SlotTable => write!(formatter, "the partition table of the slots is invalid"),
             Self::SlotImage => write!(formatter, "slot image is invalid"),
@@ -106,8 +110,10 @@ impl BootError {
             Self::SignatureInvalid
             | Self::KeysInvalid
             | Self::KeysRolledBack(..)
+            | Self::KeysUnrecorded
             | Self::ReleaseInvalid
             | Self::BelowFloor(..)
+            | Self::FloorUnrecorded
             | Self::SlotImage
             | Self::SlotDisks => Status::SECURITY_VIOLATION,
         }
@@ -170,12 +176,10 @@ fn verified(firmware: &Firmware) -> Result<Verified, BootError> {
     if list.version < seen {
         return Err(BootError::KeysRolledBack(list.version, seen));
     }
-    if list.version > seen && !firmware.set_key_version(list.version) {
-        let _ = writeln!(
-            Console(firmware),
-            "adkos-boot: cannot record the key list version"
-        );
-    }
+    adkos_keys::raise(seen.into(), list.version.into(), || {
+        firmware.set_key_version(list.version)
+    })
+    .map_err(|_| BootError::KeysUnrecorded)?;
     let _ = writeln!(
         Console(firmware),
         "adkos-boot: key list version={} boot keys={} program keys={}",
@@ -259,17 +263,12 @@ fn check(firmware: &Firmware, list: &List<'_>, image: &Image) -> Result<(), Boot
         return Err(BootError::BelowFloor(version, seen));
     }
     layout(image.kernel)?;
-    let raised = image.confirmed && floor > seen;
-    if raised && !firmware.set_base_floor(floor) {
-        let _ = writeln!(
-            Console(firmware),
-            "adkos-boot: cannot record the security floor"
-        );
-    }
+    let wanted = if image.confirmed { floor } else { seen };
+    let in_force = adkos_keys::raise(seen, wanted, || firmware.set_base_floor(wanted))
+        .map_err(|_| BootError::FloorUnrecorded)?;
     let _ = writeln!(
         Console(firmware),
-        "adkos-boot: base version={version} floor={}",
-        if raised { floor } else { seen }
+        "adkos-boot: base version={version} floor={in_force}"
     );
     Ok(())
 }

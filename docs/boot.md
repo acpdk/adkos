@@ -67,7 +67,11 @@ earlier release ever runs again ([updates](updates.md)). Both variables are
 trusted only with exactly the boot-only attributes and their size; a variable
 of the same name created from the running system with other attributes is
 deleted and treated as absent, so it cannot block the loader from recording
-the real value. `cargo xtask` writes version 1 with floor 0, and the
+the real value. When the firmware refuses to raise either variable the loader
+stops with `cannot record the key list version` or `cannot record the
+security floor` rather than boot with the old value in force. A variable store
+that is cleared still reads as a first boot; binding both values to the TPM
+closes that. `cargo xtask` writes version 1 with floor 0, and the
 `enforces_the_base_security_floor` scenario boots version 3 with floor 2,
 version 2 (allowed by the floor), version 1 (refused), a record whose floor is
 above its version (refused) and a record edited after signing (refused).
@@ -312,9 +316,18 @@ kernel stack of the next thread on every switch.
   branch predictions do not steer the kernel, `BHI_DIS_S` against branch
   history injection, IBPB and a refilled return stack whenever another
   process's address space is loaded, and VERW before every return to user
-  mode against MDS-class leaks and AMD TSA. Boot prints them
-  (`adkos: speculation ibrs=... bhi=... ibpb=... verw=...`); what is still
-  missing is listed in Known debt.
+  mode against MDS-class leaks and AMD TSA. On AMD CPUs open to Retbleed
+  (families 0x15 to 0x17 and Hygon 0x18) or SRSO (Zen 3 to 5, families 0x19
+  and 0x1a, unless the CPU reports `SRSO_NO` or `SRSO_USER_KERNEL_NO`), IBPB
+  also runs on every entry from user mode, before the kernel's first return;
+  it costs a few thousand cycles per system call and interrupt from user
+  mode, because return thunks need a compiler option stable Rust lacks. On
+  the Retbleed families without `LFENCE_ALWAYS_SERIALIZING` the kernel sets
+  `DE_CFG` bit 1 so the barrier's LFENCE stops speculation, and leaves entry
+  IBPB off if the boot processor does not keep the bit; another processor that
+  does not keep it stays offline. Boot
+  prints them (`adkos: speculation ibrs=... bhi=... ibpb=... verw=...
+  entry-ibpb=...`); what is still missing is listed in Known debt.
 - **Syscalls.** `int 0x80` (the only gate user code may raise) takes the call
   number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and
   returns in `rax`; negative values are errors. Only `queue`, `submit` and
@@ -465,8 +478,11 @@ multi-function devices) and lists each function under `/dev` as
 - **Supervisor.** Every driver and service is supervised. When one is
   killed, the kernel first clears bus mastering on the PCI device it was
   given, so the device can no longer write into memory that is about to be
-  freed. Then it starts the same program again, up to three times, with the
-  same handle table: its channel ends never close, so its peers keep their
+  freed, and has the IOMMU drop the driver's mappings. If the IOMMU cannot,
+  the kernel keeps every frame of that process until reboot instead of
+  reusing memory the device may still reach, and leaves bus mastering off.
+  Then it starts the same program again, up to three times, with the same
+  handle table: its channel ends never close, so its peers keep their
   handles and simply wait. Bus mastering comes back for the new instance,
   which resets its device before using it. A clean exit is never restarted.
   The boot check supervises the code-writing fault program with two restarts

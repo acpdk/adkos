@@ -102,8 +102,8 @@ code: finding out where LLM-written code falls short is part of the point.
 
 adkos was built in public pull requests, each one ending with an audit:
 
-1. **Phases 1 to 27** ([#1](https://github.com/acpdk/adkos/pull/1) to
-   [#39](https://github.com/acpdk/adkos/pull/39)): our own UEFI loader,
+1. **Phases 1 to 27** ([#1](https://github.com/adkosdev/adkos/pull/1) to
+   [#39](https://github.com/adkosdev/adkos/pull/39)): our own UEFI loader,
    memory, SMP, a preemptive scheduler, user mode with handles, drivers in user
    space, `adkfs`, TCP/IP, VT-d, NVMe and AHCI.
 2. **Security and direction** (#40 to #69): signed and measured boot, users
@@ -111,7 +111,7 @@ adkos was built in public pull requests, each one ending with an audit:
    proofs, and the rule of solidity before features.
 3. **Going public** (#70 to #79): the quality tools and CI tiers, this README
    and an open repository. The git history starts at #70; earlier work is in
-   the [closed pull requests](https://github.com/acpdk/adkos/pulls?q=is%3Apr+is%3Aclosed).
+   the [closed pull requests](https://github.com/adkosdev/adkos/pulls?q=is%3Apr+is%3Aclosed).
 4. **Hardening and the base** (#76 onwards): the known debt paid phase by
    phase (quotas lent as capabilities, queued system calls, rings and lanes,
    large pages, IOMMU and KASLR), then the IDL that every system protocol is
@@ -127,7 +127,7 @@ sudo apt install qemu-system-x86 ovmf swtpm   # Debian, Ubuntu
 brew install qemu swtpm                       # macOS, ships OVMF
 
 cargo xtask build   # loader and kernel into target/esp/debug
-cargo xtask run     # boot in QEMU, serial console here (Ctrl-A X quits)
+cargo xtask run     # boot in QEMU on the host CPU, serial console here (Ctrl-A X quits)
 cargo xtask test    # host unit tests, then boot scenarios in QEMU
 ```
 
@@ -137,20 +137,23 @@ swtpm the TPM scenarios are skipped; `ADKOS_REQUIRE_TOOLS=1`, which CI sets,
 makes a missing tool fail instead. Scenarios that need a CPU feature the host
 lacks are still skipped. Run
 `cargo xtask` with no command to list them all, including `lint`, `verify`
-(Kani), `deny`, `miri`, `loom`, `timing`, `sanitize`, `coverage`, `fuzz`, `mutants` and `semver`.
+(Kani), `deny`, `miri`, `loom`, `timing`, `sanitize`, `kasan`, `coverage`, `fuzz`, `mutants` and
+`semver`; `build --kasan` and `run --kasan` build or boot the kernel under KASAN.
 
 ## Continuous integration
 
-CI runs in three tiers on GitHub-hosted runners; [docs/runner.md](docs/runner.md)
-describes them and an optional self-hosted runner.
+CI runs in three tiers on GitHub-hosted runners, described in
+[docs/runner.md](docs/runner.md).
 
 | Tier      | When                                   | What it runs                                                      |
 |-----------|----------------------------------------|-------------------------------------------------------------------|
-| `ci-fast` | every pull request                     | generated protocol code, size budget, lint, dependency checks, host unit tests, public API check (`semver`) |
-| `ci-full` | every pull request, merge and night    | boot scenarios, coverage, Miri, Loom, timing, short fuzzing and Kani, as parallel jobs (skipped when a pull request changes only Markdown) |
-| `nightly` | every night                            | long fuzzing, long property tests, ASan and TSan on host tests, mutation testing |
+| `ci-fast` | every pull request and the merge queue | generated protocol code, size budget, lint, dependency checks, host unit tests, public API check (`semver`) |
+| `ci-full` | every pull request, the merge queue, merge and night | boot scenarios, coverage, Miri, Loom, timing, short fuzzing and Kani, as parallel jobs (skipped when a pull request changes only Markdown) |
+| `nightly` | every night                            | long fuzzing, long property tests, ASan and TSan on host tests, boot scenarios under KASAN, mutation testing |
 
-Both `ci-fast` and `ci-full` must pass before a pull request is merged.
+Both `ci-fast` and `ci-full` must pass before a pull request is merged; the
+merge queue runs them again, in full but without `semver`, on the pull
+request applied on top of `main`.
 
 Each tier is a single command, `cargo xtask <tier>`, plus `cargo xtask semver`
 on pull requests, so any run can be reproduced locally.

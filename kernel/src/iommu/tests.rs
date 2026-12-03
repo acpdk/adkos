@@ -470,3 +470,18 @@ mod topology {
         assert_eq!(owner(gpu, [(&explicit, false)], &lost), None);
     }
 }
+
+#[test]
+fn a_domain_that_cannot_be_cleared_keeps_its_tables() {
+    let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    iommu.map(&mut fake, 0x0018, 0x8000, 0x8000, 1).unwrap();
+    fake.stuck = true;
+    assert_eq!(iommu.clear(&mut fake, 0x0018), Err(Error::Timeout));
+    assert!(fake.freed.is_empty());
+    fake.stuck = false;
+    fake.frames = fake.tables.len();
+    assert_eq!(iommu.clear(&mut fake, 0x0018), Err(Error::NoMemory));
+    assert!(fake.freed.is_empty());
+}

@@ -187,3 +187,16 @@ fn allocator_gives_each_thread_its_own_blocks() {
         }
     });
 }
+
+#[test]
+fn nvme_queue_depth_fits_every_reported_maximum() {
+    let depth = |maximum| super::nvme::queue_depth(maximum, 16);
+    assert_eq!(depth(0xffff), Some(16));
+    assert_eq!(depth(0x03ff), Some(16));
+    assert_eq!(depth(0x000f), Some(16));
+    assert_eq!(depth(0x0007), Some(8));
+    assert_eq!(depth(0x0001), Some(2));
+    assert_eq!(depth(0x0000), None);
+    assert_eq!(depth(0xffff_0000_0003), Some(4));
+    assert_eq!(super::nvme::queue_depth(0xffff, 1), None);
+}

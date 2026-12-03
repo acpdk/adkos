@@ -1,5 +1,6 @@
 #![no_std]
 #![no_main]
+#![cfg_attr(kasan, feature(sanitize))]
 #![expect(
     clippy::cast_possible_truncation,
     reason = "adkos only targets 64-bit CPUs"
@@ -10,6 +11,9 @@ extern crate alloc;
 mod arch;
 mod heap;
 mod iommu;
+#[cfg(kasan)]
+#[sanitize(address = "off")]
+mod kasan;
 mod scheduler;
 mod sync;
 mod user;
@@ -25,26 +29,47 @@ use adkos_kernel::process::System;
 use adkos_kernel::{Boot, FRAME_SIZE, Fault, Frame, FrameAllocator, Hardware, Platform, Work};
 use arch::{Serial, halt};
 
+/// KASAN's redzones and its lack of stack slot reuse make frames several times larger.
+const STACK_SCALE: usize = if cfg!(kasan) { 4 } else { 1 };
+
 #[global_allocator]
 static KERNEL_HEAP: heap::KernelHeap = heap::KernelHeap;
 
 static FRAMES: sync::SpinLock<Option<FrameAllocator<'static>>> = sync::SpinLock::new(None);
 
+/// Under KASAN, frames are poisoned in the physical window while they are free.
+fn handed_out(address: u64, bytes: u64) -> u64 {
+    #[cfg(kasan)]
+    kasan::frames_allocated(address, bytes);
+    let _ = bytes;
+    address
+}
+
+fn freed(address: u64) {
+    #[cfg(kasan)]
+    kasan::frame_freed(address);
+    let _ = address;
+}
+
 fn allocate_frame() -> Option<u64> {
-    Some(FRAMES.lock().as_mut()?.allocate()?.address())
+    let address = FRAMES.lock().as_mut()?.allocate()?.address();
+    Some(handed_out(address, FRAME_SIZE as u64))
 }
 
 fn allocate_contiguous(pages: u32) -> Option<u64> {
-    FRAMES.lock().as_mut()?.allocate_contiguous(pages)
+    let address = FRAMES.lock().as_mut()?.allocate_contiguous(pages)?;
+    Some(handed_out(address, u64::from(pages) * FRAME_SIZE as u64))
 }
 
 fn allocate_large() -> Option<u64> {
-    FRAMES.lock().as_mut()?.allocate_large()
+    let address = FRAMES.lock().as_mut()?.allocate_large()?;
+    Some(handed_out(address, arch::LARGE))
 }
 
 fn free_frame(address: u64) {
     if let Some(frames) = FRAMES.lock().as_mut() {
         frames.free_address(address);
+        freed(address);
     }
 }
 
@@ -89,12 +114,16 @@ impl Platform for Machine {
     }
 
     fn allocate_frame(&mut self) -> Option<Frame> {
-        FRAMES.lock().as_mut()?.allocate()
+        let frame = FRAMES.lock().as_mut()?.allocate()?;
+        handed_out(frame.address(), FRAME_SIZE as u64);
+        Some(frame)
     }
 
     fn free_frame(&mut self, frame: Frame) {
         if let Some(frames) = FRAMES.lock().as_mut() {
+            let address = frame.address();
             frames.free(frame);
+            freed(address);
         }
     }
 
@@ -420,6 +449,16 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
     if !arch::share_kernel_half(allocate_frame) {
         let _ = writeln!(machine, "adkos: no memory for the kernel page tables");
         halt()
+    }
+    #[cfg(kasan)]
+    {
+        if let Err(error) = kasan::init(info.physical_offset, memory) {
+            let _ = writeln!(machine, "adkos: kasan: {error}");
+            halt()
+        }
+        if !kasan::self_test(&mut machine) {
+            halt()
+        }
     }
     let _ = write!(machine, "adkos: protections");
     for (name, enabled) in arch::protections() {

@@ -44,6 +44,7 @@ what works and where they fall short.
 - **One uniform model.** Every resource is a typed object reached through a handle and a per-process namespace.
 - **IPC is network-transparent by design.** Nothing in a message assumes the peer shares the machine: payloads are plain bytes with a versioned, little-endian header (`libs/abi`), handles travel as capabilities rather than numbers or addresses, and no pointer, local address or node-specific identifier enters the protocol. A future network service can proxy channels to other nodes (a cluster of PCs or Raspberry Pis) and expose them as `/net/<node>/…`; shared memory will only be an optimisation between local peers, with copying as the fallback.
 - **A base, not a product.** adkos is a profile-neutral base: the same system runs a headless server today and carries a desktop, or any other environment, tomorrow as ordinary programs on top. It targets no niche: a server, a desktop, a phone, an embedded device or an HPC node are all profiles of the same base. The base assumes no profile, and the parts only some profiles need stay optional; it exposes stable, generic, versioned interfaces (display, input, audio, network, storage, time, power, and USB devices through those classes) that upper layers build on without kernel changes.
+- **Post-quantum is the only way; classical public-key cryptography is treated as broken.** Every secret, signature and key exchange must stay safe against an attacker with a quantum computer, today and for data recorded today and decrypted later. RSA, elliptic curves (Ed25519, X25519, ECDSA, ECDH) and finite-field Diffie-Hellman may only appear combined with a post-quantum scheme, so that breaking them gains nothing; they never protect anything alone. Symmetric primitives use 256-bit keys and hashes of at least 384 bits, except where external hardware fixes a smaller one (a TPM bank), which is then never the only protection.
 - **Measure before optimizing, verify before trusting.**
 
 ## Lessons from history
@@ -101,7 +102,7 @@ adkos/
 - Secrets and keys are kernel objects reached only through handles with explicit rights, never stored in plain files; a key service arrives with the drivers that need it.
 - Signed boot first: the loader verifies every image before running it, with a hybrid signature (ML-DSA-65 + Ed25519, or SLH-DSA for the root of trust), and measures each stage into the TPM. (started: a root key signs a versioned list of boot and program keys with revocations, checked by the loader against a version kept in a boot-only UEFI variable; the images are signed with a release record, a base version and a security floor, and the loader refuses any version below the highest floor seen.)
 - Users are encrypted by default: each user key combines Argon2id over the password with a key sealed in the TPM to the measured boot, so a stolen disk or an offline brute force gets nothing. Each file has its own key wrapped by the user key, with protection classes such as "only while the session is open"; erasing a file destroys its key. Disks use AES-256-XTS, or Adiantum on CPUs without AES instructions. (started: the loader measures its signing key into PCR 12; `users` seals a machine secret to PCRs 12 and 15 through the TPM FIFO or CRB interface and caps PCR 15 after unsealing it; the file system is encrypted with AES-256-XTS under a key derived from it; user keys combine it with Argon2id, passwords can change, attempts are rate-limited and every file has its own sealed key; files are sealed in the "only while unlocked" class with `set` or the "after first unlock" class with `keep`, whose key stays until the user is removed or the system restarts; a printed recovery key, wrapped like the password and bound to the machine, resets the password; CRB TPMs whose buffers lie outside the register page, such as AMD firmware TPMs, and FIDO2 pending).
-- Post-quantum cryptography is hybrid, as in TLS and OpenSSH: key exchange is X25519 + ML-KEM-768 (FIPS 203) and signatures are ML-DSA (FIPS 204) alongside Ed25519. Symmetric primitives use 256-bit keys (AES-256, ChaCha20, SHA-384/512), which already resist quantum attacks.
+- Cryptography follows the post-quantum principle: key exchange is X25519 + ML-KEM-768 (FIPS 203), signatures are ML-DSA (FIPS 204) alongside Ed25519, both must verify, and the root of trust moves to SLH-DSA (FIPS 205). Symmetric primitives use 256-bit keys (AES-256, ChaCha20, SHA-384/512, HMAC-SHA512). The TPM 2.0 offers only RSA and elliptic curves, so it is one factor among others and never the only guard of a key: what it seals is combined with a factor it does not hold, so an ECDH-salted session against it is only an extra layer against a probe on the bus. (started: boot, programs and the key list carry hybrid signatures and users, files and disks use only 256-bit symmetric primitives; the disk key still comes from the TPM alone, the TPM primary uses AES-128 and PCRs use SHA-256, and SLH-DSA is pending.)
 - No formal proof of the whole kernel, unlike seL4: Rust rules out memory errors but not logic errors, so the pieces that guard isolation are checked with Kani and fuzzing.
 
 ### Users
@@ -145,6 +146,10 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
   recorded in [Known debt](debt.md#known-debt) with the reason, and the pull request
   does not merge without that entry; debt already recorded in code it touches
   is fixed on the way when that is cheap.
+  The audit rejects any classical public-key algorithm (RSA, elliptic curves,
+  finite-field Diffie-Hellman) that protects something alone, any key under
+  256 bits that guards secrecy or integrity and any new hash under 384 bits,
+  unless external hardware fixes it and another factor covers it.
 - An attacker review runs every week on `main` and on every pull request that touches the trusted core, the services or a parser of untrusted input: a fresh agent that sees only the code tries to break isolation, capabilities, quotas, parsers and the chain of trust, and a finding counts only with a reproducer that fails ([attacker review](attacker.md)).
 - Every stage of the [roadmap](roadmap.md#roadmap) ends with a full review of the known debt and the
   documentation; pull requests in between do not sweep the whole list.
@@ -186,7 +191,7 @@ not stop to wait for him.
 | ASan, TSan | `nightly` | memory errors and data races in the host tests | `no_std` code as it runs on the target |
 | `cargo mutants` | `nightly` | tests that miss a change in the files of `.cargo/mutants.toml` | files not listed |
 | CodeQL | every pull request (GitHub code scanning) | security patterns in the Rust and workflow code | logic specific to adkos |
-| KASAN | being added | out-of-bounds and use-after-free on the kernel heap, booted in QEMU | memory outside the heap |
+| KASAN | `nightly` | out-of-bounds and use-after-free in the kernel's heap, stacks, globals and freed frames, on the boot scenarios in QEMU | device registers, the boot function's own frame, and reuse of a freed heap block (no quarantine) |
 
 Code that touches the hardware (assembly, MMIO, interrupts, live page tables
 and DMA through the IOMMU) is beyond every host tool. QEMU checks it today,

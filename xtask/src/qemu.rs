@@ -116,6 +116,17 @@ impl Machine {
         sibling(&self.esp, "slots.img")
     }
 
+    /// Passes the host CPU through (or QEMU's richest model without KVM), so
+    /// `RDRAND`, and with it KASLR, and the CPU's own mitigations are seen.
+    pub fn host_cpu(self) -> Self {
+        let model = if accelerator() == "kvm" {
+            "host"
+        } else {
+            "max"
+        };
+        self.option("-cpu", model)
+    }
+
     pub fn cpus(self, cpus: u32) -> Self {
         Self { cpus, ..self }
     }
