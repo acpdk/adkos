@@ -6,8 +6,8 @@ describes. It belongs to roadmap item 14 and builds on [capsules](capsules.md)
 and [updates](updates.md).
 
 The goal is a first app in minutes without weakening any rule of the capsule
-model: every convenience below works only on a machine whose profile allows
-development, and nothing a developer tool does is possible on a production or
+model: every convenience below that touches an adkos machine works only when
+its profile allows development, and nothing a developer tool does is possible on a production or
 kiosk profile.
 
 ## The flow
@@ -43,12 +43,14 @@ Most work never needs a whole machine. The simulator runs the capsule as an
 ordinary host process and serves its routed protocols in the same process.
 
 - **The same service code**: the simulator serves protocols with the real
-  service code in `libs/serve`, the code the fuzzers already drive, over
+  service code in `libs/serve`, the code the fuzzers already drive (today
+  block, file and socket; each service moves its protocol logic there, as the
+  compositor and input will for `screen` and `input`), over
   in-memory channels with the real wire encoding. It does not reimplement the
   base, so it cannot drift from it as simulators of other systems do (Xcode's
   simulator differs from the device in memory, sensors and timing).
-- **The same model**: the capsule receives only what its manifest and a
-  development profile route to it, with the same quotas, levels and refusals.
+- **The same model**: the capsule receives only what its manifest, a
+  development profile and the powerbox allow, with the same quotas, levels and refusals.
   A screen surface is a host window; input comes from it only while it has
   focus.
 - **What it does not cover**: drivers, timing, memory pressure and anything
@@ -64,9 +66,9 @@ ordinary host process and serves its routed protocols in the same process.
 - **Against a profile**: `adk check --profile <file>` resolves the routes as
   the session would and names any need the profile leaves unrouted, as
   Fuchsia's `scrutiny` checks routes before a build ships.
-- **At run time**: a refused call returns an error that names the protocol,
-  the right and the reason (not in the manifest, not routed by the profile, or
-  refused by the user), and the development console prints it in full. On a
+- **At run time**: opening a protocol the profile did not route fails because
+  it is absent from the namespace, and a refused call names the right and the
+  reason (not in the manifest or refused by the user); and the development console prints it in full. On a
   production profile the error carries only the code, so it tells an attacker
   nothing about the profile.
 
@@ -83,8 +85,8 @@ virtio device in QEMU, since the simulator has no hardware.
 
 4. **Reload on save**: `adk run` rebuilds on save and replaces the running
    capsule. Before stopping it, the capsule is asked to save its state, as the
-   mobile lifecycle already requires, and the new build restores it, as
-   Flutter's hot restart does; every reload therefore exercises the restore
+   mobile lifecycle already requires, and the new build restores it, which
+   Flutter's hot restart does not; every reload therefore exercises the restore
    path the app needs anyway. A reload that changes the manifest stops and asks
    again.
 5. **Debugging**: `adk debug` attaches gdb to QEMU's stub with the capsule's
@@ -97,8 +99,8 @@ virtio device in QEMU, since the simulator has no hardware.
    with its `@since` level and its examples, which compile as tests, so an
    example never goes stale.
 7. **Developer key in one command**: `adk key new` creates the hybrid key
-   (ML-DSA-65 + Ed25519) and stores it in the host's key store or a hardware
-   key, never in the project; `adk key rotate` signs the new key with the old
+   (ML-DSA-65 + Ed25519) and stores it in the host's key store, or in a hardware
+   key where it supports both algorithms, never in the project; `adk key rotate` signs the new key with the old
    one, the lineage of [updates](updates.md#for-developers).
 
 ## Development profile
@@ -108,8 +110,10 @@ other profiles:
 
 - Signed by the device owner like every profile, who turns development on
   explicitly; the trusted screen shows that development is on while it is.
-- Accepts packages signed by the developer's key without a source, only on that
+- Accepts packages signed by a local development key that the profile names,
+  separate from the key that publishes, without a source and only on that
   machine; the transparency log and waves apply only to published packages.
+  Turning development off removes everything installed this way.
 - Grants tracing, reloading and detailed errors to the developer's capsules
   only.
 - A production or kiosk profile cannot include any of it, and the attestation
@@ -120,7 +124,7 @@ other profiles:
 
 | Tool | Taken | Left |
 |---|---|---|
-| Android Studio | Emulator with the real system image, Apply Changes, lint of the manifest | A heavy IDE as the only path; permissions checked only at run time |
+| Android Studio | Emulator with the real system image, Apply Changes, lint of the manifest | A heavy IDE as the usual path |
 | Xcode | Previews, signing in one place | A simulator that is not the device; signing and provisioning that confuse newcomers |
 | Flutter | Stateful hot reload and hot restart | Nothing |
 | Tauri | Capability files with clear errors when a permission is missing | Nothing |

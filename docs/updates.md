@@ -120,7 +120,7 @@ list that already exists.
   stolen key is revoked by the source.
 - **Test levels**: the SDK only exposes what exists at `min_level`, because
   every method carries `@since`, so the compiler catches a call that is too
-  new. `adk run` boots the app against each declared level in QEMU.
+  new. `adk test` boots the app against each declared level in QEMU.
 - **Deltas**: nothing to do. Reproducible builds keep the set of new blobs
   small.
 - **Review**: checks are automatic and fast. A person reviews only the first
