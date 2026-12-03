@@ -969,6 +969,7 @@ fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
     for index in 0..200 {
         session.type_serial(&format!("new /file/fill{index} dir\r"))?;
     }
+    session.expect("adkos: process 9 says error: Full")?;
     session.type_serial("help /dev\r")?;
     session.expect("fields: name kind base count")?;
     session.type_serial("do /user/ana unlock a\rdo /user/ana unlock b\rdo /user/ana unlock c\rdo /user/ana unlock d\r")?;
