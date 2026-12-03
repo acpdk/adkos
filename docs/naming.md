@@ -41,20 +41,24 @@ independent of the release: `adkfs` format 5, the journal format 2,
 `adkos-keys-1`, `adkos-boot-2`, `adkos-slot-1`, `adkos-program-1`. A format is
 named by that number alone. A change that an older reader would misread takes
 a new number; a reader accepts the current and the previous format and does
-not convert a volume in place, so the previous release, which a rollback may
-return to, still reads it (`adkfs` mounts format 4 this way).
+not convert a volume in place, so a volume made before an update is still read
+by the previous release, which a rollback may return to (`adkfs` mounts format
+4 this way). A volume made in the new format is not readable there.
 
 ## Capsules
 
 - **Identifier**: a reverse domain name, such as `org.example.calc`, as on
   Android, Apple systems, Flatpak and D-Bus: lowercase letters, digits and
   `_`, 3 to 5 parts. A publisher without a domain uses its code host, such as
-  `io.github.<user>.<app>`, as Flathub does.
+  `io.github.<user>.<app>` with each `-` written as `_`, as Flathub does (a
+  code host name never holds `_`, so two names never map to one identifier).
 - **Identity** is the pair (publisher key, identifier), as Apple prefixes the
   team and MSIX adds the publisher to the name. A package with a known
-  identifier and another key is a different capsule and never updates the
-  installed one. The identifier alone is enough offline; a store may also
-  check the domain, as Flathub does with a file under `.well-known`.
+  identifier and an unrelated key is a different capsule and never updates the
+  installed one; a key rotated through a signed lineage
+  ([updates](updates.md#for-developers)) keeps the identity. No domain check is needed
+  offline; a store may also check the domain, as Flathub does with a file
+  under `.well-known`.
 - `adkos.*` is reserved: only the adkos release keys sign it.
 - **Version**: semver for people (`1.4.2`) and a `build` integer that only
   goes up, which the anti-rollback of [updates](updates.md) compares, as
