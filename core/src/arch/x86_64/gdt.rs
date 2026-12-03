@@ -3,7 +3,7 @@ use core::arch::asm;
 use super::entry::Stack;
 
 pub const KERNEL_CODE: u16 = 0x08;
-const KERNEL_DATA: u16 = 0x10;
+pub const KERNEL_DATA: u16 = 0x10;
 const TASK_STATE: u16 = 0x18;
 pub const USER_DATA: u64 = 0x28 | 3;
 pub const USER_CODE: u64 = 0x30 | 3;

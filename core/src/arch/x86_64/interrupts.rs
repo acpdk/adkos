@@ -115,6 +115,7 @@ global_asm!(
     "call {tick}",
     "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rax",
+    super::speculation::clear_buffers!(),
     "iretq",
     ".macro device_stub vector",
     ".p2align 4",
@@ -138,12 +139,16 @@ global_asm!(
     "call {device}",
     "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rax",
+    super::speculation::clear_buffers!(),
     "iretq",
     ".global adkos_spurious_stub",
     "adkos_spurious_stub:",
+    super::speculation::clear_buffers!(),
     "iretq",
     tick = sym super::apic::tick,
     device = sym device,
+    clear = sym super::speculation::CLEAR_BUFFERS,
+    selector = sym super::speculation::DATA_SELECTOR,
 );
 
 unsafe extern "C" {
