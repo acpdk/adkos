@@ -476,6 +476,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
   recorded in [Known debt](#known-debt) with the reason, and the pull request
   does not merge without that entry; debt already recorded in code it touches
   is fixed on the way when that is cheap.
+- An attacker review runs every week on `main` and on every pull request that touches the trusted core, the services or a parser of untrusted input: a fresh agent that sees only the code tries to break isolation, capabilities, quotas, parsers and the chain of trust, and a finding counts only with a reproducer that fails ([attacker review](attacker.md)).
 - Every phase ends with a full review of the known debt and the
   documentation; pull requests in between do not sweep the whole list.
 
