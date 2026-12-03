@@ -97,12 +97,15 @@ pub fn boot(firmware: &Firmware, list: &List<'_>) -> Result<Option<Image>, BootE
                 if slot.successful {
                     continue;
                 }
-                if let Some(partition) = table.partition(indices[chosen]) {
-                    let _ = table.set(
-                        &mut disk,
-                        indices[chosen],
-                        refused.attributes(partition.attributes),
-                    );
+                let partition = table
+                    .partition(indices[chosen])
+                    .ok_or(BootError::SlotTable)?;
+                if !table.set(
+                    &mut disk,
+                    indices[chosen],
+                    refused.attributes(partition.attributes),
+                ) {
+                    return Err(BootError::SlotUnrecorded);
                 }
             }
         }

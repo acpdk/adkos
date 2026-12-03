@@ -96,7 +96,11 @@ The base can live in two or more slots: GPT partitions of type
 firmware's block I/O with our own GPT code (`libs/gpt`, tested on the host and
 with Kani). The loader checks the header and entry checksums of both copies of
 the table, uses the primary and falls back to the backup, and writes every
-change to every valid copy. A slot holds `adkos-slot-1` padded to 16 bytes,
+change to every valid copy. A copy counts only where the standard puts it (the
+primary at block 1 pointing to the last block, the backup at the last block
+pointing to block 1) with its entries inside its own metadata area, and a
+backup whose layout differs from the primary is ignored, so a write never lands
+outside the table. A slot holds `adkos-slot-1` padded to 16 bytes,
 the kernel and initrd lengths, the release record, the boot signature at byte
 512, the kernel at byte 4096 and the initrd after it; lengths beyond the
 partition are refused.
@@ -111,7 +115,8 @@ cannot be written the boot stops), so a release that never confirms runs out of 
 and the previous slot boots again. A slot whose image, signature, release or
 kernel ELF is refused prints `slot N refused: <reason>` and loses its priority, unless it
 was successful, in which case it is only skipped for this boot so a passing
-read error cannot disable a good slot. The security floor is raised only by a
+read error cannot disable a good slot; if that refusal cannot be written the
+boot stops, so `files` never confirms a refused trial. The security floor is raised only by a
 successful slot, so a release on trial cannot lock out the one before it.
 
 The running system confirms the slot: `files` reads the table of every disk
@@ -129,8 +134,12 @@ on trial, `files` confirms it, the floor stays at 0), boots again (slot 1
 confirmed, floor raised to 2), and finally gives the old release the highest
 priority (refused below the floor, slot 1 boots).
 
-Not covered yet: a healthy boot means only that `files` started; the update
-client that writes a new slot; a table copy found invalid is not rewritten
+Not covered yet: a healthy boot means only that `files` started; `files`
+confirms the trying mark it finds without knowing which slot this boot started,
+so a mark left by a trial that crashed, followed by a boot from the ESP files
+because the slot disk could not be read, can be confirmed (the loader will hand
+the booted slot to the system); a refused image's pages stay allocated until
+the kernel reclaims loader memory; the update client that writes a new slot; a table copy found invalid is not rewritten
 from the valid one; the slot disk is not tied to the disk the loader came
 from; and `files` confirms only disks the kernel hands it (virtio, NVMe, AHCI),
 so a trial on USB storage falls back once its tries run out.

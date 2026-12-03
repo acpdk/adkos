@@ -284,3 +284,43 @@ fn an_update_counts_only_when_the_copy_read_first_takes_it() {
     assert!(table.set(&mut disk, 1, 0x3 << 48));
     assert_eq!(attributes(&mut disk.0, 1), 0x3 << 48);
 }
+
+fn reseal_primary(disk: &mut Memory, alternate: u64, last_usable: u64) {
+    let mut entries = vec![0; 128 * 128];
+    for (index, chunk) in entries.chunks_mut(BLOCK).enumerate() {
+        chunk.copy_from_slice(&disk.0[2 + index][..chunk.len()]);
+    }
+    let layout = Layout {
+        current: 1,
+        alternate,
+        first_usable: 34,
+        last_usable,
+        entries: 2,
+        disk: [9; 16],
+    };
+    seal(&layout, &mut disk.0[1], &entries).unwrap();
+}
+
+#[test]
+fn copies_must_sit_at_both_ends_of_the_disk_and_agree() {
+    let last = usize::try_from(DISK - 1).unwrap();
+    for (alternate, last_usable, written) in [
+        (1000, DISK - 34, last - 32..=last),
+        (DISK - 1, DISK - 1, last - 32..=last),
+        (DISK - 1, DISK - 40, 1..=33),
+    ] {
+        let mut disk = memory();
+        reseal_primary(&mut disk, alternate, last_usable);
+        let pristine = disk.0.clone();
+        let mut buffer = vec![0; super::TABLE_BUFFER];
+        let mut table = super::Table::load(&mut disk, &mut buffer).unwrap();
+        assert!(table.set(&mut disk, 1, 0x7 << 48));
+        for (at, (now, before)) in disk.0.iter().zip(&pristine).enumerate() {
+            assert!(
+                now == before || written.contains(&at),
+                "block {at} written with alternate {alternate}, last usable {last_usable}"
+            );
+        }
+        assert_eq!(attributes(&mut disk, 1), 0x7 << 48);
+    }
+}

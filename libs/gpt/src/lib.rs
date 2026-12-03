@@ -70,6 +70,14 @@ impl Header {
     }
 
     #[must_use]
+    pub const fn same_layout(&self, other: &Self) -> bool {
+        self.first_usable == other.first_usable
+            && self.last_usable == other.last_usable
+            && self.count == other.count
+            && self.entry_size == other.entry_size
+    }
+
+    #[must_use]
     pub const fn entries_len(&self) -> usize {
         self.count as usize * self.entry_size as usize
     }
@@ -267,18 +275,21 @@ impl<'a> Table<'a> {
     pub fn load(disk: &mut impl Disk, buffer: &'a mut [u8]) -> Option<Self> {
         let (primary, backup) = buffer.get_mut(..TABLE_BUFFER)?.split_at_mut(MAX_ENTRIES);
         let mut entries = [primary, backup];
-        let mut copies = [None, None];
-        let mut at = 1;
-        for (copy, entries) in copies.iter_mut().zip(entries.iter_mut()) {
-            *copy = read_copy(disk, at, entries);
-            at = copy
-                .as_ref()
-                .map_or_else(|| disk.last_block(), |copy| copy.header.alternate);
+        let last = disk.last_block();
+        let [primary, backup] = &mut entries;
+        let mut copies = [
+            read_copy(disk, 1, last, primary),
+            read_copy(disk, last, 1, backup),
+        ];
+        if let [Some(first), Some(second)] = &copies
+            && !first.header.same_layout(&second.header)
+        {
+            copies[1] = None;
         }
         if let [Some(first), Some(second)] = &mut copies {
             let len = first.header.entries_len();
             let [primary, backup] = &mut entries;
-            if len == second.header.entries_len() && primary[..len] != backup[..len] {
+            if primary[..len] != backup[..len] {
                 backup[..len].copy_from_slice(&primary[..len]);
                 second.header.reseal(&mut second.block, &backup[..len]);
             }
@@ -340,12 +351,13 @@ impl<'a> Table<'a> {
     }
 }
 
-fn read_copy(disk: &mut impl Disk, at: u64, entries: &mut [u8]) -> Option<Side> {
+fn read_copy(disk: &mut impl Disk, at: u64, alternate: u64, entries: &mut [u8]) -> Option<Side> {
     let mut block = [0; BLOCK];
     if !disk.read(at, &mut block) {
         return None;
     }
-    let header = Header::parse(&block, at)?;
+    let header = Header::parse(&block, at)
+        .filter(|header| header.alternate == alternate && header.last_usable < disk.last_block())?;
     let len = header.entries_len();
     let mut whole = [0; BLOCK];
     for (index, chunk) in entries[..len].chunks_mut(BLOCK).enumerate() {
