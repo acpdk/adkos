@@ -81,7 +81,9 @@ dependencies = [
  "adkos-bootinfo",
  "adkos-initrd",
  "adkos-keys",
+ "adkos-proto",
  "adkos-sign",
+ "adkos-wire",
 ]
 
 [[package]]
@@ -134,7 +136,7 @@ dependencies = [
 
 [[package]]
 name = "adkos-user"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "adkos-abi",
  "adkos-console",
