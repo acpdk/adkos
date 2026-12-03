@@ -256,6 +256,7 @@ fn check(firmware: &Firmware, list: &List<'_>, image: &Image) -> Result<(), Boot
     if version < seen {
         return Err(BootError::BelowFloor(version, seen));
     }
+    layout(image.kernel)?;
     let raised = image.confirmed && floor > seen;
     if raised && !firmware.set_base_floor(floor) {
         let _ = writeln!(
@@ -271,8 +272,15 @@ fn check(firmware: &Firmware, list: &List<'_>, image: &Image) -> Result<(), Boot
     Ok(())
 }
 
-fn executable(file: &'static [u8]) -> Result<Executable<'static>, BootError> {
-    Executable::parse(file, Machine::X86_64)
+struct Layout {
+    executable: Executable<'static>,
+    base: u64,
+    pages: usize,
+    slots: u64,
+}
+
+fn layout(file: &'static [u8]) -> Result<Layout, BootError> {
+    let executable = Executable::parse(file, Machine::X86_64)
         .and_then(|executable| {
             if executable.relocatable() {
                 Ok(executable)
@@ -280,11 +288,7 @@ fn executable(file: &'static [u8]) -> Result<Executable<'static>, BootError> {
                 Err(adkos_elf::Error::NotExecutable)
             }
         })
-        .map_err(BootError::KernelInvalid)
-}
-
-fn load_kernel(firmware: &Firmware, file: &'static [u8]) -> Result<Kernel, BootError> {
-    let executable = executable(file)?;
+        .map_err(BootError::KernelInvalid)?;
     let (start, end) = executable.span();
     let base = start - start % PAGE_SIZE as u64;
     let pages = to_usize(end - base)?.div_ceil(PAGE_SIZE);
@@ -294,6 +298,21 @@ fn load_kernel(firmware: &Firmware, file: &'static [u8]) -> Result<Kernel, BootE
         .ok_or(BootError::KernelInvalid(adkos_elf::Error::SegmentOverflow))?
         / KASLR_ALIGN
         + 1;
+    Ok(Layout {
+        executable,
+        base,
+        pages,
+        slots,
+    })
+}
+
+fn load_kernel(firmware: &Firmware, file: &'static [u8]) -> Result<Kernel, BootError> {
+    let Layout {
+        executable,
+        base,
+        pages,
+        slots,
+    } = layout(file)?;
     let random = x86_64::random();
     let slide = random.map_or(0, |value| value % slots * KASLR_ALIGN);
     let image = firmware.allocate_pages(MemoryType::Kernel, pages)?;

@@ -4,7 +4,7 @@ use adkos_gpt::{BLOCK, Disk, Slot, TABLE_BUFFER, Table};
 use adkos_keys::List;
 
 use crate::uefi::{Firmware, MemoryType, PAGE_SIZE};
-use crate::{BootError, Console, Image, RELEASE, check, executable};
+use crate::{BootError, Console, Image, RELEASE, check};
 
 const MAGIC: &[u8; 16] = b"adkos-slot-1\0\0\0\0";
 const SIGNATURE_AT: usize = BLOCK;
@@ -66,8 +66,7 @@ pub fn boot(firmware: &Firmware, list: &List<'_>) -> Result<Option<Image>, BootE
             indices[chosen],
             slot.successful,
         )
-        .and_then(|image| check(firmware, list, &image).map(|()| image))
-        .and_then(|image| executable(image.kernel).map(|_| image));
+        .and_then(|image| check(firmware, list, &image).map(|()| image));
         match result {
             Ok(image) => {
                 let _ = writeln!(
