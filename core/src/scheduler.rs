@@ -136,7 +136,9 @@ fn allocate_stack() -> Option<u64> {
         return None;
     }
     #[cfg(kasan)]
-    if !crate::kasan::stack_mapped(stacks.next, top) {
+    if !crate::kasan::stack_mapped(stacks.next, top)
+        || (crate::free_frames() as u64) < STACK_PAGES + TABLE_RESERVE
+    {
         return None;
     }
     (base..top)
