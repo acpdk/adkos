@@ -109,8 +109,9 @@ virtio device in QEMU, since the simulator has no hardware.
 Reloading, tracing, detailed errors and installing unpublished builds on a
 machine need it, and it changes nothing for other profiles. The QEMU tests of
 `adk test` need none of it: they boot the profile under test, a kiosk profile
-included, on a throwaway image whose test owner key signs that profile and
-names the development key as a publisher.
+included, unchanged and without development features, on a throwaway image
+with its own test owner key and a test source that signs the build like a real
+one. Those test keys exist only in that image.
 
 - Signed by the device owner like every profile, who turns development on
   explicitly; the trusted screen shows that development is on while it is.
