@@ -506,7 +506,7 @@ not stop to wait for him.
 | Loom | being added (`ci-full`) | every interleaving of the shared-memory ring's producers and consumer in the C11 memory model | code outside the ring; the kernel's own locks |
 | ASan, TSan | being added (`nightly`) | memory errors and data races in the host tests | `no_std` code as it runs on the target |
 | `cargo mutants` | `nightly` | tests that miss a change in the files of `.cargo/mutants.toml` | files not listed |
-| CodeQL | being added | security patterns in the Rust and workflow code | logic specific to adkos |
+| CodeQL | every pull request (GitHub code scanning) | security patterns in the Rust and workflow code | logic specific to adkos |
 | KASAN | being added | out-of-bounds and use-after-free on the kernel heap, booted in QEMU | memory outside the heap |
 
 Code that touches the hardware (assembly, MMIO, interrupts, live page tables
