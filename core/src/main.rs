@@ -330,14 +330,17 @@ fn discover(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) -> Option
         .flatten()
         .map(|tpm| (tpm.base, tpm.crb));
     let (mut units, mut started) = (0, 0);
-    let _ = adkos_acpi::remapping(&firmware, rsdp, |unit| {
+    let intel = adkos_acpi::remapping(&firmware, rsdp, |unit| {
         units += 1;
         started += usize::from(iommu::start(&unit));
     });
-    let _ = adkos_acpi::amd_remapping(&firmware, rsdp, |unit| {
+    let amd = adkos_acpi::amd_remapping(&firmware, rsdp, |unit| {
         units += 1;
         started += usize::from(iommu::start_amd(&unit));
     });
+    if [intel, amd].iter().any(|found| *found != Ok(false)) {
+        iommu::mark_present();
+    }
     let _ = writeln!(
         machine,
         "adkos: iommu units={units} active={}",

@@ -55,9 +55,12 @@ pub fn bus_master(
     );
 }
 
-pub fn allow_dma(platform: &mut impl Platform, pci: &Pci) {
-    let command = read(platform, pci, COMMAND) & 0xffff;
-    platform.pci_write(address(pci, COMMAND), command | BUS_MASTER);
+pub fn set_bus_master(platform: &mut impl Platform, pci: &Pci, on: bool) {
+    let command = read(platform, pci, COMMAND) & 0xffff & !BUS_MASTER;
+    platform.pci_write(
+        address(pci, COMMAND),
+        command | if on { BUS_MASTER } else { 0 },
+    );
 }
 
 fn read(platform: &mut impl Platform, pci: &Pci, offset: u8) -> u32 {

@@ -657,9 +657,9 @@ fn protect(
     let mut isolated = 0;
     for (_, _, pci) in hardware {
         isolated += usize::from(platform.isolate(pci));
-        if platform.allows_dma(pci) {
-            pci::allow_dma(platform, pci);
-        } else {
+        let allowed = platform.allows_dma(pci);
+        pci::set_bus_master(platform, pci, allowed);
+        if !allowed {
             let _ = writeln!(
                 platform,
                 "adkos: dma refused for {:02x}:{:02x}.{}",
@@ -1475,7 +1475,7 @@ mod tests {
                 iommu,
                 ..FakePlatform::new()
             };
-            platform.config.insert(command, 0x0010_0002);
+            platform.config.insert(command, 0x0010_0006);
             protect(&mut platform, &hardware, &[]);
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert_eq!(

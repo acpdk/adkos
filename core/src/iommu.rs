@@ -445,6 +445,10 @@ pub fn isolate(pci: &Pci) -> bool {
     done
 }
 
+pub fn mark_present() {
+    IOMMU.lock().present = true;
+}
+
 pub fn allows_dma(pci: &Pci) -> bool {
     let state = IOMMU.lock();
     !state.present || state.isolated.contains(&source(pci))
