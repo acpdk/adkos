@@ -8,9 +8,11 @@ const SMALLEST: usize = 16;
 const CLASSES: usize = 8;
 const LARGEST: usize = SMALLEST << (CLASSES - 1);
 const CHUNK_PAGES: usize = 16;
+const RETURN_PAGES: usize = 16;
 
 pub trait Source {
     fn pages(&mut self, count: usize) -> Option<NonNull<u8>>;
+    fn release(&mut self, block: NonNull<u8>, count: usize) -> bool;
 }
 
 #[derive(Debug)]
@@ -71,7 +73,7 @@ impl<S: Source> Heap<S> {
             // SAFETY: the caller hands back a block of this class, which is large enough for one pointer.
             unsafe { block.cast::<*mut u8>().write_unaligned(self.free[index]) };
             self.free[index] = block;
-        } else {
+        } else if !self.give_back(block, layout) {
             // SAFETY: the caller hands back a page-aligned run of whole pages, large enough for one `Run`.
             unsafe {
                 block.cast::<Run>().write_unaligned(Run {
@@ -81,6 +83,12 @@ impl<S: Source> Heap<S> {
             }
             self.runs = block;
         }
+    }
+
+    fn give_back(&mut self, block: *mut u8, layout: Layout) -> bool {
+        let pages = layout.size().div_ceil(PAGE);
+        pages >= RETURN_PAGES
+            && NonNull::new(block).is_some_and(|whole| self.source.release(whole, pages))
     }
 
     fn refill(&mut self, index: usize) -> bool {
