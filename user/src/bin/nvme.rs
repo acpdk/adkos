@@ -85,6 +85,9 @@ struct Controller {
     line: Option<u64>,
     next: u16,
     sectors: u64,
+    /// A request timed out and the device may still own its buffers, so no
+    /// other request is sent.
+    stuck: bool,
 }
 
 impl Controller {
@@ -126,6 +129,7 @@ impl Controller {
             line: interrupts.then_some(INTERRUPT),
             next: 0,
             sectors: 0,
+            stuck: false,
         };
         controller.start()?;
         Ok(controller)
@@ -199,6 +203,9 @@ impl Controller {
     }
 
     fn submit(&mut self, io: bool, command: &[u8; COMMAND], wait: u64) -> Result<(), Error> {
+        if self.stuck {
+            return Err(Error::WouldBlock);
+        }
         let depth = self.depth;
         let stride = self.stride;
         let queue = if io { &mut self.io } else { &mut self.admin };
@@ -232,6 +239,7 @@ impl Controller {
                 Err(Error::BadAddress)
             };
         }
+        self.stuck = true;
         Err(Error::WouldBlock)
     }
 

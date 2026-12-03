@@ -541,6 +541,7 @@ An entry is **critical** when software on the machine (any process, a driver or 
 | Program images up to 1 MiB | Minor | Larger images are refused | 2 (item 11, packages) |
 | 64 CPUs and 4 I/O APICs | Minor | Hardware beyond them is left unused | 3 (item 16) and 4 (item 18) |
 | Base slots: at most four; a stale trying mark can be confirmed after an ESP boot; a refused image's pages stay allocated until the kernel starts; an invalid table copy is not rewritten; a second disk with slots stops the boot; only virtio, NVMe and AHCI disks confirm | Minor | They cost a fallback, a boot or a little memory, not security; a second disk needs the machine in hand | 2 (item 11) |
+| A disk request that times out leaves its driver refusing every later request until the next boot, with no queue reset | Minor | It refuses work and stops the volume cleanly; it never lets a late completion land in a later request | 2 (item 8) |
 | `adkfs` limits, and format 4 volumes keep an unkeyed directory hash | Minor | Names chosen to collide slow one directory on old volumes only; new ones use a keyed hash | 2 (item 8) |
 | Bulk traffic: one call per `submit`, one disk request in flight, sectors copied for clients without a lane, messages over 4 KiB copied by the kernel, NVMe with one queue | Minor | Throughput only; copies are charged to the sender | 2 (items 5 and 7) |
 | VT-d interrupt remapping only when every unit supports it and lists every I/O APIC | Critical | Without it a driver's device can write the interrupt range and inject interrupts | 1 (item 4) |

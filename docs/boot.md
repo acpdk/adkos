@@ -474,8 +474,10 @@ multi-function devices) and lists each function under `/dev` as
   write cache is on stable storage: a virtio flush request when the device
   offers `VIRTIO_BLK_F_FLUSH` (without it the device writes through and
   nothing is sent), the NVMe flush command, or ATA `FLUSH CACHE EXT`, each
-  given up to 60 s. The device is reset before the driver exits, so it can no
-  longer reach the DMA memory that is freed with the process.
+  given up to 60 s. A request that times out may still own the driver's
+  buffers, so the driver then refuses every later request. The device is reset
+  before the driver exits, so it can no longer reach the DMA memory that is
+  freed with the process.
 
 Each driver's DMA is confined to its own IOMMU domain (Intel VT-d or AMD-Vi,
 with interrupt remapping where every unit supports it); the limits are
@@ -547,8 +549,9 @@ other, so a power loss leaves either the old or the new state, and once the
 first flush returns the new one. Replaying flushes the blocks it wrote before
 it clears the descriptor, and formatting flushes before and after it writes
 the superblock. A transaction holds at most 253 blocks or the journal length,
-whichever is smaller. A failed operation changes nothing on disk, and a failed
-flush stops the volume like a failed write.
+whichever is smaller. An operation refused before it writes changes nothing on
+disk. A failed write or flush stops the volume: the next mount finds the old
+state, or the new one if the journal's flush had returned.
 
 The `files` process holds one lane to each block driver and a channel to the
 shell. It mounts the first disk with a file system, and formats a disk only

@@ -33,6 +33,9 @@ struct Disk {
     line: Option<u64>,
     /// The device offered `FEATURE_FLUSH`; without it, it writes through.
     flushes: bool,
+    /// A request timed out and the device may still own its buffers, so no
+    /// other request is sent.
+    stuck: bool,
 }
 
 impl Disk {
@@ -47,10 +50,14 @@ impl Disk {
             buffer,
             line,
             flushes: features & FEATURE_FLUSH != 0,
+            stuck: false,
         })
     }
 
     fn request(&mut self, kind: u32, sector: u64, data: &mut [u8]) -> Result<(), Error> {
+        if self.stuck {
+            return Err(Error::WouldBlock);
+        }
         let len = u32::try_from(data.len()).map_err(|_| Error::BadAddress)?;
         let mut header = [0; 16];
         header[..4].copy_from_slice(&kind.to_le_bytes());
@@ -87,6 +94,7 @@ impl Disk {
             }
             pause(self.line, PAUSE);
         }
+        self.stuck = true;
         Err(Error::WouldBlock)
     }
 }

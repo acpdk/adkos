@@ -81,6 +81,9 @@ struct Port {
     base: usize,
     sectors: u64,
     line: Option<u64>,
+    /// A request timed out and the device may still own its buffers, so no
+    /// other request is sent.
+    stuck: bool,
 }
 
 impl Port {
@@ -116,6 +119,7 @@ impl Port {
             base,
             sectors: 0,
             line: None,
+            stuck: false,
         };
         port.start()?;
         if interrupts {
@@ -183,6 +187,9 @@ impl Port {
 
     /// Issues `opcode` on `count` sectors; with none, it moves no data.
     fn issue(&mut self, opcode: u8, sector: u64, count: u16, writes: bool) -> Result<(), Error> {
+        if self.stuck {
+            return Err(Error::WouldBlock);
+        }
         let regions = if count == 0 { 0 } else { ONE_REGION };
         let flags = FIS_WORDS | if writes { WRITES } else { 0 } | regions;
         let mut header = [0; 32];
@@ -221,7 +228,8 @@ impl Port {
             failed = self.read(PORT_INTERRUPTS) & TASK_FILE_ERROR != 0
                 || self.read(TASK_FILE) & FAILED != 0;
             failed || self.read(ISSUED) & 1 == 0
-        })?;
+        })
+        .inspect_err(|_| self.stuck = true)?;
         barrier();
         if failed {
             Err(Error::BadAddress)
