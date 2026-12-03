@@ -1491,12 +1491,16 @@ mod tests {
         };
         let command = 0x8000_2004;
         let hardware = [(1, process::Object::Console, pci)];
-        for (iommu, allowed) in [(None, true), (Some(vec![4]), true), (Some(vec![5]), false)] {
+        let cases = [(None, true), (Some(vec![4]), true), (Some(vec![5]), false)];
+        for ((iommu, allowed), firmware) in cases
+            .into_iter()
+            .flat_map(|case| [(case.clone(), 0x0010_0002), (case, 0x0010_0006)])
+        {
             let mut platform = FakePlatform {
                 iommu,
                 ..FakePlatform::new()
             };
-            platform.config.insert(command, 0x0010_0006);
+            platform.config.insert(command, firmware);
             protect(&mut platform, &hardware, &[]);
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
             assert_eq!(

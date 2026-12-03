@@ -344,7 +344,7 @@ fn discover(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) -> Option
         started += usize::from(iommu::start_amd(&unit));
     });
     if [intel, amd].iter().any(|found| *found != Ok(false)) {
-        iommu::mark_present();
+        iommu::mark_present(intel.is_ok() && amd.is_ok());
     }
     let _ = writeln!(
         machine,
