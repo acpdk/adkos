@@ -445,7 +445,8 @@ where it lands in the [roadmap](#roadmap):
   `core` enables SMEP, SMAP and UMIP, but applies no other mitigation. Answer
   (base item 5): read `ARCH_CAPABILITIES` and apply what each CPU needs
   (eIBRS or IBRS, IBPB and VERW when switching between domains of different
-  trust), and never run capsules of different trust on SMT siblings at once.
+  trust, and VERW before idle on CPUs with TSA, whose microcode must be
+  current), and never run capsules of different trust on SMT siblings at once.
   Later, time protection as in seL4: caches flushed or partitioned between
   domains.
 - **Cache timing in our own cryptography**: `libs/crypto` looks AES up in a
@@ -461,9 +462,10 @@ where it lands in the [roadmap](#roadmap):
   attacks also reach firmware TPMs and sessions alone.
 - **Disk integrity**: AES-XTS hides data but does not authenticate it, so with
   the disk in hand blocks can be changed or old ones replayed unnoticed.
-  Answer (base item 4): authenticated metadata (a hash tree whose root is
-  sealed, or AEAD with a counter per block), a new on-disk format, approved by
-  Ivan.
+  Answer (base item 4): authenticated metadata under a root or counter that
+  cannot be rolled back (a hash tree whose root is sealed in the TPM, or AEAD
+  with a counter per block anchored the same way), a new on-disk format,
+  approved by Ivan.
 - **Firmware**: the seal covers only our signing key (PCR 12) and PCR 15, not
   the firmware, while UEFI flaws such as PKfail and LogoFAIL keep appearing.
   Answer (item 10): also seal to the firmware PCRs through signed policies
