@@ -249,18 +249,24 @@ fn account_item(
     let (name, item) = rest.split_once('/').ok_or(denied)?;
     let (name, item) = (Text(name), Text(item));
     let call = match request {
-        FileRequest::Get(_) => accounts::Request::Get(accounts::GetRequest { name, item }),
-        FileRequest::Set(set) => accounts::Request::Set(accounts::SetRequest {
-            name,
-            item,
-            text: text(set.data.0)?,
-        }),
-        FileRequest::Write(write) => accounts::Request::Write(accounts::WriteRequest {
-            name,
-            item,
-            offset: write.offset,
-            text: text(write.data.0)?,
-        }),
+        FileRequest::Get(_) => accounts::Request::Get(
+            accounts::GetRequest::default()
+                .with_name(name)
+                .with_item(item),
+        ),
+        FileRequest::Set(set) => accounts::Request::Set(
+            accounts::SetRequest::default()
+                .with_name(name)
+                .with_item(item)
+                .with_text(text(set.data.0)?),
+        ),
+        FileRequest::Write(write) => accounts::Request::Write(
+            accounts::WriteRequest::default()
+                .with_name(name)
+                .with_item(item)
+                .with_offset(write.offset)
+                .with_text(text(write.data.0)?),
+        ),
         _ => return Err(denied),
     };
     let mut reply = [0; MAX_MESSAGE];
@@ -277,7 +283,7 @@ fn account_item(
             return Ok(());
         }
         let data = &bytes[start..bytes.len().min(start + file::MAX_DATA)];
-        let response = file::GetResponse { data: Bytes(data) };
+        let response = file::GetResponse::default().with_data(Bytes(data));
         protocol::answer(child, header, Ok(&response), file::SINCE)
     } else {
         accounts::call::<accounts::SetResponse>(USERS, &call, &mut reply, &mut slot)
@@ -285,7 +291,12 @@ fn account_item(
         if header.transaction == 0 {
             return Ok(());
         }
-        protocol::answer(child, header, Ok(&file::SetResponse), file::SINCE)
+        protocol::answer(
+            child,
+            header,
+            Ok(&file::SetResponse::default()),
+            file::SINCE,
+        )
     };
     sent.map(drop).map_err(|_| denied)
 }
@@ -301,10 +312,10 @@ fn forward(
 ) -> Result<(), u32> {
     let path = Text(path);
     let request = match request {
-        FileRequest::Get(get) => FileRequest::Get(file::GetRequest { path, ..get }),
-        FileRequest::Set(set) => FileRequest::Set(file::SetRequest { path, ..set }),
-        FileRequest::Write(write) => FileRequest::Write(file::WriteRequest { path, ..write }),
-        FileRequest::Map(_) => FileRequest::Map(file::MapRequest { path }),
+        FileRequest::Get(get) => FileRequest::Get(get.with_path(path)),
+        FileRequest::Set(set) => FileRequest::Set(set.with_path(path)),
+        FileRequest::Write(write) => FileRequest::Write(write.with_path(path)),
+        FileRequest::Map(_) => FileRequest::Map(file::MapRequest::default().with_path(path)),
         _ => return Err(file::Failure::Denied.value()),
     };
     let (answer, body, handle) = protocol::call(
@@ -353,9 +364,7 @@ fn lend(child: u64, grant: Option<&str>, header: &wire::Header, (body, level): (
         Ok(channel) => protocol::answer(
             child,
             header,
-            Ok(&socket::NetworkResponse {
-                channel: wire::Handle(channel),
-            }),
+            Ok(&socket::NetworkResponse::default().with_channel(wire::Handle(channel))),
             socket::SINCE,
         ),
         Err(code) => protocol::answer::<u32>(child, header, Err(code), socket::SINCE),
@@ -373,11 +382,12 @@ const LENT: (u8, u8) = (4, 4);
 /// A new channel to the network service, lent with a share of the shell's.
 fn network() -> Option<u64> {
     let (near, far) = channel().ok()?;
-    let request = socket::Request::Open(socket::OpenRequest {
-        connections: LENT.0,
-        ports: LENT.1,
-        channel: wire::Handle(far),
-    });
+    let request = socket::Request::Open(
+        socket::OpenRequest::default()
+            .with_connections(LENT.0)
+            .with_ports(LENT.1)
+            .with_channel(wire::Handle(far)),
+    );
     if net_call::<socket::OpenResponse>(&request).is_ok() {
         Some(near)
     } else {
@@ -392,10 +402,11 @@ fn net_call<T: for<'b> wire::Wire<'b>>(request: &socket::Request<'_>) -> Result<
 }
 
 fn resolve(name: &str) -> Result<[u8; 4], socket::Fault> {
-    let request = socket::Request::Resolve(socket::ResolveRequest {
-        name: Text(name),
-        patience: PATIENCE,
-    });
+    let request = socket::Request::Resolve(
+        socket::ResolveRequest::default()
+            .with_name(Text(name))
+            .with_patience(PATIENCE),
+    );
     net_call::<socket::ResolveResponse>(&request).map(|found| found.address.to_le_bytes())
 }
 
@@ -406,10 +417,11 @@ fn lookup(found: Names<'_>, console: &mut Console) -> fmt::Result {
             Err(fault) => writeln!(console, "error: {:?}", socket::error(fault)),
         },
         Names::Server(address, port) => {
-            let request = socket::Request::Server(socket::ServerRequest {
-                address: u32::from_le_bytes(address),
-                port,
-            });
+            let request = socket::Request::Server(
+                socket::ServerRequest::default()
+                    .with_address(u32::from_le_bytes(address))
+                    .with_port(port),
+            );
             match net_call::<socket::ServerResponse>(&request) {
                 Ok(_) => writeln!(console, "ok"),
                 Err(fault) => writeln!(console, "error: {:?}", socket::error(fault)),
@@ -424,14 +436,15 @@ fn exchange((host, port): Peer<'_>, text: &str) -> Result<Vec<u8>, socket::Fault
         Host::Name(name) => resolve(name)?,
     };
     let deadline = clock() + u64::from(PATIENCE);
-    let request = socket::Request::Connect(socket::ConnectRequest {
-        address: u32::from_le_bytes(address),
-        port,
-        patience: PATIENCE,
-    });
+    let request = socket::Request::Connect(
+        socket::ConnectRequest::default()
+            .with_address(u32::from_le_bytes(address))
+            .with_port(port)
+            .with_patience(PATIENCE),
+    );
     let id = net_call::<socket::ConnectResponse>(&request)?.id;
     let result = talk(id, text, deadline);
-    let close = socket::Request::Close(socket::CloseRequest { id });
+    let close = socket::Request::Close(socket::CloseRequest::default().with_id(id));
     let _ = net_call::<socket::CloseResponse>(&close);
     result
 }
@@ -443,15 +456,20 @@ fn talk(id: u16, text: &str, deadline: u64) -> Result<Vec<u8>, socket::Fault> {
     let mut sent = 0;
     while sent < message.len() {
         let end = message.len().min(sent + socket::MAX_DATA);
-        let request = socket::Request::Write(socket::WriteRequest {
-            id,
-            data: Bytes(&message[sent..end]),
-        });
+        let request = socket::Request::Write(
+            socket::WriteRequest::default()
+                .with_id(id)
+                .with_data(Bytes(&message[sent..end])),
+        );
         let written = net_call::<socket::WriteResponse>(&request)?.written;
         sent += usize::from(written);
         if sent < message.len() {
             let left = u32::try_from(deadline.saturating_sub(clock())).unwrap_or(PATIENCE);
-            let request = socket::Request::Writable(socket::WritableRequest { id, patience: left });
+            let request = socket::Request::Writable(
+                socket::WritableRequest::default()
+                    .with_id(id)
+                    .with_patience(left),
+            );
             if net_call::<socket::WritableResponse>(&request)?.room == 0 {
                 return Err(socket::Fault::Failed(socket::Failure::TimedOut));
             }
@@ -460,7 +478,11 @@ fn talk(id: u16, text: &str, deadline: u64) -> Result<Vec<u8>, socket::Fault> {
     let mut received = Vec::new();
     loop {
         let left = u32::try_from(deadline.saturating_sub(clock())).unwrap_or(PATIENCE);
-        let request = socket::Request::Read(socket::ReadRequest { id, patience: left });
+        let request = socket::Request::Read(
+            socket::ReadRequest::default()
+                .with_id(id)
+                .with_patience(left),
+        );
         match socket::call::<socket::ReadResponse<'_>>(NET, &request, &mut buffer, &mut slot) {
             Ok(read) if read.data.0.is_empty() => {
                 return Err(socket::Fault::Failed(socket::Failure::TimedOut));
@@ -472,6 +494,63 @@ fn talk(id: u16, text: &str, deadline: u64) -> Result<Vec<u8>, socket::Fault> {
             Err(socket::Fault::Failed(socket::Failure::Closed)) => return Ok(received),
             Err(fault) => return Err(fault),
         }
+    }
+}
+
+/// The call to the users service that `request` asks for.
+fn account_call<'r>(request: &Request<'r>) -> accounts::Request<'r> {
+    let (old, new) = request.text.split_once(' ').unwrap_or_default();
+    let (old, new) = (Text(old), Text(new.trim()));
+    let (name, item, text) = (Text(request.name), Text(request.item), Text(request.text));
+    match request.action {
+        Account::Create => accounts::Request::Create(
+            accounts::CreateRequest::default()
+                .with_name(name)
+                .with_password(text),
+        ),
+        Account::Unlock => accounts::Request::Unlock(
+            accounts::UnlockRequest::default()
+                .with_name(name)
+                .with_password(text),
+        ),
+        Account::Lock => accounts::Request::Lock(accounts::LockRequest::default().with_name(name)),
+        Account::Remove => {
+            accounts::Request::Remove(accounts::RemoveRequest::default().with_name(name))
+        }
+        Account::Erase => accounts::Request::Erase(
+            accounts::EraseRequest::default()
+                .with_name(name)
+                .with_item(item),
+        ),
+        Account::Password => accounts::Request::Password(
+            accounts::PasswordRequest::default()
+                .with_name(name)
+                .with_old(old)
+                .with_new(new),
+        ),
+        Account::Get => accounts::Request::Get(
+            accounts::GetRequest::default()
+                .with_name(name)
+                .with_item(item),
+        ),
+        Account::Set => accounts::Request::Set(
+            accounts::SetRequest::default()
+                .with_name(name)
+                .with_item(item)
+                .with_text(Text(request.text)),
+        ),
+        Account::Keep => accounts::Request::Keep(
+            accounts::KeepRequest::default()
+                .with_name(name)
+                .with_item(item)
+                .with_text(Text(request.text)),
+        ),
+        Account::Recover => accounts::Request::Recover(
+            accounts::RecoverRequest::default()
+                .with_name(name)
+                .with_code(Text(old.0))
+                .with_new(new),
+        ),
     }
 }
 
@@ -492,41 +571,7 @@ fn user(
             return writeln!(console, "cancelled");
         }
     }
-    let (old, new) = request.text.split_once(' ').unwrap_or_default();
-    let (old, new) = (Text(old), Text(new.trim()));
-    let (name, item, text) = (Text(request.name), Text(request.item), Text(request.text));
-    let call = match request.action {
-        Account::Create => accounts::Request::Create(accounts::CreateRequest {
-            name,
-            password: text,
-        }),
-        Account::Unlock => accounts::Request::Unlock(accounts::UnlockRequest {
-            name,
-            password: text,
-        }),
-        Account::Lock => accounts::Request::Lock(accounts::LockRequest { name }),
-        Account::Remove => accounts::Request::Remove(accounts::RemoveRequest { name }),
-        Account::Erase => accounts::Request::Erase(accounts::EraseRequest { name, item }),
-        Account::Password => {
-            accounts::Request::Password(accounts::PasswordRequest { name, old, new })
-        }
-        Account::Get => accounts::Request::Get(accounts::GetRequest { name, item }),
-        Account::Set => accounts::Request::Set(accounts::SetRequest {
-            name,
-            item,
-            text: Text(request.text),
-        }),
-        Account::Keep => accounts::Request::Keep(accounts::KeepRequest {
-            name,
-            item,
-            text: Text(request.text),
-        }),
-        Account::Recover => accounts::Request::Recover(accounts::RecoverRequest {
-            name,
-            code: Text(old.0),
-            new,
-        }),
-    };
+    let call = account_call(request);
     let (name, item) = (request.name, request.item);
     let mut slot = 0;
     let shown = match request.action {

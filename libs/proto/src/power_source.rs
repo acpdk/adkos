@@ -9,6 +9,7 @@ pub const PROTOCOL: u32 = 15;
 pub const SINCE: u32 = 0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Kind {
     #[default]
     Mains,
@@ -50,7 +51,19 @@ impl wire::Wire<'_> for Kind {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Kind {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        match source.pick(&[true, true, true]) {
+            1 => Self::Battery,
+            2 => Self::Ups,
+            _ => Self::Mains,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct Status {
     pub kind: Kind,
     pub online: bool,
@@ -59,6 +72,43 @@ pub struct Status {
     pub percent: Option<u8>,
     /// Estimated minutes left, when the source can tell.
     pub minutes: Option<u32>,
+}
+
+impl Status {
+    /// Sets `kind`.
+    #[must_use]
+    pub const fn with_kind(mut self, kind: Kind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    /// Sets `online`.
+    #[must_use]
+    pub const fn with_online(mut self, online: bool) -> Self {
+        self.online = online;
+        self
+    }
+
+    /// Sets `charging`.
+    #[must_use]
+    pub const fn with_charging(mut self, charging: bool) -> Self {
+        self.charging = charging;
+        self
+    }
+
+    /// Sets `percent`.
+    #[must_use]
+    pub const fn with_percent(mut self, percent: Option<u8>) -> Self {
+        self.percent = percent;
+        self
+    }
+
+    /// Sets `minutes`.
+    #[must_use]
+    pub const fn with_minutes(mut self, minutes: Option<u32>) -> Self {
+        self.minutes = minutes;
+        self
+    }
 }
 
 impl wire::Wire<'_> for Status {
@@ -82,10 +132,24 @@ impl wire::Wire<'_> for Status {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Status {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            kind: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            online: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            charging: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            percent: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            minutes: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 pub const STATUS: u32 = 1;
 
 /// The request of [`STATUS`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct StatusRequest;
 
 impl wire::Wire<'_> for StatusRequest {
@@ -98,10 +162,27 @@ impl wire::Wire<'_> for StatusRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for StatusRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 /// The response to [`STATUS`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct StatusResponse {
     pub status: Status,
+}
+
+impl StatusResponse {
+    /// Sets `status`.
+    #[must_use]
+    pub const fn with_status(mut self, status: Status) -> Self {
+        self.status = status;
+        self
+    }
 }
 
 impl wire::Wire<'_> for StatusResponse {
@@ -117,12 +198,31 @@ impl wire::Wire<'_> for StatusResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for StatusResponse {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            status: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 pub const CHANGED: u32 = 2;
 
 /// The event of [`CHANGED`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ChangedEvent {
     pub status: Status,
+}
+
+impl ChangedEvent {
+    /// Sets `status`.
+    #[must_use]
+    pub const fn with_status(mut self, status: Status) -> Self {
+        self.status = status;
+        self
+    }
 }
 
 impl wire::Wire<'_> for ChangedEvent {
@@ -138,8 +238,18 @@ impl wire::Wire<'_> for ChangedEvent {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for ChangedEvent {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self {
+            status: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request {
     Status(StatusRequest),
 }
@@ -189,8 +299,16 @@ impl Request {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Request {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self::Status(wire::arbitrary::Arbitrary::arbitrary(source, level))
+    }
+}
+
 /// Every event of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Event {
     Changed(ChangedEvent),
 }
@@ -236,6 +354,13 @@ impl Event {
         match self {
             Self::Changed(body) => wire::message(header, body, level, bytes, handles),
         }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Event {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
+        Self::Changed(wire::arbitrary::Arbitrary::arbitrary(source, level))
     }
 }
 
@@ -337,5 +462,26 @@ mod tests {
                 Err(wire::Error::Header)
             );
         }
+    }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            Status::default()
+                .with_kind(<Kind>::default())
+                .with_online(<bool>::default())
+                .with_charging(<bool>::default())
+                .with_percent(<Option<u8>>::default())
+                .with_minutes(<Option<u32>>::default()),
+            Status::default()
+        );
+        assert_eq!(
+            StatusResponse::default().with_status(<Status>::default()),
+            StatusResponse::default()
+        );
+        assert_eq!(
+            ChangedEvent::default().with_status(<Status>::default()),
+            ChangedEvent::default()
+        );
     }
 }

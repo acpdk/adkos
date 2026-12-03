@@ -14,6 +14,7 @@ pub const KEY: usize = 64;
 pub const MAX_SEALED: usize = 498;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Failure {
     #[default]
     Refused,
@@ -49,6 +50,13 @@ impl wire::Wire<'_> for Failure {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for Failure {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self::Refused
+    }
+}
+
 /// No volume is encrypted.
 ///
 /// Fails with [`Failure`].
@@ -56,6 +64,7 @@ pub const NONE: u32 = 0;
 
 /// The request of [`NONE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct NoneRequest;
 
 impl wire::Wire<'_> for NoneRequest {
@@ -68,8 +77,16 @@ impl wire::Wire<'_> for NoneRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for NoneRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 /// The response to [`NONE`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct NoneResponse;
 
 impl wire::Wire<'_> for NoneResponse {
@@ -82,6 +99,13 @@ impl wire::Wire<'_> for NoneResponse {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for NoneResponse {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 /// A key for a new volume, and the secret sealed to store in it.
 ///
 /// Fails with [`Failure`].
@@ -89,6 +113,7 @@ pub const NEW: u32 = 1;
 
 /// The request of [`NEW`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct NewRequest;
 
 impl wire::Wire<'_> for NewRequest {
@@ -101,11 +126,35 @@ impl wire::Wire<'_> for NewRequest {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl wire::arbitrary::Arbitrary<'_> for NewRequest {
+    fn arbitrary(_source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
+        Self
+    }
+}
+
 /// The response to [`NEW`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct NewResponse<'a> {
     pub key: wire::Bytes<'a, KEY>,
     pub sealed: wire::Bytes<'a, MAX_SEALED>,
+}
+
+impl<'a> NewResponse<'a> {
+    /// Sets `key`.
+    #[must_use]
+    pub const fn with_key(mut self, key: wire::Bytes<'a, KEY>) -> Self {
+        self.key = key;
+        self
+    }
+
+    /// Sets `sealed`.
+    #[must_use]
+    pub const fn with_sealed(mut self, sealed: wire::Bytes<'a, MAX_SEALED>) -> Self {
+        self.sealed = sealed;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for NewResponse<'a> {
@@ -123,6 +172,16 @@ impl<'a> wire::Wire<'a> for NewResponse<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for NewResponse<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            key: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            sealed: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The key of a volume, from the secret sealed in it.
 ///
 /// Fails with [`Failure`].
@@ -130,8 +189,18 @@ pub const OPEN: u32 = 2;
 
 /// The request of [`OPEN`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct OpenRequest<'a> {
     pub sealed: wire::Bytes<'a, MAX_SEALED>,
+}
+
+impl<'a> OpenRequest<'a> {
+    /// Sets `sealed`.
+    #[must_use]
+    pub const fn with_sealed(mut self, sealed: wire::Bytes<'a, MAX_SEALED>) -> Self {
+        self.sealed = sealed;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for OpenRequest<'a> {
@@ -147,10 +216,29 @@ impl<'a> wire::Wire<'a> for OpenRequest<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for OpenRequest<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            sealed: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// The response to [`OPEN`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct OpenResponse<'a> {
     pub key: wire::Bytes<'a, KEY>,
+}
+
+impl<'a> OpenResponse<'a> {
+    /// Sets `key`.
+    #[must_use]
+    pub const fn with_key(mut self, key: wire::Bytes<'a, KEY>) -> Self {
+        self.key = key;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for OpenResponse<'a> {
@@ -166,8 +254,18 @@ impl<'a> wire::Wire<'a> for OpenResponse<'a> {
     }
 }
 
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for OpenResponse<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        Self {
+            key: wire::arbitrary::Arbitrary::arbitrary(source, level),
+        }
+    }
+}
+
 /// Every request of this protocol.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Request<'a> {
     None(NoneRequest),
     New(NewRequest),
@@ -221,6 +319,17 @@ impl<'a> Request<'a> {
             Self::None(body) => wire::message(header, body, level, bytes, handles),
             Self::New(body) => wire::message(header, body, level, bytes, handles),
             Self::Open(body) => wire::message(header, body, level, bytes, handles),
+        }
+    }
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> wire::arbitrary::Arbitrary<'a> for Request<'a> {
+    fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
+        match source.pick(&[true, true, true]) {
+            1 => Self::New(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            2 => Self::Open(wire::arbitrary::Arbitrary::arbitrary(source, level)),
+            _ => Self::None(wire::arbitrary::Arbitrary::arbitrary(source, level)),
         }
     }
 }
@@ -298,5 +407,23 @@ mod tests {
                 Err(wire::Error::Header)
             );
         }
+    }
+
+    #[test]
+    fn setters_build_values_0() {
+        assert_eq!(
+            NewResponse::default()
+                .with_key(<wire::Bytes<'_, KEY>>::default())
+                .with_sealed(<wire::Bytes<'_, MAX_SEALED>>::default()),
+            NewResponse::default()
+        );
+        assert_eq!(
+            OpenRequest::default().with_sealed(<wire::Bytes<'_, MAX_SEALED>>::default()),
+            OpenRequest::default()
+        );
+        assert_eq!(
+            OpenResponse::default().with_key(<wire::Bytes<'_, KEY>>::default()),
+            OpenResponse::default()
+        );
     }
 }
