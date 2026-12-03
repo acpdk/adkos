@@ -27,6 +27,7 @@ pub const HOST_PACKAGES: [&str; 23] = [
     "adkos-shell",
     "adkos-sign",
     "adkos-tpm",
+    "adkos-user",
     "adkos-vault",
     "adkos-wire",
     "xtask",
