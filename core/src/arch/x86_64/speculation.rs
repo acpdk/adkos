@@ -98,7 +98,10 @@ pub(super) fn detect() {
     // Without a serializing LFENCE a mispredicted check could skip the
     // barrier, so a CPU that keeps the bit clear is reported without it.
     let serializing = !mitigations.serialize_lfence || serialize_lfence();
-    SERIALIZE_LFENCE.store(mitigations.serialize_lfence, Ordering::Relaxed);
+    SERIALIZE_LFENCE.store(
+        mitigations.serialize_lfence && serializing,
+        Ordering::Relaxed,
+    );
     ENTRY_BARRIER.store(
         mitigations.predictor_barrier == PredictorBarrier::OnSwitchAndEntry && serializing,
         Ordering::Relaxed,
@@ -142,11 +145,12 @@ fn report() -> CpuReport {
     report
 }
 
-/// Turns on, on this CPU, what `detect` chose.
-pub(super) fn apply() {
-    if SERIALIZE_LFENCE.load(Ordering::Relaxed) {
-        serialize_lfence();
-    }
+/// Turns on, on this CPU, what `detect` chose. False if this CPU cannot
+/// keep LFENCE serializing that the entry barrier relies on, so it must not
+/// run user code.
+#[must_use]
+pub(super) fn apply() -> bool {
+    let serializing = !SERIALIZE_LFENCE.load(Ordering::Relaxed) || serialize_lfence();
     let spec_ctrl = SPEC_CTRL_VALUE.load(Ordering::Relaxed);
     if spec_ctrl != 0 {
         write_msr(SPEC_CTRL, spec_ctrl);
@@ -154,6 +158,7 @@ pub(super) fn apply() {
     if BRANCH_RESTRICTION.load(Ordering::Relaxed) == 2 {
         write_msr(EFER, read_msr(EFER) | EFER_AUTOMATIC_IBRS);
     }
+    serializing
 }
 
 /// Keeps branch predictions made by one address space from steering the next:

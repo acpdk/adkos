@@ -61,10 +61,12 @@ pub fn init(physical_offset: u64) {
     }
     HAS_RDRAND.store(__cpuid(1).ecx & RDRAND != 0, Ordering::Relaxed);
     speculation::detect();
-    protect();
+    let _ = protect();
 }
 
-fn protect() {
+/// False if this CPU cannot apply the boot processor's mitigations.
+#[must_use]
+fn protect() -> bool {
     let features = (__cpuid(0).eax >= 7).then(|| __cpuid_count(7, 0));
     let wanted = features.map_or(0, |leaf| {
         [
@@ -80,7 +82,7 @@ fn protect() {
     unsafe {
         asm!("mov {scratch}, cr4", "or {scratch}, {wanted}", "mov cr4, {scratch}", wanted = in(reg) wanted, scratch = out(reg) _, options(nomem, nostack, preserves_flags));
     }
-    speculation::apply();
+    speculation::apply()
 }
 
 pub fn protections() -> [(&'static str, bool); 4] {

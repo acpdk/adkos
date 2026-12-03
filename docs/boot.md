@@ -320,7 +320,8 @@ kernel stack of the next thread on every switch.
   mode, because return thunks need a compiler option stable Rust lacks. On
   the Retbleed families without `LFENCE_ALWAYS_SERIALIZING` the kernel sets
   `DE_CFG` bit 1 so the barrier's LFENCE stops speculation, and leaves entry
-  IBPB off if the CPU does not keep the bit. Boot
+  IBPB off if the boot processor does not keep the bit; another processor that
+  does not keep it stays offline. Boot
   prints them (`adkos: speculation ibrs=... bhi=... ibpb=... verw=...
   entry-ibpb=...`); what is still missing is listed in Known debt.
 - **Syscalls.** `int 0x80` (the only gate user code may raise) takes the call

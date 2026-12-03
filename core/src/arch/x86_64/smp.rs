@@ -284,7 +284,10 @@ extern "sysv64" fn processor_main(cpu: usize) -> ! {
     gdt::load(cpu);
     interrupts::install();
     write_msr(CPU_INDEX, cpu as u64);
-    super::protect();
+    if !super::protect() {
+        // Never arrives, so the boot processor counts it offline.
+        super::halt();
+    }
     apic::start_local_timer();
     ARRIVED.store(cpu, Ordering::Release);
     let start = apic::cpu_ticks(cpu);
