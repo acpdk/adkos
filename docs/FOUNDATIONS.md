@@ -105,9 +105,10 @@ Pieces that make this safe and fast:
 
 What still cannot be survived: a bug in the kernel itself, which is why it stays
 small, in Rust and verified where possible; faults in the CPU, RAM or interrupt
-controller, except a core that silently computes wrong results, which periodic
-self-tests find and take out of service (roadmap item 18); and devices that
-hang the bus or have no way to reset. Losing the driver that holds the root file
+controller, including a core that silently computes wrong results (periodic
+self-tests catch some of these and take the core out of service, roadmap item
+18, but not what it corrupted before); and devices that hang the bus or have
+no way to reset. Losing the driver that holds the root file
 system pauses the system until it restarts, instead of crashing it.
 
 ### Native interface
@@ -635,7 +636,7 @@ The debt that puts the pillars at risk is closed before anything else is built.
    every primitive that handles a secret; bus mastering enabled only for a
    device inside a DMA domain, so a device past an IOMMU limit or behind a unit
    that cannot start gets no DMA; devices that can reach each other without the
-   IOMMU (no ACS on the path) put in one domain, ACS enabled where the ports
+   IOMMU (no ACS on the path) put in one domain and given to one driver, ACS enabled where the ports
    offer it, ATS left off, and the frames of a domain that could not be
    cleared kept out of use; and device interrupts only through interrupt
    remapping.
@@ -658,7 +659,7 @@ The whole base on `x86_64`, checked in QEMU.
 12. Measurement first: steps 1 and 2 of the [performance path](#performance-path), the benchmark suite with the energy counter and a warning in CI when a result gets worse, then the CPU features of step 2, each with a generic fallback, and hardware control-flow protection (CET shadow stacks and indirect branch tracking) where the CPU has it.
 13. Deeper verification: a symbolic proof of channel collection, which needs a smaller model than CBMC gets today or another tool. Drivers fuzzed from the device side: a model of a hostile device returns corrupt completions, descriptors and events (NVMe, virtio, xHCI) to each driver, and the oracle is that no client ever gets another client's buffer or data, as [PeriScope](https://ndss-symposium.org/ndss-paper/periscope-an-effective-probing-and-fuzzing-framework-for-the-hardware-os-boundary) does for Linux drivers. Refinement types with Flux on the code as it stands (handle rights, page table and ring invariants), as [TickTock](https://www.cs.virginia.edu/~bjc8c/papers/schuermann25tock.pdf) did for Tock's isolation, since they need no frozen design. Once the kernel design stops changing, Verus for the frame allocator, page tables and IOMMU mappings, as Atmosphere and Asterinas do, and Aeneas with Lean for cryptography and parsers that need full proofs. Creusot and Prusti are not used, being less mature for kernel code. The whole kernel is out of reach (seL4 took about 20 person-years for 9,000 lines designed for the proof); drivers, hardware and configuration stay outside the proofs.
 
-**Exit**: items 5 to 12 done and the symbolic proof of item 13 in CI; every
+**Exit**: items 5 to 12 done and the symbolic proof and device-side driver fuzzing of item 13 in CI; every
 boot scenario passes across the CPU matrix of [Real hardware
 first](#real-hardware-first); the nightly run is clean seven nights in a
 row; the benchmark baseline is recorded; no critical debt is open.
