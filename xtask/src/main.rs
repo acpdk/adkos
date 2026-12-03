@@ -5,6 +5,7 @@ mod idl;
 mod qemu;
 mod scenarios;
 mod size;
+mod slots;
 
 use std::error::Error;
 use std::process::{Command, ExitCode};
@@ -148,10 +149,11 @@ fn test(profile: Profile) -> Result {
     scenarios::run_all(profile)
 }
 
-const VERIFIED: [&str; 9] = [
+const VERIFIED: [&str; 10] = [
     "libs/bootinfo",
     "libs/ring",
     "libs/fs",
+    "libs/gpt",
     "libs/keys",
     "libs/initrd",
     "libs/acpi",
