@@ -113,6 +113,8 @@ impl AmdIommu {
         for register in [COMMAND_HEAD, COMMAND_TAIL, EVENT_HEAD, EVENT_TAIL] {
             hardware.write(register, 0, true);
         }
+        self.command_tail = 0;
+        self.event_head = 0;
         hardware.write(
             CONTROL,
             COMMANDS_ON | EVENT_LOG_ON | COHERENT | ENABLE,
