@@ -293,6 +293,15 @@ kernel stack of the next thread on every switch.
   and boot prints which ones are active (`adkos: protections ...`). The kernel
   never reads user memory through user addresses: it checks each page in the
   process tables and copies it through the physical window.
+- **Speculation.** The boot processor reads CPUID and `IA32_ARCH_CAPABILITIES`
+  and every CPU applies what they ask for (`adkos-kernel::speculation` decides,
+  with host tests): enhanced IBRS (Intel) or automatic IBRS (AMD) so user
+  branch predictions do not steer the kernel, `BHI_DIS_S` against branch
+  history injection, IBPB and a refilled return stack whenever another
+  process's address space is loaded, and VERW before every return to user
+  mode against MDS-class leaks and AMD TSA. Boot prints them
+  (`adkos: speculation ibrs=... bhi=... ibpb=... verw=...`); what is still
+  missing is listed in Known debt.
 - **Syscalls.** `int 0x80` (the only gate user code may raise) takes the call
   number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and
   returns in `rax`; negative values are errors. Only `queue`, `submit` and

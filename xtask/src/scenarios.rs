@@ -331,6 +331,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     }
     session.expect("adkos-boot: starting kernel")?;
     session.expect(protections)?;
+    session.expect("adkos: speculation ibrs=")?;
     session.expect("adkos: hello from the kernel")?;
     if let Some(warning) = session.saw("doesn't support requested feature") {
         return skip(warning, false);
