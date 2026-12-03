@@ -16,7 +16,8 @@ Every rule below answers a real failure of another system; the
   built together as one signed, versioned image. Drivers live in the base
   because they are few, generic and our own; testing them together removes the
   combinations that break other systems. Drivers as separate packages wait
-  until there are third-party drivers.
+  until there are third-party drivers, which ship as capsules
+  ([capsules](capsules.md#drivers-as-capsules)).
 - **Packages**: apps, and later whole environments such as a desktop. A
   package is a signed manifest that lists its blobs by hash, as in Fuchsia.
   Only blobs a machine does not have are downloaded, so deltas come for free
