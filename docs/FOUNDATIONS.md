@@ -105,10 +105,10 @@ Pieces that make this safe and fast:
 
 What still cannot be survived: a bug in the kernel itself, which is why it stays
 small, in Rust and verified where possible; faults in the CPU, RAM or interrupt
-controller, beyond a core that computes wrong results silently, which periodic
-self-tests find and take out of service (roadmap item 18); and devices that hang the bus or have no way to reset. Losing the
-driver that holds the root file system pauses the system until it restarts,
-instead of crashing it.
+controller, except a core that silently computes wrong results, which periodic
+self-tests find and take out of service (roadmap item 18); and devices that
+hang the bus or have no way to reset. Losing the driver that holds the root file
+system pauses the system until it restarts, instead of crashing it.
 
 ### Native interface
 
@@ -550,6 +550,7 @@ An entry is **critical** when software on the machine (any process, a driver or 
 | `adkfs` limits, and format 4 volumes keep an unkeyed directory hash | Minor | Names chosen to collide slow one directory on old volumes only; new ones use a keyed hash | 2 (item 8) |
 | Bulk traffic: one call per `submit`, one disk request in flight, sectors copied for clients without a lane, messages over 4 KiB copied by the kernel, NVMe with one queue | Minor | Throughput only; copies are charged to the sender | 2 (items 5 and 7) |
 | VT-d interrupt remapping only when every unit supports it and lists every I/O APIC | Critical | Without it a driver's device can write the interrupt range and inject interrupts | 1 (item 4) |
+| An IOMMU domain that cannot be cleared (the invalidation times out) only logs it, and the driver's frames are freed anyway | Critical | A device that ignores bus mastering being turned off can still write frames already reused by others; such frames must be kept out of use instead | 1 (item 4) |
 | No PCIe ACS: the kernel neither enables nor checks it, so devices behind one switch, given to different drivers, can send each other DMA that never reaches the IOMMU | Critical | One driver's device can write another device's memory | 1 (item 4) |
 | No hardware control-flow protection (CET, pointer authentication) | Minor | It hardens the `unsafe` core and assembly; no known bug depends on it | 2 (item 12), `aarch64` with item 25 |
 | No time protection: domains of different trust share the last-level cache | Minor | A cache timing channel needs a co-resident attacker and a secret-dependent access; constant-time code closes the known ones | 3 (item 16) |
@@ -635,7 +636,8 @@ The debt that puts the pillars at risk is closed before anything else is built.
    device inside a DMA domain, so a device past an IOMMU limit or behind a unit
    that cannot start gets no DMA; devices that can reach each other without the
    IOMMU (no ACS on the path) put in one domain, ACS enabled where the ports
-   offer it, and ATS left off; and device interrupts only through interrupt
+   offer it, ATS left off, and the frames of a domain that could not be
+   cleared kept out of use; and device interrupts only through interrupt
    remapping.
 
 **Exit**: items 1 to 4 done; every entry in Known debt carries its class,
@@ -654,7 +656,7 @@ The whole base on `x86_64`, checked in QEMU.
 10. Signed, declarative configuration, the same on a headless server and a laptop (the profile of [capsules](capsules.md)); logs and metrics always on, and a remote console as an optional app; a recovery key that can be printed and replaced.
 11. Atomic system updates with A/B images and rollback, packages as blobs addressed by hash, TUF roles with threshold keys, a transparency log and staged rollout, as designed in [updates](updates.md); firmware PCRs sealed through signed policies, encrypted TPM sessions and remote attestation; reproducible builds with vendored host crates. (started: images are signed with a base version and a security floor that the loader enforces, and the loader boots A/B slots with tries and a confirmation from the running system.)
 12. Measurement first: steps 1 and 2 of the [performance path](#performance-path), the benchmark suite with the energy counter and a warning in CI when a result gets worse, then the CPU features of step 2, each with a generic fallback, and hardware control-flow protection (CET shadow stacks and indirect branch tracking) where the CPU has it.
-13. Deeper verification: a symbolic proof of channel collection, which needs a smaller model than CBMC gets today or another tool. Drivers fuzzed from the device side: a model of a hostile device returns corrupt completions, descriptors and events (NVMe, virtio, xHCI) to each driver, and the oracle is that no client ever gets another client's buffer or data, as [Morphuzz](https://www.cs.wm.edu/~smherwig/readings/papers/22-sec-morphuzz.pdf) and [Nyx](https://www.usenix.org/conference/usenixsecurity21/presentation/schumilo) do for other systems. Refinement types with Flux on the code as it stands (handle rights, page table and ring invariants), as [TickTock](https://www.cs.virginia.edu/~bjc8c/papers/schuermann25tock.pdf) did for Tock's isolation, since they need no frozen design. Once the kernel design stops changing, Verus for the frame allocator, page tables and IOMMU mappings, as Atmosphere and Asterinas do, and Aeneas with Lean for cryptography and parsers that need full proofs. Creusot and Prusti are not used, being less mature for kernel code. The whole kernel is out of reach (seL4 took about 20 person-years for 9,000 lines designed for the proof); drivers, hardware and configuration stay outside the proofs.
+13. Deeper verification: a symbolic proof of channel collection, which needs a smaller model than CBMC gets today or another tool. Drivers fuzzed from the device side: a model of a hostile device returns corrupt completions, descriptors and events (NVMe, virtio, xHCI) to each driver, and the oracle is that no client ever gets another client's buffer or data, as [PeriScope](https://ndss-symposium.org/ndss-paper/periscope-an-effective-probing-and-fuzzing-framework-for-the-hardware-os-boundary) does for Linux drivers. Refinement types with Flux on the code as it stands (handle rights, page table and ring invariants), as [TickTock](https://www.cs.virginia.edu/~bjc8c/papers/schuermann25tock.pdf) did for Tock's isolation, since they need no frozen design. Once the kernel design stops changing, Verus for the frame allocator, page tables and IOMMU mappings, as Atmosphere and Asterinas do, and Aeneas with Lean for cryptography and parsers that need full proofs. Creusot and Prusti are not used, being less mature for kernel code. The whole kernel is out of reach (seL4 took about 20 person-years for 9,000 lines designed for the proof); drivers, hardware and configuration stay outside the proofs.
 
 **Exit**: items 5 to 12 done and the symbolic proof of item 13 in CI; every
 boot scenario passes across the CPU matrix of [Real hardware
