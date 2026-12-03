@@ -620,7 +620,8 @@ The debt that puts the pillars at risk is closed before anything else is built.
    block changed or replayed offline is detected:
    a new on-disk format, approved by Ivan.
 4. Complete isolation: KASLR for the physical window, heap and stacks;
-   transient execution mitigations chosen per CPU from `ARCH_CAPABILITIES`
+   transient execution mitigations chosen per CPU from `ARCH_CAPABILITIES` on
+   Intel and from CPUID, family, model and microcode revision on AMD
    (eIBRS or IBRS, IBPB and VERW between domains of different trust, VERW
    before idle on CPUs with TSA, whose microcode must be current, no
    capsules of different trust on SMT siblings at once); constant-time AES
