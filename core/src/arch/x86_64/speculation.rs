@@ -19,6 +19,12 @@ const DE_CFG: u32 = 0xc001_1029;
 const DE_CFG_LFENCE_SERIALIZE: u64 = 1 << 1;
 /// "Genu", the first four bytes of the vendor string in EBX of leaf 0.
 const INTEL_VENDOR: u32 = 0x756e_6547;
+/// "Auth", the first four bytes of the AMD vendor string.
+const AMD_VENDOR: u32 = 0x6874_7541;
+/// Leaf 1, ECX: set when running under a hypervisor.
+const HYPERVISOR: u32 = 1 << 31;
+/// The AMD microcode patch level.
+const PATCH_LEVEL: u32 = 0x8b;
 /// Bits of `ENTRY_WORK`, written as literals in `entry_barrier!` and
 /// `exit_barrier!`.
 const ENTRY_IBPB: u8 = 1;
@@ -230,7 +236,11 @@ fn report() -> CpuReport {
             0
         },
         capabilities: 0,
+        microcode: 0,
     };
+    if leaf_0.ebx == AMD_VENDOR && __cpuid(1).ecx & HYPERVISOR == 0 {
+        report.microcode = u32::try_from(read_msr(PATCH_LEVEL) & 0xffff_ffff).unwrap_or(0);
+    }
     if report.has_capabilities() {
         report.capabilities = read_msr(ARCH_CAPABILITIES);
     }
