@@ -253,7 +253,10 @@ fn check(address: u64, size: u64, write: bool) {
     };
     let mut granule = address & !(GRANULE - 1);
     while granule <= last {
-        // SAFETY: the address is covered, so the shadow of its granule is mapped.
+        if !covered(granule) {
+            return;
+        }
+        // SAFETY: the granule is covered, so its shadow is mapped.
         let value = unsafe { *shadow(granule) };
         let granule_end = granule + (GRANULE - 1);
         let end_in_granule = if last < granule_end {
