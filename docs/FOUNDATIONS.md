@@ -469,8 +469,8 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
   the author's mistakes. The audit looks for bugs, design flaws and bad
   practices and fixes them; looks for ways to make the code smaller and easier
   to read, and for performance and security improvements, and applies them;
-  and removes every comment except the `// SAFETY:` comments that `unsafe`
-  code really needs, kept short. It applies only what is viable and adds value
+  and removes every comment except documentation (`///` and `//!`) and the
+  `// SAFETY:` comments that `unsafe` code really needs, kept short. It applies only what is viable and adds value
   to the project, and does not repeat passes in a loop. Debt the pull request
   adds (a shortcut, a fixed limit or a missing test) is fixed in it or
   recorded in [Known debt](#known-debt) with the reason, and the pull request
