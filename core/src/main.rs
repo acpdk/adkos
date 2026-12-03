@@ -424,6 +424,11 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         let _ = write!(machine, " {name}={}", if enabled { "on" } else { "off" });
     }
     let _ = writeln!(machine);
+    let _ = write!(machine, "adkos: speculation");
+    for (name, state) in arch::speculation() {
+        let _ = write!(machine, " {name}={state}");
+    }
+    let _ = writeln!(machine);
     let hardware = discover(&mut machine, memory, info.acpi_rsdp);
     let _ = adkos_kernel::start(
         &mut machine,

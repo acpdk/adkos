@@ -34,6 +34,10 @@ impl Disk for Memory {
         }
         Ok(())
     }
+
+    fn flush(&mut self) -> Result<(), Error> {
+        if self.1 { Err(Error::BadCall) } else { Ok(()) }
+    }
 }
 
 struct Lent(RefCell<Vec<u8>>);
@@ -86,6 +90,11 @@ fn blocks_move_inline_or_through_the_page_and_only_inside_the_disk() {
         crate::block::answer(&mut disk, none, true, size, &mut data),
         Answer::Size(16)
     );
+    let flush = block::Request::Flush(block::FlushRequest::default());
+    assert_eq!(
+        crate::block::answer(&mut disk, none, true, flush, &mut data),
+        Answer::Flushed
+    );
     let lend = block::Request::Buffer(block::BufferRequest::default().with_memory(Handle(9)));
     assert_eq!(
         crate::block::answer(&mut disk, none, false, lend, &mut data),
@@ -136,6 +145,10 @@ fn blocks_move_inline_or_through_the_page_and_only_inside_the_disk() {
         crate::block::answer(&mut disk, none, false, read(0, 1), &mut data),
         failed
     );
+    assert_eq!(
+        crate::block::answer(&mut disk, none, false, flush, &mut data),
+        failed
+    );
 }
 
 struct Volume(Vec<[u8; BLOCK]>);
@@ -148,6 +161,10 @@ impl Device for &mut Volume {
 
     fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
         self.0[usize::try_from(block).unwrap()] = *data;
+        true
+    }
+
+    fn flush(&mut self) -> bool {
         true
     }
 }
