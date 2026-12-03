@@ -4,6 +4,7 @@
 extern crate alloc;
 
 pub mod amd_iommu;
+pub mod cores;
 pub mod iommu;
 mod memory;
 pub mod pci;
