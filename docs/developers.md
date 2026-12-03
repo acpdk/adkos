@@ -69,8 +69,8 @@ ordinary host process and serves its routed protocols in the same process.
 - **At run time**: opening a protocol the profile did not route fails because
   it is absent from the namespace, and a refused call names the right and the
   reason (not in the manifest or refused by the user). The development console
-  prints it in full. On a production profile the error carries only the code, so it tells an attacker
-  nothing about the profile.
+  prints it in full. On a production profile the error carries only the code,
+  so it tells an attacker nothing about the profile.
 
 ### 3. Templates
 
