@@ -308,6 +308,10 @@ fn rename(tree: &mut Tree, from: &str, to: &str) -> Result<(), Error> {
 }
 
 fn write_at(contents: &mut Vec<u8>, offset: u64, data: &[u8]) {
+    // Writing nothing changes nothing, even past the end.
+    if data.is_empty() {
+        return;
+    }
     let offset = usize::try_from(offset).unwrap();
     if contents.len() < offset + data.len() {
         contents.resize(offset + data.len(), 0);
