@@ -451,6 +451,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
   them; and removes every comment except the `// SAFETY:` comments that
   `unsafe` code really needs, kept short. It applies only what is viable and
   adds value to the project, and does not repeat passes in a loop.
+- An attacker review runs every week on `main` and on every pull request that touches the trusted core or a parser of untrusted input: a fresh agent that sees only the code tries to break isolation, capabilities, quotas, parsers and the chain of trust, and a finding counts only with a reproducer that fails ([attacker review](attacker.md)).
 
 ## Known debt
 
