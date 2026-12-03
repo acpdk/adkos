@@ -13,6 +13,7 @@ const BHI_CTRL: u32 = 1 << 4;
 /// CPUID leaf `0x8000_0008`, EBX.
 const AMD_IBPB: u32 = 1 << 12;
 /// CPUID leaf `0x8000_0021`, EAX.
+const LFENCE_ALWAYS_SERIALIZING: u32 = 1 << 2;
 const VERW_CLEAR: u32 = 1 << 5;
 const AUTOMATIC_IBRS: u32 = 1 << 8;
 const SRSO_NO: u32 = 1 << 29;
@@ -78,6 +79,9 @@ pub struct Mitigations {
     pub predictor_barrier: PredictorBarrier,
     /// VERW clears CPU buffers before every return to user mode.
     pub clear_buffers: bool,
+    /// The entry barrier's LFENCE stops speculation only once `DE_CFG` makes
+    /// it dispatch serializing, which AMD before Zen 3 leaves to software.
+    pub serialize_lfence: bool,
 }
 
 /// Where IBPB runs.
@@ -115,12 +119,16 @@ impl Mitigations {
             } else {
                 PredictorBarrier::OnSwitch
             };
+        let serialize_lfence = predictor_barrier == PredictorBarrier::OnSwitchAndEntry
+            && RETBLEED_FAMILIES.contains(&family)
+            && report.extended_21_eax & LFENCE_ALWAYS_SERIALIZING == 0;
         Self {
             branch_restriction,
             branch_history: report.leaf_7_2_edx & BHI_CTRL != 0,
             predictor_barrier,
             clear_buffers: report.leaf_7_edx & MD_CLEAR != 0
                 || report.extended_21_eax & VERW_CLEAR != 0,
+            serialize_lfence,
         }
     }
 
@@ -155,6 +163,7 @@ mod tests {
                 branch_history: false,
                 predictor_barrier: PredictorBarrier::Missing,
                 clear_buffers: false,
+                serialize_lfence: false,
             }
         );
         assert_eq!(mitigations.spec_ctrl(), 0);
@@ -291,6 +300,21 @@ mod tests {
             })
             .predictor_barrier,
             PredictorBarrier::OnSwitch
+        );
+    }
+
+    #[test]
+    fn lfence_is_made_serializing_only_where_the_entry_barrier_needs_it() {
+        assert!(amd(BULLDOZER, 0).serialize_lfence);
+        assert!(amd(ZEN_2, 0).serialize_lfence);
+        assert!(!amd(ZEN_2, LFENCE_ALWAYS_SERIALIZING).serialize_lfence);
+        assert!(!amd(ZEN_4, AUTOMATIC_IBRS).serialize_lfence);
+        assert!(
+            !Mitigations::for_cpu(CpuReport {
+                leaf_1_eax: ZEN_2,
+                ..CpuReport::default()
+            })
+            .serialize_lfence
         );
     }
 

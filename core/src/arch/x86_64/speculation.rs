@@ -13,6 +13,8 @@ const ARCH_CAPABILITIES: u32 = 0x10a;
 const PRED_CMD_IBPB: u64 = 1;
 const EFER_AUTOMATIC_IBRS: u64 = 1 << 21;
 const EXTENDED: u32 = 0x8000_0000;
+const DE_CFG: u32 = 0xc001_1029;
+const DE_CFG_LFENCE_SERIALIZE: u64 = 1 << 1;
 
 /// Clears CPU buffers with VERW when the interrupt frame at `rsp` returns to
 /// user mode and the CPU needs it. Changes only the flags, which `iretq`
@@ -75,6 +77,7 @@ static BRANCH_RESTRICTION: AtomicU8 = AtomicU8::new(0);
 static BRANCH_HISTORY: AtomicBool = AtomicBool::new(false);
 static SPEC_CTRL_VALUE: AtomicU64 = AtomicU64::new(0);
 static PREDICTOR_BARRIER: AtomicBool = AtomicBool::new(false);
+static SERIALIZE_LFENCE: AtomicBool = AtomicBool::new(false);
 
 /// Decides on the boot processor what every CPU applies, so all of them agree.
 pub(super) fn detect() {
@@ -92,10 +95,23 @@ pub(super) fn detect() {
         Ordering::Relaxed,
     );
     CLEAR_BUFFERS.store(mitigations.clear_buffers, Ordering::Relaxed);
+    // Without a serializing LFENCE a mispredicted check could skip the
+    // barrier, so a CPU that keeps the bit clear is reported without it.
+    let serializing = !mitigations.serialize_lfence || serialize_lfence();
+    SERIALIZE_LFENCE.store(mitigations.serialize_lfence, Ordering::Relaxed);
     ENTRY_BARRIER.store(
-        mitigations.predictor_barrier == PredictorBarrier::OnSwitchAndEntry,
+        mitigations.predictor_barrier == PredictorBarrier::OnSwitchAndEntry && serializing,
         Ordering::Relaxed,
     );
+}
+
+/// Makes LFENCE dispatch serializing and says whether the CPU kept the bit.
+fn serialize_lfence() -> bool {
+    let value = read_msr(DE_CFG);
+    if value & DE_CFG_LFENCE_SERIALIZE == 0 {
+        write_msr(DE_CFG, value | DE_CFG_LFENCE_SERIALIZE);
+    }
+    read_msr(DE_CFG) & DE_CFG_LFENCE_SERIALIZE != 0
 }
 
 fn report() -> CpuReport {
@@ -128,6 +144,9 @@ fn report() -> CpuReport {
 
 /// Turns on, on this CPU, what `detect` chose.
 pub(super) fn apply() {
+    if SERIALIZE_LFENCE.load(Ordering::Relaxed) {
+        serialize_lfence();
+    }
     let spec_ctrl = SPEC_CTRL_VALUE.load(Ordering::Relaxed);
     if spec_ctrl != 0 {
         write_msr(SPEC_CTRL, spec_ctrl);

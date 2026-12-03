@@ -317,7 +317,10 @@ kernel stack of the next thread on every switch.
   and 0x1a, unless the CPU reports `SRSO_NO` or `SRSO_USER_KERNEL_NO`), IBPB
   also runs on every entry from user mode, before the kernel's first return;
   it costs a few thousand cycles per system call and interrupt from user
-  mode, because return thunks need a compiler option stable Rust lacks. Boot
+  mode, because return thunks need a compiler option stable Rust lacks. On
+  the Retbleed families without `LFENCE_ALWAYS_SERIALIZING` the kernel sets
+  `DE_CFG` bit 1 so the barrier's LFENCE stops speculation, and leaves entry
+  IBPB off if the CPU does not keep the bit. Boot
   prints them (`adkos: speculation ibrs=... bhi=... ibpb=... verw=...
   entry-ibpb=...`); what is still missing is listed in Known debt.
 - **Syscalls.** `int 0x80` (the only gate user code may raise) takes the call
