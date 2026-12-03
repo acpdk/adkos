@@ -959,7 +959,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     Ok(())
 }
 
-/// A volume that refuses the attempt counter must refuse the guess too.
+/// Filling the volume must not stop failed passwords being counted.
 fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).boot()?;
     session.sees("adkos: process 18 says users ok tpm=no")?;
@@ -971,11 +971,19 @@ fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
     }
     session.type_serial("help /dev\r")?;
     session.expect("fields: name kind base count")?;
-    for _ in 0..5 {
-        session.type_serial("do /user/ana unlock wrong\r")?;
-        session.expect("adkos: process 9 says error: too many attempts, wait")?;
+    session.type_serial("do /user/ana unlock a\rdo /user/ana unlock b\rdo /user/ana unlock c\rdo /user/ana unlock d\r")?;
+    for line in [
+        "error: wrong password",
+        "error: wrong password",
+        "error: wrong password",
+        "error: too many attempts, wait",
+    ] {
+        session.expect(&format!("adkos: process 9 says {line}"))?;
     }
-    session.reject("error: wrong password")
+    thread::sleep(Duration::from_millis(1500));
+    session.type_serial("do /user/ana unlock hunter2\r")?;
+    session.expect("adkos: process 9 says unlocked ana")?;
+    Ok(())
 }
 
 type Attempt<'a> = (u32, [u8; 64], &'a [[u8; 64]], &'a str);
