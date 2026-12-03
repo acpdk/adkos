@@ -229,7 +229,12 @@ impl Tpm {
     }
 
     fn primary(&mut self) -> Result<adkos_tpm::Primary, Failure> {
-        adkos_tpm::primary_key(&self.call(&adkos_tpm::primary())?).map_err(|_| "refused")
+        let answer = self.call(&adkos_tpm::primary())?;
+        let handle = adkos_tpm::handle(&answer).map_err(|_| "refused")?;
+        adkos_tpm::primary_key(&answer).map_err(|_| {
+            let _ = self.call(&adkos_tpm::flush(handle));
+            "bad tpm key"
+        })
     }
 
     fn release(&mut self, sealed: &[u8]) -> Result<[u8; SECRET], Failure> {
@@ -294,7 +299,11 @@ impl Tpm {
         let fresh = Self::fresh::<{ adkos_tpm::NONCE }>()?;
         let (share, salt) = Self::share(&primary.point)?;
         let started = self.call(&adkos_tpm::session(primary.handle, &nonce, &share))?;
-        let (handle, theirs) = adkos_tpm::started(&started).map_err(|_| "refused")?;
+        let handle = adkos_tpm::handle(&started).map_err(|_| "refused")?;
+        let Ok((_, theirs)) = adkos_tpm::started(&started) else {
+            let _ = self.call(&adkos_tpm::flush(handle));
+            return Err("refused");
+        };
         let session = adkos_tpm::Session {
             handle,
             key: adkos_tpm::session_key(&salt, theirs, &nonce),
@@ -328,15 +337,15 @@ impl Tpm {
     }
 
     /// An ephemeral ECDH share and its salt, drawing again in the rare case
-    /// that the random secret is not below the group order.
+    /// that the random secret is not below the group order; a point off the
+    /// curve fails every draw.
     fn share(point: &[u8; 64]) -> Result<([u8; 64], [u8; adkos_tpm::DIGEST]), Failure> {
         for _ in 0..4 {
-            let ephemeral = Self::fresh::<32>()?;
-            if adkos_crypto::p256_public(&ephemeral).is_some() {
-                return adkos_tpm::salt(&ephemeral, point).ok_or("bad tpm key");
+            if let Some(share) = adkos_tpm::salt(&Self::fresh::<32>()?, point) {
+                return Ok(share);
             }
         }
-        Err("entropy")
+        Err("bad tpm key")
     }
 
     fn random(&mut self, out: &mut [u8]) -> Result<(), Failure> {

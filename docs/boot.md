@@ -634,9 +634,15 @@ command under the session key, which covers the request to encrypt, and
 `users` checks the HMAC of the answer before decrypting it. When sealing,
 `users` appends the primary's name to the blob; before every unseal it refuses
 a blob without one or a primary whose name differs, so a device on the bus
-cannot answer with its own key. Blobs sealed before this are refused and must
-be sealed again. Sealing itself still sends the new secret in clear, once,
-when the machine or the volume is set up.
+cannot stand in for the TPM's key. This closes passive sniffing of the bus and
+a device that answers for the TPM. It does not stop an active attacker on the
+bus of a discrete TPM who sends commands of their own: the policy needs no
+secret, only the right PCRs, so they can unseal through their own session
+before PCR 15 is capped, or after a TPM reset with PCR 12 replayed. User files
+stay behind their passwords. Blobs sealed before pinning are refused: a machine
+or volume sealed with one gets a new machine secret, and what was encrypted
+under the old one, the volume and the users, is lost. Sealing itself still
+sends the new secret in clear, once, when the machine or the volume is set up.
 
 `files` asks `users` for the volume key before mounting, with one call of the
 `volume` protocol of `idl/volume.adl` (`none`, `new` or `open`):

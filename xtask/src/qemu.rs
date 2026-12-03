@@ -161,6 +161,11 @@ impl Machine {
         sibling(&self.esp, "scratch.img")
     }
 
+    /// Where swtpm keeps the TPM's state between boots.
+    pub fn tpm_state(&self) -> PathBuf {
+        sibling(&self.esp, "tpm")
+    }
+
     /// Boots from the scratch disk a previous boot left, instead of a new one.
     pub fn kept_disk(self) -> Self {
         Self { kept: true, ..self }

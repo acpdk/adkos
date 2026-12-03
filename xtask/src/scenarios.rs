@@ -944,9 +944,20 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
         }
     }
     drop(session);
+    reboots_with_the_same_and_a_new_tpm(esp)
+}
+
+/// The sealed machine secret opens the volume again on the same TPM, and is
+/// refused once the TPM's primary key changes.
+fn reboots_with_the_same_and_a_new_tpm(esp: &Path) -> Result {
     let mut again = Machine::new(esp.to_path_buf()).tpm().kept_disk().boot()?;
     again.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2047 formatted=no encrypted=yes")?;
     again.sees("adkos: process 18 says users ok tpm=yes")?;
+    drop(again);
+    let other = Machine::new(esp.to_path_buf()).tpm().kept_disk();
+    fs::remove_dir_all(other.tpm_state())?;
+    let mut other = other.boot()?;
+    other.sees("adkos: process 18 says users unavailable reason=tpm key changed")?;
     Ok(())
 }
 

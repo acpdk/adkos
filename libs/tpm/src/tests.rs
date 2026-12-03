@@ -194,6 +194,18 @@ fn the_salt_session_key_and_mask_match_the_specification() {
         unsealed(&answer(&cipher, 0), &session, &ours),
         Err(MALFORMED)
     );
+    let mut short = answer(&cipher, ENCRYPT);
+    short.pop();
+    let len = u32::try_from(short.len()).unwrap().to_be_bytes();
+    short[2..6].copy_from_slice(&len);
+    let last = short.len() - 32;
+    short[last] = 0x1f;
+    assert_eq!(unsealed(&short, &session, &ours), Err(MALFORMED));
+    let mut trailing = answer(&cipher, ENCRYPT);
+    trailing.push(0);
+    let len = u32::try_from(trailing.len()).unwrap().to_be_bytes();
+    trailing[2..6].copy_from_slice(&len);
+    assert_eq!(unsealed(&trailing, &session, &ours), Err(MALFORMED));
     let mut flipped = cipher.clone();
     flipped[0] ^= 1;
     assert_eq!(

@@ -40,6 +40,10 @@ pub const DIGEST: usize = 32;
 /// A name: the name algorithm and the digest of the public area.
 pub const NAME: usize = 2 + DIGEST;
 pub const NONCE: usize = 16;
+/// The size of an auth area with a session handle, a nonce, the attributes and
+/// an HMAC.
+const ENCRYPTED_AUTH: u32 = 4 + (2 + 16) + 1 + (2 + 32);
+const _: () = assert!(NONCE == 16 && DIGEST == 32);
 
 #[derive(Debug)]
 struct Command(Vec<u8>);
@@ -78,7 +82,7 @@ impl Command {
 
     fn encrypted(self, session: &Session, nonce: &[u8; NONCE], cp_hash: &[u8]) -> Self {
         let proof = hmac(&session.key, &[cp_hash, nonce, &session.nonce, &[ENCRYPT]]);
-        self.u32(u32::try_from(4 + 2 + NONCE + 1 + 2 + DIGEST).unwrap_or(0))
+        self.u32(ENCRYPTED_AUTH)
             .u32(session.handle)
             .sized(nonce)
             .u8(ENCRYPT)
@@ -407,9 +411,7 @@ pub fn primary_key(response: &[u8]) -> Result<Primary, u32> {
     if !unique.0.is_empty() {
         return Err(MALFORMED);
     }
-    let mut name = [0; NAME];
-    name[..2].copy_from_slice(&SHA256.to_be_bytes());
-    name[2..].copy_from_slice(&adkos_crypto::sha256(area));
+    let name = name(area);
     Ok(Primary {
         handle,
         name,
@@ -465,10 +467,16 @@ pub fn unpin(blob: &[u8]) -> Option<(&[u8], [u8; NAME], &[u8])> {
     let public = reader.sized()?;
     let object = &blob[..blob.len() - reader.0.len()];
     let pinned = reader.sized().filter(|name| name.len() == NAME)?;
+    let name = name(public);
+    reader.0.is_empty().then_some((object, name, pinned))
+}
+
+/// The name of an object: the name algorithm and the digest of its public area.
+fn name(public: &[u8]) -> [u8; NAME] {
     let mut name = [0; NAME];
     name[..2].copy_from_slice(&SHA256.to_be_bytes());
     name[2..].copy_from_slice(&adkos_crypto::sha256(public));
-    reader.0.is_empty().then_some((object, name, pinned))
+    name
 }
 
 fn hmac(key: &[u8], parts: &[&[u8]]) -> [u8; DIGEST] {
