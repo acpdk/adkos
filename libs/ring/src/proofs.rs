@@ -1,6 +1,7 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use super::{DATA, HEAD, LOCK, Ring, TAIL};
+use super::Ring;
+use super::ring::{DATA, HEAD, LOCK, TAIL};
 
 const WORDS: usize = DATA + 4;
 const LONGEST: usize = 8;

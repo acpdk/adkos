@@ -14,7 +14,8 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_kernel::Fault;
 pub use apic::{
-    id as apic_id, message_address, start_timer, ticks, usage, wait_for_interrupt, x2apic,
+    id as apic_id, initial_id as initial_apic_id, message_address, start_timer, ticks, usage,
+    wait_for_interrupt, x2apic,
 };
 pub use context::{enable_interrupts, initial_frame, switch};
 pub use interrupts::{claim as claim_vector, take as take_interrupt};

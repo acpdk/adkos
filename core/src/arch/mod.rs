@@ -5,8 +5,8 @@ mod x86_64;
 pub use x86_64::{
     AddressSpace, LARGE, MAX_CPUS, PAGE, Serial, apic_id, claim_vector, clear_frame, cpu,
     disable_interrupts, enable_interrupts, enter_user, flush_frame, halt, hardware_random, init,
-    initial_frame, inject, leave_user, map_page, map_registers, message_address, physical_window,
-    port_in, port_out, protections, random, restore_interrupts, set_kernel_stack, set_root,
-    share_kernel_half, start_processors, start_timer, switch, take_interrupt, ticks, usage,
-    wait_for_interrupt, x2apic,
+    initial_apic_id, initial_frame, inject, leave_user, map_page, map_registers, message_address,
+    physical_window, port_in, port_out, protections, random, restore_interrupts, set_kernel_stack,
+    set_root, share_kernel_half, start_processors, start_timer, switch, take_interrupt, ticks,
+    usage, wait_for_interrupt, x2apic,
 };

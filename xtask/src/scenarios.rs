@@ -21,9 +21,9 @@ fn amd_iommu() -> &'static str {
         .args(["-device", "amd-iommu,help"])
         .output();
     if help.is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains("dma-remap")) {
-        "amd-iommu,dma-remap=on"
+        "amd-iommu,intremap=on,dma-remap=on"
     } else {
-        "amd-iommu"
+        "amd-iommu,intremap=on"
     }
 }
 
@@ -100,6 +100,7 @@ const SCENARIOS: [(&str, Check); 24] = [
         boots(
             Machine::new(esp.to_path_buf())
                 .cpus(2)
+                .option("-machine", "kernel-irqchip=split")
                 .option("-device", amd_iommu())
                 .option("-device", "edu")
                 .nvme(),
@@ -324,8 +325,7 @@ fn loads_kernel(session: &mut Session, rdrand: bool, huge_pages: bool) -> Result
 
 fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     let memory_mib = machine.memory_mib();
-    let remapping = machine.uses(IOMMU);
-    let iommu = remapping || machine.uses(amd_iommu());
+    let iommu = machine.uses(IOMMU) || machine.uses(amd_iommu());
     let disk = if machine.uses("nvme") {
         "nvme"
     } else if machine.uses("ide-hd") {
@@ -401,7 +401,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     } else {
         2
     };
-    starts_drivers(&mut session, (iommu, remapping), disk, legacy)?;
+    starts_drivers(&mut session, iommu, disk, legacy)?;
     uses_the_console(&mut session)?;
     uses_the_network(&mut session)?;
     stays_idle(&mut session)?;
@@ -421,12 +421,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     }
 }
 
-fn starts_drivers(
-    session: &mut Session,
-    (iommu, remapping): (bool, bool),
-    disk: &str,
-    legacy: usize,
-) -> Result {
+fn starts_drivers(session: &mut Session, iommu: bool, disk: &str, legacy: usize) -> Result {
     let blocks = 2;
     let started = session.expect(&format!(
         "adkos: drivers started display=yes blocks={blocks} net=yes pci="
@@ -437,9 +432,7 @@ fn starts_drivers(
     }
     let isolated = if iommu {
         session.sees("adkos: iommu units=1 active=yes")?;
-        if remapping {
-            session.sees("adkos: interrupt remapping=yes")?;
-        }
+        session.sees("adkos: interrupt remapping=yes")?;
         session.sees("adkos: iommu mapped dma=yes stray dma blocked=yes")?;
         blocks + 1
     } else {

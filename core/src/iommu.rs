@@ -95,10 +95,35 @@ impl Engine {
         }
     }
 
-    const fn intel(&mut self) -> Option<&mut Iommu> {
+    fn can_remap(&self, x2apic: bool) -> bool {
         match self {
-            Self::Intel(iommu) => Some(iommu),
-            Self::Amd(_) => None,
+            Self::Intel(iommu) => iommu.can_remap(x2apic),
+            Self::Amd(_) => AmdIommu::can_remap(arch::initial_apic_id()),
+        }
+    }
+
+    fn start_remapping(&mut self, unit: &mut Unit, x2apic: bool) -> Result<(), Error> {
+        match self {
+            Self::Intel(iommu) => iommu.start_remapping(unit, x2apic),
+            Self::Amd(iommu) => iommu.start_remapping(unit, arch::initial_apic_id()),
+        }
+    }
+
+    fn remap(
+        &mut self,
+        unit: &mut Unit,
+        source: u16,
+        vector: u8,
+        level: bool,
+    ) -> Result<Option<u64>, Error> {
+        match self {
+            Self::Intel(iommu) if iommu.remapping() => iommu
+                .remap(unit, vector, source, vector, arch::apic_id(), level)
+                .map(|handle| Some(u64::from(handle))),
+            Self::Amd(iommu) if iommu.remapping() => iommu
+                .remap(unit, source, vector, arch::apic_id())
+                .map(|()| None),
+            _ => Ok(None),
         }
     }
 }
@@ -250,7 +275,7 @@ pub fn start_amd(scope: &AmdUnit) -> bool {
                 .map(|&(first, last)| first..=last)
                 .collect(),
         },
-        io_apics: Vec::new(),
+        io_apics: scope.io_apics.iter().flatten().copied().collect(),
     });
     true
 }
@@ -326,19 +351,16 @@ pub fn start_remapping(io_apics: impl Iterator<Item = u8>) -> bool {
     });
     if units.is_empty()
         || !listed
-        || !units.iter().all(
-            |remapper| matches!(&remapper.engine, Engine::Intel(iommu) if iommu.can_remap(x2apic)),
-        )
+        || !units
+            .iter()
+            .all(|remapper| remapper.engine.can_remap(x2apic))
     {
         return false;
     }
     units
         .iter_mut()
         .fold(true, |started, Remapper { engine, unit, .. }| {
-            engine
-                .intel()
-                .is_some_and(|iommu| iommu.start_remapping(unit, x2apic).is_ok())
-                && started
+            engine.start_remapping(unit, x2apic).is_ok() && started
         })
 }
 
@@ -349,11 +371,7 @@ fn remap(
     level: bool,
 ) -> Result<Option<u64>, Error> {
     let Remapper { engine, unit, .. } = remapper;
-    let Some(iommu) = engine.intel().filter(|iommu| iommu.remapping()) else {
-        return Ok(None);
-    };
-    let handle = iommu.remap(unit, vector, source, vector, arch::apic_id(), level);
-    handle.map(|handle| Some(u64::from(handle)))
+    engine.remap(unit, source, vector, level)
 }
 
 pub fn message_address(pci: &Pci, vector: u8) -> Option<u64> {

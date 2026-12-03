@@ -1284,7 +1284,8 @@ impl System {
         let port = u16::try_from(offset)
             .ok()
             .filter(|&offset| offset.is_multiple_of(width.into()))
-            .filter(|&offset| offset + u16::from(width) <= count)
+            .filter(|&offset| u32::from(offset) + u32::from(width) <= u32::from(count))
+            .filter(|&offset| u32::from(base) + u32::from(offset) + u32::from(width) <= 0x1_0000)
             .map(|offset| base + offset)
             .ok_or(Error::BadAddress)?;
         match value {
