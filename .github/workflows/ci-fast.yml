@@ -1,5 +1,5 @@
 # GitHub-hosted runner (free and unlimited in a public repository).
-# Optional self-hosted runner: docs/runner.md.
+# See docs/runner.md.
 name: ci-fast
 
 on:
