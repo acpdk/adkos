@@ -839,6 +839,13 @@ impl System {
             return Err(Error::TimedOut);
         }
         self.waiting.insert(call.id, objects);
+        if self
+            .processes
+            .get(&call.id)
+            .is_some_and(|process| !process.revoked.is_empty())
+        {
+            self.wakes.push(call.id);
+        }
         Ok(None)
     }
 

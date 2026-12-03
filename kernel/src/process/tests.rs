@@ -2663,3 +2663,30 @@ fn a_blocked_process_wakes_to_close_its_expired_mapping() {
     call(&mut system, &mut user, B, call::VERSION, [0; 4]);
     assert_eq!(system.wakes(), [A]);
 }
+
+#[test]
+fn a_wait_right_after_its_mapping_expires_wakes_at_once_to_close_it() {
+    let (mut system, mut user) = expiring();
+    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let lent = call(
+        &mut system,
+        &mut user,
+        A,
+        call::DUPLICATE,
+        [memory, Rights::ALL.0, 100, 0],
+    );
+    call(&mut system, &mut user, A, call::MAP, [lent, 0, 0x6000, 0]);
+    call(&mut system, &mut user, A, call::CLOSE, [lent, 0, 0, 0]);
+    user.now = 10;
+    assert_eq!(
+        wait(&mut system, &mut user, A, &[1], FOREVER),
+        Outcome::Block(FOREVER)
+    );
+    assert_eq!(system.wakes(), [A]);
+    assert_eq!(
+        wait(&mut system, &mut user, A, &[1], FOREVER),
+        Outcome::Block(FOREVER)
+    );
+    assert_eq!(user.unmapped, [(0x5000_0000, 1)]);
+    assert!(system.wakes().is_empty());
+}
