@@ -553,7 +553,7 @@ An entry is **critical** when software on the machine (any process, a driver or 
 | Handle expiry is not an exact cutoff, its sweep runs inside the timer interrupt, and `Shared` cannot tell an expiring handle | Minor | A revoked mapping lives at most one more call or tick; the sweep costs latency and the fault hits only the program that mapped the handle | 2 (item 7) |
 | Protocols outside the IDL, one handle per message, untyped handles, everything at API level 0 | Minor | Hand-written parsers are older, not known to be wrong; fuzzing covers the IDL ones | 2 (item 6) |
 | TPM bus: the machine secret is unsealed in clear over the bus | Minor | A probe on a discrete TPM needs the machine in hand; user files stay behind their password | 2 (item 11) |
-| Disk integrity: AES-XTS hides data but does not authenticate it | Minor | Changing or replaying blocks needs the disk in hand; the fix is a new on-disk format, which Ivan decides | 2 (item 8) |
+| Disk integrity: AES-XTS hides data but does not authenticate it | Minor | Changing or replaying blocks needs the disk in hand; Ivan chose to close it in stage 1 anyway, with a new on-disk format | 1 (item 3) |
 | Firmware: the seal covers our signing key and PCR 15, not the firmware PCRs (PKfail, LogoFAIL) | Minor | It needs a firmware flaw and a way to reach the firmware, outside the base's own sealed chain | 2 (item 11) |
 | Supply chain: host crates fetched from crates.io (as the 2026 `arrayref` compromise showed) | Minor | It reaches the build, not a running machine; `cargo deny` checks sources and advisories | 2 (item 11) |
 | Rowhammer on DDR4 and DDR5 despite TRR | Minor | No operating system fixes it alone; it needs ECC, which the platform reports | 4 (item 18) |
@@ -613,7 +613,11 @@ The debt that puts the pillars at risk is closed before anything else is built.
    charged to a budget; file mapping copies charged to the reader.
 3. Flush in `block` and its drivers, and the `adkfs` journal ordered by it, so
    that a power loss with the disk's write cache on cannot corrupt a volume;
-   the property tests then let writes land in any order between flushes.
+   the property tests then let writes land in any order between flushes;
+   and authenticated data and metadata (a hash tree whose root is sealed, or
+   AEAD with a counter per block), so any block changed or replayed offline is
+   detected:
+   a new on-disk format, approved by Ivan.
 4. Complete isolation: KASLR for the physical window, heap and stacks;
    transient execution mitigations chosen per CPU from `ARCH_CAPABILITIES`
    (eIBRS or IBRS, IBPB and VERW between domains of different trust, no
@@ -635,7 +639,7 @@ The whole base on `x86_64`, checked in QEMU.
 5. Bulk driver traffic: lanes already carry block and socket traffic, disk requests move up to a page, and `files` caches whole pages; batched system calls in the user runtime, several requests in flight per client and multiple queues per device remain. NVMe queues per CPU wait for threads in user space, since today one single-threaded driver serves one client.
 6. IDL for every system protocol, with a stable binary encoding and API levels; the base for native apps and for other languages later. (started: the format in [wire.md](wire.md), its runtime `libs/wire`, and `cargo xtask idl`, which generates `libs/proto` and is checked by `ci-fast`; `echo`, `file`, `account`, `volume`, `screen`, `input`, `socket`, `block` and `lane` run on it, each channel keeps the level its `hello` chose, and `device` and the unserved device classes are defined; the rest move to it one at a time.)
 7. Memory: large pages for DMA buffers, file mappings backed by the page cache itself rather than a copy, freed heap memory returned whatever its size, fewer fragments, zero-copy transfer of large messages, and handle expiry by a timer per deadline rather than a sweep inside the timer interrupt, with mappings closed at the deadline and the expiry visible to `Shared`.
-8. `adkfs` on top of the page cache, with read-ahead on sequential access; authenticated metadata against offline tampering is a new on-disk format, for Ivan to decide.
+8. `adkfs` on top of the page cache, with read-ahead on sequential access.
 9. TLS in the base, as security rather than an application: links between nodes, updates and device sync.
 10. Signed, declarative configuration, the same on a headless server and a laptop (the profile of [capsules](capsules.md)); logs and metrics always on, and a remote console as an optional app; a recovery key that can be printed and replaced.
 11. Atomic system updates with A/B images and rollback, packages as blobs addressed by hash, TUF roles with threshold keys, a transparency log and staged rollout, as designed in [updates](updates.md); firmware PCRs sealed through signed policies, encrypted TPM sessions and remote attestation; reproducible builds with vendored host crates. (started: images are signed with a base version and a security floor that the loader enforces, and the loader boots A/B slots with tries and a confirmation from the running system.)
