@@ -230,3 +230,28 @@ fn finishing_message_interrupts_unmasks_or_turns_them_off() {
         assert_eq!(platform.config[&at(&pci, 0x60)], expected);
     }
 }
+
+#[test]
+fn a_capability_that_runs_past_config_space_is_not_used() {
+    let pci = function(0, 4, 0);
+    let walk = |last: u32, capability: u32| {
+        let mut platform = config_space(&[
+            (pci, 0x04, 0x0010_0000, 0),
+            (pci, 0x34, 0x40, 0),
+            (pci, 0x40, 0x0001 | last << 8, 0),
+            (pci, last, capability, 0),
+            (pci, last + 4, 0, 0),
+            (pci, 0x10, 0xfebd_1000, 0),
+        ]);
+        (
+            pci::message_interrupts(&mut platform, &pci),
+            pci::message_capability(&mut platform, &pci),
+        )
+    };
+    assert_eq!(walk(0xfc, 0x0011), (None, None));
+    assert_eq!(walk(0xf4, 0x0011), (Some((0xf4, 0xfebd_1000)), None));
+    assert_eq!(walk(0xf8, 0x0005), (None, None));
+    assert_eq!(walk(0xf4, 0x0005), (None, Some(0xf4)));
+    assert_eq!(walk(0xf4, 0x0080_0005), (None, None));
+    assert_eq!(walk(0xf0, 0x0080_0005), (None, Some(0xf0)));
+}
