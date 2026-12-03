@@ -48,6 +48,7 @@ global_asm!(
     "xor r13d, r13d",
     "xor r14d, r14d",
     "xor r15d, r15d",
+    super::speculation::clear_buffers!(),
     "iretq",
     ".global adkos_leave_user",
     "adkos_leave_user:",
@@ -76,11 +77,14 @@ global_asm!(
     "add rsp, 8",
     "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rdi", "pop rsi", "pop rdx", "pop rcx",
+    super::speculation::clear_buffers!(),
     "iretq",
     data = const USER_DATA,
     code = const USER_CODE,
     flags = const USER_FLAGS,
     dispatch = sym crate::user::dispatch,
+    clear = sym super::speculation::CLEAR_BUFFERS,
+    selector = sym super::speculation::DATA_SELECTOR,
 );
 
 unsafe extern "sysv64" {
@@ -109,6 +113,9 @@ pub fn set_root(root: u64) {
     if root_table() != root {
         // SAFETY: every root shares the kernel half, so the running code stays mapped.
         unsafe { core::arch::asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags)) };
+        if root != KERNEL_ROOT.load(Ordering::Relaxed) {
+            super::speculation::barrier();
+        }
     }
 }
 
