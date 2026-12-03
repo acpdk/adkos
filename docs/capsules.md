@@ -2,7 +2,7 @@
 
 How everything above the base is built, started and confined: apps, desktops,
 services and drivers. This is a design: nothing here is built yet beyond what
-[FOUNDATIONS](FOUNDATIONS.md) lists as done (handles with rights, quotas lent by
+the [roadmap](roadmap.md#done) lists as done (handles with rights, quotas lent by
 the parent, the powerbox, the trusted confirmation, isolated drivers that
 restart). It covers the profile of roadmap item 10, the manifest and lifecycle
 of item 23, the compositor of item 24 and the device manager of item 14.
@@ -54,7 +54,7 @@ system above the base, the same format on a server, a laptop and a kiosk.
   whole tree is bounded by what the profile was given (this needs roadmap item 2,
 since services started at boot are not bounded yet). A profile may also bind
   memory to a NUMA node and grant isolated cores, which are capabilities like
-  any other ([performance path](FOUNDATIONS.md#performance-path)).
+  any other ([performance path](architecture.md#performance-path)).
 - **Publishers**: the keys accepted for third-party capsules beyond the
   system's sources.
 - **Policy**: powerbox (open, a fixed list or none), updates (update channel and
@@ -136,7 +136,7 @@ no launcher.
   profile routes the device to it. A failed driver is restarted with its DMA
   stopped, as drivers already are.
 - It serves only device classes defined in `idl/`, such as those of the
-  [standards table](FOUNDATIONS.md#drivers-by-standard-not-by-product); a new
+  [standards table](architecture.md#drivers-by-standard-not-by-product); a new
   kind of device, such as a card reader, first gets its class there. The
   profile routes it only to who needs it: the card reader only to the cash
   machine capsule. Class protocols follow API levels, so a base update does not
@@ -152,7 +152,7 @@ no launcher.
   - installed explicitly by the device owner, through the profile.
 - "Foreign drivers are never run" still means no code from other systems in
   any form: no driver VM, compatibility layer or binary module
-  ([policy](FOUNDATIONS.md#drivers-by-standard-not-by-product));
+  ([policy](architecture.md#drivers-by-standard-not-by-product));
   a native adkos driver from a third party is one more isolated capsule, and a
   bad one loses only its device.
 
@@ -207,7 +207,7 @@ Nitpicker and Qubes the trusted screen that no program can imitate.
 ## Order of work
 
 These steps order only the capsule work. Step 1 and the profile belong to item
-10, in stage 2 of the [roadmap](FOUNDATIONS.md#roadmap); the device manager is
+10, in stage 2 of the [roadmap](roadmap.md#roadmap); the device manager is
 item 14, in stage 3; the rest comes on top of the base.
 
 1. Manifest and profile schemas in `idl/`, and the owner key role that signs
