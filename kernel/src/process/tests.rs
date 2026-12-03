@@ -841,7 +841,13 @@ fn dma_memory_is_mapped_in_bounded_runs_and_ports_take_widths() {
     let used = system.processes[&A].used;
     for (pages, charged) in [(3, 3), (4, 3)] {
         assert_eq!(
-            call(&mut system, &mut user, A, call::MAP, [dma, pages, 0x2000, 0]),
+            call(
+                &mut system,
+                &mut user,
+                A,
+                call::MAP,
+                [dma, pages, 0x2000, 0]
+            ),
             Error::NoMemory.code()
         );
         assert_eq!(system.processes[&A].used, used + charged);

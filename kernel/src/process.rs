@@ -1024,15 +1024,15 @@ impl System {
             }
             Object::Dma if (1..=MAX_DMA_PAGES).contains(&pages) => {
                 self.charge(call, pages)?;
-                let (address, frames) = call
-                    .user
-                    .map_memory(pages, self.device(call.id))
-                    .map_err(|kept| {
-                        if !kept {
-                            self.refund(call.id, pages);
-                        }
-                        Error::NoMemory
-                    })?;
+                let (address, frames) =
+                    call.user
+                        .map_memory(pages, self.device(call.id))
+                        .map_err(|kept| {
+                            if !kept {
+                                self.refund(call.id, pages);
+                            }
+                            Error::NoMemory
+                        })?;
                 if call.user.write(physical, &frames.to_le_bytes()) {
                     Ok(address)
                 } else {
