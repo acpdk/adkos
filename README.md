@@ -167,8 +167,9 @@ docs/     design and guides
 
 Further reading: [boot](docs/boot.md), [writing a program](docs/programs.md),
 [the shell](docs/shell.md), [protocols and the wire format](docs/wire.md),
-[updates](docs/updates.md), [capsules and profiles](docs/capsules.md) and
-[developing for adkos](docs/developers.md).
+[updates](docs/updates.md), [capsules and profiles](docs/capsules.md),
+[developing for adkos](docs/developers.md) and the
+[attacker review](docs/attacker.md).
 
 ## License
 
