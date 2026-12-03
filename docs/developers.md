@@ -7,8 +7,8 @@ and [updates](updates.md).
 
 The goal is a first app in minutes without weakening any rule of the capsule
 model: every convenience below that touches an adkos machine works only when
-its profile allows development, and nothing a developer tool does is possible on a production or
-kiosk profile.
+its profile allows development, and nothing a developer tool does is possible
+on a production or kiosk profile.
 
 ## The flow
 
@@ -50,9 +50,9 @@ ordinary host process and serves its routed protocols in the same process.
   base, so it cannot drift from it as simulators of other systems do (Xcode's
   simulator differs from the device in memory, sensors and timing).
 - **The same model**: the capsule receives only what its manifest, a
-  development profile and the powerbox allow, with the same quotas, levels and refusals.
-  A screen surface is a host window; input comes from it only while it has
-  focus.
+  development profile and the powerbox allow, with the same quotas, levels and
+  refusals. A screen surface is a host window; input comes from it only while
+  it has focus.
 - **What it does not cover**: drivers, timing, memory pressure and anything
   that needs the kernel. `adk test` always ends in QEMU, and a package is
   never signed from a result of the simulator alone.
@@ -100,8 +100,9 @@ virtio device in QEMU, since the simulator has no hardware.
    example never goes stale.
 7. **Developer key in one command**: `adk key new` creates the hybrid key
    (ML-DSA-65 + Ed25519) and stores it in the host's key store, or in a hardware
-   key where it supports both algorithms, never in the project; `adk key rotate` signs the new key with the old
-   one, the lineage of [updates](updates.md#for-developers).
+   key where it supports both algorithms, never in the project;
+   `adk key rotate` signs the new key with the old one, the lineage of
+   [updates](updates.md#for-developers).
 
 ## Development profile
 
