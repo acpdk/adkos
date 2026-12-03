@@ -11,6 +11,14 @@ use crate::{BootError, Console, Kernel};
 
 const GIB: u64 = 1 << 30;
 
+/// A kernel built for KASAN keeps its shadow at `0xffff_9000_0000_0000`, so
+/// its loader (`ADKOS_KASAN` set at build time) keeps the window below it.
+const WINDOW_AREA: u64 = if option_env!("ADKOS_KASAN").is_some() {
+    1 << 44
+} else {
+    PHYSICAL_WINDOW_AREA
+};
+
 #[derive(Debug)]
 pub struct Handoff {
     map: MemoryMap,
@@ -60,7 +68,7 @@ pub fn prepare(
         .map(|descriptor| descriptor.start + descriptor.pages * 4096)
         .fold(MINIMUM_PHYSICAL_WINDOW, u64::max)
         .next_multiple_of(GIB);
-    let room = PHYSICAL_WINDOW_AREA
+    let room = WINDOW_AREA
         .checked_sub(top)
         .ok_or(Status::OUT_OF_RESOURCES)?;
     let offset = PHYSICAL_OFFSET + slide(x86_64::random(), room, GIB);

@@ -283,8 +283,16 @@ pub fn system(profile: Profile) -> Result<PathBuf> {
         if !matches!(profile, Profile::Debug) {
             command.arg("--release");
         }
+        let mut target = target_directory();
+        if matches!(profile, Profile::Kasan) {
+            target = target.join("kasan-loader");
+            command
+                .env("ADKOS_KASAN", "1")
+                .arg("--target-dir")
+                .arg(&target);
+        }
         run(&mut command)?;
-        let built = target_directory()
+        let built = target
             .join(artifact.target)
             .join(profile.cargo_directory())
             .join(artifact.file);
