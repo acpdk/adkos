@@ -76,7 +76,9 @@ dependencies = [
  "adkos-bootinfo",
  "adkos-initrd",
  "adkos-keys",
+ "adkos-proto",
  "adkos-sign",
+ "adkos-wire",
 ]
 
 [[package]]

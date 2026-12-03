@@ -14,6 +14,7 @@ pub use adkos_abi::{
     Error, FOREVER, MAX_MESSAGE, MAX_SHARED_PAGES, NO_HANDLE, Quota, VERSION, call, display,
     pressure, process, queue, rights,
 };
+use adkos_proto::process::Event as ProcessEvent;
 pub use adkos_ring::Ring;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -197,15 +198,9 @@ impl Child {
 
     pub fn ended(self, buffer: &mut [u8]) -> Result<Ended<'_>, Error> {
         let (len, _) = receive(self.process, buffer)?;
-        let (header, payload) = Header::decode(&buffer[..len]).ok_or(Error::BadAddress)?;
-        let (code, fault) = payload.split_at_checked(8).ok_or(Error::BadAddress)?;
-        let mut word = [0; 8];
-        word.copy_from_slice(code);
-        match (header.protocol, header.method) {
-            (process::PROTOCOL, process::EXITED) => Ok(Ended::Exited(u64::from_le_bytes(word))),
-            (process::PROTOCOL, _) => Ok(Ended::Killed(
-                core::str::from_utf8(fault).unwrap_or_default(),
-            )),
+        match process_event(&buffer[..len])? {
+            ProcessEvent::Exited(event) => Ok(Ended::Exited(event.code)),
+            ProcessEvent::Killed(event) => Ok(Ended::Killed(event.fault.0)),
             _ => Err(Error::BadAddress),
         }
     }
@@ -255,12 +250,24 @@ pub fn arguments(start: u64, buffer: &mut [u8]) -> Result<&str, Error> {
         return Ok("");
     }
     let (len, _) = wait(u64::from(start.parent), buffer)?;
-    match Header::decode(&buffer[..len]) {
-        Some((header, text)) if (header.protocol, header.method) == ARGUMENTS => {
-            core::str::from_utf8(text).map_err(|_| Error::BadAddress)
-        }
+    match process_event(&buffer[..len])? {
+        ProcessEvent::Arguments(event) => Ok(event.text.0),
         _ => Err(Error::BadAddress),
     }
+}
+
+fn process_event(bytes: &[u8]) -> Result<ProcessEvent<'_>, Error> {
+    let (header, body) = adkos_wire::Header::decode(bytes).map_err(|_| Error::BadAddress)?;
+    ProcessEvent::decode(&header, body, &[], adkos_proto::process::SINCE)
+        .map_err(|_| Error::BadAddress)
+}
+
+fn is_arguments(bytes: &[u8]) -> bool {
+    adkos_wire::Header::decode(bytes).is_ok_and(|(header, _)| {
+        header.protocol == adkos_proto::process::PROTOCOL
+            && header.kind == adkos_wire::Kind::Event
+            && header.method == adkos_proto::process::ARGUMENTS
+    })
 }
 
 #[must_use]
@@ -1607,7 +1614,7 @@ pub mod protocol {
     use adkos_wire::{Header, Kind, MAX_MESSAGE, Wire, message};
 
     use super::lane::{self, Lane};
-    use super::{ARGUMENTS, Error, close, send, wait};
+    use super::{Error, close, is_arguments, send, wait};
 
     /// The transaction of the calls a program makes one at a time.
     pub const CALL: u32 = 1;
@@ -1644,9 +1651,7 @@ pub mod protocol {
     ) -> Result<(Header, &[u8], Option<u64>), Error> {
         let (len, received) = loop {
             let (len, received) = wait(channel, buffer)?;
-            let arguments = super::Header::decode(&buffer[..len])
-                .is_some_and(|(header, _)| (header.protocol, header.method) == ARGUMENTS);
-            if !arguments {
+            if !is_arguments(&buffer[..len]) {
                 break (len, received);
             }
         };
@@ -1788,13 +1793,10 @@ pub fn send_message(
     send(handle, &buffer[..len], transfer)
 }
 
-const ARGUMENTS: (u32, u32) = (process::PROTOCOL, process::ARGUMENTS);
-
 pub fn wait_message(handle: u64, buffer: &mut [u8]) -> Result<(Header, &[u8], Option<u64>), Error> {
     let (len, received) = loop {
         let (len, received) = wait(handle, buffer)?;
-        let header = Header::decode(&buffer[..len]).ok_or(Error::BadAddress)?.0;
-        if (header.protocol, header.method) != ARGUMENTS {
+        if !is_arguments(&buffer[..len]) {
             break (len, received);
         }
     };

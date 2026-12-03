@@ -1296,7 +1296,7 @@ fn launch(
     )
 }
 
-fn outcome(system: &mut System, user: &mut User, process: u64) -> (u32, Vec<u8>) {
+fn outcome(system: &mut System, user: &mut User, process: u64) -> Vec<u8> {
     let len = call(
         system,
         user,
@@ -1306,9 +1306,20 @@ fn outcome(system: &mut System, user: &mut User, process: u64) -> (u32, Vec<u8>)
     );
     let bytes = user.memory[&0x3000].clone();
     assert_eq!(len, bytes.len() as u64);
-    let (header, payload) = adkos_abi::message::Header::decode(&bytes).unwrap();
-    assert_eq!(header.protocol, adkos_abi::process::PROTOCOL);
-    (header.method, payload.to_vec())
+    bytes
+}
+
+fn event(bytes: &[u8]) -> Event<'_> {
+    let (header, body) = adkos_wire::Header::decode(bytes).unwrap();
+    Event::decode(&header, body, &[], adkos_proto::process::SINCE).unwrap()
+}
+
+fn killed(code: u64, fault: &str) -> Event<'_> {
+    Event::Killed(
+        KilledEvent::default()
+            .with_code(code)
+            .with_fault(adkos_wire::Text(fault)),
+    )
 }
 
 fn split(launched: u64) -> (u64, u64) {
@@ -1326,22 +1337,18 @@ fn allowed_programs_are_launched_and_their_end_is_reported() {
     };
     assert_eq!(user.started, [(100, 3, start.word())]);
     assert_eq!(system.live(), (2, 1));
-    let (method, payload) = {
-        let len = call(
-            &mut system,
-            &mut user,
-            100,
-            call::RECEIVE,
-            [0, 0x3000, 64, 0x3100],
-        );
-        let bytes = user.memory[&0x3000].clone();
-        assert_eq!(len, bytes.len() as u64);
-        let (header, payload) = adkos_abi::message::Header::decode(&bytes).unwrap();
-        (header.method, payload.to_vec())
-    };
+    let len = call(
+        &mut system,
+        &mut user,
+        100,
+        call::RECEIVE,
+        [0, 0x3000, 64, 0x3100],
+    );
+    let bytes = user.memory[&0x3000].clone();
+    assert_eq!(len, bytes.len() as u64);
     assert_eq!(
-        (method, payload.as_slice()),
-        (adkos_abi::process::ARGUMENTS, &b"3"[..])
+        event(&bytes),
+        Event::Arguments(ArgumentsEvent::default().with_text(adkos_wire::Text("3")))
     );
     let sent = call(
         &mut system,
@@ -1379,10 +1386,9 @@ fn allowed_programs_are_launched_and_their_end_is_reported() {
     };
     assert!(!system.finish(100, run));
     assert_eq!(system.wakes(), [A]);
-    let (method, payload) = outcome(&mut system, &mut user, process);
     assert_eq!(
-        (method, payload),
-        (adkos_abi::process::EXITED, 7_u64.to_le_bytes().to_vec())
+        event(&outcome(&mut system, &mut user, process)),
+        Event::Exited(ExitedEvent::default().with_code(7))
     );
     assert_eq!(
         call(
@@ -1407,9 +1413,26 @@ fn allowed_programs_are_launched_and_their_end_is_reported() {
         ..crate::UserRun::default()
     };
     system.finish(100, run);
-    let (method, payload) = outcome(&mut system, &mut user, again);
-    assert_eq!(method, adkos_abi::process::KILLED);
-    assert_eq!(&payload[8..], b"page-fault");
+    assert_eq!(
+        event(&outcome(&mut system, &mut user, again)),
+        killed(5, "page-fault")
+    );
+}
+
+#[test]
+fn a_fault_name_too_long_for_the_protocol_is_reported_empty() {
+    let (mut system, mut user, launcher) = launcher();
+    let (long, _) = split(spawn(&mut system, &mut user, launcher, (0x2000, 5)));
+    let run = crate::UserRun {
+        outcome: Some(crate::UserOutcome::Killed {
+            fault: "a fault name longer than the protocol allows",
+            code: 5,
+            address: None,
+        }),
+        ..crate::UserRun::default()
+    };
+    system.finish(user.started[0].0, run);
+    assert_eq!(event(&outcome(&mut system, &mut user, long)), killed(5, ""));
 }
 
 #[test]
@@ -1453,10 +1476,10 @@ fn a_parent_kills_its_child_through_the_process_handle() {
         call(&mut system, &mut user, A, call::KILL, [process, 0, 0, 0]),
         0
     );
-    assert_eq!(
-        outcome(&mut system, &mut user, watch_only).0,
-        adkos_abi::process::KILLED
-    );
+    assert!(matches!(
+        event(&outcome(&mut system, &mut user, watch_only)),
+        Event::Killed(_)
+    ));
 }
 
 #[test]
@@ -2135,9 +2158,9 @@ fn launch_with(system: &mut System, user: &mut User, launcher: u64, options: Lau
 }
 
 #[test]
-fn arguments_may_fill_a_whole_message() {
+fn arguments_are_text_that_fills_at_most_one_message() {
     let (mut system, mut user, launcher) = launcher();
-    let len = (MAX_MESSAGE - HEADER_SIZE) as u64;
+    let len = adkos_proto::process::MAX_ARGUMENTS as u64;
     let options = |len| Launch {
         arguments: (0x2600, len),
         ..Launch::default()
@@ -2146,6 +2169,9 @@ fn arguments_may_fill_a_whole_message() {
     assert_eq!(result, Error::BadAddress.code());
     let result = launch_with(&mut system, &mut user, launcher, options(len));
     assert!(Error::decode(result).is_ok());
+    user.memory.insert(0x2600, alloc::vec![0xff]);
+    let result = launch_with(&mut system, &mut user, launcher, options(1));
+    assert_eq!(result, Error::BadAddress.code());
 }
 
 #[test]

@@ -120,11 +120,6 @@ pub struct Quota {
 pub mod process {
     use super::Quota;
 
-    pub const PROTOCOL: u32 = 7;
-    pub const EXITED: u32 = 0;
-    pub const KILLED: u32 = 1;
-    pub const ARGUMENTS: u32 = 2;
-
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub struct Launch {
         pub arguments: (u64, u64),
