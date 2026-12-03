@@ -449,30 +449,31 @@ where it lands in the [roadmap](#roadmap):
   Later, time protection as in seL4: caches flushed or partitioned between
   domains.
 - **Cache timing in our own cryptography**: `libs/crypto` looks AES up in a
-  table indexed by secret bytes, so a process on the same core can recover the
-  disk key. Answer (base item 5): AES-NI where the CPU has it, a constant-time
-  bitsliced fallback, and a constant-time check in CI for every primitive that
-  handles a secret.
+  table indexed by secret bytes, so the disk key can leak through the cache to
+  a process on the same core. Answer (base item 5): AES-NI where the CPU has
+  it, a constant-time bitsliced fallback, and a constant-time check in CI for
+  every primitive that handles a secret.
 - **TPM bus**: the machine secret is unsealed in clear over the bus, so a probe
   on a discrete TPM reads it and opens the disk layer; user files stay locked
-  behind their password. Answer (base item 5): a salted session bound to the
-  verified TPM key, as the user model already plans, and an optional PIN for
-  the machine layer, since published attacks also reach firmware TPMs and
-  sessions alone.
+  behind their password, though now open to offline guessing. Answer (base
+  item 5): a salted session bound to the verified TPM key, as the user model
+  already plans, and an optional PIN for the machine layer, since published
+  attacks also reach firmware TPMs and sessions alone.
 - **Disk integrity**: AES-XTS hides data but does not authenticate it, so with
   the disk in hand blocks can be changed or old ones replayed unnoticed.
   Answer (base item 4): authenticated metadata (a hash tree whose root is
   sealed, or AEAD with a counter per block), a new on-disk format, approved by
   Ivan.
-- **Firmware**: only our signing key is measured (PCR 12), while UEFI flaws
-  such as PKfail and LogoFAIL keep appearing. Answer (item 10): also seal to
-  the firmware PCRs through signed policies (PolicyAuthorize), so a firmware
-  update does not lock the disk, and remote attestation.
+- **Firmware**: the seal covers only our signing key (PCR 12) and PCR 15, not
+  the firmware, while UEFI flaws such as PKfail and LogoFAIL keep appearing.
+  Answer (item 10): also seal to the firmware PCRs through signed policies
+  (PolicyAuthorize), so a firmware update does not lock the disk, and remote
+  attestation.
 - **Supply chain**: in 2026 a compromised `arrayref` release pulled in a
   crate whose build script downloaded malware. Answer
-  (item 10 and [updates](updates.md#supply-chain)): vendored host crates,
-  builds without network, and signing on a separate machine with threshold
-  keys.
+  (item 10 and [updates](updates.md#supply-chain)): reproducible builds, a
+  transparency log and threshold keys with an offline root; beyond them,
+  vendored host crates and builds without network.
 - **`unsafe`**: the first Rust CVE in Linux (2025) came from `unsafe`. Answer:
   remove the blocks outside the allowed places ([Known debt](#known-debt)) and
   prove the frame allocator, page tables and IOMMU mappings (base item 6).
@@ -480,7 +481,7 @@ where it lands in the [roadmap](#roadmap):
   2025). Answer: close the IOMMU debt, report corrected ECC errors and warn on
   machines without ECC or IOMMU.
 - **Code written and audited by AI**: author and auditor share blind spots;
-  Kani found the TCP bug of #69 that review missed. Answer: the
+  Kani found the short TCP header crash of #69 that review missed. Answer: the
   [attacker review](attacker.md) already runs on the trusted core; beyond it,
   every isolation invariant gets a proof or a property test, since a check
   that does not depend on a model's judgement is what breaks the shared blind
@@ -646,7 +647,7 @@ Protocols such as HTTP are apps on top, never part of the base. The same service
 
 8. TLS in the base, as security rather than an application: links between nodes, updates and device sync.
 9. Signed, declarative configuration, the same on a headless server and a laptop (the profile of [capsules](capsules.md)); logs and metrics always on, and a remote console as an optional app.
-10. Atomic system updates with A/B images and rollback, packages as blobs addressed by hash, TUF roles with threshold keys, a transparency log and staged rollout, as designed in [updates](updates.md). (started: images are signed with a base version and a security floor that the loader enforces.)
+10. Atomic system updates with A/B images and rollback, packages as blobs addressed by hash, TUF roles with threshold keys, a transparency log and staged rollout, as designed in [updates](updates.md); firmware PCRs sealed through signed policies, and remote attestation ([known attacks](#known-attacks)). (started: images are signed with a base version and a security floor that the loader enforces.)
 11. Power in the scheduler: a tickless kernel, deep idle states and frequency that follows load (step 9 of the [performance path](#performance-path)), work gathered on few CPUs so the rest sleep and are woken on demand, and thermal limits.
 12. A node service whose encrypted channels serve both a server cluster and syncing a phone with a desktop.
 
