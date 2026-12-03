@@ -186,6 +186,7 @@ struct Launched {
 struct Process {
     handles: Table<Object>,
     used: u64,
+    lent: u64,
     budget: u64,
     messages: u64,
     programs: u64,
@@ -286,6 +287,7 @@ impl System {
             Process {
                 handles: Table::new(usize::try_from(quota.handles).unwrap_or(usize::MAX)),
                 used: 0,
+                lent: 0,
                 budget: quota.pages,
                 messages: quota.messages,
                 programs: quota.programs,
@@ -378,7 +380,7 @@ impl System {
             .get_mut(&id)
             .filter(|supervision| killed && supervision.left > 0)?;
         let process = self.processes.get_mut(&id)?;
-        process.used = 0;
+        process.used = process.lent;
         process.heap.clear();
         self.doomed.remove(&id);
         let mut mapped = core::mem::take(&mut process.mapped);
@@ -785,8 +787,17 @@ impl System {
         let handle = if transfer == NO_HANDLE {
             None
         } else {
-            Some(self.take(call, transfer, Rights::TRANSFER, "transfer")?)
+            match self.take(call, transfer, Rights::TRANSFER, "transfer") {
+                Ok(handle) => Some(handle),
+                Err(error) => {
+                    self.refund(call.id, pages);
+                    return Err(error);
+                }
+            }
         };
+        if let Some(process) = self.processes.get_mut(&call.id) {
+            process.lent += pages;
+        }
         if let Some(channel) = self.channels[id].as_mut() {
             channel.inbox[peer].push_back(Message {
                 bytes,
@@ -1753,6 +1764,7 @@ impl System {
             ..quota
         };
         caller.used += lent.pages;
+        caller.lent += lent.pages;
         caller
             .handles
             .lend(usize::try_from(quota.handles).unwrap_or(usize::MAX));
@@ -1881,6 +1893,7 @@ impl System {
             return;
         };
         process.used = process.used.saturating_sub(lent.pages);
+        process.lent = process.lent.saturating_sub(lent.pages);
         process
             .handles
             .repay(usize::try_from(lent.handles).unwrap_or(usize::MAX));

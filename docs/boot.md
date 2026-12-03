@@ -248,13 +248,15 @@ kernel stack of the next thread on every switch.
   Denied calls, bad handles and expired handles are written to the audit log.
 - **Heap.** `allocate` maps 1 to 1024 fresh pages (4 MiB), cleared, writable
   and never executable, at a random address, and counts them, together with
-  shared memory and DMA pages, against the process's memory budget. Services
-  started at boot have no budget of their own. A parent grants each program
-  it launches a budget out of its own when it calls `spawn` or `load`, and
-  gets it back when the program ends; asking for none gives a sixteenth of the
-  free memory, never more than the parent has left. The shell grants one with
-  `run <program> ... memory <MiB>`. No allocation may leave less than 8 MiB free for the
-  kernel. Going over is audited. An allocation of 2 MiB or more starts on a
+  shared memory and DMA pages, against the process's memory budget. The
+  kernel gives each service started at boot a share of the memory free at
+  boot: half to the shell, which lends from it to the programs it runs, a
+  quarter to `files`, an eighth to `users` and a sixteenth to every other
+  service. A parent grants each program it launches a budget out of its
+  own when it calls `spawn` or `load`, and gets it back when the program
+  ends; asking for none gives a sixteenth of the free memory, never more than
+  the parent has left. The shell grants one with `run <program> ... memory
+  <MiB>`. No allocation may leave less than 8 MiB free for the kernel. Going over is audited. An allocation of 2 MiB or more starts on a
   2 MiB boundary, and each whole 2 MiB of it is one large page when the frame
   allocator has 512 free frames aligned to their size; anything else, and
   every page when no such run is free, is a 4 KiB page. A process that got

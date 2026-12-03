@@ -2822,3 +2822,42 @@ fn heap_pages_holding_the_system_call_queue_are_not_freed() {
     );
     assert_eq!(user.freed_heap, [(after, 1)]);
 }
+
+#[test]
+fn a_restart_keeps_charging_what_the_last_run_lent() {
+    let mut system = System::new();
+    let bounded = Quota {
+        pages: 100,
+        ..QUOTA
+    };
+    assert!(system.create(A, bounded) && system.create(B, QUOTA));
+    let [a, b] = system.channel();
+    let both = Rights::READ.with(Rights::WRITE);
+    system.grant(A, a, both);
+    system.grant(B, b, both);
+    system.supervise(A, None, 1);
+    let mut user = User::default();
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::SEND,
+            [0, 0x2000, 8192, NO_HANDLE]
+        ),
+        8192
+    );
+    call(&mut system, &mut user, A, call::ALLOCATE, [5, 0, 0, 0]);
+    assert_eq!(system.processes[&A].used, 7);
+    assert!(system.restart(A, true).is_some());
+    assert_eq!(system.processes[&A].used, 2);
+    call(
+        &mut system,
+        &mut user,
+        B,
+        call::RECEIVE,
+        [0, 0x3000, 8192, 0x4000],
+    );
+    assert_eq!(system.processes[&A].used, 0);
+    assert_eq!(system.processes[&A].lent, 0);
+}
