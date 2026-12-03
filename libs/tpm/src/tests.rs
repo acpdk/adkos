@@ -185,23 +185,24 @@ fn the_salt_session_key_and_mask_match_the_specification() {
         bytes[..2].copy_from_slice(&SESSIONS.to_be_bytes());
         bytes
     };
+    let ours: [u8; NONCE] = core::array::from_fn(|_| 6);
     assert_eq!(
-        unsealed(&answer(&cipher, ENCRYPT), &session, &[6; NONCE]),
+        unsealed(&answer(&cipher, ENCRYPT), &session, &ours),
         Ok(vec![9; 32])
     );
     assert_eq!(
-        unsealed(&answer(&cipher, 0), &session, &[6; NONCE]),
+        unsealed(&answer(&cipher, 0), &session, &ours),
         Err(MALFORMED)
     );
     let mut flipped = cipher.clone();
     flipped[0] ^= 1;
     assert_eq!(
-        unsealed(&answer(&flipped, ENCRYPT), &session, &[6; NONCE]),
+        unsealed(&answer(&flipped, ENCRYPT), &session, &ours),
         Err(MALFORMED)
     );
     let name = [&[0, 0x0b][..], &[8; DIGEST]].concat().try_into().unwrap();
     assert_eq!(
-        unseal(0x8000_0001, &name, &session, &[6; NONCE]),
+        unseal(0x8000_0001, &name, &session, &ours),
         hex(&[
             "80020000004b0000015e8000000100000039030000000010",
             &"06".repeat(NONCE),
@@ -229,7 +230,8 @@ fn salt_of_point_off_the_curve(ephemeral: &[u8; 32]) -> Option<([u8; 64], [u8; D
 
 #[test]
 fn the_session_is_salted_and_encrypts_with_xor() {
-    let command = session(0x8000_0001, &[1; NONCE], &tpm_point());
+    let ours: [u8; NONCE] = core::array::from_fn(|_| 1);
+    let command = session(0x8000_0001, &ours, &tpm_point());
     assert_eq!(expected_len(&command), Some(command.len()));
     assert_eq!(&command[10..18], &hex("8000000140000007")[..]);
     assert!(command.ends_with(&[&hex(SHARED_Y)[..], &hex("01000a000b000b")].concat()));

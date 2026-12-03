@@ -290,9 +290,8 @@ impl Tpm {
         object: u32,
         name: &[u8; adkos_tpm::NAME],
     ) -> Result<[u8; SECRET], Failure> {
-        let (mut nonce, mut fresh) = ([0; adkos_tpm::NONCE], [0; adkos_tpm::NONCE]);
-        entropy(&mut nonce).map_err(|_| "entropy")?;
-        entropy(&mut fresh).map_err(|_| "entropy")?;
+        let nonce = Self::fresh::<{ adkos_tpm::NONCE }>()?;
+        let fresh = Self::fresh::<{ adkos_tpm::NONCE }>()?;
         let (share, salt) = Self::share(&primary.point)?;
         let started = self.call(&adkos_tpm::session(primary.handle, &nonce, &share))?;
         let (handle, theirs) = adkos_tpm::started(&started).map_err(|_| "refused")?;
@@ -322,12 +321,17 @@ impl Tpm {
         secret
     }
 
+    fn fresh<const N: usize>() -> Result<[u8; N], Failure> {
+        let mut bytes: [u8; N] = core::array::from_fn(|_| 0);
+        entropy(&mut bytes).map_err(|_| "entropy")?;
+        Ok(bytes)
+    }
+
     /// An ephemeral ECDH share and its salt, drawing again in the rare case
     /// that the random secret is not below the group order.
     fn share(point: &[u8; 64]) -> Result<([u8; 64], [u8; adkos_tpm::DIGEST]), Failure> {
         for _ in 0..4 {
-            let mut ephemeral = [0; 32];
-            entropy(&mut ephemeral).map_err(|_| "entropy")?;
+            let ephemeral = Self::fresh::<32>()?;
             if adkos_crypto::p256_public(&ephemeral).is_some() {
                 return adkos_tpm::salt(&ephemeral, point).ok_or("bad tpm key");
             }
