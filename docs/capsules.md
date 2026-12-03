@@ -83,7 +83,9 @@ level, and new fields are added at the end with a higher `@since`.
 - A **launcher** is an ordinary capsule with no privilege. It asks the session
   to start a capsule through a `launch` protocol and never receives that
   capsule's handles. It places the windows of what it started, but cannot read
-  their contents or their input; it sees a title and an icon. Changing the
+  their contents or their input; it sees a title and an icon. It may propose
+  an object for the capsule it starts, but the session grants it only after the
+  person confirms it on the trusted path. Changing the
   desktop is changing the launcher capsule. The current shell becomes the first
   launcher, a text one.
 
