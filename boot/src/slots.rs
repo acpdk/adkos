@@ -4,7 +4,7 @@ use adkos_gpt::{BLOCK, Disk, Slot, TABLE_BUFFER, Table};
 use adkos_keys::List;
 
 use crate::uefi::{Firmware, MemoryType, PAGE_SIZE};
-use crate::{BootError, Console, Image, RELEASE, check};
+use crate::{BootError, Console, Image, RELEASE, check, executable};
 
 const MAGIC: &[u8; 16] = b"adkos-slot-1\0\0\0\0";
 const SIGNATURE_AT: usize = BLOCK;
@@ -56,18 +56,18 @@ pub fn boot(firmware: &Firmware, list: &List<'_>) -> Result<Option<Image>, BootE
             }
         }
         let slot = slots[chosen];
-        let result = if recorded {
-            read(
-                firmware,
-                &mut disk,
-                &table,
-                indices[chosen],
-                slot.successful,
-            )
-            .and_then(|image| check(firmware, list, &image).map(|()| image))
-        } else {
-            Err(BootError::SlotUnrecorded)
-        };
+        if !recorded {
+            return Err(BootError::SlotUnrecorded);
+        }
+        let result = read(
+            firmware,
+            &mut disk,
+            &table,
+            indices[chosen],
+            slot.successful,
+        )
+        .and_then(|image| check(firmware, list, &image).map(|()| image))
+        .and_then(|image| executable(image.kernel).map(|_| image));
         match result {
             Ok(image) => {
                 let _ = writeln!(
@@ -133,8 +133,9 @@ fn read(
         length(16).ok_or(BootError::SlotImage)?,
         length(24).ok_or(BootError::SlotImage)?,
     );
-    let initrd_at = KERNEL_AT
-        .checked_add(kernel.next_multiple_of(BLOCK))
+    let initrd_at = kernel
+        .checked_next_multiple_of(BLOCK)
+        .and_then(|kernel| KERNEL_AT.checked_add(kernel))
         .ok_or(BootError::SlotImage)?;
     let total = initrd_at.checked_add(initrd).ok_or(BootError::SlotImage)?;
     let capacity = (partition.last - partition.first + 1).saturating_mul(BLOCK as u64);

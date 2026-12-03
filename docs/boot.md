@@ -105,10 +105,11 @@ Each slot keeps its boot state in the type-specific attribute bits of its
 entry, as ChromeOS does: priority (bits 48 to 51), tries left (52 to 55),
 successful (56) and trying (57). The loader picks the bootable slot with the
 highest priority (successful, or with tries left); a slot that is not yet
-successful spends one try and is marked trying, and that change is written
-before the slot is read, so a release that never confirms runs out of tries
-and the previous slot boots again. A slot whose image, signature or release
-is refused prints `slot N refused: <reason>` and loses its priority, unless it
+successful spends one try and is marked trying, and that change, with the
+clearing of any stale trying mark, is written before the slot is read (if it
+cannot be written the boot stops), so a release that never confirms runs out of tries
+and the previous slot boots again. A slot whose image, signature, release or
+kernel ELF is refused prints `slot N refused: <reason>` and loses its priority, unless it
 was successful, in which case it is only skipped for this boot so a passing
 read error cannot disable a good slot. The security floor is raised only by a
 successful slot, so a release on trial cannot lock out the one before it.
@@ -130,8 +131,9 @@ priority (refused below the floor, slot 1 boots).
 
 Not covered yet: a healthy boot means only that `files` started; the update
 client that writes a new slot; a table copy found invalid is not rewritten
-from the valid one; and the slot disk is not tied to the disk the loader came
-from.
+from the valid one; the slot disk is not tied to the disk the loader came
+from; and `files` confirms only disks the kernel hands it (virtio, NVMe, AHCI),
+so a trial on USB storage falls back once its tries run out.
 
 ## Signed programs
 

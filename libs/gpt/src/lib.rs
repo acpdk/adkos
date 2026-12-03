@@ -54,6 +54,14 @@ impl Header {
             && header.current == at
             && header.alternate != at
             && header.first_usable <= header.last_usable
+            && (header.entries >= 2 && header.entries < header.first_usable
+                || header.entries > header.last_usable && header.entries < at)
+            && count.checked_mul(entry_size)?.div_ceil(BLOCK) as u64
+                <= if header.entries < header.first_usable {
+                    header.first_usable - header.entries
+                } else {
+                    at - header.entries
+                }
             && entry_size >= ENTRY
             && entry_size.is_power_of_two()
             && count.checked_mul(entry_size)? <= MAX_ENTRIES
@@ -304,7 +312,7 @@ impl<'a> Table<'a> {
     }
 
     pub fn set(&mut self, disk: &mut impl Disk, index: usize, attributes: u64) -> bool {
-        let mut written = false;
+        let mut written = None;
         for (copy, entries) in self.copies.iter_mut().zip(self.entries.iter_mut()) {
             let Some(copy) = copy else {
                 continue;
@@ -326,9 +334,9 @@ impl<'a> Table<'a> {
                         disk.write(copy.header.entries + at, &whole)
                     })
                 && disk.write(copy.header.current, &copy.block);
-            written |= updated;
+            written.get_or_insert(updated);
         }
-        written
+        written.unwrap_or(false)
     }
 }
 

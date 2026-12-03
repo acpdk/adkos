@@ -271,8 +271,8 @@ fn check(firmware: &Firmware, list: &List<'_>, image: &Image) -> Result<(), Boot
     Ok(())
 }
 
-fn load_kernel(firmware: &Firmware, file: &'static [u8]) -> Result<Kernel, BootError> {
-    let executable = Executable::parse(file, Machine::X86_64)
+fn executable(file: &'static [u8]) -> Result<Executable<'static>, BootError> {
+    Executable::parse(file, Machine::X86_64)
         .and_then(|executable| {
             if executable.relocatable() {
                 Ok(executable)
@@ -280,7 +280,11 @@ fn load_kernel(firmware: &Firmware, file: &'static [u8]) -> Result<Kernel, BootE
                 Err(adkos_elf::Error::NotExecutable)
             }
         })
-        .map_err(BootError::KernelInvalid)?;
+        .map_err(BootError::KernelInvalid)
+}
+
+fn load_kernel(firmware: &Firmware, file: &'static [u8]) -> Result<Kernel, BootError> {
+    let executable = executable(file)?;
     let (start, end) = executable.span();
     let base = start - start % PAGE_SIZE as u64;
     let pages = to_usize(end - base)?.div_ceil(PAGE_SIZE);

@@ -237,3 +237,50 @@ fn a_stale_backup_follows_the_primary() {
     assert_eq!(attributes(&mut disk, 1), 0x5 << 48);
     assert_eq!(attributes(&mut disk, 0), 0x1 << 48);
 }
+
+#[test]
+fn entries_outside_the_metadata_area_are_refused() {
+    let (_, entries) = table();
+    for at in [0, 1, 34, 1000, DISK - 1] {
+        let layout = Layout {
+            current: 1,
+            alternate: DISK - 1,
+            first_usable: 34,
+            last_usable: DISK - 34,
+            entries: at,
+            disk: [9; 16],
+        };
+        let mut block = [0; BLOCK];
+        seal(&layout, &mut block, &entries).unwrap();
+        assert!(Header::parse(&block, 1).is_none(), "entries at {at}");
+    }
+}
+
+struct Stuck(Memory);
+
+impl super::Disk for Stuck {
+    fn read(&mut self, block: u64, data: &mut [u8]) -> bool {
+        self.0.read(block, data)
+    }
+
+    fn write(&mut self, block: u64, data: &[u8]) -> bool {
+        block != 1 && self.0.write(block, data)
+    }
+
+    fn last_block(&self) -> u64 {
+        self.0.last_block()
+    }
+}
+
+#[test]
+fn an_update_counts_only_when_the_copy_read_first_takes_it() {
+    let mut disk = Stuck(memory());
+    let mut buffer = vec![0; super::TABLE_BUFFER];
+    let mut table = super::Table::load(&mut disk, &mut buffer).unwrap();
+    assert!(!table.set(&mut disk, 1, 0x7 << 48));
+    disk.0.0[1][0] ^= 1;
+    let mut buffer = vec![0; super::TABLE_BUFFER];
+    let mut table = super::Table::load(&mut disk, &mut buffer).unwrap();
+    assert!(table.set(&mut disk, 1, 0x3 << 48));
+    assert_eq!(attributes(&mut disk.0, 1), 0x3 << 48);
+}
