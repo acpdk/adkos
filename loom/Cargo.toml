@@ -1,0 +1,18 @@
+[package]
+name = "adkos-loom"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# A workspace of its own, like fuzz/: Loom is host tooling and stays out of the
+# main build and its Cargo.lock. Run with `cargo xtask loom`.
+[workspace]
+
+[dependencies]
+loom = "0.7"
+
+[profile.test]
+opt-level = 3
+debug-assertions = true
+overflow-checks = true

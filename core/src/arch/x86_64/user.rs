@@ -351,6 +351,87 @@ impl AddressSpace {
         true
     }
 
+    pub fn unmap_heap(&mut self, address: u64, pages: u64, mut free: impl FnMut(u64)) -> bool {
+        let Some(end) = pages
+            .checked_mul(PAGE)
+            .and_then(|size| address.checked_add(size))
+            .filter(|&end| end <= USER_END && address.is_multiple_of(PAGE))
+        else {
+            return false;
+        };
+        if root_table() != self.root || self.heap_steps(address, end).is_none() {
+            return false;
+        }
+        let mut cursor = address;
+        while cursor < end {
+            let (depth, frames) = if large_at(self.root, cursor) {
+                (1, LARGE / PAGE)
+            } else {
+                (0, 1)
+            };
+            if let Some(entry) = table_entry(self.root, cursor, depth, false, || None) {
+                // SAFETY: the entry belongs to the loaded space and maps heap frames this space owns: the caller passes only heap pages, and `heap_steps` checked they are mapped and not borrowed; `invlpg` drops the only stale translation, on this CPU, and every other CPU reloads its root before running this space.
+                unsafe {
+                    let first = *entry & ADDRESS;
+                    *entry = 0;
+                    core::arch::asm!("invlpg [{}]", in(reg) cursor, options(nostack, preserves_flags));
+                    (0..frames).for_each(|frame| free(first + frame * PAGE));
+                }
+                self.allocated -= frames;
+            }
+            cursor += frames * PAGE;
+        }
+        let mut region = address - address % LARGE;
+        while region < end {
+            self.prune(region, &mut free);
+            region += LARGE;
+        }
+        true
+    }
+
+    fn heap_steps(&self, address: u64, end: u64) -> Option<()> {
+        let mut cursor = address;
+        while cursor < end {
+            if large_at(self.root, cursor) {
+                if !cursor.is_multiple_of(LARGE) || end - cursor < LARGE {
+                    return None;
+                }
+                cursor += LARGE;
+                continue;
+            }
+            let entry = translate(self.root, cursor)?;
+            if entry & (PRESENT | USER | DEVICE) != PRESENT | USER {
+                return None;
+            }
+            cursor += PAGE;
+        }
+        Some(())
+    }
+
+    fn prune(&mut self, address: u64, free: &mut impl FnMut(u64)) {
+        for depth in 1..4 {
+            let Some(entry) = table_entry(self.root, address, depth, false, || None) else {
+                return;
+            };
+            // SAFETY: the entry belongs to the loaded space; a table it points to is mapped through the physical window, and an empty one is unlinked and its cached walks dropped by `invlpg` before its frame is freed.
+            unsafe {
+                if *entry == 0 {
+                    continue;
+                }
+                if *entry & (PRESENT | HUGE) != PRESENT
+                    || (*table(*entry & ADDRESS)).iter().any(|&child| child != 0)
+                {
+                    return;
+                }
+                let child = *entry & ADDRESS;
+                *entry = 0;
+                core::arch::asm!("invlpg [{}]", in(reg) address, options(nostack, preserves_flags));
+                free(child);
+            }
+            self.allocated -= 1;
+        }
+    }
+
     fn map_frames(
         &mut self,
         address: u64,
@@ -401,6 +482,14 @@ impl AddressSpace {
     pub fn release(self, mut free: impl FnMut(u64)) -> (u64, u64) {
         (self.allocated, release(self.root, 3, &mut free))
     }
+}
+
+fn large_at(root: u64, address: u64) -> bool {
+    table_entry(root, address, 1, false, || None).is_some_and(|entry| {
+        // SAFETY: `table_entry` returns a valid entry of this space's page tables.
+        let entry = unsafe { *entry };
+        entry & (PRESENT | HUGE) == PRESENT | HUGE
+    })
 }
 
 /// The last-level entry that maps `address`, with a large page narrowed to the 4 KiB page inside it.
