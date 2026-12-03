@@ -7,6 +7,6 @@ pub use x86_64::{
     disable_interrupts, enable_interrupts, enter_user, flush_frame, halt, init, initial_apic_id,
     initial_frame, inject, leave_user, map_page, map_registers, message_address, physical_window,
     port_in, port_out, protections, random, restore_interrupts, set_kernel_stack, set_root,
-    share_kernel_half, start_processors, start_timer, switch, take_interrupt, ticks, usage,
-    wait_for_interrupt, x2apic,
+    share_kernel_half, speculation, start_processors, start_timer, switch, take_interrupt, ticks,
+    usage, wait_for_interrupt, x2apic,
 };
