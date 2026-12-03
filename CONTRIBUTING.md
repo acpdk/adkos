@@ -14,7 +14,7 @@ test how well that works:
 ## Before opening a pull request
 
 ```sh
-cargo xtask ci-fast   # lint, dependency checks and host unit tests
+cargo xtask ci-fast   # size budget, lint, dependency checks and host unit tests
 cargo xtask test      # also boots the scenarios in QEMU
 ```
 
