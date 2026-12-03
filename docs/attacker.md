@@ -27,8 +27,9 @@ spots.
 
 Each finding becomes a small pull request that fixes it and keeps the
 reproducer as a regression test, following the usual rules. A critical
-finding (see the prompt) is reported to the maintainer before it is fixed.
-Leads the attacker could not reproduce are dropped, not filed.
+finding (see the prompt) is reported to the maintainer at once, and fixed
+without waiting. Leads the attacker could not reproduce are dropped, not
+filed.
 
 ## The prompt
 
