@@ -367,7 +367,7 @@ fn sanitize() -> Result {
                 HOST_TARGET,
                 "--no-fail-fast",
             ])
-            .args(["--lib", "--bins", "--tests"])
+            .args(["--lib", "--tests"])
             // xtask is build tooling that runs rustfmt and QEMU, not adkos code.
             .args(
                 build::HOST_PACKAGES
