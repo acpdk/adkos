@@ -68,6 +68,10 @@ const ONE_REGION: u32 = 1 << 16;
 const IDENTIFY: u8 = 0xec;
 const READ_EXT: u8 = 0x25;
 const WRITE_EXT: u8 = 0x35;
+const FLUSH_CACHE_EXT: u8 = 0xea;
+/// Emptying a write cache can take far longer than one transfer, past 30 s on
+/// some ATA disks.
+const FLUSH_LIMIT: u64 = 60_000;
 const SETTLE: u64 = 1000;
 const LIMIT: u64 = 5000;
 
@@ -77,6 +81,9 @@ struct Port {
     base: usize,
     sectors: u64,
     line: Option<u64>,
+    /// A request timed out and the device may still own its buffers, so no
+    /// other request is sent.
+    stuck: bool,
 }
 
 impl Port {
@@ -112,6 +119,7 @@ impl Port {
             base,
             sectors: 0,
             line: None,
+            stuck: false,
         };
         port.start()?;
         if interrupts {
@@ -177,8 +185,13 @@ impl Port {
         self.memory.physical + offset as u64
     }
 
+    /// Issues `opcode` on `count` sectors; with none, it moves no data.
     fn issue(&mut self, opcode: u8, sector: u64, count: u16, writes: bool) -> Result<(), Error> {
-        let flags = FIS_WORDS | if writes { WRITES } else { 0 } | ONE_REGION;
+        if self.stuck {
+            return Err(Error::WouldBlock);
+        }
+        let regions = if count == 0 { 0 } else { ONE_REGION };
+        let flags = FIS_WORDS | if writes { WRITES } else { 0 } | regions;
         let mut header = [0; 32];
         header[..4].copy_from_slice(&flags.to_le_bytes());
         header[8..16].copy_from_slice(&self.address(TABLE_AT).to_le_bytes());
@@ -190,10 +203,12 @@ impl Port {
         fis[12..14].copy_from_slice(&count.to_le_bytes());
         let mut region = [0; 16];
         region[..8].copy_from_slice(&self.address(DATA).to_le_bytes());
-        region[12..].copy_from_slice(&(SECTOR_BYTES * u32::from(count) - 1).to_le_bytes());
+        if let Some(last) = (SECTOR_BYTES * u32::from(count)).checked_sub(1) {
+            region[12..].copy_from_slice(&last.to_le_bytes());
+        }
         let ready = self.memory.write(LIST_AT, &header)
             && self.memory.write(TABLE_AT, &fis)
-            && self.memory.write(REGION_AT, &region);
+            && (count == 0 || self.memory.write(REGION_AT, &region));
         if !ready {
             return Err(Error::BadAddress);
         }
@@ -204,11 +219,17 @@ impl Port {
         self.write(ISSUED, 1);
         let mut failed = false;
         let line = self.line;
-        wait(line, LIMIT, || {
+        let limit = if opcode == FLUSH_CACHE_EXT {
+            FLUSH_LIMIT
+        } else {
+            LIMIT
+        };
+        wait(line, limit, || {
             failed = self.read(PORT_INTERRUPTS) & TASK_FILE_ERROR != 0
                 || self.read(TASK_FILE) & FAILED != 0;
             failed || self.read(ISSUED) & 1 == 0
-        })?;
+        })
+        .inspect_err(|_| self.stuck = true)?;
         barrier();
         if failed {
             Err(Error::BadAddress)
@@ -230,6 +251,9 @@ impl block::Disk for Port {
 
     fn transfer(&mut self, write: bool, sector: u64, data: &mut [u8]) -> Result<(), Error> {
         let count = u16::try_from(data.len() / SECTOR).map_err(|_| Error::BadAddress)?;
+        if self.stuck {
+            return Err(Error::WouldBlock);
+        }
         if count == 0 || data.len() > PAGE || write && !self.memory.write(DATA, data) {
             return Err(Error::BadAddress);
         }
@@ -240,6 +264,10 @@ impl block::Disk for Port {
         } else {
             Err(Error::BadAddress)
         }
+    }
+
+    fn flush(&mut self) -> Result<(), Error> {
+        self.issue(FLUSH_CACHE_EXT, 0, 0, false)
     }
 }
 
