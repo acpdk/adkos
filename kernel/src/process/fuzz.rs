@@ -115,7 +115,7 @@ impl Random {
     }
 }
 
-const VALUES: [u64; 18] = [
+const VALUES: [u64; 19] = [
     0,
     1,
     2,
@@ -134,6 +134,7 @@ const VALUES: [u64; 18] = [
     4097,
     1 << 20,
     1 << 40,
+    0x9000_0000,
 ];
 
 #[test]
@@ -191,7 +192,7 @@ fn random_system_calls_never_panic_or_leak() {
                     let at = head.wrapping_add(step) % queue::SLOTS;
                     let entry = queue::SUBMISSIONS + at * queue::ENTRY_WORDS as u64;
                     machine.store(entry, step);
-                    machine.store(entry + 1, random.next() % 25);
+                    machine.store(entry + 1, random.next() % 26);
                     for (offset, value) in (2..).zip([(); 4].map(|()| random.pick(&VALUES))) {
                         machine.store(entry + offset, value);
                     }

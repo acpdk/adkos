@@ -2773,3 +2773,18 @@ fn heap_pages_the_space_cannot_free_stay_allocated() {
     assert_eq!(system.processes[&A].used, 2);
     assert_eq!(system.processes[&A].heap[&start], start + 0x2000);
 }
+
+#[test]
+fn heap_pages_holding_the_system_call_queue_are_not_freed() {
+    let (mut system, mut user) = system();
+    let process = system.processes.get_mut(&A).unwrap();
+    process.heap.insert(QUEUE_AT, QUEUE_AT + 0x2000);
+    process.used += 2;
+    assert_eq!(
+        call(&mut system, &mut user, A, call::FREE, [QUEUE_AT, 2, 0, 0]),
+        Error::BadAddress.code()
+    );
+    let after = QUEUE_AT + 0x1000;
+    assert_eq!(call(&mut system, &mut user, A, call::FREE, [after, 1, 0, 0]), 0);
+    assert_eq!(user.freed_heap, [(after, 1)]);
+}

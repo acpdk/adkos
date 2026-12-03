@@ -261,7 +261,8 @@ kernel stack of the next thread on every switch.
   large pages is reported as `adkos: process <id> large-pages=<n>` when it
   ends. `free` returns any whole pages of an allocation, which leave the
   budget and the address space at once, with the page tables they emptied; a
-  large page goes back only whole. The user runtime gives back freed blocks
+  large page goes back only whole, and the page holding the registered
+  system call queue is never freed. The user runtime gives back freed blocks
   of 64 KiB or more. The rest is freed with the process.
 - **Memory pressure.** `pressure` returns a handle (read, duplicate,
   transfer) that tells how tight memory is for the caller, or for a child
