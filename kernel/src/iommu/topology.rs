@@ -77,24 +77,30 @@ impl Bridge {
     }
 }
 
+/// Finds the bridge whose secondary bus is `bus`. `Err` means the bridges are inconsistent: two
+/// claim the bus, or the one that does sits on a bus that is not above it, so every step of a walk
+/// upstream climbs to a lower bus and the walk ends.
+fn parent(bus: u16, bridges: &[Bridge]) -> Result<Option<&Bridge>, ()> {
+    let mut parents = bridges
+        .iter()
+        .filter(|bridge| u16::from(bridge.secondary) == bus);
+    let Some(parent) = parents.next() else {
+        return Ok(None);
+    };
+    if parents.next().is_some() || parent.source >> 8 >= bus {
+        return Err(());
+    }
+    Ok(Some(parent))
+}
+
 /// Returns the requester IDs other than `source` that the device's DMA may carry when it reaches
 /// the remapping unit, walking the bridges above it the way Linux's `pci_for_each_dma_alias` does.
-/// `None` means the bridges are inconsistent: two claim the same bus, or one sits on a bus that is
-/// not above the buses it forwards, so every step climbs to a lower bus and the walk ends.
+/// `None` means the bridges are inconsistent.
 #[must_use]
 pub fn aliases(source: u16, bridges: &[Bridge]) -> Option<Vec<u16>> {
     let mut found = Vec::new();
     let mut bus = source >> 8;
-    loop {
-        let mut parents = bridges
-            .iter()
-            .filter(|bridge| u16::from(bridge.secondary) == bus);
-        let Some(parent) = parents.next() else {
-            return Some(found);
-        };
-        if parents.next().is_some() || parent.source >> 8 >= bus {
-            return None;
-        }
+    while let Some(parent) = parent(bus, bridges).ok()? {
         let alias = match parent.link {
             Link::Express => None,
             Link::ToPci => Some(u16::from(parent.secondary) << 8),
@@ -105,6 +111,33 @@ pub fn aliases(source: u16, bridges: &[Bridge]) -> Option<Vec<u16>> {
         }
         bus = parent.source >> 8;
     }
+    Some(found)
+}
+
+/// Returns the slot (bus and device, function 0) on a root bus that `source` is reached through:
+/// its own slot, or that of the topmost bridge above it. The kernel does not read the PCI Express access
+/// control services (ACS), so it assumes that devices behind one slot can send each other DMA
+/// that never reaches the IOMMU, as the functions of one device and the ports of one switch can,
+/// while devices on different slots of a root bus cannot. `None` means the bridges are
+/// inconsistent.
+#[must_use]
+pub fn group(source: u16, bridges: &[Bridge]) -> Option<u16> {
+    let mut top = source;
+    while let Some(parent) = parent(top >> 8, bridges).ok()? {
+        top = parent.source;
+    }
+    Some(top & !0x7)
+}
+
+/// Whether `source` is the only device of its group among `isolated`, so that its DMA to any of
+/// them passes through the IOMMU. Inconsistent bridges count as a shared group.
+#[must_use]
+pub fn alone(source: u16, isolated: &[u16], bridges: &[Bridge]) -> bool {
+    let own = group(source, bridges);
+    own.is_some()
+        && isolated
+            .iter()
+            .all(|&other| other == source || group(other, bridges) != own)
 }
 
 /// The devices a remapping unit translates, as resolved from its ACPI device scope.
