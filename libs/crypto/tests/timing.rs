@@ -154,6 +154,7 @@ fn the_check_sees_a_data_dependent_loop() {
 }
 
 /// A tag compared with an early exit would answer a wrong first byte faster than a wrong last one.
+/// One comparison is shorter than the clock's step, so each sample makes 64.
 #[test]
 #[ignore = "needs a release build; run by cargo xtask timing"]
 fn tags_compare_in_the_same_time_wherever_they_differ() {
@@ -161,7 +162,9 @@ fn tags_compare_in_the_same_time_wherever_they_differ() {
     let mut last_differs = stored;
     last_differs[adkos_crypto::TAG - 1] ^= 1;
     let t = t_of(6, last_differs, |computed| {
-        black_box(adkos_crypto::tags_match(computed, &stored));
+        for _ in 0..64 {
+            black_box(adkos_crypto::tags_match(black_box(computed), &stored));
+        }
     });
     assert_constant("tag comparison", t);
 }

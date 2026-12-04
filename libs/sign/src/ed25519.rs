@@ -25,6 +25,11 @@ impl Field {
         Self([value, 0, 0, 0, 0])
     }
 
+    /// `other` where `mask` is all ones and `self` where it is zero, without a branch.
+    fn choose(self, other: Self, mask: u64) -> Self {
+        Self(choose_limbs(self.0, other.0, mask))
+    }
+
     fn from_bytes(bytes: &[u8; 32]) -> Self {
         let word = |at: usize| {
             let mut raw = [0; 8];
@@ -240,14 +245,24 @@ impl Point {
         }
     }
 
+    fn choose(self, other: Self, mask: u64) -> Self {
+        Self {
+            x: self.x.choose(other.x, mask),
+            y: self.y.choose(other.y, mask),
+            z: self.z.choose(other.z, mask),
+            t: self.t.choose(other.t, mask),
+        }
+    }
+
+    /// Adds `self` at every bit and keeps the sum only where the bit is set, so the time does
+    /// not depend on the scalar.
     fn multiply(self, scalar: &[u8; 32], d2: Field) -> Self {
         let mut result = Self::IDENTITY;
         for byte in scalar.iter().rev() {
             for bit in (0..8).rev() {
                 result = result.add(result, d2);
-                if byte >> bit & 1 == 1 {
-                    result = result.add(self, d2);
-                }
+                let added = result.add(self, d2);
+                result = result.choose(added, mask_of(u64::from(byte >> bit & 1)));
             }
         }
         result
@@ -299,6 +314,15 @@ impl Point {
     }
 }
 
+/// All ones for 1, zero for 0, hidden from the optimizer so it stays a mask and not a branch.
+fn mask_of(bit: u64) -> u64 {
+    core::hint::black_box(0_u64.wrapping_sub(bit))
+}
+
+fn choose_limbs<const N: usize>(current: [u64; N], other: [u64; N], mask: u64) -> [u64; N] {
+    core::array::from_fn(|index| current[index] ^ (mask & (current[index] ^ other[index])))
+}
+
 fn limbs(bytes: &[u8]) -> [u64; 8] {
     let mut out = [0; 8];
     for (limb, chunk) in out.iter_mut().zip(bytes.chunks(8)) {
@@ -326,15 +350,15 @@ fn reduce(wide: &[u64; 8]) -> [u8; 32] {
             rest[index] = rest[index] << 1 | rest[index - 1] >> 63;
         }
         rest[0] = rest[0] << 1 | (wide[bit / 64] >> (bit % 64) & 1);
-        if top == 1 || !below_order(&rest) {
-            let mut borrow = 0;
-            for (limb, order) in rest.iter_mut().zip(ORDER) {
-                let (value, first) = limb.overflowing_sub(order);
-                let (value, second) = value.overflowing_sub(borrow);
-                *limb = value;
-                borrow = u64::from(first || second);
-            }
+        let mut reduced = rest;
+        let mut borrow = 0;
+        for (limb, order) in reduced.iter_mut().zip(ORDER) {
+            let (value, first) = limb.overflowing_sub(order);
+            let (value, second) = value.overflowing_sub(borrow);
+            *limb = value;
+            borrow = u64::from(first) | u64::from(second);
         }
+        rest = choose_limbs(rest, reduced, mask_of(top | (borrow ^ 1)));
     }
     let mut out = [0; 32];
     for (chunk, limb) in out.chunks_exact_mut(8).zip(rest) {
