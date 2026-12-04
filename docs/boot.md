@@ -397,11 +397,12 @@ kernel stack of the next thread on every switch.
 - **Heap.** `allocate` maps 1 to 1024 fresh pages (4 MiB), cleared, writable
   and never executable, at a random address, and counts them, together with
   shared memory and DMA pages, against the process's memory budget. The
-  kernel gives each service started at boot a share of the memory free at
-  boot: half to the shell, which lends from it to the programs it runs, a
-  quarter to `files`, an eighth to `users` and a sixteenth to every other
-  service. A parent grants each program it launches a budget out of its
-  own when it calls `spawn` or `load`, and gets it back when the program
+  kernel splits the memory free at boot, less its 8 MiB reserve, between
+  the services it starts by weight, so their budgets never add up to more
+  than was free: 8 for the shell, which lends from it to the programs it
+  runs, 4 for `files`, 2 for `users` and 1 for every other service. A
+  parent grants each program it launches a budget out of its own when it
+  calls `spawn` or `load`, and gets it back when the program
   ends, less what the program still has out: its queued messages and its
   shared memory stay charged to the parent until they are received or
   freed. Asking for none gives a quarter of the free memory, never more
