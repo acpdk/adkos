@@ -24,6 +24,7 @@ pub static OUTPUT: SpinLock<()> = SpinLock::new(());
 
 struct Access<'a> {
     space: &'a mut AddressSpace,
+    device: Option<Pci>,
     output: String,
 }
 
@@ -182,7 +183,7 @@ impl UserAccess for Access<'_> {
     }
 
     fn held(&mut self) -> u64 {
-        self.space.held()
+        self.space.held() + self.device.map_or(0, |pci| crate::iommu::tables(&pci))
     }
 
     fn entropy(&mut self) -> u64 {
@@ -202,6 +203,7 @@ impl Access<'_> {
 struct Session<'a> {
     id: u32,
     space: &'a mut AddressSpace,
+    device: Option<Pci>,
     outcome: Option<UserOutcome>,
 }
 
@@ -302,12 +304,14 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
                 .map(stack + page * PAGE, true, false, crate::allocate_frame)
                 .is_some()
         });
+    let device = SYSTEM.lock().device(id);
     let admitted = loaded && SYSTEM.lock().admit(id, space.held());
     if let (true, Some(executable)) = (admitted, executable) {
         let roots = space.roots();
         let mut session = Session {
             id,
             space: &mut space,
+            device,
             outcome: None,
         };
         let top = stack + STACK_PAGES * PAGE - 8;
@@ -320,7 +324,6 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
         );
         run.outcome = session.outcome;
     }
-    let device = SYSTEM.lock().device(id);
     let cleared = device.is_none_or(|pci| {
         bus_master(&pci, false);
         crate::iommu::clear(&pci)
@@ -419,6 +422,7 @@ pub extern "sysv64" fn dispatch(
     let session = unsafe { &mut *(*user).session.cast::<Session<'_>>() };
     let mut access = Access {
         space: session.space,
+        device: session.device,
         output: String::new(),
     };
     loop {
@@ -500,6 +504,7 @@ pub fn unmap_expired() {
         let session = unsafe { &mut *(*user).session.cast::<Session<'_>>() };
         let mut access = Access {
             space: session.space,
+            device: session.device,
             output: String::new(),
         };
         let events = {

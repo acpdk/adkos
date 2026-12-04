@@ -3131,3 +3131,18 @@ fn what_is_set_aside_for_quotas_covers_the_kernel_records() {
     };
     assert_eq!(kernel_pages(quota), 25);
 }
+
+#[test]
+fn a_dma_buffer_needs_room_for_its_page_tables_and_iommu_tables() {
+    let (mut system, mut user) = system();
+    let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
+    let room = 16 + 2 * tables_for(16);
+    for (budget, mapped) in [(room - 1, false), (room, true)] {
+        if let Some(process) = system.processes.get_mut(&A) {
+            process.budget = budget;
+        }
+        let address = call(&mut system, &mut user, A, call::MAP, [dma, 16, 0x2000, 0]);
+        assert_eq!(address == 0x7000_0000, mapped);
+    }
+    assert_eq!(system.processes[&A].used, 16);
+}
