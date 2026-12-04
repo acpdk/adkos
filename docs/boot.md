@@ -344,7 +344,10 @@ kernel stack of the next thread on every switch.
   microcode patch level with the one AMD lists for each CPU signature).
   On AMD CPUs open to Retbleed (families 0x15 to 0x17 and Hygon 0x18) or SRSO (Zen 3 to 5, families 0x19
   and 0x1a, unless the CPU reports `SRSO_NO` or `SRSO_USER_KERNEL_NO`), IBPB
-  also runs on every entry from user mode, before the kernel's first return;
+  also runs on every entry from user mode, before the kernel's first return
+  (on Zen 3 and 4 it clears return predictions only with AMD's SRSO
+  microcode, which the kernel reads from CPUID `SBPB` or `IBPB_BRTYPE` or
+  from the patch level);
   it costs a few thousand cycles per system call and interrupt from user
   mode, because return thunks need a compiler option stable Rust lacks. On
   the Retbleed families without `LFENCE_ALWAYS_SERIALIZING` the kernel sets
@@ -352,7 +355,9 @@ kernel stack of the next thread on every switch.
   IBPB off if the boot processor does not keep the bit; another processor that
   does not keep it stays offline. Boot
   prints them (`adkos: speculation ibrs=... bhi=... ibpb=... verw=...
-  entry-ibpb=... kpti=...`); what is still missing is listed in Known debt.
+  entry-ibpb=... kpti=... returns=...`, where `returns` says
+  whether user code can steer the kernel's returns: `unaffected`, `ibpb`
+  when entry IBPB clears them, or `open`); what is still missing is listed in Known debt.
   Against Meltdown, Intel CPUs without `RDCL_NO` get page table isolation
   (`kpti=on`): each process has a second root with the same lower half and
   an upper half that maps only the `.user_entry` pages, and the entry stubs

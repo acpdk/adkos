@@ -3,7 +3,7 @@ use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use adkos_kernel::speculation::{
-    BranchHistory, BranchRestriction, CpuReport, Mitigations, PredictorBarrier,
+    BranchHistory, BranchRestriction, CpuReport, Mitigations, PredictorBarrier, ReturnPredictions,
 };
 
 use super::gdt::KERNEL_DATA;
@@ -161,6 +161,9 @@ static BRANCH_RESTRICTION: AtomicU8 = AtomicU8::new(0);
 static BRANCH_HISTORY: AtomicU8 = AtomicU8::new(0);
 static PREDICTOR_BARRIER: AtomicBool = AtomicBool::new(false);
 static SERIALIZE_LFENCE: AtomicBool = AtomicBool::new(false);
+/// Whether user code can steer the kernel's returns: 0 no, 1 IBPB on entry
+/// prevents it, 2 yes.
+static RETURNS: AtomicU8 = AtomicU8::new(0);
 
 /// Decides on the boot processor what every CPU applies, so all of them agree.
 pub(super) fn detect() {
@@ -185,8 +188,6 @@ pub(super) fn detect() {
         Ordering::Relaxed,
     );
     CLEAR_BUFFERS.store(mitigations.clear_buffers, Ordering::Relaxed);
-    // Without a serializing LFENCE a mispredicted check could skip the
-    // barrier, so a CPU that keeps the bit clear is reported without it.
     let serializing = !mitigations.serialize_lfence || serialize_lfence();
     SERIALIZE_LFENCE.store(
         mitigations.serialize_lfence && serializing,
@@ -208,9 +209,17 @@ pub(super) fn detect() {
     if mitigations.isolate_page_tables {
         super::isolation::enable();
     }
+    let returns = match mitigations.return_predictions {
+        ReturnPredictions::Unaffected => 0,
+        ReturnPredictions::ClearedOnEntry if ibpb => 1,
+        _ => 2,
+    };
+    RETURNS.store(returns, Ordering::Relaxed);
 }
 
 /// Makes LFENCE dispatch serializing and says whether the CPU kept the bit.
+/// Without it a mispredicted check could skip the entry barrier, so a CPU
+/// that keeps the bit clear gets no entry IBPB.
 fn serialize_lfence() -> bool {
     let value = read_msr(DE_CFG);
     if value & DE_CFG_LFENCE_SERIALIZE == 0 {
@@ -298,7 +307,7 @@ pub(super) fn barrier() {
 }
 
 /// The mitigations in use, for the boot line.
-pub fn report_line() -> [(&'static str, &'static str); 6] {
+pub fn report_line() -> [(&'static str, &'static str); 7] {
     let on = |flag: &AtomicBool| {
         if flag.load(Ordering::Relaxed) {
             "on"
@@ -316,6 +325,16 @@ pub fn report_line() -> [(&'static str, &'static str); 6] {
         2 => "loop",
         _ => "off",
     };
+    let kpti = if super::isolation::enabled() {
+        "on"
+    } else {
+        "off"
+    };
+    let returns = match RETURNS.load(Ordering::Relaxed) {
+        0 => "unaffected",
+        1 => "ibpb",
+        _ => "open",
+    };
     let ibrs = match BRANCH_RESTRICTION.load(Ordering::Relaxed) {
         1 => "enhanced",
         2 => "automatic",
@@ -328,13 +347,7 @@ pub fn report_line() -> [(&'static str, &'static str); 6] {
         ("ibpb", on(&PREDICTOR_BARRIER)),
         ("verw", on(&CLEAR_BUFFERS)),
         ("entry-ibpb", entry_ibpb),
-        (
-            "kpti",
-            if super::isolation::enabled() {
-                "on"
-            } else {
-                "off"
-            },
-        ),
+        ("kpti", kpti),
+        ("returns", returns),
     ]
 }
