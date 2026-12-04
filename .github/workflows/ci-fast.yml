@@ -27,7 +27,9 @@ jobs:
           fetch-depth: 0
       - uses: ./.github/actions/setup
         with:
-          cache-key: ci-fast
+          # The cache of ci-full's `checks` job, which runs the same command.
+          cache-key: ci-full-checks
+          save-cache: "false"
           tools: cargo-deny,cargo-machete,cargo-semver-checks
       - run: cargo xtask ci-fast
       - if: github.event_name == 'pull_request'
