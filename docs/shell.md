@@ -198,6 +198,10 @@ that opens a channel of its own can lend at most what it holds. `do /net/tcp/<ho
 peer, by address or by name, and prints its answer. `get /net/dns/<name>`
 resolves a name through the DNS server the DHCP lease names, and `set /net/dns
 <address>:<port>` replaces that server.
+Before `shell ready`, the shell sets up or opens an encrypted disk: on a new
+one it asks for the first user's name and password, or nothing for a server,
+and on a locked one for its password or recovery code
+([boot.md](boot.md#encrypted-users-and-the-tpm)).
 Under `/user`, `do /user/<name>` with `create <password>`, `unlock
 <password>`, `lock`, `password <old> <new>`, `recover <key> <new>` or `remove`
 manages an encrypted user, and `set` or `set --keep`, `get` and `rm` on

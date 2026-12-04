@@ -25,7 +25,12 @@ const FIRST_DISK: u64 = 2;
 const MAX_DISKS: u64 = 4;
 const SCRATCH: &[u8] = b"adkos-scratch";
 const BODY: usize = MAX_MESSAGE - 12;
-const CRYPT: &[u8] = b"adkos-crypt\0";
+const CRYPT: &[u8] = b"adkos-crypt2\0";
+const OLD_CRYPT: &[u8] = b"adkos-crypt\0";
+/// Sectors at the start of an encrypted disk for the magic, the header's
+/// length and the header that `users` builds; the file system follows.
+const HEADER_SECTORS: usize = 8;
+const _: () = assert!(CRYPT.len() + 2 + volume::MAX_HEADER <= HEADER_SECTORS * BLOCK);
 const KEY: usize = 64;
 const SEAL: &[u8] = b"adkos volume seal";
 
@@ -145,15 +150,15 @@ impl Device for Volume {
     }
 }
 
-/// Asks users for the key of the volume, and for a new volume the secret
-/// sealed to store in it, with the value of the boot counter.
+/// Asks users for the key of the volume, and for a new volume the header to
+/// store in it, with the value of the boot counter.
 fn ask(users: u64, request: &volume::Request<'_>) -> Option<([u8; KEY], Vec<u8>, u64)> {
     let mut buffer = [0; MAX_MESSAGE];
     let mut slot = 0;
     let encode = |bytes: &mut [u8], handles: &mut [u64]| {
         request.encode(protocol::CALL, volume::SINCE, bytes, handles)
     };
-    let (key, sealed, epoch) = match request {
+    let (key, header, epoch) = match request {
         volume::Request::New(_) => {
             let answer: volume::NewResponse<'_> = protocol::ask(
                 users,
@@ -163,7 +168,7 @@ fn ask(users: u64, request: &volume::Request<'_>) -> Option<([u8; KEY], Vec<u8>,
                 no_failure,
             )
             .ok()?;
-            (answer.key.0, answer.sealed.0, answer.epoch)
+            (answer.key.0, answer.header.0, answer.epoch)
         }
         volume::Request::Open(_) => {
             let answer: volume::OpenResponse<'_> = protocol::ask(
@@ -188,7 +193,7 @@ fn ask(users: u64, request: &volume::Request<'_>) -> Option<([u8; KEY], Vec<u8>,
         }
         _ => return None,
     };
-    Some((key.try_into().ok()?, Vec::from(sealed), epoch))
+    Some((key.try_into().ok()?, Vec::from(header), epoch))
 }
 
 /// Asks users to move the boot counter on, and answers its new value.
@@ -218,6 +223,16 @@ fn check_epoch(users: u64, fs: &mut Fs<Volume>, counter: u64) -> Option<()> {
     if counter == 0 {
         return Some(());
     }
+    let Some(next) = record_epoch(fs, counter) else {
+        release_users(users, counter);
+        return None;
+    };
+    (advance(users)? == next).then_some(())
+}
+
+/// The next epoch, once the volume records it, or `None` when the volume is
+/// out of step with the boot counter or cannot record it.
+fn record_epoch(fs: &mut Fs<Volume>, counter: u64) -> Option<u64> {
     let next = counter.checked_add(1)?;
     let recorded = fs.epoch()?;
     if recorded != counter && recorded != next {
@@ -230,7 +245,16 @@ fn check_epoch(users: u64, fs: &mut Fs<Volume>, counter: u64) -> Option<()> {
     if recorded == counter {
         fs.set_epoch(next).ok()?;
     }
-    (advance(users)? == next).then_some(())
+    Some(next)
+}
+
+/// Ends the wait of `users` for `advance` after an opened volume is refused
+/// before the boot counter moves: `users` refuses any other request there
+/// and leaves the disk closed, so the shell does not wait for it forever.
+fn release_users(users: u64, counter: u64) {
+    if counter != 0 {
+        tell_none(users);
+    }
 }
 
 fn no_failure(_: u32) -> Option<()> {
@@ -245,28 +269,45 @@ fn tell_none(users: u64) {
     );
 }
 
-fn open(users: u64, disk: Disk, first: &[u8; BLOCK], sectors: u64) -> Option<Fs<Volume>> {
-    let fresh = first.starts_with(SCRATCH);
-    let blob = first
-        .strip_prefix(CRYPT)
-        .and_then(|rest| {
-            let len = usize::from(u16::from_le_bytes([*rest.first()?, *rest.get(1)?]));
-            rest.get(2..2 + len)
-        })
-        .filter(|_| !fresh);
+/// The header that `users` stored after the magic, or `None` when it does
+/// not fit.
+fn stored_header(sectors: &[[u8; BLOCK]; HEADER_SECTORS]) -> Option<&[u8]> {
+    let rest = sectors.as_flattened().strip_prefix(CRYPT)?;
+    let (&len, rest) = rest.split_first_chunk::<2>()?;
+    let len = usize::from(u16::from_le_bytes(len));
+    rest.get(..len).filter(|_| len <= volume::MAX_HEADER)
+}
+
+/// The first sectors of a new encrypted disk: the magic, then `header` and
+/// its length.
+fn header_sectors(header: &[u8]) -> Option<[[u8; BLOCK]; HEADER_SECTORS]> {
+    let len = u16::try_from(header.len()).ok()?;
+    let mut sectors = [[0; BLOCK]; HEADER_SECTORS];
+    let bytes = sectors.as_flattened_mut();
+    let start = CRYPT.len() + 2;
+    bytes[..CRYPT.len()].copy_from_slice(CRYPT);
+    bytes[CRYPT.len()..start].copy_from_slice(&len.to_le_bytes());
+    bytes
+        .get_mut(start..start + header.len())?
+        .copy_from_slice(header);
+    Some(sectors)
+}
+
+fn open(users: u64, mut disk: Disk, fresh: bool, sectors: u64) -> Option<Fs<Volume>> {
+    let mut stored = [[0; BLOCK]; HEADER_SECTORS];
     let request = if fresh {
         volume::Request::New(volume::NewRequest::default())
     } else {
-        volume::Request::Open(
-            volume::OpenRequest::default().with_sealed(Bytes(blob.unwrap_or_default())),
-        )
+        let read = disk.read_blocks(0, &mut stored);
+        let header = stored_header(&stored).filter(|_| read).unwrap_or_default();
+        volume::Request::Open(volume::OpenRequest::default().with_header(Bytes(header)))
     };
-    let (key, sealed, epoch) = ask(users, &request)?;
+    let (key, header, epoch) = ask(users, &request)?;
     let seal = seal_key(&key);
     let mut volume = Volume {
         disk,
         cipher: Some(Xts::new(&key)),
-        first: 1,
+        first: HEADER_SECTORS as u64,
     };
     if !fresh {
         let mounted = Fs::mount_sealed(volume, seal);
@@ -276,21 +317,24 @@ fn open(users: u64, disk: Disk, first: &[u8; BLOCK], sectors: u64) -> Option<Fs<
                 b"files refused an encrypted volume that is not sealed",
             );
         }
-        let mut fs = mounted.ok()?;
+        let Ok(mut fs) = mounted else {
+            release_users(users, epoch);
+            return None;
+        };
         check_epoch(users, &mut fs, epoch)?;
         return Some(fs);
     }
-    let mut header = [0; BLOCK];
-    let len = u16::try_from(sealed.len()).ok()?;
-    header[..CRYPT.len()].copy_from_slice(CRYPT);
-    header[CRYPT.len()..CRYPT.len() + 2].copy_from_slice(&len.to_le_bytes());
-    header
-        .get_mut(CRYPT.len() + 2..CRYPT.len() + 2 + sealed.len())?
-        .copy_from_slice(&sealed);
-    volume.disk.write(0, &header).then_some(())?;
+    let written = header_sectors(&header)?;
+    (0..)
+        .zip(&written)
+        .all(|(at, sector)| volume.disk.write(at, sector))
+        .then_some(())?;
     let mut key = [0; 16];
     adkos_user::entropy(&mut key).ok()?;
-    let mut fs = Fs::format_sealed(volume, (sectors - 1).min(MAX_BLOCKS), key, seal).ok()?;
+    let blocks = sectors
+        .saturating_sub(HEADER_SECTORS as u64)
+        .min(MAX_BLOCKS);
+    let mut fs = Fs::format_sealed(volume, blocks, key, seal).ok()?;
     fs.set_epoch(epoch).ok()?;
     Some(fs)
 }
@@ -343,13 +387,21 @@ fn mount_first(disks: u64, token: u64, users: u64) -> Result<Option<Fs<Volume>>,
         if !disk.read(0, &mut first) {
             continue;
         }
-        let encrypted = first.starts_with(SCRATCH) || first.starts_with(CRYPT);
+        if first.starts_with(OLD_CRYPT) {
+            let _ = write(
+                CONSOLE,
+                b"files refused an encrypted volume of an older format",
+            );
+            continue;
+        }
+        let fresh = first.starts_with(SCRATCH);
+        let encrypted = fresh || first.starts_with(CRYPT);
         let mounted = if encrypted {
             if asked {
                 continue;
             }
             asked = true;
-            open(users, disk, &first, sectors)
+            open(users, disk, fresh, sectors)
         } else {
             Fs::mount(Volume {
                 disk,

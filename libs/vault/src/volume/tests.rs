@@ -94,3 +94,81 @@ fn unknown_or_reserved_slots_are_skipped() {
     assert!(encode(&KEY, &[[1, 1, 9, 0].to_vec()]).is_none());
     assert!(encode(&KEY, &[[1, 1, 0].to_vec(), [0].to_vec()]).is_none());
 }
+
+fn sample_code() -> [u8; super::CODE] {
+    core::array::from_fn(|at| u8::try_from(at * 37 % 256).unwrap())
+}
+
+#[test]
+fn codes_show_checked_groups_and_parse_back() {
+    let code = sample_code();
+    let text = code_text(&code);
+    assert_eq!(text.len(), 79);
+    let groups: Vec<&[u8]> = text.split(|&byte| byte == b'-').collect();
+    assert_eq!(groups.len(), 8);
+    assert!(groups.iter().all(|group| group.len() == 9));
+    assert_eq!(&groups[0][..8], b"00254a6f");
+    assert_eq!(parse_code(&text), Some(code));
+    assert_eq!(parse_code(&text.to_ascii_uppercase()), Some(code));
+    assert_eq!(
+        parse_code(&code_text(&[0; super::CODE])),
+        Some([0; super::CODE])
+    );
+    assert_eq!(parse_code(&text[..78]), None);
+    assert_eq!(parse_code(&[&text[..], b"0"].concat()), None);
+    let mut moved = text;
+    moved.swap(8, 9);
+    assert_eq!(parse_code(&moved), None);
+    let mut wrong = text;
+    wrong[0] = b'g';
+    assert_eq!(parse_code(&wrong), None);
+}
+
+#[test]
+fn a_typo_in_any_group_is_caught() {
+    let text = code_text(&sample_code());
+    for at in (0..text.len()).filter(|&at| text[at] != b'-') {
+        for digit in b"0123456789abcdef"
+            .iter()
+            .filter(|&&digit| digit != text[at])
+        {
+            let mut typo = text;
+            typo[at] = *digit;
+            assert_eq!(parse_code(&typo), None, "{at} {digit}");
+        }
+        let next = at + 1;
+        if next < text.len() && text[next] != b'-' && text[next] != text[at] {
+            let mut swapped = text;
+            swapped.swap(at, next);
+            let pair = [text[at], text[next]];
+            if pair != *b"0f" && pair != *b"f0" {
+                assert_eq!(parse_code(&swapped), None, "swap at {at}");
+            }
+        }
+    }
+}
+
+#[test]
+fn headers_pack_the_sealed_blob_before_the_slots() {
+    let slots = desktop();
+    let header = pack(b"sealed blob", &slots).unwrap();
+    assert_eq!(unpack(&header), Some((&b"sealed blob"[..], &slots[..])));
+    let bare = pack(&[], &slots).unwrap();
+    assert_eq!(unpack(&bare), Some((&[][..], &slots[..])));
+    assert_eq!(
+        open(unpack(&bare).unwrap().1, Factor::Recovery, CODE, &[], CHEAP),
+        Some(KEY)
+    );
+    assert!(pack(&[0; MAX_HEADER], &[]).is_none());
+    assert!(pack(&[0; MAX_HEADER - 2], &[]).is_some());
+    assert_eq!(unpack(&[5, 0, 1, 2]), None);
+    assert_eq!(unpack(&[1]), None);
+    assert_eq!(unpack(&[0; MAX_HEADER + 1]), None);
+}
+
+#[test]
+fn eight_slots_and_a_network_slot_fit_the_header() {
+    let slot_header = MAGIC.len() + 1 + MAX_SLOTS * (4 + crate::RECORD) + TAG;
+    let network_slot = 1200;
+    assert!(2 + 498 + slot_header + network_slot <= MAX_HEADER);
+}

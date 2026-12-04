@@ -14,6 +14,18 @@ use crate::{Key, RECORD, WRAP_RANDOM, unlock, wrap};
 pub const MAGIC: &[u8] = b"adkos-slots-1\0";
 pub const MAX_SLOTS: usize = 8;
 pub const MIN_PIN: usize = 8;
+/// The largest volume header: the secret sealed in the TPM, its length and
+/// the slot header, room for eight PIN or recovery slots and one network slot.
+pub const MAX_HEADER: usize = 3072;
+/// The random bytes of a recovery code or of a server's disk secret.
+pub const CODE: usize = 32;
+const GROUPS: usize = 8;
+const GROUP_DIGITS: usize = 2 * CODE / GROUPS;
+/// A code as shown: eight groups of eight hex digits and a check digit,
+/// joined by `-`.
+pub const CODE_TEXT: usize = GROUPS * (GROUP_DIGITS + 1) + GROUPS - 1;
+const DIGITS: &[u8; 16] = b"0123456789abcdef";
+const SEALED_LEN: usize = 2;
 const VERSION: u8 = 1;
 const SLOT_HEADER: usize = 4;
 const MAC_LABEL: &[u8] = b"adkos slot header";
@@ -203,6 +215,94 @@ pub fn open(
         .find_map(|(_, record)| unlock(factor.label(), secret, machine, record, cost))?;
     let (signed, stored) = header.split_at(body);
     tags_match(&mac(&key, signed), stored.try_into().ok()?).then_some(key)
+}
+
+/// The check digit of a group's digits (Luhn mod 16), which catches any one
+/// changed digit and any two swapped neighbours but `0` and `f`.
+fn check_digit(digits: &[u8]) -> u8 {
+    let sum = digits
+        .iter()
+        .rev()
+        .enumerate()
+        .fold(0, |sum, (at, &digit)| {
+            let addend = if at % 2 == 0 { digit * 2 } else { digit };
+            sum + addend / 16 + addend % 16
+        });
+    (16 - sum % 16) % 16
+}
+
+/// `code` as shown to the person: [`CODE_TEXT`] characters.
+#[must_use]
+pub fn code_text(code: &[u8; CODE]) -> [u8; CODE_TEXT] {
+    let mut text = [b'-'; CODE_TEXT];
+    for (group, bytes) in code.chunks_exact(CODE / GROUPS).enumerate() {
+        let digits: Vec<u8> = bytes
+            .iter()
+            .flat_map(|byte| [byte >> 4, byte & 0xf])
+            .collect();
+        let start = group * (GROUP_DIGITS + 2);
+        let shown = digits.iter().copied().chain([check_digit(&digits)]);
+        for (place, digit) in text[start..].iter_mut().zip(shown) {
+            *place = DIGITS[usize::from(digit)];
+        }
+    }
+    text
+}
+
+/// The bytes of a code typed as [`code_text`] shows it, in either case, or
+/// `None` when its shape is wrong or a group fails its check digit.
+#[must_use]
+pub fn parse_code(text: &[u8]) -> Option<[u8; CODE]> {
+    if text.len() != CODE_TEXT {
+        return None;
+    }
+    let mut code = [0; CODE];
+    let mut groups = text.split(|&byte| byte == b'-');
+    for bytes in code.chunks_exact_mut(CODE / GROUPS) {
+        let group = groups
+            .next()
+            .filter(|group| group.len() == GROUP_DIGITS + 1)?;
+        let digits = group
+            .iter()
+            .map(|&byte| hex_digit(byte))
+            .collect::<Option<Vec<u8>>>()?;
+        let (check, digits) = digits.split_last()?;
+        if check_digit(digits) != *check {
+            return None;
+        }
+        for (byte, pair) in bytes.iter_mut().zip(digits.chunks_exact(2)) {
+            *byte = pair[0] << 4 | pair[1];
+        }
+    }
+    Some(code)
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    let lower = byte.to_ascii_lowercase();
+    DIGITS
+        .iter()
+        .position(|&digit| digit == lower)
+        .and_then(|value| u8::try_from(value).ok())
+}
+
+/// The volume header: the length of `sealed`, the blob the TPM sealed (empty
+/// without a TPM), and the slot header from [`encode`]; `None` past
+/// [`MAX_HEADER`].
+#[must_use]
+pub fn pack(sealed: &[u8], slots: &[u8]) -> Option<Vec<u8>> {
+    let len = u16::try_from(sealed.len()).ok()?;
+    let header = [&len.to_le_bytes()[..], sealed, slots].concat();
+    (header.len() <= MAX_HEADER).then_some(header)
+}
+
+/// The sealed blob and the slot header that [`pack`] joined.
+#[must_use]
+pub fn unpack(header: &[u8]) -> Option<(&[u8], &[u8])> {
+    if header.len() > MAX_HEADER {
+        return None;
+    }
+    let (&len, rest) = header.split_first_chunk::<SEALED_LEN>()?;
+    rest.split_at_checked(usize::from(u16::from_le_bytes(len)))
 }
 
 #[cfg(test)]

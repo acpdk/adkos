@@ -1,18 +1,21 @@
 /// How `files` gets the key of an encrypted volume from `users`, once, at
-/// start: the volume stores a secret sealed to the machine's TPM. An `epoch`
-/// is the value of the TPM's boot counter, or 0 on a machine without a TPM.
+/// start. The volume stores a header that only `users` reads: the secret
+/// sealed to the machine's TPM and the key slots, none of which opens with
+/// the TPM alone, so `users` answers `new` and `open` only once the person
+/// at the shell has typed a disk secret. An `epoch` is the value of the
+/// TPM's boot counter, or 0 when it is not checked.
 protocol volume = 9 @since(0) {
     const KEY = 64;
-    const MAX_SEALED = 498;
+    const MAX_HEADER = 3072;
 
     enum Failure : u32 { refused = 1 }
 
     /// No volume is encrypted.
     @0 none() -> () ! Failure;
-    /// A key for a new volume, and the secret sealed to store in it.
-    @1 new() -> (key: bytes<KEY>, sealed: bytes<MAX_SEALED>, epoch: u64) ! Failure;
-    /// The key of a volume, from the secret sealed in it.
-    @2 open(sealed: bytes<MAX_SEALED>) -> (key: bytes<KEY>, epoch: u64) ! Failure;
+    /// A key for a new volume, and the header to store in it.
+    @1 new() -> (key: bytes<KEY>, header: bytes<MAX_HEADER>, epoch: u64) ! Failure;
+    /// The key of a volume, from the header stored in it.
+    @2 open(header: bytes<MAX_HEADER>) -> (key: bytes<KEY>, epoch: u64) ! Failure;
     /// Moves the boot counter on, once the opened volume records the next
     /// epoch, and answers its new value.
     @3 advance() -> (epoch: u64) ! Failure;
