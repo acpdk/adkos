@@ -18,6 +18,10 @@ standards needed to boot it on PCs and virtual machines. Apps, services, a
 desktop and drivers for other hardware are built on top as ordinary isolated
 programs, without changing the kernel.
 
+adkos has two aims of the same weight: to be secure by itself, so that nobody
+has to know how it works to stay safe, and to make building on it easy for any
+developer ([vision](docs/FOUNDATIONS.md#vision)).
+
 ## Principles
 
 - **Capabilities, not ambient authority.** Every resource is reached through a
