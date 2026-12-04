@@ -2,7 +2,8 @@
 
 How a developer builds, tests, debugs and publishes a capsule. This is a
 design: nothing here is built yet beyond what [writing programs](programs.md)
-describes. It belongs to roadmap item 23 and builds on [capsules](capsules.md)
+describes. Its minimal version is roadmap item 14, in the base,
+and the rest is item 24; it builds on [capsules](capsules.md)
 and [updates](updates.md).
 
 The goal is a first app in minutes without weakening any rule of the capsule
@@ -78,6 +79,8 @@ ordinary host process and serves its routed protocols in the same process.
 (one capsule and its profile). Each comes with the smallest manifest that
 works, unit tests, a simulator test, a QEMU scenario, a CI workflow that runs
 `adk test` on every supported level, and a `.gitignore` that keeps keys out.
+The base ships only the `service` template, without the simulator test;
+roadmap item 14 says when the others come.
 The driver template targets a device class from `idl/` and runs against a
 virtio device in QEMU, since the simulator has no hardware.
 
