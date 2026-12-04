@@ -611,13 +611,96 @@ fn user(
     };
     match shown {
         Ok(written) => written,
-        Err(accounts::Fault::Failed(failure)) => {
+        Err(fault) => refused(fault, console),
+    }
+}
+
+fn refused(fault: accounts::Fault, console: &mut Console) -> fmt::Result {
+    match fault {
+        accounts::Fault::Failed(failure) => {
             writeln!(console, "error: {}", accounts::reason(failure))
         }
-        Err(accounts::Fault::Status(code)) => writeln!(console, "error: status {code:#x}"),
+        accounts::Fault::Status(code) => writeln!(console, "error: status {code:#x}"),
         // A field past its maximum does not encode.
-        Err(accounts::Fault::Channel(Error::BadCall)) => writeln!(console, "error: too long"),
-        Err(accounts::Fault::Channel(error)) => writeln!(console, "error: {error:?}"),
+        accounts::Fault::Channel(Error::BadCall) => writeln!(console, "error: too long"),
+        accounts::Fault::Channel(error) => writeln!(console, "error: {error:?}"),
+    }
+}
+
+/// Asks `users` what the encrypted disk needs, and has the person set it up
+/// or open it, until it is open or cannot be.
+fn open_disk(console: &mut Console) -> fmt::Result {
+    let mut reply = [0; MAX_MESSAGE];
+    loop {
+        let mut slot = 0;
+        let request = accounts::Request::Disk(accounts::DiskRequest::default());
+        let state =
+            accounts::call::<accounts::DiskResponse>(USERS, &request, &mut reply, &mut slot);
+        match state.map(|answer| answer.state) {
+            Ok(accounts::Disk::New) => set_up_disk(console)?,
+            Ok(accounts::Disk::Locked) => start_disk(console)?,
+            _ => return Ok(()),
+        }
+    }
+}
+
+/// A line typed by the person, trimmed; an empty one when it is not text.
+fn ask_line(line: &mut [u8; LINE]) -> Result<&str, fmt::Error> {
+    let len = read_line(line).ok_or(fmt::Error)?;
+    Ok(core::str::from_utf8(&line[..len])
+        .unwrap_or_default()
+        .trim())
+}
+
+/// Sets up a new disk: a personal machine with its first user, whose
+/// password opens the disk, or a server, whose disk secret `users` makes.
+fn set_up_disk(console: &mut Console) -> fmt::Result {
+    writeln!(
+        console,
+        "new disk: type the first user's name, or nothing for a server"
+    )?;
+    let mut name = [0; LINE];
+    let name = ask_line(&mut name)?;
+    let mut password = [0; LINE];
+    let password = if name.is_empty() {
+        ""
+    } else {
+        writeln!(console, "password for {name}, which also opens the disk:")?;
+        ask_line(&mut password)?
+    };
+    let request = accounts::Request::Setup(
+        accounts::SetupRequest::default()
+            .with_name(Text(name))
+            .with_password(Text(password)),
+    );
+    let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
+    match accounts::call::<accounts::SetupResponse<'_>>(USERS, &request, &mut reply, &mut slot) {
+        Ok(set) if name.is_empty() => writeln!(console, "disk secret: {}", set.secret.0)
+            .and_then(|()| writeln!(console, "disk recovery code: {}", set.recovery.0)),
+        Ok(set) => {
+            if set.account.0.is_empty() {
+                writeln!(console, "error: {name} not created")?;
+            } else {
+                writeln!(console, "created {name}\nrecovery key {}", set.account.0)?;
+            }
+            writeln!(console, "disk recovery code: {}", set.recovery.0)
+        }
+        Err(fault) => refused(fault, console),
+    }
+}
+
+/// Opens the locked disk with its password, a server's secret or the
+/// recovery code.
+fn start_disk(console: &mut Console) -> fmt::Result {
+    writeln!(console, "disk locked: type its password or recovery code")?;
+    let mut line = [0; LINE];
+    let secret = ask_line(&mut line)?;
+    let request =
+        accounts::Request::Start(accounts::StartRequest::default().with_secret(Text(secret)));
+    let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
+    match accounts::call::<accounts::StartResponse>(USERS, &request, &mut reply, &mut slot) {
+        Ok(_) => writeln!(console, "disk open"),
+        Err(fault) => refused(fault, console),
     }
 }
 
@@ -689,7 +772,10 @@ fn main(_: u64) -> u64 {
         len: 0,
         screen: true,
     };
-    if writeln!(console, "shell ready, type help").is_err() {
+    if open_disk(&mut console)
+        .and_then(|()| writeln!(console, "shell ready, type help"))
+        .is_err()
+    {
         return 1;
     }
     let mut reply = [0; MAX_MESSAGE];

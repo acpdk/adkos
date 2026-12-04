@@ -772,10 +772,10 @@ sends the new secret in clear, once, when the machine or the volume is set up.
 P-256 is classical cryptography, which the [principles](FOUNDATIONS.md#principles) treat as
 broken and accept only as an extra layer beside a post-quantum one: the salted
 session is such a layer, against probes on the bus, and not what keeps the
-disk safe. That guarantee is to come from a disk key that needs both the TPM
-and a factor from the user.
+disk safe. That guarantee comes from the disk key's slots, below: none opens
+with the TPM alone, so the disk needs a secret typed at boot as well.
 
-Volume key slots (`libs/vault`, `volume`, not yet used by `files`): a header
+Volume key slots (`libs/vault`, `volume`): a header
 lists up to eight slots, each wrapping the same 512-bit volume key under one
 factor, so factors can be added or removed without encrypting the volume
 again. A slot is a kind, a version, a length and its payload; the kinds are a
@@ -795,21 +795,73 @@ so a later kind, such as one for a post-quantum TPM, needs no new format.
 
 `files` asks `users` for the volume key before mounting, with one call of the
 `volume` protocol of `idl/volume.adl` (`none`, `new` or `open`, then
-`advance` after an `open` with a TPM, below):
+`advance` after an `open` checked against the boot counter, below). `users`
+owns the volume header and `files` stores it without reading it: the length
+of the TPM's sealed blob (two bytes, little-endian), the blob (empty without a
+TPM) and the slot header (`volume::pack` and `volume::unpack`), at most
+`MAX_HEADER`, 3072 bytes: eight PIN or recovery slots take 1103 bytes and a
+sealed blob at most 498, which leaves room for a network slot of about 1.2 KB
+in place of one of them; the eight-slot limit is the slot header's own. So
+`new` answers the key, the header and the epoch, and `open` takes the header.
 
 - a disk whose first sector starts with `adkos-scratch` is formatted
-  encrypted: `users` makes and seals a new machine secret, `files` writes
-  `adkos-crypt`, the length and the sealed blob to sector 0, and the file
-  system lives from sector 1 on, every block encrypted with AES-256-XTS under
-  a key derived from the machine secret, with the block number as the tweak,
-  and the volume is sealed (format 6) under a second key derived from that
-  one;
-- a disk whose first sector starts with `adkos-crypt` is opened by sending
-  the blob to `users`, which unseals it, and mounts only if it is sealed, so
-  an encrypted volume of format 5 or older is refused rather than read
+  encrypted: `users` makes and seals a new machine secret, draws a random
+  volume key and builds a header with two slots, one for the disk secret
+  (with the TPM secret, or alone without a TPM) and one for a recovery code;
+  `files` writes `adkos-crypt2`, a NUL, the header's length (two bytes) and
+  the header to the first eight sectors (4 KiB, enough for `MAX_HEADER`), and
+  the file system lives from sector 8 on, every block encrypted with
+  AES-256-XTS under the volume key, with the block number as the tweak, and
+  the volume is sealed (format 6) under a second key derived from that one;
+- a disk whose first sector starts with `adkos-crypt2` is opened by sending
+  the header to `users`, which answers the key once a secret typed at the
+  shell opens one of its slots, and mounts only if it is sealed, so an
+  encrypted volume of format 5 or older is refused rather than read
   unauthenticated;
+- a disk that starts with the earlier magic `adkos-crypt`, whose key came
+  from the TPM alone, is refused (`files refused an encrypted volume of an
+  older format`) and left as it is: only an earlier release opens it;
 - a plain `adkfs` disk mounts unencrypted (`encrypted=no`), and `users` keeps
   its sealed blob in `/file/users/machine`.
+
+While `files` waits for its answer, `users` serves the shell, which asks
+`disk` (`idl/account.adl`) once before it prints `shell ready`: `none` and
+`open` need nothing, so a machine without an encrypted disk boots as before.
+
+- `new`: the shell prints `new disk: type the first user's name, or nothing
+  for a server`. On a personal machine the person types a name and a
+  password; the password is the disk secret (one secret, as FileVault does)
+  and must pass `volume::strong_pin` (eight characters with letters and
+  digits), and `setup` creates that first account with it, as `do
+  /user/<name> create` does, so the shell prints the account's recovery key
+  and the disk recovery code. On a server the name is empty: `users` makes a
+  random 256-bit disk secret and the shell prints it once (`disk secret:`)
+  with the disk recovery code; no account is created. Both are shown only
+  then.
+- `locked`: the shell prints `disk locked: type its password or recovery
+  code` and sends what is typed with `start`. `users` tries the PIN slot with
+  the TPM's secret, which it released when `files` asked, and, when the text
+  parses as a recovery code, the recovery slot; a server's secret is typed
+  the same way, in either case. A wrong secret answers `wrong password` and
+  the shell asks again; after three wrong attempts each one waits, doubling
+  from a second up to an hour, as account passwords do, counted in memory
+  since the disk is not open yet. When the TPM no longer releases the secret
+  (a new TPM or a changed primary) the PIN slot cannot open, the shell
+  prints `tpm changed, type the recovery code`, and the recovery code still
+  opens the disk; it is then not checked against the boot counter, which
+  lives in the TPM, and the accounts, whose keys are bound to the old TPM's
+  secret, stay unavailable (`users unavailable reason=tpm key changed`).
+- `failed`: the disk could not be set up or opened (a refused volume, a TPM
+  error); the shell goes on without it.
+
+Recovery codes and a server's secret are 32 random bytes shown as eight
+groups of eight lowercase hex digits, each followed by a check digit (Luhn
+mod 16 over the group, which catches any one wrong digit and any two swapped
+neighbours but `0` and `f`), joined by `-`: 79 characters. `volume::parse_code`
+accepts either case and refuses a code whose groups do not check; the
+recovery slot wraps the 32 bytes, so the code opens it however it is typed.
+Users created later get no disk slot, and changing the first user's password
+does not change the disk password ([Known debt](debt.md#known-debt)).
 
 With a TPM, a sealed volume is also checked against a boot counter, so a
 whole copy of the disk put back from an earlier boot is refused. `users`
@@ -845,14 +897,19 @@ recovery key replaced by `***`. Creating a user prints its recovery key once;
 CI, which installs it and sets `ADKOS_REQUIRE_TOOLS` so that a missing tool
 fails the run) attaches a
 `tpm-tis` backed by swtpm and a blank scratch disk, expects the measurement,
-an encrypted format and `users ok tpm=yes`, creates a user, stores a note,
+answers the first boot's questions (a weak password is refused, then the
+first user is created with a strong one), expects an encrypted format and
+`users ok tpm=yes`, stores a note,
 locks, fails with a wrong password, unlocks, reads the note back, checks that
 the shell cannot read `/file/users`, hits the attempt limit, changes the
 password and unlocks with the new one, and checks that neither the note, the
-file system magic, the names nor the passwords reach the disk or the console
-in clear text. It then boots the same disk again, puts back a copy taken
-before that boot and expects the boot counter to refuse it, and boots with a
-new TPM and expects the sealed secret to be refused. `users` creates each user's attempt counter with the user, records
+file system magic, the names, the passwords nor the disk recovery code reach
+the disk, nor the passwords the console, in clear text. It then boots the
+same disk again, where a wrong disk password is refused and the right one
+opens it, puts back a copy taken before that boot and expects the boot
+counter to refuse it, and boots with a new TPM, where the password is
+refused as `tpm changed`, the recovery code opens the disk, and the accounts
+stay unavailable. `users` creates each user's attempt counter with the user, records
 each attempt before it checks the password, and refuses the attempt when the
 counter cannot be written; `throttles_passwords_on_a_full_volume` fills the
 volume and still expects the attempt limit, and the right password afterwards.
@@ -880,7 +937,8 @@ program can answer for the person. `do /user/<name> remove` deletes the
 user's files, key and counter, destroying their keys, and
 `rm /user/<name>/<file>` erases one file of an unlocked user.
 
-Not done yet: CRB firmware TPMs whose buffers lie outside the register page
+Not done yet: disk slots for users created after the first, disk secrets
+that can be changed, CRB firmware TPMs whose buffers lie outside the register page
 (AMD fTPM), TPM dictionary-attack counters, an encrypted `Create` when sealing, a recovery
 key that can be printed or replaced, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A restarted `users`
 cannot unseal again until a reboot.

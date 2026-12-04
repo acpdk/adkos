@@ -1,10 +1,27 @@
 /// User accounts, served by `users` to the shell: each account holds a key
 /// sealed by its password and its recovery code, and items sealed with it.
+/// The shell also opens the encrypted disk through it, before anything else.
 protocol account = 8 @since(0) {
     const MAX_NAME = 32;
     const MAX_SECRET = 128;
     const MAX_CODE = 64;
+    /// A disk recovery code or a server's disk secret, as shown.
+    const DISK_CODE = 79;
     const MAX_ITEM = 256;
+
+    /// What the encrypted disk needs before the shell starts.
+    enum Disk : u8 {
+        /// No disk is encrypted.
+        none = 0,
+        /// The encrypted disk is open.
+        open = 1,
+        /// A new disk waits for `setup`.
+        new = 2,
+        /// The disk waits for `start`.
+        locked = 3,
+        /// The disk could not be set up or opened, and stays closed.
+        failed = 4,
+    }
 
     /// Why a request failed; the shell prints each as a short reason.
     enum Failure : u32 {
@@ -25,6 +42,11 @@ protocol account = 8 @since(0) {
         storage_corrupt = 15,
         no_storage = 16,
         unavailable = 17,
+        /// A disk password needs eight characters with letters and digits.
+        weak_password = 18,
+        /// The TPM no longer releases the disk's secret: only the recovery
+        /// code opens it.
+        tpm_changed = 19,
     }
 
     /// Creates an account and unlocks it; answers its recovery code, shown once.
@@ -52,4 +74,17 @@ protocol account = 8 @since(0) {
     /// Writes `text` at `offset`, at most the item's size, sealed in its class.
     @12 write(name: string<MAX_NAME>, item: string<MAX_NAME>, offset: u64, text: string<MAX_ITEM>)
         -> (sealed: u32) ! Failure;
+    /// The state of the encrypted disk.
+    @13 disk() -> (state: Disk) ! Failure;
+    /// Sets up a new disk. With a name, a personal machine: `password` opens
+    /// the disk and the first account, created with it. With an empty name,
+    /// a server: `users` makes the disk secret. Answers the disk's recovery
+    /// code, the server's secret (empty with a name) and the account's
+    /// recovery code (empty without one), each shown once.
+    @14 setup(name: string<MAX_NAME>, password: string<MAX_SECRET>)
+        -> (recovery: string<DISK_CODE>, secret: string<DISK_CODE>, account: string<MAX_CODE>)
+        ! Failure;
+    /// Opens a locked disk with its password, a server's secret or the
+    /// recovery code.
+    @15 start(secret: string<MAX_SECRET>) -> () ! Failure;
 }

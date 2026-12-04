@@ -857,17 +857,9 @@ fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
         return skip("swtpm is not installed", true);
     }
     let mut session = Machine::new(esp.to_path_buf()).crb_tpm().boot()?;
+    let (code, _) = sets_up_the_disk(&mut session)?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     session.sees("adkos: process 9 says shell ready")?;
-    session.type_serial("do /user/ana create hunter2\ryes\r")?;
-    session.expect("adkos: process 9 says created ana")?;
-    let recovery = session.expect("adkos: process 9 says recovery key ")?;
-    let code = recovery
-        .rsplit(' ')
-        .next()
-        .filter(|code| code.len() == 49)
-        .ok_or("no recovery key")?
-        .to_owned();
     session.type_serial("set /user/ana/notes top secret\rset --keep /user/ana/token sync\r")?;
     session.type_serial("do /user/ana lock\rget /user/ana/token\rget /user/ana/notes\r")?;
     session.type_serial(&format!("do /user/ana recover {code} swordfish\r"))?;
@@ -888,6 +880,41 @@ fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
     Ok(())
 }
 
+/// The first user's password, which also opens the disk.
+const DISK_PASSWORD: &str = "hunter42";
+
+/// Answers the first boot's questions on a new encrypted disk: a password
+/// too weak for the disk is refused, then `ana` is created with
+/// [`DISK_PASSWORD`]. Returns her recovery key and the disk's recovery code.
+fn sets_up_the_disk(session: &mut Session) -> Result<(String, String)> {
+    let asked =
+        "adkos: process 9 says new disk: type the first user's name, or nothing for a server";
+    session.expect(asked)?;
+    session.type_serial("ana\rhunter2\r")?;
+    session.expect("adkos: process 9 says password for ana, which also opens the disk:")?;
+    session.expect("adkos: process 9 says error: weak password")?;
+    session.expect(asked)?;
+    session.type_serial(&format!("ana\r{DISK_PASSWORD}\r"))?;
+    session.expect("adkos: process 9 says created ana")?;
+    let recovery = shown_code(session, "adkos: process 9 says recovery key ", 49)?;
+    let disk = shown_code(session, "adkos: process 9 says disk recovery code: ", 79)?;
+    let mounted = session.sees("adkos: process 14 says files ok disk=0 ")?;
+    if !mounted.ends_with(" recovered=no blocks=2040 formatted=yes encrypted=yes") {
+        return Err(format!("unexpected mount {mounted:?}").into());
+    }
+    Ok((recovery, disk))
+}
+
+/// The code a line that starts with `prefix` shows, of `len` characters.
+fn shown_code(session: &mut Session, prefix: &str, len: usize) -> Result<String> {
+    let line = session.expect(prefix)?;
+    line.rsplit(' ')
+        .next()
+        .filter(|code| code.len() == len)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("no code in {line:?}").into())
+}
+
 fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
         return skip("swtpm is not installed", true);
@@ -896,18 +923,17 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     let disk = machine.disk();
     let mut session = machine.boot()?;
     session.sees("adkos-boot: signing key measured into pcr 12")?;
-    session.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2047 formatted=yes encrypted=yes")?;
+    let (_, code) = sets_up_the_disk(&mut session)?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     session.sees("adkos: process 9 says shell ready")?;
-    session.type_serial("do /user/ana create hunter2\ryes\rset /user/ana/notes top secret\r")?;
+    session.type_serial("set /user/ana/notes top secret\r")?;
     session.type_serial("get /user/ana/notes\rdo /user/ana lock\rget /user/ana/notes\r")?;
-    session.type_serial("do /user/ana unlock wrong\rdo /user/ana unlock hunter2\r")?;
+    session.type_serial(&format!(
+        "do /user/ana unlock wrong\rdo /user/ana unlock {DISK_PASSWORD}\r"
+    ))?;
     session.type_serial("get /user/ana/notes\rget /file/users/machine\rls /file | pick name\r")?;
     let says = |line: &str| format!("adkos: process 9 says {line}");
     for line in [
-        "> do /user/ana create ***",
-        "confirm: create user ana? type yes",
-        "created ana",
         "> set /user/ana/notes top secret",
         "stored notes sealed=",
         "> get /user/ana/notes",
@@ -939,9 +965,9 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
         session.expect(&says(line))?;
     }
     thread::sleep(Duration::from_millis(1500));
-    session.type_serial(
-        "do /user/ana password hunter2 swordfish\rdo /user/ana lock\rdo /user/ana unlock hunter2\r",
-    )?;
+    session.type_serial(&format!(
+        "do /user/ana password {DISK_PASSWORD} swordfish\rdo /user/ana lock\rdo /user/ana unlock {DISK_PASSWORD}\r"
+    ))?;
     session.type_serial("do /user/ana unlock swordfish\rget /user/ana/notes\r")?;
     for line in [
         "> do /user/ana password ***",
@@ -971,12 +997,28 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     ] {
         session.expect(&says(line))?;
     }
-    for secret in ["hunter2", "swordfish", "panic"] {
+    for secret in ["hunter2", DISK_PASSWORD, "swordfish", "panic"] {
         session.reject(secret)?;
     }
+    nothing_in_clear(
+        &disk,
+        &[
+            b"top secret",
+            b"adkfs",
+            b"users",
+            b"notes",
+            DISK_PASSWORD.as_bytes(),
+            code.as_bytes(),
+        ],
+    )?;
+    drop(session);
+    reboots_with_the_same_and_a_new_tpm(esp, &code)
+}
+
+fn nothing_in_clear(disk: &Path, clear_text: &[&[u8]]) -> Result {
     let image = fs::read(disk)?;
-    for clear in [&b"top secret"[..], b"adkfs", b"users", b"notes"] {
-        if image.windows(clear.len()).any(|window| window == clear) {
+    for clear in clear_text {
+        if image.windows(clear.len()).any(|window| window == *clear) {
             return Err(format!(
                 "{:?} reached the disk in clear text",
                 String::from_utf8_lossy(clear)
@@ -984,31 +1026,55 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
             .into());
         }
     }
-    drop(session);
-    reboots_with_the_same_and_a_new_tpm(esp)
+    Ok(())
 }
 
-/// The sealed machine secret opens the volume again on the same TPM; a copy
-/// of the disk from before that boot is then refused by the boot counter, and
-/// the secret is refused once the TPM's primary key changes.
-fn reboots_with_the_same_and_a_new_tpm(esp: &Path) -> Result {
+/// Types `secret` at the boot prompt of a locked disk.
+fn opens_the_disk(session: &mut Session, secret: &str) -> Result {
+    session.expect("adkos: process 9 says disk locked: type its password or recovery code")?;
+    session.type_serial(&format!("{secret}\r"))?;
+    Ok(())
+}
+
+/// The disk opens again with its password and the same TPM, after a wrong
+/// password is refused; a copy of the disk from before that boot is then
+/// refused by the boot counter. With a new TPM the password no longer opens
+/// it, the recovery code still does, and the accounts, bound to the old
+/// TPM, stay unavailable.
+fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str) -> Result {
     let first = Machine::new(esp.to_path_buf()).tpm().kept_disk();
     let copy = first.disk().with_extension("copy");
     fs::copy(first.disk(), &copy)?;
     let mut again = first.boot()?;
-    again.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2047 formatted=no encrypted=yes")?;
+    opens_the_disk(&mut again, "hunter43")?;
+    again.expect("adkos: process 9 says error: wrong password")?;
+    opens_the_disk(&mut again, DISK_PASSWORD)?;
+    again.expect("adkos: process 9 says disk open")?;
+    again.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2040 formatted=no encrypted=yes")?;
     again.sees("adkos: process 18 says users ok tpm=yes")?;
+    again.sees("adkos: process 9 says shell ready")?;
+    for secret in ["hunter43", DISK_PASSWORD] {
+        again.reject(secret)?;
+    }
     drop(again);
     let put_back = Machine::new(esp.to_path_buf()).tpm().kept_disk();
     fs::rename(&copy, put_back.disk())?;
     let mut put_back = put_back.boot()?;
+    opens_the_disk(&mut put_back, DISK_PASSWORD)?;
     put_back
         .sees("adkos: process 14 says files refused a volume out of step with the boot counter")?;
+    put_back.sees("adkos: process 9 says shell ready")?;
     drop(put_back);
     let other = Machine::new(esp.to_path_buf()).tpm().kept_disk();
     fs::remove_dir_all(other.tpm_state())?;
     let mut other = other.boot()?;
+    opens_the_disk(&mut other, DISK_PASSWORD)?;
+    other.expect("adkos: process 9 says error: tpm changed, type the recovery code")?;
+    opens_the_disk(&mut other, code)?;
+    other.expect("adkos: process 9 says disk open")?;
+    other.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2040 formatted=no encrypted=yes")?;
     other.sees("adkos: process 18 says users unavailable reason=tpm key changed")?;
+    other.sees("adkos: process 9 says shell ready")?;
     Ok(())
 }
 

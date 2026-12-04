@@ -1561,6 +1561,8 @@ pub mod account {
             Failure::StorageCorrupt => "storage corrupt",
             Failure::NoStorage => "no storage",
             Failure::Unavailable => "unavailable",
+            Failure::WeakPassword => "weak password, use eight characters with letters and digits",
+            Failure::TpmChanged => "tpm changed, type the recovery code",
             _ => "unknown failure",
         }
     }

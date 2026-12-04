@@ -13,6 +13,7 @@ use adkos_user::{
     MAX_MESSAGE, Registers, Text, account, clock, close, entropy, file, protocol, sleep, volume,
     write,
 };
+use adkos_vault::volume::{self as slots, Factor};
 use adkos_vault::{
     AFTER_FIRST_UNLOCK, COST, FILE_RANDOM, KEY, Key, RECOVERY, UNLOCKED, WRAP_RANDOM,
 };
@@ -28,7 +29,6 @@ const ROOT: &str = "/users";
 const MACHINE: &str = "/users/machine";
 const RELEASED: &[u8] = b"adkos users released the machine secret";
 const SECRET: usize = 32;
-const VOLUME: &[u8] = b"adkos volume key";
 const FREE_ATTEMPTS: u32 = 3;
 const FIRST_DELAY: u64 = 1000;
 const MAX_DELAY: u64 = 3_600_000;
@@ -461,10 +461,41 @@ impl Files {
     }
 }
 
+/// What the encrypted disk waits for; `New` and `Locked` keep the request
+/// of `files` until the shell gives a disk secret.
+enum Disk {
+    None,
+    Open,
+    New(wire::Header),
+    Locked(Locked),
+    Failed,
+}
+
+/// A volume `files` asked to open, with its header and the TPM's secret
+/// released from it, or why that failed.
+struct Locked {
+    request: wire::Header,
+    header: Vec<u8>,
+    machine: Result<[u8; SECRET], Failure>,
+}
+
+/// A new volume: its key, the header to store, the boot counter's value,
+/// and the machine secret with its sealed blob.
+struct Built {
+    key: Key,
+    header: Vec<u8>,
+    epoch: u64,
+    machine: [u8; SECRET],
+    sealed: Vec<u8>,
+}
+
 struct Service {
     files: Files,
     tpm: Option<Tpm>,
     machine: Result<[u8; SECRET], Failure>,
+    disk: Disk,
+    /// Wrong disk secrets since the last right one, and when the last came.
+    disk_attempts: (u32, u64),
     unlocked: Vec<(String, Key)>,
     kept: Vec<(String, Key)>,
     failed: Vec<(String, u64)>,
@@ -480,62 +511,287 @@ impl Service {
         Ok(bytes)
     }
 
-    fn start(&mut self) -> Result<[u8; SECRET], Failure> {
-        if let Some(tpm) = &mut self.tpm {
-            match adkos_tpm::done(&tpm.call(&adkos_tpm::startup())?) {
-                Ok(()) | Err(adkos_tpm::INITIALIZE) => {}
-                Err(_) => return Err("startup"),
+    /// Starts the TPM and takes the one `volume` request of `files`: `none`
+    /// is answered at once, while `new` and `open` wait for the shell.
+    fn begin(&mut self) {
+        let mut buffer = [0; MAX_MESSAGE];
+        let received = self.startup().and_then(|()| receive(&mut buffer));
+        let request = received.and_then(|(header, body)| {
+            volume::Request::decode(&header, body, &[], volume::SINCE)
+                .map(|request| (header, request))
+                .map_err(|_| {
+                    refuse_files(&header);
+                    "no storage"
+                })
+        });
+        match request {
+            Ok((header, volume::Request::None(_))) => {
+                let answered = answer_files(&header, &volume::NoneResponse::default());
+                let machine = answered.and_then(|()| self.plain_machine());
+                self.finish(Disk::None, machine);
             }
+            Ok((header, volume::Request::New(_))) => self.disk = Disk::New(header),
+            Ok((header, volume::Request::Open(open))) => self.lock_volume(header, open.header.0),
+            Ok((header, _)) => {
+                refuse_files(&header);
+                self.finish(Disk::Failed, Err("no storage"));
+            }
+            Err(failure) => self.finish(Disk::Failed, Err(failure)),
         }
-        let (mut secret, mut sealed, none) = self.open_volume()?;
+    }
+
+    fn startup(&mut self) -> Result<(), Failure> {
+        let Some(tpm) = &mut self.tpm else {
+            return Ok(());
+        };
+        match adkos_tpm::done(&tpm.call(&adkos_tpm::startup())?) {
+            Ok(()) | Err(adkos_tpm::INITIALIZE) => Ok(()),
+            Err(_) => Err("startup"),
+        }
+    }
+
+    /// The machine secret of a volume that is not encrypted, sealed in
+    /// `/users/machine`.
+    fn plain_machine(&mut self) -> Result<[u8; SECRET], Failure> {
         self.files.directory(ROOT)?;
-        if none {
-            sealed = match self.files.read(MACHINE) {
-                Ok(sealed) => sealed,
-                Err("not found") => {
-                    let (_, fresh) = self.fresh()?;
-                    self.files.write(MACHINE, &fresh)?;
-                    fresh
-                }
-                Err(failure) => return Err(failure),
-            };
-            secret = self.release(&sealed)?;
-        }
-        if let (Some(tpm), false) = (&mut self.tpm, sealed.is_empty()) {
-            tpm.cap(&sealed)?;
-        }
+        let sealed = match self.files.read(MACHINE) {
+            Ok(sealed) => sealed,
+            Err("not found") => {
+                let (_, fresh) = self.fresh()?;
+                self.files.write(MACHINE, &fresh)?;
+                fresh
+            }
+            Err(failure) => return Err(failure),
+        };
+        let secret = self.release(&sealed)?;
+        self.cap(&sealed)?;
         Ok(secret)
     }
 
-    /// Answers the one `volume` request of `files`, and once an opened volume
-    /// is checked against the boot counter, its request to move it on.
-    fn open_volume(&mut self) -> Result<([u8; SECRET], Vec<u8>, bool), Failure> {
-        let mut buffer = [0; MAX_MESSAGE];
-        let (header, body) = receive(&mut buffer)?;
-        let request =
-            volume::Request::decode(&header, body, &[], volume::SINCE).map_err(|_| "no storage")?;
-        let opened = match &request {
-            volume::Request::New(_) => self.fresh().and_then(|(secret, sealed)| {
-                let epoch = self.tpm.as_mut().map_or(Ok(0), Tpm::create_counter)?;
-                Ok((secret, sealed, epoch))
-            }),
-            volume::Request::Open(open) => {
-                let blob = Vec::from(open.sealed.0);
-                self.release(&blob).and_then(|secret| {
-                    let epoch = self.tpm.as_mut().map_or(Ok(0), Tpm::epoch)?;
-                    Ok((secret, blob, epoch))
-                })
-            }
-            volume::Request::None(_) => Ok(([0; SECRET], Vec::new(), 0)),
-            _ => Err("no storage"),
-        };
-        answer_volume(&header, &request, &opened)?;
-        let (secret, sealed, epoch) = opened?;
-        if matches!(request, volume::Request::Open(_)) && epoch != 0 {
-            self.answer_advance()?;
+    fn cap(&mut self, sealed: &[u8]) -> Result<(), Failure> {
+        match (&mut self.tpm, sealed.is_empty()) {
+            (Some(tpm), false) => tpm.cap(sealed),
+            _ => Ok(()),
         }
-        let none = matches!(request, volume::Request::None(_));
-        Ok((secret, sealed, none))
+    }
+
+    /// Records the end of starting, with the state of the disk and the
+    /// machine secret, and tells the console.
+    fn finish(&mut self, disk: Disk, machine: Result<[u8; SECRET], Failure>) {
+        self.disk = disk;
+        self.machine = machine;
+        let mut line = Text::<96>::new();
+        let _ = match self.machine {
+            Ok(_) => write!(
+                line,
+                "users ok tpm={}",
+                if self.tpm.is_some() { "yes" } else { "no" }
+            ),
+            Err(failure) => write!(line, "users unavailable reason={failure}"),
+        };
+        report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
+    }
+
+    /// Keeps an `open` request waiting for the shell, with the TPM's secret
+    /// released from its header already; a header that does not parse is
+    /// refused at once.
+    fn lock_volume(&mut self, request: wire::Header, header: &[u8]) {
+        let Some((sealed, _)) = slots::unpack(header) else {
+            refuse_files(&request);
+            return self.finish(Disk::Failed, Err("tampered"));
+        };
+        let machine = self.release(sealed);
+        self.disk = Disk::Locked(Locked {
+            request,
+            header: Vec::from(header),
+            machine,
+        });
+    }
+
+    fn disk_state(&self) -> account::Disk {
+        match self.disk {
+            Disk::None => account::Disk::None,
+            Disk::Open => account::Disk::Open,
+            Disk::New(_) => account::Disk::New,
+            Disk::Locked(_) => account::Disk::Locked,
+            Disk::Failed => account::Disk::Failed,
+        }
+    }
+
+    /// Sets up a new disk for `name` and its password, or for a server
+    /// when `name` is empty, then creates that first account.
+    fn setup(&mut self, name: &str, password: &str) -> Result<Answer, Failure> {
+        let Disk::New(request) = self.disk else {
+            return Err("bad request");
+        };
+        let server = name.is_empty();
+        if !server && !valid(name) {
+            return Err("bad name");
+        }
+        if !server && !slots::strong_pin(password.as_bytes()) {
+            return Err("weak password");
+        }
+        let built = self.server_secret(server).and_then(|secret| {
+            let pin = secret.as_deref().unwrap_or(password);
+            let code = self.random::<{ slots::CODE }>()?;
+            let built = self.build_volume(pin.as_bytes(), &code)?;
+            Ok((secret, code, built))
+        });
+        let (secret, code, built) = match built {
+            Ok(built) => built,
+            Err(failure) => {
+                refuse_files(&request);
+                return self.fail(failure);
+            }
+        };
+        let response = volume::NewResponse::default()
+            .with_key(wire::Bytes(&built.key))
+            .with_header(wire::Bytes(&built.header))
+            .with_epoch(built.epoch);
+        if let Err(failure) = answer_files(&request, &response) {
+            return self.fail(failure);
+        }
+        let machine = self.mounted(&built.sealed, Ok(built.machine));
+        self.finish(Disk::Open, machine);
+        let account = match (server, machine) {
+            (false, Ok(machine)) => match self.create(name, password, &machine) {
+                Ok(Answer::Recovery(code)) => code,
+                _ => String::new(),
+            },
+            _ => String::new(),
+        };
+        Ok(Answer::Setup {
+            recovery: code_string(&code),
+            secret: secret.unwrap_or_default(),
+            account,
+        })
+    }
+
+    /// A random disk secret for a server, as shown, or `None` for a
+    /// personal machine, whose password is the disk secret.
+    fn server_secret(&mut self, server: bool) -> Result<Option<String>, Failure> {
+        if !server {
+            return Ok(None);
+        }
+        for _ in 0..4 {
+            let text = slots::code_text(&self.random::<{ slots::CODE }>()?);
+            if slots::strong_pin(&text) {
+                return String::from_utf8(text.to_vec())
+                    .map(Some)
+                    .map_err(|_| "output");
+            }
+        }
+        Err("entropy")
+    }
+
+    /// A new volume key, sealed machine secret and header with one slot for
+    /// `pin` (with the TPM when there is one) and one for the recovery `code`.
+    fn build_volume(&mut self, pin: &[u8], code: &[u8; slots::CODE]) -> Result<Built, Failure> {
+        let (machine, sealed) = self.fresh()?;
+        let key = self.random::<KEY>()?;
+        let factor = if self.tpm.is_some() {
+            Factor::TpmPin
+        } else {
+            Factor::Pin
+        };
+        let random = self.random::<WRAP_RANDOM>()?;
+        let pin_slot =
+            slots::slot(factor, pin, &machine, &random, &key, COST).ok_or("weak password")?;
+        let random = self.random::<WRAP_RANDOM>()?;
+        let code_slot =
+            slots::slot(Factor::Recovery, code, &[], &random, &key, COST).ok_or("no memory")?;
+        let slot_header = slots::encode(&key, &[pin_slot, code_slot]).ok_or("no memory")?;
+        let header = slots::pack(&sealed, &slot_header).ok_or("too large")?;
+        let epoch = self.tpm.as_mut().map_or(Ok(0), Tpm::create_counter)?;
+        Ok(Built {
+            key,
+            header,
+            epoch,
+            machine,
+            sealed,
+        })
+    }
+
+    /// Prepares the mounted volume for accounts and caps the TPM, once the
+    /// disk is open; answers the machine secret accounts use.
+    fn mounted(
+        &mut self,
+        sealed: &[u8],
+        machine: Result<[u8; SECRET], Failure>,
+    ) -> Result<[u8; SECRET], Failure> {
+        let machine = machine?;
+        self.files.directory(ROOT)?;
+        self.cap(sealed)?;
+        Ok(machine)
+    }
+
+    /// Opens the locked disk with what the person typed: its password, a
+    /// server's secret or the recovery code. Wrong attempts are delayed as
+    /// account passwords are, and the disk stays locked after them.
+    fn start(&mut self, typed: &str) -> Result<Answer, Failure> {
+        let locked = match core::mem::replace(&mut self.disk, Disk::Failed) {
+            Disk::Locked(locked) => locked,
+            other => {
+                self.disk = other;
+                return Err("bad request");
+            }
+        };
+        let (failures, last) = self.disk_attempts;
+        if clock() < last.saturating_add(delay(failures)) {
+            self.disk = Disk::Locked(locked);
+            return Err("too many attempts, wait");
+        }
+        match unlock_volume(&locked, typed) {
+            Ok(key) => {
+                self.disk_attempts = (0, 0);
+                self.open_volume(&locked, &key)
+            }
+            Err(failure) => {
+                if failure == "wrong password" {
+                    self.disk_attempts = (failures.saturating_add(1), clock());
+                }
+                self.disk = Disk::Locked(locked);
+                Err(failure)
+            }
+        }
+    }
+
+    /// Answers `files` with the key and the boot counter, then its request
+    /// to move the counter on. A disk opened by the recovery code on a
+    /// machine whose TPM no longer releases the secret is not checked
+    /// against the counter, and its accounts stay unavailable.
+    fn open_volume(&mut self, locked: &Locked, key: &Key) -> Result<Answer, Failure> {
+        let epoch = match (&mut self.tpm, &locked.machine) {
+            (Some(tpm), Ok(_)) => tpm.epoch(),
+            _ => Ok(0),
+        };
+        let answered = epoch.and_then(|epoch| {
+            let response = volume::OpenResponse::default()
+                .with_key(wire::Bytes(key))
+                .with_epoch(epoch);
+            answer_files(&locked.request, &response)?;
+            if epoch == 0 {
+                Ok(())
+            } else {
+                self.answer_advance()
+            }
+        });
+        if let Err(failure) = answered {
+            if epoch.is_err() {
+                refuse_files(&locked.request);
+            }
+            return self.fail(failure);
+        }
+        let sealed = slots::unpack(&locked.header).map_or(&[][..], |(sealed, _)| sealed);
+        let machine = self.mounted(sealed, locked.machine);
+        self.finish(Disk::Open, machine);
+        Ok(Answer::Done)
+    }
+
+    /// Leaves the disk closed for good after `failure`.
+    fn fail(&mut self, failure: Failure) -> Result<Answer, Failure> {
+        self.finish(Disk::Failed, Err(failure));
+        Err(failure)
     }
 
     fn answer_advance(&mut self) -> Result<(), Failure> {
@@ -734,6 +990,12 @@ impl Service {
     }
 
     fn handle(&mut self, request: &Request<'_>) -> Result<Answer, Failure> {
+        match request {
+            Request::Disk(_) => return Ok(Answer::Disk(self.disk_state())),
+            Request::Setup(setup) => return self.setup(setup.name.0, setup.password.0),
+            Request::Start(start) => return self.start(start.secret.0),
+            _ => {}
+        }
         let machine = self.machine?;
         let name = account_name(request);
         if !valid(name) {
@@ -828,6 +1090,12 @@ enum Answer {
     Recovery(String),
     Data(Vec<u8>),
     Sealed(usize),
+    Disk(account::Disk),
+    Setup {
+        recovery: String,
+        secret: String,
+        account: String,
+    },
 }
 
 /// Waits for the next request of `files`, closing any handle it carries.
@@ -839,41 +1107,47 @@ fn receive(buffer: &mut [u8; MAX_MESSAGE]) -> Result<(wire::Header, &[u8]), Fail
     Ok((header, body))
 }
 
-/// Answers `files` with the key of its volume and the boot counter's value,
-/// or refuses.
-fn answer_volume(
-    header: &wire::Header,
-    request: &volume::Request<'_>,
-    opened: &Result<([u8; SECRET], Vec<u8>, u64), Failure>,
+fn answer_files<'a, T: adkos_wire::Wire<'a>>(
+    request: &wire::Header,
+    response: &T,
 ) -> Result<(), Failure> {
-    let level = volume::SINCE;
-    let key = |secret| adkos_crypto::derive(secret, VOLUME, b"");
-    let sent = match (request, opened) {
-        (volume::Request::None(_), Ok(_)) => {
-            protocol::answer(FILES, header, Ok(&volume::NoneResponse::default()), level)
-        }
-        (volume::Request::New(_), Ok((secret, sealed, epoch))) => {
-            let key = key(secret);
-            let response = volume::NewResponse::default()
-                .with_key(wire::Bytes(&key))
-                .with_sealed(wire::Bytes(sealed))
-                .with_epoch(*epoch);
-            protocol::answer(FILES, header, Ok(&response), level)
-        }
-        (volume::Request::Open(_), Ok((secret, _, epoch))) => {
-            let key = key(secret);
-            let response = volume::OpenResponse::default()
-                .with_key(wire::Bytes(&key))
-                .with_epoch(*epoch);
-            protocol::answer(FILES, header, Ok(&response), level)
-        }
-        _ => Err(adkos_user::Error::BadCall),
+    protocol::answer(FILES, request, Ok(response), volume::SINCE)
+        .map(drop)
+        .map_err(|_| "no storage")
+}
+
+fn refuse_files(request: &wire::Header) {
+    let refused = volume::Failure::Refused.value();
+    let _ = protocol::answer::<u32>(FILES, request, Err(refused), volume::SINCE);
+}
+
+/// The volume key that `typed` opens: as the disk password or a server's
+/// secret, with the TPM's secret when the header holds one, or as the
+/// recovery code when it parses as one.
+fn unlock_volume(locked: &Locked, typed: &str) -> Result<Key, Failure> {
+    let (sealed, header) = slots::unpack(&locked.header).ok_or("tampered")?;
+    let code = slots::parse_code(typed.as_bytes());
+    let shown = code.map(|code| slots::code_text(&code));
+    let pin = shown.as_ref().map_or(typed.as_bytes(), |shown| &shown[..]);
+    let by_pin = if sealed.is_empty() {
+        slots::open(header, Factor::Pin, pin, &[], COST)
+    } else {
+        locked
+            .machine
+            .ok()
+            .and_then(|machine| slots::open(header, Factor::TpmPin, pin, &machine, COST))
     };
-    if sent.is_err() {
-        let refused = volume::Failure::Refused.value();
-        protocol::answer::<u32>(FILES, header, Err(refused), level).map_err(|_| "no storage")?;
+    let key = by_pin
+        .or_else(|| code.and_then(|code| slots::open(header, Factor::Recovery, &code, &[], COST)));
+    match key {
+        Some(key) => Ok(key),
+        None if code.is_none() && locked.machine.is_err() => Err("tpm changed"),
+        None => Err("wrong password"),
     }
-    Ok(())
+}
+
+fn code_string(code: &[u8; slots::CODE]) -> String {
+    String::from_utf8(slots::code_text(code).to_vec()).unwrap_or_default()
 }
 
 /// The account every request names first.
@@ -914,6 +1188,8 @@ fn code(failure: Failure) -> account::Failure {
         "storage device" => Code::StorageDevice,
         "storage corrupt" => Code::StorageCorrupt,
         "no storage" => Code::NoStorage,
+        "weak password" => Code::WeakPassword,
+        "tpm changed" => Code::TpmChanged,
         _ => Code::Unavailable,
     }
 }
@@ -964,24 +1240,19 @@ fn main(tpm: u64) -> u64 {
         files: Files(FILES),
         tpm: None,
         machine: Err("starting"),
+        disk: Disk::None,
+        disk_attempts: (0, 0),
         unlocked: Vec::new(),
         kept: Vec::new(),
         failed: Vec::new(),
     };
-    let present = tpm.as_ref().is_ok_and(Option::is_some);
-    service.machine = match tpm {
+    match tpm {
         Ok(tpm) => {
             service.tpm = tpm;
-            service.start()
+            service.begin();
         }
-        Err(failure) => Err(failure),
-    };
-    let mut line = Text::<96>::new();
-    let _ = match service.machine {
-        Ok(_) => write!(line, "users ok tpm={}", if present { "yes" } else { "no" }),
-        Err(failure) => write!(line, "users unavailable reason={failure}"),
-    };
-    report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
+        Err(failure) => service.finish(Disk::Failed, Err(failure)),
+    }
     serve(&mut service)
 }
 
@@ -1046,6 +1317,21 @@ fn reply(request: &wire::Header, answer: Result<Answer, Failure>) -> Result<(), 
         Ok(Answer::Sealed(sealed)) => {
             let response = account::SetResponse::default()
                 .with_sealed(u32::try_from(sealed).unwrap_or(u32::MAX));
+            protocol::answer(SHELL, request, Ok(&response), level)
+        }
+        Ok(Answer::Disk(state)) => {
+            let response = account::DiskResponse::default().with_state(state);
+            protocol::answer(SHELL, request, Ok(&response), level)
+        }
+        Ok(Answer::Setup {
+            recovery,
+            secret,
+            account,
+        }) => {
+            let response = account::SetupResponse::default()
+                .with_recovery(wire::Text(&recovery))
+                .with_secret(wire::Text(&secret))
+                .with_account(wire::Text(&account));
             protocol::answer(SHELL, request, Ok(&response), level)
         }
         Err(failure) => return fail(request, code(failure).value()),
