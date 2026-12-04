@@ -257,8 +257,33 @@ fn user_commands_name_the_user_the_item_and_hide_passwords() {
         request(Account::Get, "ana", "notes", "")
     );
     assert_eq!(
-        account("keep /user/ana/token abc"),
+        account("set --keep /user/ana/token abc"),
         request(Account::Keep, "ana", "token", "abc")
+    );
+    assert_eq!(
+        account("keep /user/ana/token abc"),
+        Some(Err(Error::BadArguments))
+    );
+    assert_eq!(
+        account("get --keep /user/ana/token"),
+        Some(Err(Error::BadArguments))
+    );
+    assert_eq!(
+        account("set --keep /file/token abc"),
+        Some(Err(Error::BadArguments))
+    );
+    assert_eq!(account("set /file/token abc"), None);
+    assert_eq!(
+        account("set  --keep  /user/ana/token abc"),
+        request(Account::Keep, "ana", "token", "abc")
+    );
+    assert_eq!(
+        account("set --keep /user/ana"),
+        Some(Err(Error::BadArguments))
+    );
+    assert_eq!(
+        account("do --keep /user/ana lock"),
+        Some(Err(Error::BadArguments))
     );
     assert_eq!(
         account("do /user/ana recover 12ab-34cd new pw"),

@@ -104,7 +104,9 @@ same description, so it is always in sync with the object.
 
 ## Common options
 
-Every verb accepts the same options, with the same meaning:
+Every verb accepts the same options, with the same meaning. One option belongs
+to a single verb: `set --keep` seals a file under `/user/<name>` in the "after
+first unlock" class instead of "only while unlocked".
 
 | Option | Meaning |
 | --- | --- |
@@ -198,7 +200,7 @@ resolves a name through the DNS server the DHCP lease names, and `set /net/dns
 <address>:<port>` replaces that server.
 Under `/user`, `do /user/<name>` with `create <password>`, `unlock
 <password>`, `lock`, `password <old> <new>`, `recover <key> <new>` or `remove`
-manages an encrypted user, and `set` or `keep`, `get` and `rm` on
+manages an encrypted user, and `set` or `set --keep`, `get` and `rm` on
 `/user/<name>/<file>` write (in the "only while unlocked" or "after first
 unlock" class), read and erase that user's sealed files (see
 [boot.md](boot.md#encrypted-users-and-the-tpm)). `run <program> [number] with

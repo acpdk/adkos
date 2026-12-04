@@ -846,7 +846,7 @@ fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
         .filter(|code| code.len() == 49)
         .ok_or("no recovery key")?
         .to_owned();
-    session.type_serial("set /user/ana/notes top secret\rkeep /user/ana/token sync\r")?;
+    session.type_serial("set /user/ana/notes top secret\rset --keep /user/ana/token sync\r")?;
     session.type_serial("do /user/ana lock\rget /user/ana/token\rget /user/ana/notes\r")?;
     session.type_serial(&format!("do /user/ana recover {code} swordfish\r"))?;
     session

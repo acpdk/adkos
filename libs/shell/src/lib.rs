@@ -5,12 +5,13 @@ use core::cmp::Ordering;
 use core::fmt::{self, Write};
 
 pub const MAX_RECORDS: usize = 64;
-pub const HELP: &str = "verbs: help ls get new set keep rm mv run do
+pub const HELP: &str = "verbs: help ls get new set rm mv run do
 branches: /file /user /proc /sys /dev /net
 filters: where sort pick count first
 ";
 const FILES: &str = "/file";
 const USERS: &str = "/user/";
+const KEEP: &str = "--keep ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verb {
@@ -196,15 +197,21 @@ impl Request<'_> {
 #[must_use]
 pub fn account(line: &str) -> Option<Result<Request<'_>, Error>> {
     let (verb, rest) = line.trim_start().split_once(' ')?;
-    let rest = rest.trim_start().strip_prefix(USERS)?;
+    let rest = rest.trim_start();
+    let (keep, rest) = rest
+        .strip_prefix(KEEP)
+        .map_or((false, rest), |rest| (true, rest));
+    let Some(rest) = rest.trim_start().strip_prefix(USERS) else {
+        return keep.then_some(Err(Error::BadArguments));
+    };
     let (path, text) = rest.split_once(' ').unwrap_or((rest, ""));
     let (name, item) = path.split_once('/').unwrap_or((path, ""));
-    let (action, text) = match (verb, item.is_empty()) {
-        ("get", false) if text.trim().is_empty() => (Account::Get, ""),
-        ("set", false) => (Account::Set, text),
-        ("keep", false) => (Account::Keep, text),
-        ("rm", false) if text.trim().is_empty() => (Account::Erase, ""),
-        ("do", true) => {
+    let (action, text) = match (verb, keep, item.is_empty()) {
+        ("get", false, false) if text.trim().is_empty() => (Account::Get, ""),
+        ("set", false, false) => (Account::Set, text),
+        ("set", true, false) => (Account::Keep, text),
+        ("rm", false, false) if text.trim().is_empty() => (Account::Erase, ""),
+        ("do", false, true) => {
             let text = text.trim();
             let (word, password) = text.split_once(' ').unwrap_or((text, ""));
             let password = password.trim();

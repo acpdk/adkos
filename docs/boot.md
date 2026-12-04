@@ -792,7 +792,7 @@ one to itself:
 `do /user/<name> lock`, `do /user/<name> password <old> <new>`,
 `do /user/<name> recover <key> <new>`, `do /user/<name> remove`,
 `set /user/<name>/<file> <text>` (class "only while unlocked": unreadable
-after `lock`), `keep /user/<name>/<file> <text>` (class "after first unlock":
+after `lock`), `set --keep /user/<name>/<file> <text>` (class "after first unlock":
 readable until the user is removed or the system restarts) and
 `get /user/<name>/<file>`. The shell echoes those lines with the password or
 recovery key replaced by `***`. Creating a user prints its recovery key once;
