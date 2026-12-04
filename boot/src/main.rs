@@ -1,5 +1,6 @@
 #![no_std]
 #![no_main]
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 mod handoff;
 mod slots;

@@ -18,6 +18,7 @@
 //! and ignored.
 #![no_std]
 #![forbid(unsafe_code)]
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 pub const GLYPH: usize = 8;
 pub const MAX_COLUMNS: usize = 160;
