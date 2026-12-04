@@ -1,5 +1,6 @@
 extern crate std;
 
+use std::format;
 use std::vec;
 use std::vec::Vec;
 
@@ -89,6 +90,62 @@ fn responses_are_checked_and_parsed() {
     );
 }
 
+#[test]
+fn counter_commands_match_the_specification_encoding() {
+    let password = "00000009400000090000000000";
+    let counter = "0180ad00";
+    assert_eq!(
+        define_counter(),
+        hex(&format!(
+            "80020000002d0000012a40000001{password}0000000e{counter}000b0204001400000008"
+        ))
+    );
+    assert_eq!(
+        read_counter_public(),
+        hex(&format!("80010000000e00000169{counter}"))
+    );
+    assert_eq!(
+        increment_counter(),
+        hex(&format!("80020000001f00000134{counter}{counter}{password}"))
+    );
+    assert_eq!(
+        read_counter(),
+        hex(&format!(
+            "8002000000230000014e{counter}{counter}{password}00080000"
+        ))
+    );
+}
+
+#[test]
+fn only_our_counter_is_genuine_and_its_value_is_read() {
+    let public = |attributes: u32, size: u16| {
+        let mut body = hex("000e0180ad00000b");
+        body.extend_from_slice(&attributes.to_be_bytes());
+        body.extend_from_slice(&[0, 0]);
+        body.extend_from_slice(&size.to_be_bytes());
+        body.extend_from_slice(&hex("0022000b"));
+        body.extend_from_slice(&[0; 32]);
+        response(0, &body)
+    };
+    let ours = 0x0204_0014;
+    assert_eq!(counter_is_genuine(&public(ours, 8)), Ok(true));
+    assert_eq!(counter_is_genuine(&public(ours | 1 << 29, 8)), Ok(true));
+    assert_eq!(counter_is_genuine(&public(0x0204_0004, 8)), Ok(false));
+    assert_eq!(counter_is_genuine(&public(ours | 1 << 26, 8)), Ok(false));
+    assert_eq!(counter_is_genuine(&public(ours, 16)), Ok(false));
+    assert_eq!(counter_is_genuine(&response(0x18b, &[])), Err(0x18b));
+
+    let read = response(0, &hex("0000000a00080000000000000102"));
+    assert_eq!(counter_value(&read), Ok(0x102));
+    assert_eq!(
+        counter_value(&response(0, &hex("0000000600040000"))),
+        Err(MALFORMED)
+    );
+    assert_eq!(
+        counter_value(&response(UNINITIALIZED, &[])),
+        Err(UNINITIALIZED)
+    );
+}
 const SHARED_X: &str = "d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf63";
 const SHARED_Y: &str = "56fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab";
 

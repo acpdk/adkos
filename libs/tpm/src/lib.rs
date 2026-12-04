@@ -37,6 +37,18 @@ pub const MEASURED: u32 = 12;
 pub const INITIALIZE: u32 = 0x100;
 pub const MALFORMED: u32 = u32::MAX;
 pub const DIGEST: usize = 32;
+/// The NV index of the boot counter that sealed volumes record as their epoch.
+pub const COUNTER: u32 = 0x0180_ad00;
+/// The answer to reading a counter that was defined but never incremented.
+pub const UNINITIALIZED: u32 = 0x14a;
+/// The answer to defining an index that already exists.
+pub const DEFINED: u32 = 0x14c;
+const AUTH_WRITE: u32 = 1 << 2;
+const NV_COUNTER: u32 = 1 << 4;
+const AUTH_READ: u32 = 1 << 18;
+const NO_DA: u32 = 1 << 25;
+const WRITTEN: u32 = 1 << 29;
+const COUNTER_ATTRIBUTES: u32 = AUTH_WRITE | NV_COUNTER | AUTH_READ | NO_DA;
 /// A name: the name algorithm and the digest of the public area.
 pub const NAME: usize = 2 + DIGEST;
 pub const NONCE: usize = 16;
@@ -271,6 +283,54 @@ pub fn read_pcrs() -> Vec<u8> {
 #[must_use]
 pub fn flush(handle: u32) -> Vec<u8> {
     Command::new(false, 0x165).u32(handle).finish()
+}
+
+fn counter_public() -> Vec<u8> {
+    Command(Vec::new())
+        .u32(COUNTER)
+        .u16(SHA256)
+        .u32(COUNTER_ATTRIBUTES)
+        .u16(0)
+        .u16(8)
+        .0
+}
+
+/// Defines the boot counter under the owner hierarchy: a counter that only
+/// grows, incremented and read with its empty password, and never orderly,
+/// so a power loss cannot make it jump.
+#[must_use]
+pub fn define_counter() -> Vec<u8> {
+    Command::new(true, 0x12a)
+        .u32(OWNER)
+        .authorized(PASSWORD)
+        .u16(0)
+        .sized(&counter_public())
+        .finish()
+}
+
+#[must_use]
+pub fn read_counter_public() -> Vec<u8> {
+    Command::new(false, 0x169).u32(COUNTER).finish()
+}
+
+#[must_use]
+pub fn increment_counter() -> Vec<u8> {
+    Command::new(true, 0x134)
+        .u32(COUNTER)
+        .u32(COUNTER)
+        .authorized(PASSWORD)
+        .finish()
+}
+
+#[must_use]
+pub fn read_counter() -> Vec<u8> {
+    Command::new(true, 0x14e)
+        .u32(COUNTER)
+        .u32(COUNTER)
+        .authorized(PASSWORD)
+        .u16(8)
+        .u16(0)
+        .finish()
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -521,6 +581,30 @@ fn kdfa(key: &[u8], label: &[u8], context_u: &[u8], context_v: &[u8], len: usize
     }
     stream.truncate(len);
     stream
+}
+
+/// Checks that the index is our boot counter, defined as [`define_counter`]
+/// defines it, rather than an index someone else defined in its place.
+pub fn counter_is_genuine(response: &[u8]) -> Result<bool, u32> {
+    let mut public = Vec::from(body(response)?.sized().ok_or(MALFORMED)?);
+    let Some(attributes) = public.get_mut(6..10) else {
+        return Ok(false);
+    };
+    let cleared =
+        u32::from_be_bytes([attributes[0], attributes[1], attributes[2], attributes[3]]) & !WRITTEN;
+    attributes.copy_from_slice(&cleared.to_be_bytes());
+    Ok(public == counter_public())
+}
+
+/// The value of the boot counter.
+pub fn counter_value(response: &[u8]) -> Result<u64, u32> {
+    let mut reader = body(response)?;
+    reader.u32().ok_or(MALFORMED)?;
+    let value: [u8; 8] = reader
+        .sized()
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or(MALFORMED)?;
+    Ok(u64::from_be_bytes(value))
 }
 
 #[cfg(test)]

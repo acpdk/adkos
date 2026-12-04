@@ -632,8 +632,8 @@ replayed, older ones included; damage to those fields stops the mount before
 replay writes anything. A sealed volume needs a journal of at least twice the
 room its metadata and tree paths take, so it cannot be formatted on a few
 hundred blocks. A whole volume put back to an older
-state still mounts: the boot epoch is there for a TPM counter to catch it, and
-both cases wait for it. A block read once is checked once: the page cache marks
+state still mounts here: the boot epoch is there for the TPM counter of
+`files` and `users` (below) to catch it. A block read once is checked once: the page cache marks
 it until a write replaces it. Volumes of format 4 and 5 mount unauthenticated
 with `Fs::mount`, and `Fs::mount_sealed` refuses them before writing anything,
 so an unsealed volume cannot stand in for a sealed one.
@@ -717,8 +717,15 @@ secret comes from the kernel's generator, which without RDRAND is seeded from
 the timestamp counter alone (see Known debt). Sealing itself still
 sends the new secret in clear, once, when the machine or the volume is set up.
 
+P-256 is classical cryptography, which the [principles](FOUNDATIONS.md#principles) treat as
+broken and accept only as an extra layer beside a post-quantum one: the salted
+session is such a layer, against probes on the bus, and not what keeps the
+disk safe. That guarantee is to come from a disk key that needs both the TPM
+and a factor from the user.
+
 `files` asks `users` for the volume key before mounting, with one call of the
-`volume` protocol of `idl/volume.adl` (`none`, `new` or `open`):
+`volume` protocol of `idl/volume.adl` (`none`, `new` or `open`, then
+`advance` after an `open` with a TPM, below):
 
 - a disk whose first sector starts with `adkos-scratch` is formatted
   encrypted: `users` makes and seals a new machine secret, `files` writes
@@ -733,6 +740,23 @@ sends the new secret in clear, once, when the machine or the volume is set up.
   unauthenticated;
 - a plain `adkfs` disk mounts unencrypted (`encrypted=no`), and `users` keeps
   its sealed blob in `/file/users/machine`.
+
+With a TPM, a sealed volume is also checked against a boot counter, so a
+whole copy of the disk put back from an earlier boot is refused. `users`
+keeps the counter at NV index `0x0180ad00`, defined under the owner
+hierarchy (with its empty password) when a volume is created: a TPM counter
+only grows, is read and moved with the index's empty password, and is never
+orderly, so a power loss cannot make it jump. Before using the index `users`
+reads its public area and refuses one with other attributes, which someone
+could have defined in its place; an index deleted and defined again starts
+above every value the old one held. `new` and `open` answer the counter's
+value (0 without a TPM), and a new volume records it as its epoch. On `open`,
+`files` refuses a volume whose epoch is neither the counter nor one more
+(`files refused a volume out of step with the boot counter`), records one more if
+it is not there yet, and only then asks `users` to `advance` the counter to
+it, so a power loss between the two leaves a volume one ahead, which the next
+boot accepts. A copy taken during one boot still mounts at the next boot,
+and not after it: the counter moves once per boot, not once per write.
 
 The shell talks to `users` over the `account` protocol of `idl/account.adl`,
 whose failures are a typed code that the shell prints as a short reason
@@ -752,7 +776,9 @@ locks, fails with a wrong password, unlocks, reads the note back, checks that
 the shell cannot read `/file/users`, hits the attempt limit, changes the
 password and unlocks with the new one, and checks that neither the note, the
 file system magic, the names nor the passwords reach the disk or the console
-in clear text. `users` creates each user's attempt counter with the user, records
+in clear text. It then boots the same disk again, puts back a copy taken
+before that boot and expects the boot counter to refuse it, and boots with a
+new TPM and expects the sealed secret to be refused. `users` creates each user's attempt counter with the user, records
 each attempt before it checks the password, and refuses the attempt when the
 counter cannot be written; `throttles_passwords_on_a_full_volume` fills the
 volume and still expects the attempt limit, and the right password afterwards.

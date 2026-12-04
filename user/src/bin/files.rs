@@ -146,14 +146,14 @@ impl Device for Volume {
 }
 
 /// Asks users for the key of the volume, and for a new volume the secret
-/// sealed to store in it.
-fn ask(users: u64, request: &volume::Request<'_>) -> Option<([u8; KEY], Vec<u8>)> {
+/// sealed to store in it, with the value of the boot counter.
+fn ask(users: u64, request: &volume::Request<'_>) -> Option<([u8; KEY], Vec<u8>, u64)> {
     let mut buffer = [0; MAX_MESSAGE];
     let mut slot = 0;
     let encode = |bytes: &mut [u8], handles: &mut [u64]| {
         request.encode(protocol::CALL, volume::SINCE, bytes, handles)
     };
-    let (key, sealed) = match request {
+    let (key, sealed, epoch) = match request {
         volume::Request::New(_) => {
             let answer: volume::NewResponse<'_> = protocol::ask(
                 users,
@@ -163,7 +163,7 @@ fn ask(users: u64, request: &volume::Request<'_>) -> Option<([u8; KEY], Vec<u8>)
                 no_failure,
             )
             .ok()?;
-            (answer.key.0, answer.sealed.0)
+            (answer.key.0, answer.sealed.0, answer.epoch)
         }
         volume::Request::Open(_) => {
             let answer: volume::OpenResponse<'_> = protocol::ask(
@@ -174,7 +174,7 @@ fn ask(users: u64, request: &volume::Request<'_>) -> Option<([u8; KEY], Vec<u8>)
                 no_failure,
             )
             .ok()?;
-            (answer.key.0, &[][..])
+            (answer.key.0, &[][..], answer.epoch)
         }
         volume::Request::None(_) => {
             let _: Result<volume::NoneResponse, _> = protocol::ask(
@@ -188,7 +188,49 @@ fn ask(users: u64, request: &volume::Request<'_>) -> Option<([u8; KEY], Vec<u8>)
         }
         _ => return None,
     };
-    Some((key.try_into().ok()?, Vec::from(sealed)))
+    Some((key.try_into().ok()?, Vec::from(sealed), epoch))
+}
+
+/// Asks users to move the boot counter on, and answers its new value.
+fn advance(users: u64) -> Option<u64> {
+    let request = volume::Request::Advance(volume::AdvanceRequest::default());
+    let mut buffer = [0; MAX_MESSAGE];
+    let mut slot = 0;
+    let answer: volume::AdvanceResponse = protocol::ask(
+        users,
+        |bytes: &mut [u8], handles: &mut [u64]| {
+            request.encode(protocol::CALL, volume::SINCE, bytes, handles)
+        },
+        (&mut buffer, &mut slot),
+        volume::SINCE,
+        no_failure,
+    )
+    .ok()?;
+    Some(answer.epoch)
+}
+
+/// Refuses a volume whose epoch is behind the boot counter, which a copy put
+/// back from an earlier boot would be, then records the next epoch and moves
+/// the counter to it. A volume that recorded it but lost power before the
+/// counter moved is one ahead, and is accepted. A counter of 0 means there is
+/// no TPM, and nothing to check.
+fn check_epoch(users: u64, fs: &mut Fs<Volume>, counter: u64) -> Option<()> {
+    if counter == 0 {
+        return Some(());
+    }
+    let next = counter.checked_add(1)?;
+    let recorded = fs.epoch()?;
+    if recorded != counter && recorded != next {
+        let _ = write(
+            CONSOLE,
+            b"files refused a volume out of step with the boot counter",
+        );
+        return None;
+    }
+    if recorded == counter {
+        fs.set_epoch(next).ok()?;
+    }
+    (advance(users)? == next).then_some(())
 }
 
 fn no_failure(_: u32) -> Option<()> {
@@ -219,7 +261,7 @@ fn open(users: u64, disk: Disk, first: &[u8; BLOCK], sectors: u64) -> Option<Fs<
             volume::OpenRequest::default().with_sealed(Bytes(blob.unwrap_or_default())),
         )
     };
-    let (key, sealed) = ask(users, &request)?;
+    let (key, sealed, epoch) = ask(users, &request)?;
     let seal = seal_key(&key);
     let mut volume = Volume {
         disk,
@@ -234,7 +276,9 @@ fn open(users: u64, disk: Disk, first: &[u8; BLOCK], sectors: u64) -> Option<Fs<
                 b"files refused an encrypted volume that is not sealed",
             );
         }
-        return mounted.ok();
+        let mut fs = mounted.ok()?;
+        check_epoch(users, &mut fs, epoch)?;
+        return Some(fs);
     }
     let mut header = [0; BLOCK];
     let len = u16::try_from(sealed.len()).ok()?;
@@ -246,7 +290,9 @@ fn open(users: u64, disk: Disk, first: &[u8; BLOCK], sectors: u64) -> Option<Fs<
     volume.disk.write(0, &header).then_some(())?;
     let mut key = [0; 16];
     adkos_user::entropy(&mut key).ok()?;
-    Fs::format_sealed(volume, (sectors - 1).min(MAX_BLOCKS), key, seal).ok()
+    let mut fs = Fs::format_sealed(volume, (sectors - 1).min(MAX_BLOCKS), key, seal).ok()?;
+    fs.set_epoch(epoch).ok()?;
+    Some(fs)
 }
 
 /// The key that authenticates the blocks of an encrypted volume, kept apart

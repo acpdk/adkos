@@ -966,13 +966,23 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     reboots_with_the_same_and_a_new_tpm(esp)
 }
 
-/// The sealed machine secret opens the volume again on the same TPM, and is
-/// refused once the TPM's primary key changes.
+/// The sealed machine secret opens the volume again on the same TPM; a copy
+/// of the disk from before that boot is then refused by the boot counter, and
+/// the secret is refused once the TPM's primary key changes.
 fn reboots_with_the_same_and_a_new_tpm(esp: &Path) -> Result {
-    let mut again = Machine::new(esp.to_path_buf()).tpm().kept_disk().boot()?;
+    let first = Machine::new(esp.to_path_buf()).tpm().kept_disk();
+    let copy = first.disk().with_extension("copy");
+    fs::copy(first.disk(), &copy)?;
+    let mut again = first.boot()?;
     again.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2047 formatted=no encrypted=yes")?;
     again.sees("adkos: process 18 says users ok tpm=yes")?;
     drop(again);
+    let put_back = Machine::new(esp.to_path_buf()).tpm().kept_disk();
+    fs::rename(&copy, put_back.disk())?;
+    let mut put_back = put_back.boot()?;
+    put_back
+        .sees("adkos: process 14 says files refused a volume out of step with the boot counter")?;
+    drop(put_back);
     let other = Machine::new(esp.to_path_buf()).tpm().kept_disk();
     fs::remove_dir_all(other.tpm_state())?;
     let mut other = other.boot()?;
