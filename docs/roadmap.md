@@ -78,8 +78,7 @@ The debt that puts the pillars at risk is closed before anything else is built.
    be cleared kept out of use; devices that may reach each other without the
    IOMMU grouped, with DMA for only one of them; interrupt remapping when
    every unit supports it. Pending: the transient execution, IOMMU limits and
-   interrupt remapping rows of Known debt, and a constant-time check in CI for every
-   primitive.)
+   interrupt remapping rows of Known debt.)
 
 **Exit**: items 1 to 4 done; every entry in Known debt carries its class,
 reason and stage; no critical entry is open; `ci-fast` and `ci-full` pass and the nightly run is
