@@ -541,3 +541,20 @@ fn a_domain_that_cannot_be_cleared_keeps_its_tables() {
     assert_eq!(iommu.clear(&mut fake, 0x0018), Err(Error::NoMemory));
     assert!(fake.freed.is_empty());
 }
+
+#[test]
+fn context_entries_accept_untranslated_requests_only() {
+    let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    iommu.alias(&mut fake, 0x0018, 0x0010).unwrap();
+    let context = fake.entry(iommu.root, 0) & ADDRESS;
+    let translation_type = 0b11 << 2;
+    for function in [0x10, 0x18] {
+        assert_eq!(fake.entry(context, 2 * function) & translation_type, 0);
+    }
+    iommu.clear(&mut fake, 0x0018).unwrap();
+    for function in [0x10, 0x18] {
+        assert_eq!(fake.entry(context, 2 * function) & translation_type, 0);
+    }
+}

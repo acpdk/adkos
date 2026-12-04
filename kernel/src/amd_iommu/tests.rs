@@ -220,6 +220,18 @@ fn only_remapped_vectors_reach_the_processor() {
 }
 
 #[test]
+fn device_entries_leave_ats_off() {
+    let mut fake = Fake::new();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    let (frame, index) = iommu.entry(0x0018);
+    let iotlb = 1 << (96 - 64);
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    assert_eq!(fake.table(frame)[index + 1] & iotlb, 0);
+    iommu.clear(&mut fake, 0x0018).unwrap();
+    assert_eq!(fake.table(frame)[index + 1] & iotlb, 0);
+}
+
+#[test]
 fn a_domain_that_cannot_be_cleared_keeps_its_tables() {
     let mut fake = Fake::new();
     let mut iommu = AmdIommu::new(&mut fake).unwrap();
