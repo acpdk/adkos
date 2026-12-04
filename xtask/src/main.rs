@@ -248,7 +248,7 @@ fn lint() -> Result {
         .args(["clippy", "--all-targets", "--all-features"])
         .args(&host_packages)
         .args(["--", "-D", "warnings"]))?;
-    run(documentation().args(&host_packages))?;
+    run(documentation().arg("--all-features").args(&host_packages))?;
     for (package, target) in build::TARGET_PACKAGES {
         let package_and_target = ["--package", package, "--target", target];
         run(build::cargo()
