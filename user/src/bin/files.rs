@@ -262,7 +262,21 @@ fn main(argument: u64) -> u64 {
     let disks = argument & 0xff;
     let token = argument >> 8;
     let users = FIRST_DISK + disks;
-    let clients = [SHELL, users];
+    match mount_first(disks, token, users) {
+        Ok(Some(fs)) => serve(fs, [SHELL, users]),
+        Ok(None) => {
+            if write(CONSOLE, b"files found no file system").is_err() {
+                return 1;
+            }
+            0
+        }
+        Err(()) => 1,
+    }
+}
+
+/// Mounts the first disk with a file system, after confirming a trial base
+/// slot. Kept out of `main` so its frame is gone while `files` serves.
+fn mount_first(disks: u64, token: u64, users: u64) -> Result<Option<Fs<Volume>>, ()> {
     let mut asked = false;
     let mut found = Vec::new();
     for index in 0..disks.min(MAX_DISKS) {
@@ -316,18 +330,15 @@ fn main(argument: u64) -> u64 {
             .is_err()
                 || write(CONSOLE, line.as_bytes()).is_err()
             {
-                return 1;
+                return Err(());
             }
-            return serve(fs, clients);
+            return Ok(Some(fs));
         }
     }
     if !asked {
         tell_none(users);
     }
-    if write(CONSOLE, b"files found no file system").is_err() {
-        return 1;
-    }
-    0
+    Ok(None)
 }
 
 /// Read-only copies of files handed out by `MAP`, shared by every reader until a change.

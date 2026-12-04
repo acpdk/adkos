@@ -302,7 +302,7 @@ kernel stack of the next thread on every switch.
   gets exactly its rights (code read and execute, data never execute) and the
   `R_X86_64_RELATIVE` relocations are applied for the chosen base; any other
   relocation or a relocation outside writable data is refused.
-- **Layout.** The image and a 64 KiB stack (read, write, never execute) are
+- **Layout.** The image and a 128 KiB stack (read, write, never execute) are
   placed at random pages (ASLR), from `RDRAND` when the CPU has a
   working one and from a mixed TSC otherwise. Nothing else is mapped, so a stack
   overflow or a stray pointer faults.
