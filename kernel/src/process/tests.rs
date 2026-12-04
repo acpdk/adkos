@@ -3019,6 +3019,64 @@ fn shared_memory_left_by_an_ended_child_stays_charged_to_its_parent() {
 }
 
 #[test]
+fn an_expiry_wakes_only_waiting_processes_whose_handles_expired() {
+    let (mut system, mut user) = expiring();
+    let memory = call(&mut system, &mut user, B, call::SHARE, [1, 0, 0, 0]);
+    call(
+        &mut system,
+        &mut user,
+        B,
+        call::DUPLICATE,
+        [memory, 2, 95, 0],
+    );
+    assert_eq!(
+        wait(&mut system, &mut user, A, &[1], FOREVER),
+        Outcome::Block(FOREVER)
+    );
+    user.now = 10;
+    call(&mut system, &mut user, B, call::VERSION, [0; 4]);
+    assert!(system.wakes().is_empty());
+}
+
+#[test]
+fn expired_mappings_not_yet_closed_count_against_the_limit() {
+    let (mut system, mut user) = system();
+    let memory = call(&mut system, &mut user, A, call::SHARE, [1, 0, 0, 0]);
+    let lent = call(
+        &mut system,
+        &mut user,
+        A,
+        call::DUPLICATE,
+        [memory, Rights::ALL.0, 100, 0],
+    );
+    for _ in 0..MAX_MAPPINGS {
+        call(&mut system, &mut user, A, call::MAP, [lent, 0, 0x6000, 0]);
+    }
+    user.now = 100;
+    assert_eq!(
+        call(&mut system, &mut user, A, call::MAP, [memory, 0, 0x6000, 0]),
+        Error::NoMemory.code()
+    );
+}
+
+#[test]
+fn a_bounded_parent_is_charged_the_pages_it_lends() {
+    let (mut system, mut user, launcher) = launcher();
+    system.processes.get_mut(&A).unwrap().budget = 10;
+    let before = system.processes[&A].used;
+    let lend = Launch {
+        quota: Quota {
+            pages: 4,
+            ..Quota::default()
+        },
+        ..Launch::default()
+    };
+    assert!(Error::decode(launch_with(&mut system, &mut user, launcher, lend)).is_ok());
+    let parent = &system.processes[&A];
+    assert_eq!((parent.used, parent.lent), (before + 4, 4));
+}
+
+#[test]
 fn frames_the_kernel_holds_for_a_process_are_charged_to_it() {
     let (mut system, mut user) = system();
     if let Some(process) = system.processes.get_mut(&A) {
