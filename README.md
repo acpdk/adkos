@@ -129,7 +129,7 @@ sudo apt install qemu-system-x86 ovmf swtpm swtpm-tools   # Debian, Ubuntu
 brew install qemu swtpm                                   # macOS, ships OVMF
 
 cargo xtask build   # loader and kernel into target/esp/debug
-cargo xtask run     # boot in QEMU on the host CPU, serial console here (Ctrl-A X quits)
+cargo xtask run     # boot in QEMU on the host CPU: the terminal in a window, the kernel log here (Ctrl-A X quits)
 cargo xtask test    # host unit tests, then boot scenarios in QEMU
 ```
 
@@ -181,5 +181,6 @@ Further reading: [boot](docs/boot.md), [writing a program](docs/programs.md),
 
 ## License
 
-[MIT](LICENSE). The 8x8 glyphs in `libs/console` come from the public domain
-IBM VGA font.
+[MIT](LICENSE). The terminal font in `libs/console` is a bitmap rendering of
+IBM Plex Mono, under the SIL Open Font License 1.1
+([FONT-LICENSE.txt](libs/console/FONT-LICENSE.txt)).

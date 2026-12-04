@@ -55,7 +55,7 @@ what works and where they fall short.
 - **Solidity before features.** No stage of the [roadmap](roadmap.md#roadmap) after the first starts while the base has a critical fragility. Every shortcut or fixed limit is recorded in [Known debt](debt.md#known-debt); critical entries are closed before new features are added, and the rest carry the reason and the stage that removes them. Work counts as done only with tests, boot scenarios and the review; otherwise it is started.
 - **Maximum result with minimum code, well organized.** Every part must earn its place; one general mechanism beats many special cases.
 - **Small, maintainable and scalable code.** The code stays as small as it can while staying clear:
-  - *Size budget.* The kernel's lines (`core` and `kernel`, without tests, proofs or comments) and the `unsafe` sites in `boot`, `core`, `kernel`, `libs`, `user` and `fuzz` have a limit checked by `cargo xtask size` in `ci-fast`. A pull request that needs more raises the limit in `xtask/src/size.rs` and says why.
+  - *Size budget.* The kernel's lines (`core` and `kernel`, without tests, proofs or comments) and the `unsafe` sites of each crate in `boot`, `core`, `kernel`, `libs`, `user` and `fuzz` have a limit checked by `cargo xtask size` in `ci-fast`; a crate not listed there may have no `unsafe` at all. A pull request that needs more raises the limit in `xtask/src/size.rs` and says why.
   - *Out of the kernel.* Whatever can run outside the kernel does, as a capsule, never in the core.
   - *Few dependencies,* pinned in `Cargo.lock`, checked by `cargo xtask deny` and reviewed by a person under `cargo xtask vet`; each new one needs a stated reason.
   - *Scale by composition.* New features come as capsules and IDL protocols, not as code added to the base.
@@ -191,7 +191,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 
 | Tool | Runs in | Covers | Does not cover |
 |------|---------|--------|----------------|
-| `cargo xtask size` | `ci-fast` | the kernel's lines and the `unsafe` sites stay within their budget | whether the code is clear or needed |
+| `cargo xtask size` | `ci-fast` | the kernel's lines and each crate's `unsafe` sites stay within their budget | whether the code is clear or needed |
 | Clippy, rustfmt | `ci-fast` | lints on the whole workspace; every `unsafe` block carries a `// SAFETY:` comment | whether that comment is true |
 | Rustdoc | `ci-fast` | every documentation comment of the workspace, private items included, builds without warnings and its links resolve | whether the text is true |
 | Host unit tests | `ci-fast` | the pure logic of the kernel, libraries and services, with a seeded fuzzer of 200,000 system calls | anything that needs the hardware |
@@ -206,7 +206,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 | Fuzzing | `ci-full` short, `nightly` ten minutes per target | message headers, parsers, the wire decoder, rings against a queue model, and the block, file and socket services (`libs/serve`) fed any valid IDL message, against a model of the disk and files | code reached only on hardware |
 | Property tests (proptest) | host tests, a few cases; `nightly`, 200,000 | `adkfs` operations, on plain and sealed volumes, against a model of the tree, cut by a power loss at any write or flush, whole or torn, on a disk whose write cache lands any subset of the writes since the last flush; a second cut during the recovering mount, and cuts while formatting | a cache that lands a write the disk said was flushed |
 | Loom | `ci-full` | every interleaving of the shared-memory ring's producers and consumer in the C11 memory model | code outside the ring; the kernel's own locks |
-| Timing (dudect) | `ci-full` | every primitive that handles a secret takes the same time for a fixed and for random inputs (Welch's t-test): AES (key schedule, blocks, XTS sectors), the sealing AEAD, tag comparison, HMAC, SHA-256, SHA-512, BLAKE2b, P-256 keys and ECDH, and Ed25519 signing; the check itself sees a data-dependent loop | Argon2id and ML-DSA signing, variable by design, and SLH-DSA signing (see [Known debt](debt.md)); leaks smaller than the runner's noise; caches and speculation shared with other processes |
+| Timing (dudect) | `ci-full` | every primitive that handles a secret takes the same time for a fixed and for random inputs (Welch's t-test; a result past the limit is measured again on other inputs and fails only if it repeats): AES (key schedule, blocks, XTS sectors), the sealing AEAD, tag comparison, HMAC, SHA-256, SHA-512, BLAKE2b, P-256 keys and ECDH, and Ed25519 signing; the check itself sees a data-dependent loop | Argon2id and ML-DSA signing, variable by design, and SLH-DSA signing (see [Known debt](debt.md)); leaks smaller than the runner's noise; caches and speculation shared with other processes |
 | ASan, TSan | `nightly` | memory errors and data races in the host tests | `no_std` code as it runs on the target |
 | `cargo mutants` | `nightly` | tests that miss a change in the files of `.cargo/mutants.toml` | files not listed |
 | CodeQL | every pull request (GitHub code scanning) | security patterns in the Rust and workflow code | logic specific to adkos |

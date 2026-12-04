@@ -27,7 +27,8 @@ usage: cargo xtask <command> [--release | --kasan]
 
 commands:
   build      build the loader and the kernel into an EFI system partition
-  run        build and boot adkos in QEMU, serial console on stdio
+  run        build and boot adkos in QEMU: the screen in a window when there
+             is a desktop, the serial console (kernel log) on stdio
   test       run host unit tests and boot scenarios in QEMU
   scenarios  run the boot scenarios in QEMU, without the host unit tests
   kasan      run the boot scenarios with the kernel under KASAN (needs the
@@ -36,7 +37,7 @@ commands:
              only fails if the generated code is out of date
   lint       check formatting, run clippy and build the documentation of
              every target, with warnings as errors
-  size       fail if the kernel's lines or the unsafe sites exceed their budget
+  size       fail if the kernel's lines or a crate's unsafe sites exceed their budget
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>` proves
              one crate
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
