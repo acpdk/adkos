@@ -8,6 +8,8 @@ use super::*;
 
 const IOTLB: u32 = 0x108;
 const RECORDS: u32 = 0x220;
+const DRAIN: u64 = 1 << 49 | 1 << 48;
+const QUEUE_DRAIN_WRITES: u64 = 1 << 6;
 
 struct Fake {
     registers: HashMap<u32, u64>,
@@ -17,6 +19,7 @@ struct Fake {
     freed: Vec<u64>,
     flushed: usize,
     stuck: bool,
+    refused: Option<u32>,
     frames: usize,
     head: u64,
     descriptors: Vec<u64>,
@@ -32,6 +35,7 @@ impl Fake {
             freed: Vec::new(),
             flushed: 0,
             stuck: false,
+            refused: None,
             frames: 16,
             head: 0,
             descriptors: Vec::new(),
@@ -70,9 +74,15 @@ impl Hardware for Fake {
         self.writes.push((offset, value));
         match offset {
             COMMAND => {
-                self.registers.insert(STATUS, value);
+                self.registers
+                    .insert(STATUS, value & !u64::from(FLUSH_WRITES));
             }
-            CONTEXT_COMMAND | IOTLB if !self.stuck => {}
+            CONTEXT_COMMAND | IOTLB if !self.stuck => {
+                let done = if offset == IOTLB { 1 << 57 } else { 1 << 59 };
+                let refused = self.refused == Some(offset);
+                self.registers
+                    .insert(offset, if refused { 0 } else { done });
+            }
             QUEUE_TAIL if !self.stuck && value != 0 => {
                 let queue = self.registers[&QUEUE_ADDRESS];
                 while self.head != value >> 4 {
@@ -439,6 +449,45 @@ mod topology {
         );
     }
 
+    #[test]
+    fn devices_behind_one_root_slot_share_a_group() {
+        let root_port = bridge(0x0008, 1, 3, Link::Express);
+        let switch_up = bridge(0x0100, 2, 3, Link::Express);
+        let switch_down = [
+            bridge(0x0200, 3, 3, Link::Express),
+            bridge(0x0208, 4, 4, Link::Express),
+        ];
+        let bridges = [root_port, switch_up, switch_down[0], switch_down[1]];
+        assert_eq!(group(0x0300, &bridges), Some(0x0008));
+        assert_eq!(group(0x0400, &bridges), Some(0x0008));
+        assert_eq!(group(0x0008, &bridges), Some(0x0008));
+        assert_eq!(
+            group(0x00fa, &bridges),
+            Some(0x00f8),
+            "one multifunction device"
+        );
+        assert_eq!(group(0x0010, &bridges), Some(0x0010));
+        let clash = [
+            bridge(0x0008, 2, 2, Link::Express),
+            bridge(0x0010, 2, 2, Link::Express),
+        ];
+        assert_eq!(group(0x0200, &clash), None);
+    }
+
+    #[test]
+    fn only_one_device_of_a_group_is_alone() {
+        let bridges = [bridge(0x0008, 1, 1, Link::Express)];
+        assert!(alone(0x0100, &[0x0010, 0x0100], &bridges));
+        assert!(!alone(0x0108, &[0x0100], &bridges));
+        assert!(!alone(0x0009, &[0x0100], &bridges), "the root port itself");
+        assert!(alone(0x0010, &[0x0100], &bridges));
+        let clash = [
+            bridge(0x0008, 1, 1, Link::Express),
+            bridge(0x0010, 1, 1, Link::Express),
+        ];
+        assert!(!alone(0x0100, &[], &clash));
+    }
+
     fn scope(devices: &[u16], bridges: &[Bridge]) -> Scope {
         let mut scope = Scope::new();
         scope.devices.extend_from_slice(devices);
@@ -472,6 +521,52 @@ mod topology {
 }
 
 #[test]
+fn invalidations_flush_the_write_buffer_drain_dma_and_check_they_were_done() {
+    let mut fake = Fake::new(
+        CAPABILITIES | NEEDS_WRITE_FLUSH | DRAINS_READS | DRAINS_WRITES,
+        EXTENDED_CAPABILITIES,
+    );
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    let flushes = |fake: &Fake| {
+        fake.writes
+            .iter()
+            .filter(|&&(at, value)| at == COMMAND && value as u32 & FLUSH_WRITES != 0)
+            .count()
+    };
+    assert_eq!(flushes(&fake), 1);
+    iommu.enable(&mut fake).unwrap();
+    assert_eq!(flushes(&fake), 2);
+    let iotlb = fake.writes.iter().find(|&&(at, _)| at == IOTLB).unwrap().1;
+    assert_eq!(iotlb & DRAIN, DRAIN);
+}
+
+#[test]
+fn an_invalidation_the_unit_did_not_perform_is_an_error() {
+    for register in [CONTEXT_COMMAND, IOTLB] {
+        let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+        let mut iommu = Iommu::new(&mut fake).unwrap();
+        fake.refused = Some(register);
+        assert_eq!(iommu.enable(&mut fake), Err(Error::Unsupported));
+    }
+}
+
+#[test]
+fn queued_invalidations_drain_only_what_the_unit_can() {
+    let mut fake = Fake::new(CAPABILITIES | DRAINS_WRITES, REMAPPING);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.start_remapping(&mut fake, false).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    let iotlb = fake
+        .descriptors
+        .iter()
+        .find(|&&low| low & 0xf == 2)
+        .unwrap();
+    assert_eq!(iotlb & 0xc0, QUEUE_DRAIN_WRITES);
+}
+
+#[test]
 fn a_domain_that_cannot_be_cleared_keeps_its_tables() {
     let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
     let mut iommu = Iommu::new(&mut fake).unwrap();
@@ -484,4 +579,21 @@ fn a_domain_that_cannot_be_cleared_keeps_its_tables() {
     fake.frames = fake.tables.len();
     assert_eq!(iommu.clear(&mut fake, 0x0018), Err(Error::NoMemory));
     assert!(fake.freed.is_empty());
+}
+
+#[test]
+fn context_entries_accept_untranslated_requests_only() {
+    let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    iommu.alias(&mut fake, 0x0018, 0x0010).unwrap();
+    let context = fake.entry(iommu.root, 0) & ADDRESS;
+    let translation_type = 0b11 << 2;
+    for function in [0x10, 0x18] {
+        assert_eq!(fake.entry(context, 2 * function) & translation_type, 0);
+    }
+    iommu.clear(&mut fake, 0x0018).unwrap();
+    for function in [0x10, 0x18] {
+        assert_eq!(fake.entry(context, 2 * function) & translation_type, 0);
+    }
 }

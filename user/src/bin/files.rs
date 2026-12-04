@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use adkos_crypto::Xts;
-use adkos_fs::{BLOCK, Device, Error, Fs, Kind, MAX_BLOCKS};
+use adkos_fs::{BLOCK, Device, Error, Fs, Kind, MAX_BLOCKS, SEAL_KEY};
 use adkos_proto::file::{self, Request};
 use adkos_serve::file::{self as serve, Reply};
 use adkos_user::{
@@ -27,6 +27,7 @@ const SCRATCH: &[u8] = b"adkos-scratch";
 const BODY: usize = MAX_MESSAGE - 12;
 const CRYPT: &[u8] = b"adkos-crypt\0";
 const KEY: usize = 64;
+const SEAL: &[u8] = b"adkos volume seal";
 
 struct Disk(block::Client);
 
@@ -145,14 +146,14 @@ impl Device for Volume {
 }
 
 /// Asks users for the key of the volume, and for a new volume the secret
-/// sealed to store in it.
-fn ask(users: u64, request: &volume::Request<'_>) -> Option<([u8; KEY], Vec<u8>)> {
+/// sealed to store in it, with the value of the boot counter.
+fn ask(users: u64, request: &volume::Request<'_>) -> Option<([u8; KEY], Vec<u8>, u64)> {
     let mut buffer = [0; MAX_MESSAGE];
     let mut slot = 0;
     let encode = |bytes: &mut [u8], handles: &mut [u64]| {
         request.encode(protocol::CALL, volume::SINCE, bytes, handles)
     };
-    let (key, sealed) = match request {
+    let (key, sealed, epoch) = match request {
         volume::Request::New(_) => {
             let answer: volume::NewResponse<'_> = protocol::ask(
                 users,
@@ -162,7 +163,7 @@ fn ask(users: u64, request: &volume::Request<'_>) -> Option<([u8; KEY], Vec<u8>)
                 no_failure,
             )
             .ok()?;
-            (answer.key.0, answer.sealed.0)
+            (answer.key.0, answer.sealed.0, answer.epoch)
         }
         volume::Request::Open(_) => {
             let answer: volume::OpenResponse<'_> = protocol::ask(
@@ -173,7 +174,7 @@ fn ask(users: u64, request: &volume::Request<'_>) -> Option<([u8; KEY], Vec<u8>)
                 no_failure,
             )
             .ok()?;
-            (answer.key.0, &[][..])
+            (answer.key.0, &[][..], answer.epoch)
         }
         volume::Request::None(_) => {
             let _: Result<volume::NoneResponse, _> = protocol::ask(
@@ -187,7 +188,49 @@ fn ask(users: u64, request: &volume::Request<'_>) -> Option<([u8; KEY], Vec<u8>)
         }
         _ => return None,
     };
-    Some((key.try_into().ok()?, Vec::from(sealed)))
+    Some((key.try_into().ok()?, Vec::from(sealed), epoch))
+}
+
+/// Asks users to move the boot counter on, and answers its new value.
+fn advance(users: u64) -> Option<u64> {
+    let request = volume::Request::Advance(volume::AdvanceRequest::default());
+    let mut buffer = [0; MAX_MESSAGE];
+    let mut slot = 0;
+    let answer: volume::AdvanceResponse = protocol::ask(
+        users,
+        |bytes: &mut [u8], handles: &mut [u64]| {
+            request.encode(protocol::CALL, volume::SINCE, bytes, handles)
+        },
+        (&mut buffer, &mut slot),
+        volume::SINCE,
+        no_failure,
+    )
+    .ok()?;
+    Some(answer.epoch)
+}
+
+/// Refuses a volume whose epoch is behind the boot counter, which a copy put
+/// back from an earlier boot would be, then records the next epoch and moves
+/// the counter to it. A volume that recorded it but lost power before the
+/// counter moved is one ahead, and is accepted. A counter of 0 means there is
+/// no TPM, and nothing to check.
+fn check_epoch(users: u64, fs: &mut Fs<Volume>, counter: u64) -> Option<()> {
+    if counter == 0 {
+        return Some(());
+    }
+    let next = counter.checked_add(1)?;
+    let recorded = fs.epoch()?;
+    if recorded != counter && recorded != next {
+        let _ = write(
+            CONSOLE,
+            b"files refused a volume out of step with the boot counter",
+        );
+        return None;
+    }
+    if recorded == counter {
+        fs.set_epoch(next).ok()?;
+    }
+    (advance(users)? == next).then_some(())
 }
 
 fn no_failure(_: u32) -> Option<()> {
@@ -218,15 +261,24 @@ fn open(users: u64, disk: Disk, first: &[u8; BLOCK], sectors: u64) -> Option<Fs<
             volume::OpenRequest::default().with_sealed(Bytes(blob.unwrap_or_default())),
         )
     };
-    let (key, sealed) = ask(users, &request)?;
-    let key = &key;
+    let (key, sealed, epoch) = ask(users, &request)?;
+    let seal = seal_key(&key);
     let mut volume = Volume {
         disk,
-        cipher: Some(Xts::new(key)),
+        cipher: Some(Xts::new(&key)),
         first: 1,
     };
     if !fresh {
-        return Fs::mount(volume).ok();
+        let mounted = Fs::mount_sealed(volume, seal);
+        if matches!(mounted, Err(Error::Denied)) {
+            let _ = write(
+                CONSOLE,
+                b"files refused an encrypted volume that is not sealed",
+            );
+        }
+        let mut fs = mounted.ok()?;
+        check_epoch(users, &mut fs, epoch)?;
+        return Some(fs);
     }
     let mut header = [0; BLOCK];
     let len = u16::try_from(sealed.len()).ok()?;
@@ -238,14 +290,39 @@ fn open(users: u64, disk: Disk, first: &[u8; BLOCK], sectors: u64) -> Option<Fs<
     volume.disk.write(0, &header).then_some(())?;
     let mut key = [0; 16];
     adkos_user::entropy(&mut key).ok()?;
-    Fs::format_with_key(volume, (sectors - 1).min(MAX_BLOCKS), key).ok()
+    let mut fs = Fs::format_sealed(volume, (sectors - 1).min(MAX_BLOCKS), key, seal).ok()?;
+    fs.set_epoch(epoch).ok()?;
+    Some(fs)
+}
+
+/// The key that authenticates the blocks of an encrypted volume, kept apart
+/// from the key that encrypts them.
+fn seal_key(key: &[u8; KEY]) -> [u8; SEAL_KEY] {
+    let derived = adkos_crypto::derive(key, SEAL, b"");
+    let mut seal = [0; SEAL_KEY];
+    seal.copy_from_slice(&derived[..SEAL_KEY]);
+    seal
 }
 
 fn main(argument: u64) -> u64 {
     let disks = argument & 0xff;
     let token = argument >> 8;
     let users = FIRST_DISK + disks;
-    let clients = [SHELL, users];
+    match mount_first(disks, token, users) {
+        Ok(Some(fs)) => serve(fs, [SHELL, users]),
+        Ok(None) => {
+            if write(CONSOLE, b"files found no file system").is_err() {
+                return 1;
+            }
+            0
+        }
+        Err(()) => 1,
+    }
+}
+
+/// Mounts the first disk with a file system, after confirming a trial base
+/// slot. Kept out of `main` so its frame is gone while `files` serves.
+fn mount_first(disks: u64, token: u64, users: u64) -> Result<Option<Fs<Volume>>, ()> {
     let mut asked = false;
     let mut found = Vec::new();
     for index in 0..disks.min(MAX_DISKS) {
@@ -299,18 +376,15 @@ fn main(argument: u64) -> u64 {
             .is_err()
                 || write(CONSOLE, line.as_bytes()).is_err()
             {
-                return 1;
+                return Err(());
             }
-            return serve(fs, clients);
+            return Ok(Some(fs));
         }
     }
     if !asked {
         tell_none(users);
     }
-    if write(CONSOLE, b"files found no file system").is_err() {
-        return 1;
-    }
-    0
+    Ok(None)
 }
 
 /// Read-only copies of files handed out by `MAP`, shared by every reader until a change.

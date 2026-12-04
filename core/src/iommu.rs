@@ -427,8 +427,12 @@ pub fn isolate(pci: &Pci) -> bool {
     let Some(Remapper { engine, unit, .. }) = owner(units, lost, source) else {
         return false;
     };
+    let bridges = bridges.get_or_insert_with(self::bridges);
+    if !topology::alone(source, isolated, bridges) {
+        return false;
+    }
     let aliases = match engine {
-        Engine::Intel(_) => topology::aliases(source, bridges.get_or_insert_with(self::bridges)),
+        Engine::Intel(_) => topology::aliases(source, bridges),
         Engine::Amd(_) => Some(Vec::new()),
     };
     let done = aliases.is_some_and(|aliases| {

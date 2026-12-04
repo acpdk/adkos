@@ -1,7 +1,8 @@
-//! Any bytes as an adkfs disk image: mount it and walk every directory.
+//! Any bytes as an adkfs disk image: mount it, sealed with a fixed key when
+//! it asks for one, and walk every directory.
 #![no_main]
 
-use adkos_fs::{BLOCK, Device, Fs, Kind};
+use adkos_fs::{BLOCK, Device, Error, Fs, Kind};
 use libfuzzer_sys::fuzz_target;
 
 struct Image(Vec<[u8; BLOCK]>);
@@ -39,7 +40,11 @@ fuzz_target!(|data: &[u8]| {
             })
             .collect(),
     );
-    let Ok(mut fs) = Fs::mount(&mut image) else {
+    let mounted = match Fs::mount(&mut image) {
+        Err(Error::Denied) => Fs::mount_sealed(&mut image, [0x5a; 32]),
+        other => other,
+    };
+    let Ok(mut fs) = mounted else {
         return;
     };
     let mut pending = vec![String::from("/")];

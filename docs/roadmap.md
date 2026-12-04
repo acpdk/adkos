@@ -46,7 +46,10 @@ The debt that puts the pillars at risk is closed before anything else is built.
    block changed or replayed offline is detected:
    a new on-disk format, approved by Ivan.
    (started: `flush` in `block`, `nvme` and `ahci`, and flushes around the
-   `adkfs` journal, its replay and format.)
+   `adkfs` journal, its replay and format; sealed `adkfs` volumes, format 6,
+   with a tree of keyed tags, which `files` formats and requires for every
+   encrypted volume, and a TPM counter, moved once per boot and checked
+   against the superblock's epoch.)
 4. Complete isolation: transient execution mitigations chosen per CPU from
    `ARCH_CAPABILITIES` on Intel and from CPUID, family, model and microcode
    revision on AMD (eIBRS or IBRS, IBPB and VERW between domains of different

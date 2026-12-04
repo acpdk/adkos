@@ -34,6 +34,7 @@ struct Disk {
     lands: u64,
     down: bool,
     writes: usize,
+    sealed: bool,
 }
 
 impl Disk {
@@ -429,8 +430,27 @@ fn run<D: Device>(fs: &mut Fs<D>, op: &Op) -> Result<(), Error> {
     }
 }
 
-fn blank() -> Disk {
+const SEAL: [u8; 32] = [0x5a; 32];
+
+fn mount(disk: &mut Disk) -> Result<Fs<&mut Disk>, Error> {
+    if disk.sealed {
+        Fs::mount_sealed(disk, SEAL)
+    } else {
+        Fs::mount(disk)
+    }
+}
+
+fn format(disk: &mut Disk) -> Result<Fs<&mut Disk>, Error> {
+    if disk.sealed {
+        Fs::format_sealed(disk, BLOCKS as u64, [3; 16], SEAL)
+    } else {
+        Fs::format(disk, BLOCKS as u64)
+    }
+}
+
+fn blank(sealed: bool) -> Disk {
     Disk {
+        sealed,
         blocks: vec![[0xee; BLOCK]; BLOCKS],
         cache: Vec::new(),
         writes_left: None,
@@ -441,9 +461,9 @@ fn blank() -> Disk {
     }
 }
 
-fn formatted() -> Disk {
-    let mut disk = blank();
-    Fs::format(&mut disk, BLOCKS as u64).unwrap();
+fn formatted(sealed: bool) -> Disk {
+    let mut disk = blank(sealed);
+    format(&mut disk).unwrap();
     disk
 }
 
@@ -458,23 +478,24 @@ proptest! {
     /// again, or a whole empty volume.
     #[test]
     fn a_power_cut_while_formatting_leaves_no_volume_or_an_empty_one(
+        sealed: bool,
         cut: prop::sample::Index,
         near_the_end: bool,
         lands in lands(),
     ) {
-        let total = formatted().writes;
-        let mut disk = blank();
+        let total = formatted(sealed).writes;
+        let mut disk = blank(sealed);
         disk.writes_left = Some(if near_the_end {
             total - 1 - cut.index(3)
         } else {
             cut.index(total + 1)
         });
         disk.lands = lands;
-        drop(Fs::format(&mut disk, BLOCKS as u64));
+        drop(format(&mut disk));
         disk.lose_power();
         disk.restore();
-        let untouched = disk.blocks[0] == blank().blocks[0];
-        match Fs::mount(&mut disk) {
+        let untouched = disk.blocks[0] == blank(sealed).blocks[0];
+        match mount(&mut disk) {
             Ok(mut fs) => {
                 prop_assert_eq!(read_tree(&mut fs), Tree::new());
                 fs.check();
@@ -485,14 +506,17 @@ proptest! {
     }
 
     #[test]
-    fn operations_follow_the_model(ops in prop::collection::vec(op(), 1..40)) {
-        let mut disk = formatted();
+    fn operations_follow_the_model(
+        sealed: bool,
+        ops in prop::collection::vec(op(), 1..40),
+    ) {
+        let mut disk = formatted(sealed);
         let mut tree = Tree::new();
-        let mut fs = Fs::mount(&mut disk).unwrap();
+        let mut fs = mount(&mut disk).unwrap();
         for op in &ops {
             if matches!(op, Op::Remount) {
                 drop(fs);
-                fs = Fs::mount(&mut disk).unwrap();
+                fs = mount(&mut disk).unwrap();
                 prop_assert!(!fs.recovered());
             }
             let before = tree.clone();
@@ -509,13 +533,14 @@ proptest! {
             fs.check();
         }
         drop(fs);
-        let mut fs = Fs::mount(&mut disk).unwrap();
+        let mut fs = mount(&mut disk).unwrap();
         prop_assert_eq!(read_tree(&mut fs), tree);
         fs.check();
     }
 
     #[test]
     fn a_power_cut_keeps_whole_operations(
+        sealed: bool,
         ops in prop::collection::vec(op(), 1..20),
         cut: prop::sample::Index,
         torn in prop_oneof![3 => Just(0), 1 => 1..BLOCK],
@@ -523,13 +548,13 @@ proptest! {
         recovery_cut: prop::sample::Index,
         recovery_lands in lands(),
     ) {
-        let mut disk = formatted();
+        let mut disk = formatted(sealed);
         let mut dry = disk.clone();
-        let mut fs = Fs::mount(&mut dry).unwrap();
+        let mut fs = mount(&mut dry).unwrap();
         for op in &ops {
             if matches!(op, Op::Remount) {
                 drop(fs);
-                fs = Fs::mount(&mut dry).unwrap();
+                fs = mount(&mut dry).unwrap();
             }
             let _ = run(&mut fs, op);
         }
@@ -539,12 +564,12 @@ proptest! {
         disk.lands = lands;
         let mut tree = Tree::new();
         let mut cut_in = None;
-        let mut fs = Fs::mount(&mut disk).unwrap();
+        let mut fs = mount(&mut disk).unwrap();
         for op in &ops {
             let before = tree.clone();
             if matches!(op, Op::Remount) {
                 drop(fs);
-                fs = Fs::mount(&mut disk).unwrap();
+                fs = mount(&mut disk).unwrap();
             }
             match (run(&mut fs, op), apply(&mut tree, op)) {
                 (Err(Error::Device), _) => {
@@ -563,14 +588,14 @@ proptest! {
         disk.restore();
         let mut dry = disk.clone();
         dry.writes = 0;
-        drop(Fs::mount(&mut dry).unwrap());
+        drop(mount(&mut dry).unwrap());
         disk.writes_left = Some(recovery_cut.index(dry.writes + 1));
         disk.lands = recovery_lands;
         disk.torn = 0;
-        drop(Fs::mount(&mut disk));
+        drop(mount(&mut disk));
         disk.lose_power();
         disk.restore();
-        let mut fs = Fs::mount(&mut disk).unwrap();
+        let mut fs = mount(&mut disk).unwrap();
         let found = read_tree(&mut fs);
         if let Some((before, op)) = cut_in {
             prop_assert!(allowed(&before, op, &found), "cut in {op:?} left {found:?}");

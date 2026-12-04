@@ -15,11 +15,15 @@ mod handles;
 
 use handles::Table;
 
+use crate::speculation;
+
 const FIRST_LAUNCHED: u32 = 100;
 const RESERVE_PAGES: u64 = 2048;
 const LAUNCH_SHARE: u64 = 4;
 const PAGE_BYTES: u64 = 4096;
 const USER_END: u64 = 1 << 47;
+/// One past the highest call number.
+const CALLS: u64 = call::FREE + 1;
 pub const UNBOUNDED: u64 = u64::MAX;
 
 /// The pressure a process feels with `used` of its `budget` pages taken and `free` pages left in the system.
@@ -478,6 +482,7 @@ impl System {
         if self.doomed.contains(&id) || !self.unmap_revoked(&mut Call { id, user }) {
             return Outcome::Killed;
         }
+        let number = speculation::below(number, CALLS).unwrap_or(u64::MAX);
         let result = match number {
             call::EXIT => return Outcome::Exit(arguments[0]),
             call::SUBMIT => return self.submit(id, user),
@@ -564,6 +569,7 @@ impl System {
                 self.expire(&mut call, now);
             }
         }
+        let number = speculation::below(number, CALLS).unwrap_or(u64::MAX);
         let result = match number {
             call::EXIT => return Outcome::Exit(first),
             call::YIELD => return Outcome::Yield,

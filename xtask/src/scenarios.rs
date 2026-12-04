@@ -108,6 +108,12 @@ const SCENARIOS: [(&str, Check); 27] = [
         )
     }),
     ("isolates_device_dma_with_an_amd_iommu", |esp| {
+        if qemu::version().is_some_and(|version| version < (7, 1)) {
+            return skip(
+                "QEMU before 7.1 logs AMD-Vi page faults without their type",
+                true,
+            );
+        }
         boots(
             Machine::new(esp.to_path_buf())
                 .cpus(2)
@@ -184,7 +190,7 @@ const SCENARIOS: [(&str, Check); 27] = [
 ];
 
 /// A scenario that cannot run here: the host CPU lacks a feature, or a tool
-/// (`tool` is true) is not installed.
+/// (`tool` is true) is missing or too old.
 #[derive(Debug)]
 struct Skipped {
     reason: String,
@@ -956,6 +962,31 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
             .into());
         }
     }
+    drop(session);
+    reboots_with_the_same_and_a_new_tpm(esp)
+}
+
+/// The sealed machine secret opens the volume again on the same TPM; a copy
+/// of the disk from before that boot is then refused by the boot counter, and
+/// the secret is refused once the TPM's primary key changes.
+fn reboots_with_the_same_and_a_new_tpm(esp: &Path) -> Result {
+    let first = Machine::new(esp.to_path_buf()).tpm().kept_disk();
+    let copy = first.disk().with_extension("copy");
+    fs::copy(first.disk(), &copy)?;
+    let mut again = first.boot()?;
+    again.sees("adkos: process 14 says files ok disk=0 recovered=no blocks=2047 formatted=no encrypted=yes")?;
+    again.sees("adkos: process 18 says users ok tpm=yes")?;
+    drop(again);
+    let put_back = Machine::new(esp.to_path_buf()).tpm().kept_disk();
+    fs::rename(&copy, put_back.disk())?;
+    let mut put_back = put_back.boot()?;
+    put_back
+        .sees("adkos: process 14 says files refused a volume out of step with the boot counter")?;
+    drop(put_back);
+    let other = Machine::new(esp.to_path_buf()).tpm().kept_disk();
+    fs::remove_dir_all(other.tpm_state())?;
+    let mut other = other.boot()?;
+    other.sees("adkos: process 18 says users unavailable reason=tpm key changed")?;
     Ok(())
 }
 

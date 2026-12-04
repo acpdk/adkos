@@ -1,6 +1,7 @@
 use alloc::vec::Vec;
 
 use super::{Error, FOREVER, Rights};
+use crate::speculation::index_within;
 
 pub type Entry<T> = (T, Rights, u64);
 
@@ -26,7 +27,7 @@ impl<T: Copy> Table<T> {
     }
 
     pub fn entry(&self, index: u64) -> Option<Entry<T>> {
-        *self.slots.get(usize::try_from(index).ok()?)?
+        self.slots[index_within(index, self.slots.len())?]
     }
 
     pub fn check(&self, index: u64, needed: Rights) -> Result<(T, Rights), Error> {
@@ -101,7 +102,8 @@ impl<T: Copy> Table<T> {
     }
 
     pub fn take(&mut self, index: u64) -> Option<Entry<T>> {
-        let taken = self.slots.get_mut(usize::try_from(index).ok()?)?.take()?;
+        let index = index_within(index, self.slots.len())?;
+        let taken = self.slots[index].take()?;
         self.held -= 1;
         Some(taken)
     }

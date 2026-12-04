@@ -16,7 +16,7 @@ const CODE_START: u64 = 1 << 32;
 const STACK_START: u64 = 1 << 46;
 const MAX_IMAGE: u64 = 1 << 32;
 const REGION_PAGES: u64 = (STACK_START - CODE_START - MAX_IMAGE) / PAGE;
-const STACK_PAGES: u64 = 16;
+const STACK_PAGES: u64 = 32;
 const _: () = assert!(LARGE / PAGE == adkos_kernel::LARGE_FRAMES as u64);
 
 pub static SYSTEM: SpinLock<System> = SpinLock::new(System::new());

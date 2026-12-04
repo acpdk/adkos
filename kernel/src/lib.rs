@@ -671,7 +671,7 @@ fn protect(
     for (_, _, pci) in hardware {
         isolated += usize::from(platform.isolate(pci));
         let allowed = platform.allows_dma(pci);
-        pci::set_bus_master(platform, pci, allowed);
+        pci::allow_dma(platform, pci, allowed);
         if !allowed {
             let _ = writeln!(
                 platform,
@@ -1503,6 +1503,7 @@ mod tests {
             platform.config.insert(command, firmware);
             protect(&mut platform, &hardware, &[]);
             assert_eq!(platform.config[&command] & 4 != 0, allowed);
+            assert_eq!(platform.config[&command] & 2 != 0, allowed);
             assert_eq!(
                 platform.console.contains("dma refused for 00:04.0"),
                 !allowed

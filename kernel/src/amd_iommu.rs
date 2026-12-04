@@ -229,6 +229,8 @@ impl AmdIommu {
         self.point(hardware, source, id, table)
     }
 
+    /// Points `source`'s device table entry at `table`. IOTLB enable (I, bit 96) stays clear, so the
+    /// unit does not serve the device's ATS translation requests.
     fn point(
         &mut self,
         hardware: &mut impl Hardware,

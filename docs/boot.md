@@ -310,7 +310,7 @@ kernel stack of the next thread on every switch.
   gets exactly its rights (code read and execute, data never execute) and the
   `R_X86_64_RELATIVE` relocations are applied for the chosen base; any other
   relocation or a relocation outside writable data is refused.
-- **Layout.** The image and a 64 KiB stack (read, write, never execute) are
+- **Layout.** The image and a 128 KiB stack (read, write, never execute) are
   placed at random pages (ASLR), from `RDRAND` when the CPU has a
   working one and from a mixed TSC otherwise. Nothing else is mapped, so a stack
   overflow or a stray pointer faults.
@@ -321,11 +321,18 @@ kernel stack of the next thread on every switch.
 - **Speculation.** The boot processor reads CPUID and `IA32_ARCH_CAPABILITIES`
   and every CPU applies what they ask for (`adkos-kernel::speculation` decides,
   with host tests): enhanced IBRS (Intel) or automatic IBRS (AMD) so user
-  branch predictions do not steer the kernel, `BHI_DIS_S` against branch
-  history injection, IBPB and a refilled return stack whenever another
+  branch predictions do not steer the kernel; on CPUs with only plain IBRS
+  (for example Intel before Cascade Lake) and no IBPB on entry, IBRS set on
+  every entry from user mode and cleared on every return instead, which also
+  covers Retbleed on Intel. Then `BHI_DIS_S` against branch
+  history injection (on Intel CPUs without it and without `BHI_NO`, Intel's
+  loop of taken branches overwrites the history on every entry from user
+  mode instead), IBPB and a refilled return stack whenever another
   process's address space is loaded, and VERW before every return to user
-  mode against MDS-class leaks and AMD TSA. On AMD CPUs open to Retbleed
-  (families 0x15 to 0x17 and Hygon 0x18) or SRSO (Zen 3 to 5, families 0x19
+  mode against MDS-class leaks and AMD TSA (Zen 3 and 4 never report
+  that VERW clears buffers, so on bare metal the kernel compares the
+  microcode patch level with the one AMD lists for each CPU signature).
+  On AMD CPUs open to Retbleed (families 0x15 to 0x17 and Hygon 0x18) or SRSO (Zen 3 to 5, families 0x19
   and 0x1a, unless the CPU reports `SRSO_NO` or `SRSO_USER_KERNEL_NO`), IBPB
   also runs on every entry from user mode, before the kernel's first return;
   it costs a few thousand cycles per system call and interrupt from user
@@ -335,7 +342,9 @@ kernel stack of the next thread on every switch.
   IBPB off if the boot processor does not keep the bit; another processor that
   does not keep it stays offline. Boot
   prints them (`adkos: speculation ibrs=... bhi=... ibpb=... verw=...
-  entry-ibpb=...`); what is still missing is listed in Known debt.
+  entry-ibpb=...`); what is still missing is listed in Known debt. Against
+  Spectre v1, call numbers and handle indices from user mode are masked to
+  their bound without a branch before they select code or a table entry.
 - **Syscalls.** `int 0x80` (the only gate user code may raise) takes the call
   number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and
   returns in `rax`; negative values are errors. Only `queue`, `submit` and
@@ -569,11 +578,12 @@ key repeat, and keyboards that only speak the report protocol.
 
 ## File system
 
-`libs/fs` is our own file system (`adkfs` format 5) on 512-byte blocks
+`libs/fs` is our own file system (`adkfs` format 5, or 6 when sealed) on 512-byte blocks
 with 64-bit block numbers, tested on the host. Block 0 holds the magic, the
 size, the inode count, the journal length, the head of the orphan list and
 the 128-bit key of the directory hash, then come the journal, the
-free-block bitmap and the inode table. An inode takes 128 bytes and maps its
+free-block bitmap and the inode table (and on a sealed volume the tree of
+tags), then the data. An inode takes 128 bytes and maps its
 data with extents, five inline and the rest in chained extent blocks. A
 directory is a hash trie of 16-way nodes over leaves of names up to 255 bytes,
 indexed by SipHash-2-4 of the name under the volume's key (`files` draws it from `entropy`;
@@ -597,12 +607,44 @@ cleared. Between two flushes a disk with a write cache may land writes in any
 order, torn or not at all, and the checksum turns away a journal that did not
 land whole. Mounting replays a journal whose checksum matches and ignores any
 other, so a power loss leaves either the old or the new state, and once the
-first flush returns the new one. Replaying flushes the blocks it wrote before
+first flush returns the new one; a sealed volume also checks the journal
+against its superblock first, and turns away one changed or put back by hand
+(below). Replaying flushes the blocks it wrote before
 it clears the descriptor, and formatting flushes before and after it writes
 the superblock. A transaction holds at most 253 blocks or the journal length,
-whichever is smaller. An operation refused before it writes changes nothing on
+whichever is smaller; on a sealed volume that count includes the tree path and
+the superblock. An operation refused before it writes changes nothing on
 disk. A failed write or flush stops the volume: the next mount finds the old
 state, or the new one if the journal's flush had returned.
+
+A sealed volume (format 6, `Fs::format_sealed` and `Fs::mount_sealed`, in
+`libs/fs/src/seal.rs`) also authenticates every block from the bitmap on with
+a secret 256-bit key. A tree follows the inode table: each leaf holds 16-byte
+tags of 32 blocks, keyed BLAKE2b over the block number and the content, each
+node above holds the tags of 32 nodes below, and the superblock holds the tag
+of the top node, a generation, a boot epoch, a digest of the transaction that
+wrote it and a tag of its own. A block that is changed, moved or put back to
+an older version no longer matches its tag and reads as corrupt; a tag of
+zeros marks a block never written, which reads as zeros, so formatting writes
+only the blocks it fills. Every commit adds the changed tree path and the new
+superblock to its transaction, so the tree changes with the blocks under the
+same journal and flushes, and a transaction holds fewer data blocks. Mounting
+replays a journal only when its superblock is genuine, its digest matches the
+other blocks and it follows the superblock in force (or is the one in force,
+when its own blocks had already landed), so an older journal put back is
+ignored while block 0 is intact; its blocks must also come in order, each
+once, as a commit writes them, and the key of the directory hash is taken from
+the superblock replay installs. When block 0 itself fails its tag but keeps
+its magic and the geometry of the journaled superblock, any genuine journal is
+replayed, older ones included; damage to those fields stops the mount before
+replay writes anything. A sealed volume needs a journal of at least twice the
+room its metadata and tree paths take, so it cannot be formatted on a few
+hundred blocks. A whole volume put back to an older
+state still mounts here: the boot epoch is there for the TPM counter of
+`files` and `users` (below) to catch it. A block read once is checked once: the page cache marks
+it until a write replaces it. Volumes of format 4 and 5 mount unauthenticated
+with `Fs::mount`, and `Fs::mount_sealed` refuses them before writing anything,
+so an unsealed volume cannot stand in for a sealed one.
 
 The `files` process holds one lane to each block driver and a channel to the
 shell. It mounts the first disk with a file system, and formats a disk only
@@ -660,18 +702,71 @@ After unsealing it, `users` extends PCR 15 and checks that a second unseal
 fails, so no later program can get the secret before a reboot. Without a TPM
 the machine secret is zero and only the password protects the keys.
 
+The secret crosses the bus encrypted. `users` unseals through a policy session
+salted with an ephemeral P-256 ECDH share against the storage primary
+(`KDFe`, then the session key by `KDFa`), with the encrypt attribute set, so
+the TPM masks its answer with a `KDFa` stream over the session key and both
+nonces (XOR parameter encryption, which the TPM 2.0 library recommends; a TPM
+without it refuses the session and the volume stays closed). The policy
+also requires `PolicyAuthValue`, so the TPM checks an HMAC of the unseal
+command under the session key, which covers the request to encrypt, and
+`users` checks the HMAC of the answer before decrypting it. When sealing,
+`users` appends the primary's name to the blob; before every unseal it refuses
+a blob without one or a primary whose name differs, so a device on the bus
+cannot stand in for the TPM's key. This closes passive sniffing of the bus and
+a device that answers for the TPM. It does not stop an active attacker on the
+bus of a discrete TPM who sends commands of their own: the policy needs no
+secret, only the right PCRs, so they can unseal through their own session
+before PCR 15 is capped, or after a TPM reset with PCR 12 replayed. User files
+stay behind their passwords. Blobs sealed before pinning are refused as a
+corrupt seal and left on disk: only an earlier release opens them. On such a
+machine the data is copied off under the earlier release; after the update the
+machine is set up from scratch, which seals a new, pinned machine secret, and
+the old volume is not opened again. The session's ECDH
+secret comes from the kernel's generator, which without RDRAND is seeded from
+the timestamp counter alone (see Known debt). Sealing itself still
+sends the new secret in clear, once, when the machine or the volume is set up.
+
+P-256 is classical cryptography, which the [principles](FOUNDATIONS.md#principles) treat as
+broken and accept only as an extra layer beside a post-quantum one: the salted
+session is such a layer, against probes on the bus, and not what keeps the
+disk safe. That guarantee is to come from a disk key that needs both the TPM
+and a factor from the user.
+
 `files` asks `users` for the volume key before mounting, with one call of the
-`volume` protocol of `idl/volume.adl` (`none`, `new` or `open`):
+`volume` protocol of `idl/volume.adl` (`none`, `new` or `open`, then
+`advance` after an `open` with a TPM, below):
 
 - a disk whose first sector starts with `adkos-scratch` is formatted
   encrypted: `users` makes and seals a new machine secret, `files` writes
   `adkos-crypt`, the length and the sealed blob to sector 0, and the file
   system lives from sector 1 on, every block encrypted with AES-256-XTS under
-  a key derived from the machine secret, with the block number as the tweak;
+  a key derived from the machine secret, with the block number as the tweak,
+  and the volume is sealed (format 6) under a second key derived from that
+  one;
 - a disk whose first sector starts with `adkos-crypt` is opened by sending
-  the blob to `users`, which unseals it;
+  the blob to `users`, which unseals it, and mounts only if it is sealed, so
+  an encrypted volume of format 5 or older is refused rather than read
+  unauthenticated;
 - a plain `adkfs` disk mounts unencrypted (`encrypted=no`), and `users` keeps
   its sealed blob in `/file/users/machine`.
+
+With a TPM, a sealed volume is also checked against a boot counter, so a
+whole copy of the disk put back from an earlier boot is refused. `users`
+keeps the counter at NV index `0x0180ad00`, defined under the owner
+hierarchy (with its empty password) when a volume is created: a TPM counter
+only grows, is read and moved with the index's empty password, and is never
+orderly, so a power loss cannot make it jump. Before using the index `users`
+reads its public area and refuses one with other attributes, which someone
+could have defined in its place; an index deleted and defined again starts
+above every value the old one held. `new` and `open` answer the counter's
+value (0 without a TPM), and a new volume records it as its epoch. On `open`,
+`files` refuses a volume whose epoch is neither the counter nor one more
+(`files refused a volume out of step with the boot counter`), records one more if
+it is not there yet, and only then asks `users` to `advance` the counter to
+it, so a power loss between the two leaves a volume one ahead, which the next
+boot accepts. A copy taken during one boot still mounts at the next boot,
+and not after it: the counter moves once per boot, not once per write.
 
 The shell talks to `users` over the `account` protocol of `idl/account.adl`,
 whose failures are a typed code that the shell prints as a short reason
@@ -691,7 +786,9 @@ locks, fails with a wrong password, unlocks, reads the note back, checks that
 the shell cannot read `/file/users`, hits the attempt limit, changes the
 password and unlocks with the new one, and checks that neither the note, the
 file system magic, the names nor the passwords reach the disk or the console
-in clear text. `users` creates each user's attempt counter with the user, records
+in clear text. It then boots the same disk again, puts back a copy taken
+before that boot and expects the boot counter to refuse it, and boots with a
+new TPM and expects the sealed secret to be refused. `users` creates each user's attempt counter with the user, records
 each attempt before it checks the password, and refuses the attempt when the
 counter cannot be written; `throttles_passwords_on_a_full_volume` fills the
 volume and still expects the attempt limit, and the right password afterwards.
@@ -720,7 +817,7 @@ user's files, key and counter, destroying their keys, and
 `rm /user/<name>/<file>` erases one file of an unlocked user.
 
 Not done yet: CRB firmware TPMs whose buffers lie outside the register page
-(AMD fTPM), TPM dictionary-attack counters and encrypted TPM sessions, a recovery key,
+(AMD fTPM), TPM dictionary-attack counters, an encrypted `Create` when sealing, a recovery key,
 protection classes, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A restarted `users`
 cannot unseal again until a reboot.
 

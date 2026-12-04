@@ -26,6 +26,12 @@ const FAULT_PENDING: u64 = 1 << 63;
 const THREE_LEVELS: u64 = 1 << 9;
 const FOUR_LEVELS: u64 = 1 << 10;
 const CACHING_MODE: u64 = 1 << 7;
+const NEEDS_WRITE_FLUSH: u64 = 1 << 4;
+const DRAINS_READS: u64 = 1 << 55;
+const DRAINS_WRITES: u64 = 1 << 54;
+const FLUSH_WRITES: u32 = 1 << 27;
+const CONTEXT_DONE: u64 = 0b11 << 59;
+const IOTLB_DONE: u64 = 0b11 << 57;
 const COHERENT: u64 = 1;
 const PRESENT: u64 = 1;
 const READ_WRITE: u64 = 0b11;
@@ -161,9 +167,7 @@ impl Iommu {
             table,
             aliases: Vec::new(),
         });
-        if self.capability & CACHING_MODE != 0 {
-            self.invalidate(hardware)?;
-        }
+        self.publish(hardware)?;
         Ok(())
     }
 
@@ -189,9 +193,7 @@ impl Iommu {
         let (id, table) = (self.domains[at].id, self.domains[at].table);
         self.point(hardware, context, alias, id, table);
         self.domains[at].aliases.push(alias);
-        if self.capability & CACHING_MODE != 0 {
-            self.invalidate(hardware)?;
-        }
+        self.publish(hardware)?;
         Ok(())
     }
 
@@ -212,6 +214,9 @@ impl Iommu {
         Ok(context)
     }
 
+    /// Points `source`'s context entry at `table`. Its translation type (TT, bits 3:2) stays 00,
+    /// untranslated requests only, so the unit blocks the device's ATS translation requests and the
+    /// requests it marks as already translated.
     fn point(&self, hardware: &mut impl Hardware, context: u64, source: u16, id: u64, table: u64) {
         let slot = 2 * usize::from(source & 0xff);
         let width = u64::from(self.levels - 2);
@@ -262,9 +267,7 @@ impl Iommu {
                 (physical + page * PAGE) | READ_WRITE,
             );
         }
-        if self.capability & CACHING_MODE != 0 {
-            self.invalidate(hardware)?;
-        }
+        self.publish(hardware)?;
         Ok(())
     }
 
@@ -434,15 +437,64 @@ impl Iommu {
         wait(|| hardware.read(STATUS, false) as u32 & bit != 0)
     }
 
+    /// Makes entries that went from absent to present visible to the unit. Only a unit in caching
+    /// mode may have cached the absent ones, so only it needs a full invalidation.
+    fn publish(&mut self, hardware: &mut impl Hardware) -> Result<(), Error> {
+        if self.capability & CACHING_MODE != 0 {
+            self.invalidate(hardware)
+        } else {
+            self.flush_writes(hardware)
+        }
+    }
+
+    /// Empties the unit's write buffer, on units that need it before they see new table entries.
+    fn flush_writes(&self, hardware: &mut impl Hardware) -> Result<(), Error> {
+        if self.capability & NEEDS_WRITE_FLUSH == 0 {
+            return Ok(());
+        }
+        let status = hardware.read(STATUS, false) as u32 & ONE_SHOT;
+        hardware.write(COMMAND, u64::from(status | FLUSH_WRITES), false);
+        wait(|| hardware.read(STATUS, false) as u32 & FLUSH_WRITES == 0)
+    }
+
+    /// Returns `reads` and `writes`, the drain bits of one invalidation format, for what the unit
+    /// can drain.
+    const fn drain(&self, reads: u64, writes: u64) -> u64 {
+        let reads = if self.capability & DRAINS_READS != 0 {
+            reads
+        } else {
+            0
+        };
+        let writes = if self.capability & DRAINS_WRITES != 0 {
+            writes
+        } else {
+            0
+        };
+        reads | writes
+    }
+
+    /// Drops every cached context and translation and waits until the unit reports it done. The
+    /// unit drains the reads and writes it can, so DMA already translated with the old entries has
+    /// finished too before their frames are reused.
     fn invalidate(&mut self, hardware: &mut impl Hardware) -> Result<(), Error> {
+        self.flush_writes(hardware)?;
         if self.queue.is_some() {
-            return self.submit(hardware, &[CONTEXT_DESCRIPTOR, IOTLB_DESCRIPTOR]);
+            let iotlb = IOTLB_DESCRIPTOR | self.drain(1 << 7, 1 << 6);
+            return self.submit(hardware, &[CONTEXT_DESCRIPTOR, iotlb]);
         }
         hardware.write(CONTEXT_COMMAND, INVALIDATE | CONTEXT_GLOBAL, true);
         wait(|| hardware.read(CONTEXT_COMMAND, true) & INVALIDATE == 0)?;
+        if hardware.read(CONTEXT_COMMAND, true) & CONTEXT_DONE == 0 {
+            return Err(Error::Unsupported);
+        }
         let iotlb = ((self.extended >> 8 & 0x3ff) * 16 + 8) as u32;
-        hardware.write(iotlb, INVALIDATE | IOTLB_GLOBAL, true);
-        wait(|| hardware.read(iotlb, true) & INVALIDATE == 0)
+        let request = INVALIDATE | IOTLB_GLOBAL | self.drain(1 << 49, 1 << 48);
+        hardware.write(iotlb, request, true);
+        wait(|| hardware.read(iotlb, true) & INVALIDATE == 0)?;
+        if hardware.read(iotlb, true) & IOTLB_DONE == 0 {
+            return Err(Error::Unsupported);
+        }
+        Ok(())
     }
 }
 
