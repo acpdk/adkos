@@ -344,7 +344,12 @@ impl PhysicalMemory for Firmware<'_> {
     }
 }
 
-fn discover(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) -> Option<Hardware> {
+fn discover(
+    machine: &mut Machine,
+    memory: &[MemoryRegion],
+    rsdp: u64,
+    framebuffer: bool,
+) -> Option<Hardware> {
     let firmware = Firmware {
         physical_offset: machine.physical_offset,
         memory,
@@ -376,18 +381,18 @@ fn discover(machine: &mut Machine, memory: &[MemoryRegion], rsdp: u64) -> Option
     if [intel, amd].iter().any(|found| *found != Ok(false)) {
         iommu::mark_present(intel.is_ok() && amd.is_ok());
     }
-    let _ = writeln!(
-        machine,
-        "adkos: iommu units={units} active={}",
-        if started > 0 { "yes" } else { "no" }
-    );
     let remapped =
         iommu::start_remapping(topology.controllers.iter().flatten().map(|apic| apic.id));
+    let blocking = iommu::block(framebuffer);
+    let pre_boot = adkos_acpi::pre_boot_dma_protection(&firmware, rsdp) == Ok(true);
+    let answer = |yes: bool| if yes { "yes" } else { "no" };
     let _ = writeln!(
         machine,
-        "adkos: interrupt remapping={}",
-        if remapped { "yes" } else { "no" }
+        "adkos: iommu units={units} active={} blocking={blocking} pre-boot={}",
+        answer(started > 0),
+        answer(pre_boot)
     );
+    let _ = writeln!(machine, "adkos: interrupt remapping={}", answer(remapped));
     let timer = arch::start_timer(machine.physical_offset, TIMER_HZ, pm_timer)
         .inspect_err(|reason| {
             let _ = writeln!(machine, "adkos: no timer: {reason}");
@@ -433,6 +438,9 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         len: 0,
         physical_offset: info.physical_offset,
     };
+    let framebuffer = info.display.is_usable();
+    let stopped = adkos_kernel::pci::stop_dma(&mut machine, framebuffer);
+    let _ = writeln!(machine, "adkos: bus mastering stopped functions={stopped}");
     let memory = slice::<MemoryRegion>(info.memory_map);
     let command_line = core::str::from_utf8(slice::<u8>(info.command_line)).unwrap_or_else(|_| {
         let _ = writeln!(machine, "adkos: boot options are not UTF-8, ignoring them");
@@ -471,7 +479,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         let _ = write!(machine, " {name}={state}");
     }
     let _ = writeln!(machine);
-    let hardware = discover(&mut machine, memory, info.acpi_rsdp);
+    let hardware = discover(&mut machine, memory, info.acpi_rsdp, framebuffer);
     let _ = adkos_kernel::start(
         &mut machine,
         Boot {

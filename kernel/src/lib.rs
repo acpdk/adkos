@@ -397,7 +397,6 @@ const ECHO: u32 = 16;
 const USB: u32 = 17;
 const USERS: u32 = 18;
 const TPM_SIZE: u64 = 0x1000;
-const XHCI_CLASS: u16 = 0x0c03;
 const XHCI_BAR: u8 = 0x10;
 const MAX_BLOCKS: usize = 4;
 const VIRTIO: u16 = 0x1af4;
@@ -651,7 +650,7 @@ fn hardware(
         .is_some();
     let usb = functions
         .iter()
-        .filter(|pci| pci.class == XHCI_CLASS)
+        .filter(|pci| pci.class == pci::USB_CLASS)
         .find_map(|pci| Some((pci::claim_memory(platform, pci, XHCI_BAR)?, *pci)));
     if let Some(((base, size), pci)) = usb {
         hardware.push((USB, Object::Registers { base, size }, pci));

@@ -498,6 +498,16 @@ mod topology {
     }
 
     #[test]
+    fn only_a_scope_of_display_controllers_alone_serves_only_graphics() {
+        let (gpu, disk) = (0x0010, 0x0018);
+        let class = |source| if source == gpu { 0x0300 } else { 0x0108 };
+        assert!(scope(&[gpu], &[]).graphics_only(class));
+        assert!(!scope(&[gpu, disk], &[]).graphics_only(class));
+        assert!(!scope(&[gpu], &[bridge(0x00e0, 1, 1, Link::Express)]).graphics_only(class));
+        assert!(!Scope::new().graphics_only(class));
+    }
+
+    #[test]
     fn a_unit_that_cannot_start_keeps_only_its_own_devices_from_the_include_all_unit() {
         let (gpu, disk, net) = (0x0010, 0x0208, 0x0018);
         let scoped = scope(&[gpu], &[]);
@@ -596,4 +606,66 @@ fn context_entries_accept_untranslated_requests_only() {
     for function in [0x10, 0x18] {
         assert_eq!(fake.entry(context, 2 * function) & translation_type, 0);
     }
+}
+
+#[test]
+fn an_enabled_unit_blocks_devices_until_they_are_attached() {
+    let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    assert_eq!(fake.registers[&ROOT], iommu.root);
+    assert!(fake.table(iommu.root).iter().all(|&entry| entry == 0));
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    iommu.map(&mut fake, 0x0018, 0x8000, 0x8000, 1).unwrap();
+    assert_eq!(fake.translate(iommu.root, 0x0018, 0x8000), Some(0x8000));
+    let context = fake.entry(iommu.root, 0) & ADDRESS;
+    assert_eq!(fake.entry(context, 2 * 0x20), 0);
+    assert_eq!(fake.entry(iommu.root, 2), 0);
+}
+
+#[test]
+fn translation_left_on_by_the_firmware_is_never_turned_off() {
+    let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+    fake.registers.insert(STATUS, u64::from(TRANSLATE));
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    let commands = fake.writes.iter().filter(|&&(offset, _)| offset == COMMAND);
+    assert!(commands.clone().count() >= 2);
+    assert!(
+        commands
+            .into_iter()
+            .all(|&(_, value)| value & u64::from(TRANSLATE) != 0)
+    );
+}
+
+#[test]
+fn protected_memory_is_released_only_behind_the_unit_own_tables() {
+    let protected = 1 << 31;
+    let mut fake = Fake::new(CAPABILITIES | PROTECTED_REGIONS, EXTENDED_CAPABILITIES);
+    fake.registers.insert(PROTECTED_MEMORY, protected);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    fake.stuck = true;
+    assert_eq!(iommu.enable(&mut fake), Err(Error::Timeout));
+    assert_eq!(fake.registers[&PROTECTED_MEMORY], protected);
+    fake.stuck = false;
+    iommu.enable(&mut fake).unwrap();
+    assert_eq!(fake.registers[&PROTECTED_MEMORY], 0);
+    let released = fake
+        .writes
+        .iter()
+        .position(|&(offset, _)| offset == PROTECTED_MEMORY);
+    let translating = fake
+        .writes
+        .iter()
+        .position(|&(offset, value)| offset == COMMAND && value & u64::from(TRANSLATE) != 0);
+    assert!(translating < released);
+    let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+    Iommu::new(&mut fake).unwrap().enable(&mut fake).unwrap();
+    assert!(
+        !fake
+            .writes
+            .iter()
+            .any(|&(offset, _)| offset == PROTECTED_MEMORY)
+    );
 }
