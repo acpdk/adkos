@@ -16,7 +16,7 @@ const TABLE_RESERVE: u64 = 3;
 
 #[derive(Clone, Copy)]
 pub struct UserThread {
-    pub root: u64,
+    pub roots: arch::Roots,
     pub kernel_stack: u64,
     pub session: *mut (),
 }
@@ -267,7 +267,7 @@ fn schedule(after: After) {
         (*cpu).after = if current == home { After::Keep } else { after };
         (*cpu).current = next;
         let user = (*next).user;
-        arch::set_root(user.map_or(0, |user| user.root));
+        arch::set_root(user.map(|user| user.roots));
         if let Some(user) = user {
             arch::set_kernel_stack(arch::cpu(), user.kernel_stack);
         }

@@ -25,6 +25,7 @@ const SRSO_USER_KERNEL_NO: u32 = 1 << 30;
 const RETBLEED_FAMILIES: RangeInclusive<u32> = 0x15..=0x18;
 const SRSO_FAMILIES: RangeInclusive<u32> = 0x19..=0x1a;
 /// `IA32_ARCH_CAPABILITIES`.
+const RDCL_NO: u64 = 1;
 const IBRS_ALL: u64 = 1 << 1;
 const BHI_NO: u64 = 1 << 20;
 /// `IA32_SPEC_CTRL`.
@@ -109,6 +110,11 @@ pub struct Mitigations {
     /// The entry barrier's LFENCE stops speculation only once `DE_CFG` makes
     /// it dispatch serializing, which AMD before Zen 3 leaves to software.
     pub serialize_lfence: bool,
+    /// User code runs with page tables that map only the entry pages of the
+    /// kernel, because the CPU may read kernel memory from user mode
+    /// (Meltdown): Intel without `RDCL_NO`. A few old Atoms that are not
+    /// affected get it too.
+    pub isolate_page_tables: bool,
 }
 
 /// Where IBPB runs.
@@ -150,6 +156,8 @@ impl Mitigations {
                 || report.extended_21_eax & VERW_CLEAR != 0
                 || verw_clears_with_microcode(report),
             serialize_lfence,
+            isolate_page_tables: report.intel
+                && !(report.has_capabilities() && report.capabilities & RDCL_NO != 0),
         }
     }
 
@@ -290,6 +298,7 @@ mod tests {
                 predictor_barrier: PredictorBarrier::Missing,
                 clear_buffers: false,
                 serialize_lfence: false,
+                isolate_page_tables: false,
             }
         );
         assert_eq!(mitigations.spec_ctrl(), 0);
@@ -440,6 +449,23 @@ mod tests {
     const ZEN_4: u32 = 0x00a1_0f11;
     const ZEN_5: u32 = 0x00b4_0f40;
     const INTEL: u32 = 0x0009_06a3;
+
+    #[test]
+    fn only_intel_cpus_without_rdcl_no_isolate_page_tables() {
+        let isolate = |intel, leaf_7_edx, capabilities| {
+            Mitigations::for_cpu(CpuReport {
+                intel,
+                leaf_7_edx,
+                capabilities,
+                ..CpuReport::default()
+            })
+            .isolate_page_tables
+        };
+        assert!(isolate(true, 0, 0));
+        assert!(isolate(true, ARCH_CAPABILITIES, IBRS_ALL));
+        assert!(!isolate(true, ARCH_CAPABILITIES, RDCL_NO));
+        assert!(!isolate(false, 0, 0));
+    }
 
     fn amd(leaf_1_eax: u32, extended_21_eax: u32) -> Mitigations {
         Mitigations::for_cpu(CpuReport {

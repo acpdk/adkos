@@ -3,7 +3,7 @@ mod x86_64;
 
 #[cfg(target_arch = "x86_64")]
 pub use x86_64::{
-    AddressSpace, LARGE, MAX_CPUS, PAGE, Serial, apic_id, claim_vector, clear_frame, cpu,
+    AddressSpace, LARGE, MAX_CPUS, PAGE, Roots, Serial, apic_id, claim_vector, clear_frame, cpu,
     disable_interrupts, enable_interrupts, enter_user, flush_frame, halt, hardware_random, init,
     initial_apic_id, initial_frame, inject, leave_user, map_page, map_registers, message_address,
     physical_window, port_in, port_out, protections, random, restore_interrupts, set_kernel_stack,

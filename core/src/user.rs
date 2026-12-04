@@ -289,7 +289,7 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
         frames: 0,
         released: 0,
     };
-    let Some(mut space) = AddressSpace::new(crate::allocate_frame) else {
+    let Some(mut space) = AddressSpace::new(crate::allocate_frame, crate::free_frame) else {
         return (run, true);
     };
     let loaded = executable.is_some_and(|executable| load(&mut space, &executable, code))
@@ -299,14 +299,20 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
                 .is_some()
         });
     if let (true, Some(executable)) = (loaded, executable) {
-        let root = space.root();
+        let roots = space.roots();
         let mut session = Session {
             id,
             space: &mut space,
             outcome: None,
         };
         let top = stack + STACK_PAGES * PAGE - 8;
-        enter(&mut session, root, code + executable.entry(), top, argument);
+        enter(
+            &mut session,
+            roots,
+            code + executable.entry(),
+            top,
+            argument,
+        );
         run.outcome = session.outcome;
     }
     let device = SYSTEM.lock().device(id);
@@ -366,14 +372,14 @@ fn load(space: &mut AddressSpace, executable: &Executable<'_>, base: u64) -> boo
     })
 }
 
-fn enter(session: &mut Session<'_>, root: u64, entry: u64, stack: u64, argument: u64) {
+fn enter(session: &mut Session<'_>, roots: arch::Roots, entry: u64, stack: u64, argument: u64) {
     let interrupts = arch::disable_interrupts();
     scheduler::set_user(Some(UserThread {
-        root,
+        roots,
         kernel_stack: 0,
         session: core::ptr::from_mut(session).cast(),
     }));
-    arch::set_root(root);
+    arch::set_root(Some(roots));
     if let Some(user) = scheduler::user() {
         // SAFETY: interrupts are disabled, the process root is loaded and the thread's user state outlives user mode.
         unsafe { arch::enter_user(&raw mut (*user).kernel_stack, entry, stack, argument) };
@@ -382,7 +388,7 @@ fn enter(session: &mut Session<'_>, root: u64, entry: u64, stack: u64, argument:
         crate::kasan::forget_dead_frames();
     }
     scheduler::set_user(None);
-    arch::set_root(0);
+    arch::set_root(None);
     arch::restore_interrupts(interrupts);
 }
 

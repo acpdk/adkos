@@ -205,6 +205,9 @@ pub(super) fn detect() {
         work |= ENTRY_IBRS;
     }
     ENTRY_WORK.store(work, Ordering::Relaxed);
+    if mitigations.isolate_page_tables {
+        super::isolation::enable();
+    }
 }
 
 /// Makes LFENCE dispatch serializing and says whether the CPU kept the bit.
@@ -295,7 +298,7 @@ pub(super) fn barrier() {
 }
 
 /// The mitigations in use, for the boot line.
-pub fn report_line() -> [(&'static str, &'static str); 5] {
+pub fn report_line() -> [(&'static str, &'static str); 6] {
     let on = |flag: &AtomicBool| {
         if flag.load(Ordering::Relaxed) {
             "on"
@@ -325,5 +328,13 @@ pub fn report_line() -> [(&'static str, &'static str); 5] {
         ("ibpb", on(&PREDICTOR_BARRIER)),
         ("verw", on(&CLEAR_BUFFERS)),
         ("entry-ibpb", entry_ibpb),
+        (
+            "kpti",
+            if super::isolation::enabled() {
+                "on"
+            } else {
+                "off"
+            },
+        ),
     ]
 }

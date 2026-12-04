@@ -17,12 +17,18 @@ const STACK_SIZE: usize = 4096 - size_of::<Header>();
 struct Header {
     /// The top of the kernel stack of the thread running user code here.
     thread_top: u64,
-    /// Keeps the header 16 bytes long, so the entry stack top stays aligned.
+    /// The root to load on entry from user mode, or zero to keep the loaded one.
+    kernel_root: u64,
+    /// The root to load before returning to user mode, or zero to keep it.
+    user_root: u64,
+    /// Keeps the header a multiple of 16 bytes, so the entry stack top stays aligned.
     reserved: u64,
 }
 
 const _: () = assert!(offset_of!(Header, thread_top) == 0);
-const _: () = assert!(size_of::<Header>() == 16);
+const _: () = assert!(offset_of!(Header, kernel_root) == 8);
+const _: () = assert!(offset_of!(Header, user_root) == 16);
+const _: () = assert!(size_of::<Header>() == 32);
 
 #[repr(C, align(4096))]
 struct Block {
@@ -36,6 +42,8 @@ static mut BLOCKS: [Block; MAX_CPUS] = [const {
         stack: [0; STACK_SIZE],
         header: Header {
             thread_top: 0,
+            kernel_root: 0,
+            user_root: 0,
             reserved: 0,
         },
     }
@@ -52,6 +60,18 @@ pub fn top(cpu: usize) -> u64 {
 pub fn thread_top_slot(cpu: usize) -> *mut u64 {
     // SAFETY: `cpu` is below `MAX_CPUS`, so the field address is in bounds of the static array.
     unsafe { &raw mut BLOCKS[cpu].header.thread_top }
+}
+
+/// Makes the stubs of this CPU load `kernel_root` on entry from user mode
+/// and `user_root` before returning there; zero for both keeps the loaded
+/// root.
+pub fn set_entry_roots(kernel_root: u64, user_root: u64) {
+    let cpu = super::cpu();
+    // SAFETY: `cpu` is this CPU's index, below `MAX_CPUS`; only this CPU writes its header, and its stubs read it only on entry or exit, which cannot interleave with this write while the kernel runs here.
+    unsafe {
+        BLOCKS[cpu].header.kernel_root = kernel_root;
+        BLOCKS[cpu].header.user_root = user_root;
+    }
 }
 
 /// Makes `stack_top` the kernel stack of the thread about to run user code on
@@ -76,11 +96,12 @@ pub unsafe fn set_thread_top(cpu: usize, stack_top: u64) {
 }
 
 /// On entry from user mode, when the interrupt frame whose code segment sits
-/// `$cs` bytes above `rsp` came from there: copies every word between `rsp`
-/// and the header to the thread's kernel stack, 16 bytes below its aligned
-/// top (where `set_thread_top` keeps the header address for
-/// `return_to_user!`), and switches to it. Keeps every register and changes
-/// only the flags.
+/// `$cs` bytes above `rsp` came from there: loads the kernel root if the
+/// header names one (moving to CR3 serializes, so nothing runs ahead with
+/// the user root), then copies every word between `rsp` and the header to
+/// the thread's kernel stack, 16 bytes below its aligned top (where
+/// `set_thread_top` keeps the header address for `return_to_user!`), and
+/// switches to it. Keeps every register and changes only the flags.
 macro_rules! enter_from_user {
     ($cs:literal) => {
         concat!(
@@ -90,9 +111,15 @@ macro_rules! enter_from_user {
             "jz 19f\n",
             "push rax\n",
             "push rcx\n",
-            "mov rax, [rsp + ",
+            "lea rcx, [rsp + ",
             $cs,
             " + 48]\n",
+            "mov rax, [rcx + 8]\n",
+            "test rax, rax\n",
+            "jz 18f\n",
+            "mov cr3, rax\n",
+            "18:\n",
+            "mov rax, [rcx]\n",
             "and rax, -16\n",
             ".set adkos_copied, 0\n",
             ".rept (",
@@ -117,7 +144,8 @@ pub(super) use enter_from_user;
 
 /// Returns from the interrupt frame at `rsp`. To user mode it first copies
 /// the frame back to the entry stack whose header address sits right above
-/// it and switches to that stack. Then it runs `exit_barrier!`, last, so no
+/// it, switches to that stack and loads the user root if the header names
+/// one. Then it runs `exit_barrier!`, last, so no
 /// kernel stack is read after the buffer clear.
 macro_rules! return_to_user {
     () => {
@@ -137,7 +165,12 @@ macro_rules! return_to_user {
             "mov [rax - 48], rcx\n",
             "mov rcx, [rsp]\n",
             "mov [rax - 56], rcx\n",
+            "mov rcx, [rax + 16]\n",
             "lea rsp, [rax - 56]\n",
+            "test rcx, rcx\n",
+            "jz 16f\n",
+            "mov cr3, rcx\n",
+            "16:\n",
             "pop rcx\n",
             "pop rax\n",
             "17:\n",
