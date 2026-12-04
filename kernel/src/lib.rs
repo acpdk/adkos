@@ -135,6 +135,7 @@ pub struct Boot<'a> {
 
 pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
     writeln!(platform, "adkos: hello from the kernel")?;
+    let options = boot.command_line.split_whitespace();
     let summary = MemorySummary::of(boot.memory);
     writeln!(
         platform,
@@ -182,6 +183,12 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 Ok(count) => writeln!(platform, "adkos: user mode ok processes={count} aslr=yes")?,
                 Err(error) => writeln!(platform, "adkos: user mode check failed: {error:?}")?,
             }
+            if options.clone().any(|option| option == STRESS_OPTION) {
+                match check_stress(platform, boot.initrd, deadline) {
+                    Ok(count) => writeln!(platform, "adkos: user stress ok processes={count}")?,
+                    Err(error) => writeln!(platform, "adkos: user stress check failed: {error:?}")?,
+                }
+            }
             match start_drivers(
                 platform,
                 boot.memory,
@@ -197,7 +204,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
         }
         None => writeln!(platform, "adkos: no timer")?,
     }
-    for option in boot.command_line.split_whitespace() {
+    for option in options.filter(|&option| option != STRESS_OPTION) {
         match option.strip_prefix("fault=").and_then(Fault::parse) {
             Some(fault) => {
                 writeln!(platform, "adkos: injecting {option}")?;
@@ -349,6 +356,17 @@ const PROCESSES: [(u32, &str, u64, Expected); 6] = [
     (4, "fault", 3, Expected::CodeWrite),
     (PING, "ping", 0, Expected::Exit),
     (PONG, "pong", 0, Expected::Exit),
+];
+/// The boot option that runs [`check_stress`]; the boot scenarios set it.
+const STRESS_OPTION: &str = "stress";
+/// More processes than a four-CPU machine has CPUs, so that they migrate.
+const STRESS: [(u32, &str, u64, Expected); 6] = [
+    (20, "stress", 20, Expected::Exit),
+    (21, "stress", 21, Expected::Exit),
+    (22, "stress", 22, Expected::Exit),
+    (23, "stress", 23, Expected::Exit),
+    (24, "stress", 24, Expected::Exit),
+    (25, "stress", 25, Expected::Exit),
 ];
 const FAULT_RESTARTED: u32 = 4;
 const FAULT_RESTARTS: u8 = 2;
@@ -869,10 +887,7 @@ fn check_user(
         let _ = write!(platform, " {}={}", file.name, file.data.len());
     }
     let _ = writeln!(platform);
-    let images = PROCESSES
-        .iter()
-        .map(|&(_, name, _, _)| program(initrd, name))
-        .collect::<Result<Vec<_>, _>>()?;
+    let images = images(initrd, &PROCESSES)?;
     let free = platform.free_frames() as u64;
     platform.system(&mut |system| {
         let [left, right] = system.channel();
@@ -889,16 +904,65 @@ fn check_user(
         system.grant(PONG, right, both);
         system.supervise(FAULT_RESTARTED, None, FAULT_RESTARTS);
     });
-    for ((id, _, argument, _), image) in PROCESSES.iter().zip(images) {
+    let runs = run_user(platform, &PROCESSES, images, timeout)?;
+    let distinct = runs.iter().enumerate().all(|(index, run)| {
+        runs[index + 1..]
+            .iter()
+            .all(|other| run.code != other.code && run.stack != other.stack)
+    });
+    distinct
+        .then_some(runs.len())
+        .ok_or(UserCheckError::SameLayout)
+}
+
+/// Runs the `stress` processes, which make system calls in a loop and check
+/// their own state while the timer preempts them and moves them between CPUs.
+fn check_stress(
+    platform: &mut impl Platform,
+    initrd: &'static [u8],
+    timeout: u64,
+) -> Result<usize, UserCheckError> {
+    let images = images(initrd, &STRESS)?;
+    let free = platform.free_frames() as u64;
+    platform.system(&mut |system| {
+        let ids = STRESS.map(|(id, ..)| id);
+        for id in ids {
+            system.create(id, service(free, &ids, id));
+            system.watch(id);
+        }
+    });
+    run_user(platform, &STRESS, images, timeout).map(|runs| runs.len())
+}
+
+fn images(
+    initrd: &'static [u8],
+    processes: &[(u32, &'static str, u64, Expected)],
+) -> Result<Vec<&'static [u8]>, UserCheckError> {
+    processes
+        .iter()
+        .map(|&(_, name, _, _)| program(initrd, name))
+        .collect()
+}
+
+/// Starts `processes`, waits for all of them, reports how each ended and
+/// checks that each ended as expected, released its frames and left nothing
+/// behind.
+fn run_user(
+    platform: &mut impl Platform,
+    processes: &[(u32, &'static str, u64, Expected)],
+    images: Vec<&'static [u8]>,
+    timeout: u64,
+) -> Result<Vec<UserRun>, UserCheckError> {
+    for ((id, _, argument, _), image) in processes.iter().zip(images) {
         if !platform.start_process(*id, image, *argument) {
             return Err(UserCheckError::NotStarted(*id));
         }
     }
-    let mut runs: Vec<Option<UserRun>> = Vec::from([None; PROCESSES.len()]);
+    let mut runs: Vec<Option<UserRun>> = alloc::vec![None; processes.len()];
     let start = platform.ticks();
     while let Some(waiting) = runs.iter().position(Option::is_none) {
         platform.system(&mut |system| {
-            for ((id, ..), run) in PROCESSES.iter().zip(runs.iter_mut()) {
+            for ((id, ..), run) in processes.iter().zip(runs.iter_mut()) {
                 if run.is_none() {
                     *run = system.finished(*id);
                 }
@@ -908,12 +972,12 @@ fn check_user(
             continue;
         }
         if platform.ticks() - start > timeout {
-            return Err(UserCheckError::TimedOut(PROCESSES[waiting].0));
+            return Err(UserCheckError::TimedOut(processes[waiting].0));
         }
         platform.yield_now();
     }
     let runs: Vec<UserRun> = runs.into_iter().flatten().collect();
-    for ((id, _, _, expected), run) in PROCESSES.iter().zip(&runs) {
+    for ((id, _, _, expected), run) in processes.iter().zip(&runs) {
         let _ = write!(
             platform,
             "adkos: process {id} code={:#x} stack={:#x} ",
@@ -949,14 +1013,7 @@ fn check_user(
     if live != (0, 0) {
         return Err(UserCheckError::Leftovers(live.0, live.1));
     }
-    let distinct = runs.iter().enumerate().all(|(index, run)| {
-        runs[index + 1..]
-            .iter()
-            .all(|other| run.code != other.code && run.stack != other.stack)
-    });
-    distinct
-        .then_some(runs.len())
-        .ok_or(UserCheckError::SameLayout)
+    Ok(runs)
 }
 
 fn check_heap(platform: &impl Platform) -> Result<usize, HeapCheckError> {
@@ -1282,7 +1339,7 @@ mod tests {
 
     fn initrd() -> &'static [u8] {
         let files: Vec<(&str, &[u8])> = [
-            "hello", "fault", "ping", "pong", "input", "shell", "files", "users",
+            "hello", "fault", "ping", "pong", "input", "shell", "files", "users", "stress",
         ]
         .into_iter()
         .map(|name| (name, name.as_bytes()))
@@ -1323,7 +1380,7 @@ mod tests {
     #[test]
     fn start_reports_memory_and_checks_frames() {
         let mut platform = FakePlatform::new();
-        boot(&mut platform, "").unwrap();
+        boot(&mut platform, "stress").unwrap();
         assert_eq!(
             platform.console,
             "adkos: hello from the kernel\n\
@@ -1335,7 +1392,7 @@ mod tests {
              adkos: sleeping 4 ticks\n\
              adkos: woke after 4 ticks\n\
              adkos: threads ok count=16 cpus=3\n\
-             adkos: initrd files=8 hello=5 fault=5 ping=4 pong=4 input=5 shell=5 files=5 users=5\n\
+             adkos: initrd files=9 hello=5 fault=5 ping=4 pong=4 input=5 shell=5 files=5 users=5 stress=6\n\
              adkos: process 1 code=0x200000000 stack=0x20000000000 exited code=0\n\
              adkos: process 2 code=0x300000000 stack=0x30000000000 killed page-fault code=0x5 address=0xffff800000000000\n\
              adkos: process 3 code=0x400000000 stack=0x40000000000 killed general-protection code=0x0\n\
@@ -1343,6 +1400,13 @@ mod tests {
              adkos: process 5 code=0x600000000 stack=0x60000000000 exited code=0\n\
              adkos: process 6 code=0x700000000 stack=0x70000000000 exited code=0\n\
              adkos: user mode ok processes=6 aslr=yes\n\
+             adkos: process 20 code=0x800000000 stack=0x80000000000 exited code=0\n\
+             adkos: process 21 code=0x900000000 stack=0x90000000000 exited code=0\n\
+             adkos: process 22 code=0xa00000000 stack=0xa0000000000 exited code=0\n\
+             adkos: process 23 code=0xb00000000 stack=0xb0000000000 exited code=0\n\
+             adkos: process 24 code=0xc00000000 stack=0xc0000000000 exited code=0\n\
+             adkos: process 25 code=0xd00000000 stack=0xd0000000000 exited code=0\n\
+             adkos: user stress ok processes=6\n\
              adkos: drivers started display=no blocks=0 net=no pci=0 isolated=0 interrupts=0\n\
              adkos: idle\n"
         );
@@ -1411,6 +1475,23 @@ mod tests {
     }
 
     #[test]
+    fn stress_check_detects_a_failed_process_and_a_missing_program() {
+        let mut platform = FakePlatform::new();
+        assert_eq!(check_stress(&mut platform, initrd(), 10).unwrap(), 6);
+        assert_eq!(platform.launched[0], (20, 20));
+        platform.user_flaw = Some(UserFlaw::Wrong(22));
+        assert!(matches!(
+            check_stress(&mut platform, initrd(), 10),
+            Err(UserCheckError::Unexpected(22, Some(UserOutcome::Exited(1))))
+        ));
+        let missing = keep(adkos_initrd::archive(&[("hello", b"x")]));
+        assert!(matches!(
+            check_stress(&mut FakePlatform::new(), missing, 10),
+            Err(UserCheckError::MissingProgram("stress"))
+        ));
+    }
+
+    #[test]
     fn start_skips_the_sleep_without_a_timer() {
         let mut platform = FakePlatform::new();
         boot_with(&mut platform, "", None).unwrap();
@@ -1432,6 +1513,7 @@ mod tests {
                 .console
                 .contains("adkos: unknown boot option fault=nope\n")
         );
+        assert!(!platform.console.contains("adkos: process 20 "));
         assert!(platform.console.ends_with("adkos: idle\n"));
     }
 

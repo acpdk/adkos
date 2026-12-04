@@ -420,6 +420,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         .into_iter()
         .any(|cpu| machine.uses(cpu));
     let meltdown = machine.uses(MELTDOWN_CPU);
+    fs::write(machine.esp().join(COMMAND_LINE_PATH), "stress\n")?;
     let mut session = machine.boot()?;
     loads_kernel(&mut session, rdrand, huge_pages)?;
     session.expect(protections)?;
@@ -443,7 +444,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         .and_then(|rest| rest.split_whitespace().next())
         .unwrap_or_default();
     session.expect(&format!("adkos: threads ok count=16 cpus={online}"))?;
-    session.expect("adkos: initrd files=17 hello=")?;
+    session.expect("adkos: initrd files=18 hello=")?;
     for (id, outcome) in [
         (1, "exited code=0"),
         (2, "killed page-fault code=0x5 address=0xffff800000000000"),
@@ -477,10 +478,8 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
             return Err(format!("missing {line:?}").into());
         }
     }
-    let slept = asleep.elapsed();
-    if !SLEEP_RANGE.contains(&slept) {
-        return Err(format!("a 1 s sleep took {slept:?}").into());
-    }
+    slept_on_time(asleep)?;
+    survives_user_stress(&mut session)?;
     let legacy = if hardware.contains("io-apics=0") {
         0
     } else {
@@ -505,6 +504,29 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
                 .into(),
         )
     }
+}
+
+fn slept_on_time(asleep: Instant) -> Result {
+    let slept = asleep.elapsed();
+    if SLEEP_RANGE.contains(&slept) {
+        Ok(())
+    } else {
+        Err(format!("a 1 s sleep took {slept:?}").into())
+    }
+}
+
+/// With the `stress` boot option, six processes make system calls in a loop
+/// for half a second while the timer preempts them and moves them between
+/// CPUs, and each must exit with 0.
+fn survives_user_stress(session: &mut Session) -> Result {
+    for id in 20..=25 {
+        let line = session.expect(&format!("adkos: process {id} code="))?;
+        if !line.ends_with(" exited code=0") {
+            return Err(format!("stress process {id} failed: {line}").into());
+        }
+    }
+    session.expect("adkos: user stress ok processes=6")?;
+    Ok(())
 }
 
 fn starts_drivers(session: &mut Session, probed: bool, disk: &str, legacy: usize) -> Result {

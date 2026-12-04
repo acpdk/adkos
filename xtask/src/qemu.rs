@@ -142,6 +142,10 @@ impl Machine {
         Self { memory_mib, ..self }
     }
 
+    pub fn esp(&self) -> &Path {
+        &self.esp
+    }
+
     pub const fn memory_mib(&self) -> u32 {
         self.memory_mib
     }

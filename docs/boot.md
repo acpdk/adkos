@@ -232,6 +232,7 @@ Space separated. Unknown options are reported and ignored.
 | Option | Effect |
 |---|---|
 | `fault=null-deref`, `fault=code-write`, `fault=data-execute`, `fault=stack-overflow` | Raise that fault after boot, to check memory protection and exception reporting |
+| `stress` | Run six `stress` processes for half a second after the user-mode check, to load the entry path from user mode on every CPU |
 
 ## Current limits
 
@@ -503,6 +504,23 @@ console handle over a channel and trades three messages with it, and both must
 exit with 0. Every process must free as many frames as it used, no process or
 channel may be left over, and all must get different code and stack
 addresses.
+
+With the `stress` boot option it then loads the entry path on every CPU at
+once: six `stress` processes, more than a four-CPU machine has CPUs, so the
+timer preempts them and the shared run queue moves them between CPUs. For half
+a second each makes system calls in a tight loop (`clock`, `version`, a
+message sent over its own channel and received back, and `yield`), and after
+every round checks that the clock did not go back, that the version and the
+message are right, and that a value it carries across the calls (in a register
+or on its stack, as the compiler chooses) still matches a copy it wrote to
+memory. Each must exit with 0 and free its frames, and no channel may be left
+over (`adkos: user stress ok processes=6`). The check is an option because it
+costs half a second of every CPU: the scenarios that boot the whole system set
+it, among them `boots_with_512_mib_and_4_cpus` on four CPUs and the ones on
+other CPU models, and they reject any panic or exception. The window is
+counted by the guest clock, so a slow emulator or KASAN makes fewer rounds,
+not a longer check. Nothing counts the CPUs each process ran on: the
+migrations follow from the shared queue, not from a measurement.
 
 Not done yet: user processes do not save FPU or SSE state (nothing uses it
 yet), a process that never exits keeps its thread, and a program's read-only
