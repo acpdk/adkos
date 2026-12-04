@@ -83,9 +83,11 @@ The debt that puts the pillars at risk is closed before anything else is built.
    be cleared kept out of use; devices that may reach each other without the
    IOMMU grouped, with DMA for only one of them; interrupt remapping when
    every unit supports it, and no DMA for a driven device behind an IOMMU
-   without it, nor on a machine without an IOMMU; no program runs on a CPU
-   that would leave the kernel's indirect branches, returns or CPU buffers
-   open to it. Pending: the IOMMU limits row of Known debt.)
+   without it, nor on a machine without an IOMMU; no device falls back to the
+   include-all unit when a scope lists a bridge the kernel cannot find; no
+   program runs on a CPU that would leave the kernel's indirect branches,
+   returns or CPU buffers open to it. Pending: the device BAR rows of Known
+   debt.)
 
 **Exit**: items 1 to 4 done; every entry in Known debt carries its class,
 reason and stage; no critical entry is open; `ci-fast` and `ci-full` pass and the nightly run is
