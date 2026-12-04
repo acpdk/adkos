@@ -17,7 +17,6 @@ use adkos_gpt::Slot;
 const PROTECTED_CPU: &str = "qemu64,+smep,+smap,+umip,+rdrand";
 /// An Intel CPU without `IA32_ARCH_CAPABILITIES`, so open to Meltdown.
 const MELTDOWN_CPU: &str = "qemu64,vendor=GenuineIntel,+smep,+smap";
-const IOMMU: &str = "intel-iommu,intremap=on";
 
 /// QEMU 10 and later translate DMA from emulated devices behind an AMD IOMMU only with `dma-remap=on`; older versions always do and reject the option.
 fn amd_iommu() -> &'static str {
@@ -33,7 +32,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 29] = [
+const SCENARIOS: [(&str, Check); 30] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -111,8 +110,6 @@ const SCENARIOS: [(&str, Check); 29] = [
         boots(
             Machine::new(esp.to_path_buf())
                 .cpus(2)
-                .option("-machine", "kernel-irqchip=split")
-                .option("-device", IOMMU)
                 .option("-device", "edu")
                 .nvme(),
             "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
@@ -128,8 +125,7 @@ const SCENARIOS: [(&str, Check); 29] = [
         boots(
             Machine::new(esp.to_path_buf())
                 .cpus(2)
-                .option("-machine", "kernel-irqchip=split")
-                .option("-device", amd_iommu())
+                .iommu(Some(amd_iommu()))
                 .option("-device", "edu")
                 .nvme(),
             "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
@@ -137,7 +133,7 @@ const SCENARIOS: [(&str, Check); 29] = [
     }),
     ("refuses_dma_without_interrupt_remapping", |esp| {
         let mut session = Machine::new(esp.to_path_buf())
-            .option("-device", "intel-iommu,intremap=off")
+            .iommu(Some("intel-iommu,intremap=off"))
             .nvme()
             .boot()?;
         session.expect("adkos: iommu units=1 active=yes")?;
@@ -145,9 +141,17 @@ const SCENARIOS: [(&str, Check); 29] = [
         session.expect("adkos: dma refused for ")?;
         Ok(())
     }),
+    ("refuses_dma_without_an_iommu", |esp| {
+        refuses_dma(
+            Machine::new(esp.to_path_buf()).iommu(None),
+            "cpus=1 online=1 io-apics=1 apic=any clock=acpi-pm",
+        )
+    }),
     ("boots_without_acpi", |esp| {
-        boots(
-            Machine::new(esp.to_path_buf()).option("-machine", "acpi=off"),
+        refuses_dma(
+            Machine::new(esp.to_path_buf())
+                .iommu(None)
+                .option("-machine", "acpi=off"),
             "cpus=1 online=1 io-apics=0 apic=any clock=pit",
         )
     }),
@@ -347,6 +351,19 @@ fn expect_hardware(session: &mut Session, hardware: &str) -> Result {
     }
 }
 
+/// Boots a machine without an IOMMU, whose drivers start without DMA.
+fn refuses_dma(machine: Machine, hardware: &str) -> Result {
+    let mut session = machine.boot()?;
+    expect_hardware(&mut session, hardware)?;
+    session.expect("adkos: user mode ok processes=6")?;
+    session.expect("adkos: dma refused for ")?;
+    let started = session.expect("adkos: drivers started ")?;
+    if !started.contains(" isolated=0 ") {
+        return Err(format!("drivers isolated without an IOMMU: {started:?}").into());
+    }
+    session.reject("panic")
+}
+
 fn boots(machine: Machine, hardware: &str) -> Result {
     boots_with(machine, hardware, "adkos: protections nx=")
 }
@@ -378,7 +395,7 @@ fn isolates_on_meltdown(speculation: &str, meltdown: bool) -> Result {
 
 fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     let memory_mib = machine.memory_mib();
-    let iommu = machine.uses(IOMMU) || machine.uses(amd_iommu());
+    let probed = machine.uses("edu");
     let disk = if machine.uses("nvme") {
         "nvme"
     } else if machine.uses("ide-hd") {
@@ -456,7 +473,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     } else {
         2
     };
-    starts_drivers(&mut session, iommu, disk, legacy)?;
+    starts_drivers(&mut session, probed, disk, legacy)?;
     uses_the_console(&mut session)?;
     uses_the_network(&mut session)?;
     stays_idle(&mut session)?;
@@ -476,7 +493,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     }
 }
 
-fn starts_drivers(session: &mut Session, iommu: bool, disk: &str, legacy: usize) -> Result {
+fn starts_drivers(session: &mut Session, probed: bool, disk: &str, legacy: usize) -> Result {
     let blocks = 2;
     let started = session.expect(&format!(
         "adkos: drivers started display=yes blocks={blocks} net=yes pci="
@@ -485,14 +502,12 @@ fn starts_drivers(session: &mut Session, iommu: bool, disk: &str, legacy: usize)
     if !started.ends_with(&format!(" interrupts={interrupts}")) {
         return Err(format!("drivers lack interrupts: {started:?}").into());
     }
-    let isolated = if iommu {
-        session.sees("adkos: iommu units=1 active=yes")?;
-        session.sees("adkos: interrupt remapping=yes")?;
+    session.sees("adkos: iommu units=1 active=yes")?;
+    session.sees("adkos: interrupt remapping=yes")?;
+    if probed {
         session.sees("adkos: iommu mapped dma=yes stray dma blocked=yes")?;
-        blocks + 1
-    } else {
-        0
-    };
+    }
+    let isolated = blocks + 1;
     if !started.contains(&format!(" isolated={isolated} ")) {
         return Err(format!("drivers not isolated as expected: {started:?}").into());
     }

@@ -1167,7 +1167,7 @@ mod tests {
         }
 
         fn allows_dma(&mut self, pci: &process::Pci) -> bool {
-            self.iommu.is_none() || self.isolate(pci)
+            self.isolate(pci)
         }
 
         fn probe_isolation(&mut self, _: &process::Pci) -> Option<(bool, bool)> {
@@ -1563,7 +1563,7 @@ mod tests {
     }
 
     #[test]
-    fn only_isolated_devices_or_machines_without_an_iommu_get_dma() {
+    fn only_devices_isolated_by_an_iommu_get_dma() {
         let pci = process::Pci {
             bus: 0,
             device: 4,
@@ -1574,7 +1574,7 @@ mod tests {
         };
         let command = 0x8000_2004;
         let hardware = [(1, process::Object::Console, pci)];
-        let cases = [(None, true), (Some(vec![4]), true), (Some(vec![5]), false)];
+        let cases = [(None, false), (Some(vec![4]), true), (Some(vec![5]), false)];
         for ((iommu, allowed), firmware) in cases
             .into_iter()
             .flat_map(|case| [(case.clone(), 0x0010_0002), (case, 0x0010_0006)])

@@ -496,11 +496,12 @@ pub fn mark_present(parsed: bool) {
     }
 }
 
-/// A device behind an IOMMU gets DMA only in a domain of its own and while
-/// interrupts are remapped, since its writes could otherwise inject any interrupt.
+/// A device gets DMA only behind an IOMMU, in a domain of its own and while
+/// interrupts are remapped, since its writes could otherwise reach any memory
+/// or inject any interrupt.
 pub fn allows_dma(pci: &Pci) -> bool {
     let state = IOMMU.lock();
-    !state.present || (state.remapping && state.isolated.contains(&source(pci)))
+    state.present && state.remapping && state.isolated.contains(&source(pci))
 }
 
 fn with_domain<T>(pci: &Pci, action: impl FnOnce(&mut Engine, &mut Unit) -> T) -> Option<T> {
