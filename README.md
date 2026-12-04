@@ -151,12 +151,12 @@ CI runs in three tiers on GitHub-hosted runners, described in
 | Tier      | When                                   | What it runs                                                      |
 |-----------|----------------------------------------|-------------------------------------------------------------------|
 | `ci-fast` | every pull request and the merge queue | generated protocol code, size budget, lint, dependency checks, host unit tests, public API check (`semver`) |
-| `ci-full` | every pull request, the merge queue, merge and night | boot scenarios, coverage, Miri, Loom, timing, short fuzzing and Kani, as parallel jobs (skipped when a pull request changes only Markdown) |
+| `ci-full` | the merge queue and every night; pull requests run only its boot scenarios | boot scenarios, coverage, Miri, Loom, timing, short fuzzing and Kani, as parallel jobs (none when a pull request changes only Markdown) |
 | `nightly` | every night                            | long fuzzing, long property tests, ASan and TSan on host tests, boot scenarios under KASAN, mutation testing |
 
 Both `ci-fast` and `ci-full` must pass before a pull request is merged; the
-merge queue runs them again, in full but without `semver`, on the pull
-request applied on top of `main`.
+merge queue runs them in full, without `semver`, on the pull request applied
+on top of `main`.
 
 Each tier is a single command, `cargo xtask <tier>`, plus `cargo xtask semver`
 on pull requests, so any run can be reproduced locally.
