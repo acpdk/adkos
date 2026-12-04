@@ -54,8 +54,12 @@ SECTIONS
     .bss : { *(.bss .bss.*) *(COMMON) } :data
 
     . = ALIGN(4K) + 4K;
-    .stack (NOLOAD) : ALIGN(4K) { *(.stack) } :stack
-    __image_end = ALIGN(4K);
+    /* Inside a section, so the loader's slide moves it with the image. */
+    .stack (NOLOAD) : ALIGN(4K) {
+        *(.stack)
+        . = ALIGN(4K);
+        __image_end = .;
+    } :stack
 
     /DISCARD/ : { *(.eh_frame*) *(.comment) *(.note*) *(.interp) }
 }
