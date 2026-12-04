@@ -1,6 +1,7 @@
 extern crate std;
 
 use core::cell::RefCell;
+use std::string::String;
 use std::vec;
 use std::vec::Vec;
 
@@ -314,6 +315,46 @@ fn map_copies_a_file_into_lent_memory_as_far_as_it_fits() {
     assert_eq!(ask(map("/docs", 1)), "Failed(IsDirectory)");
     assert_eq!(ask(map("/docs/a", 1)), "Map(11)");
     assert_eq!(lent.0, b"hello world\0\0\0\0\0");
+}
+
+#[test]
+fn pages_of_a_large_directory_list_each_entry_once() {
+    let mut volume = Volume(vec![[0; BLOCK]; 1024]);
+    let mut fs = Fs::format(&mut volume, 1024).unwrap();
+    fs.create("/many", Kind::Directory).unwrap();
+    let mut expected: Vec<String> = (0..40)
+        .map(|at| std::format!("{at:02}{}", "x".repeat(100)))
+        .collect();
+    for name in &expected {
+        fs.create(&std::format!("/many/{name}"), Kind::File)
+            .unwrap();
+    }
+    let (mut data, mut listed, mut pages) = ([0; file::MAX_DATA], Vec::new(), Vec::new());
+    for start in (0..).step_by(file::MAX_ENTRIES) {
+        let request = file::Request::List(
+            file::ListRequest::default()
+                .with_path(path("/many"))
+                .with_start(u32::try_from(start).unwrap()),
+        );
+        let reply = crate::file::answer(
+            &mut fs,
+            &mut Window(Vec::new()),
+            false,
+            &request,
+            &mut data,
+            &mut listed,
+        );
+        let Reply::List(page, more) = reply else {
+            panic!("{reply:?}");
+        };
+        pages.extend(page.iter().map(|(name, _, _)| name.clone()));
+        if !more {
+            break;
+        }
+    }
+    pages.sort();
+    expected.sort();
+    assert_eq!(pages, expected);
 }
 
 #[test]
