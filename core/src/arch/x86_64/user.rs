@@ -205,6 +205,11 @@ impl AddressSpace {
         }
     }
 
+    /// Frames this space holds: page tables and the pages it owns.
+    pub const fn held(&self) -> u64 {
+        self.allocated
+    }
+
     pub const fn large_pages(&self) -> u64 {
         self.large
     }

@@ -1,9 +1,8 @@
 # Contributing
 
 adkos is a personal project built with LLMs (see
-[Why adkos](README.md#why-adkos)). Most of the code is written by models,
-audited by a fresh agent and supervised by the maintainer, so the most useful contributions are the ones that
-test how well that works:
+[Why adkos](README.md#why-adkos)). Most of the code is written by models, so the
+most useful contributions are the ones that test how well that works:
 
 - **Bug reports**, above all crashes, isolation breaks and security issues
   (report security issues privately, see [SECURITY.md](SECURITY.md)).
@@ -18,9 +17,19 @@ cargo xtask ci-fast   # check of the generated protocol code, size budget, lint,
 cargo xtask test      # also boots the scenarios in QEMU
 ```
 
-Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md): `unsafe` only
-in the fenced crates and always with a `// SAFETY:` comment, no new fixed
-limits without recording them as known debt, and tests for every change.
+Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):
+
+- One goal per pull request, kept small, with its own documentation updated.
+- Code a person can follow: clear names, short functions, a simple structure
+  and no needless tricks. Comments only for documentation (`///`, `//!`) and
+  `// SAFETY:`.
+- `unsafe` only in the fenced crates and always with a `// SAFETY:` comment.
+- Tests for every change.
+- No new fixed limit, shortcut or temporary code without an entry in
+  [Known debt](docs/debt.md#known-debt) that gives the reason and the stage
+  that removes it.
+- Post-quantum cryptography only: classical public-key algorithms never
+  protect anything alone, keys are 256 bits and new hashes at least 384.
 
 Pull requests are squash-merged, so the title becomes the commit message.
 Say in the description if you used an LLM; it is expected here, not a problem.

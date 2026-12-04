@@ -11,7 +11,7 @@ inputs:
     default: "false"
   tools:
     description: Extra cargo tools, comma separated (taiki-e/install-action), or empty
-    default: cargo-deny
+    default: cargo-deny,cargo-machete
   kani:
     description: Install Kani (cached in ~/.kani)
     default: "false"
