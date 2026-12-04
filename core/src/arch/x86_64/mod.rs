@@ -24,7 +24,7 @@ pub use context::{enable_interrupts, initial_frame, switch};
 pub use interrupts::{claim as claim_vector, take as take_interrupt};
 pub use serial::Serial;
 pub use smp::{MAX_CPUS, start_processors};
-pub use speculation::report_line as speculation;
+pub use speculation::{left_open as speculation_left_open, report_line as speculation};
 pub use trampoline::set_thread_top as set_kernel_stack;
 pub use user::{AddressSpace, LARGE, PAGE, Roots, enter_user, leave_user, set_root};
 

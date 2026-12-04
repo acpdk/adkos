@@ -239,6 +239,26 @@ impl Machine {
         })
     }
 
+    /// The options, with QEMU's default CPU named when none is. Under KVM a
+    /// `qemu64` guest runs on the host's CPU, which speculates, so it also
+    /// gets IBRS and IBPB (`spec-ctrl`), without which the kernel runs no
+    /// programs; a model that removes them keeps them removed. TCG does not
+    /// speculate and lacks the feature.
+    fn options_for_accelerator(&self) -> Vec<String> {
+        let mut options: Vec<String> = self.options.iter().map(|&o| o.to_owned()).collect();
+        if !self.options.contains(&"-cpu") {
+            options.extend(["-cpu".to_owned(), "qemu64".to_owned()]);
+        }
+        if accelerator() == "kvm" {
+            for pair in options.chunks_exact_mut(2) {
+                if pair[0] == "-cpu" && pair[1].starts_with("qemu64") {
+                    pair[1].push_str(",+spec-ctrl");
+                }
+            }
+        }
+        options
+    }
+
     fn command(&self, serial: &str, display: &str) -> Result<(Command, [u16; 2])> {
         let echo_port = free_port(|port| UdpSocket::bind(("127.0.0.1", port)).is_ok())?;
         let stream_port = free_port(|port| TcpListener::bind(("127.0.0.1", port)).is_ok())?;
@@ -309,7 +329,7 @@ impl Machine {
             } else {
                 Vec::new()
             })
-            .args(&self.options)
+            .args(self.options_for_accelerator())
             .args(if let Some((device, _)) = self.tpm {
                 vec![
                     "-chardev".to_owned(),

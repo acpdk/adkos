@@ -49,6 +49,8 @@ pub struct CpuReport {
     pub extended_8_ebx: u32,
     pub extended_21_eax: u32,
     pub capabilities: u64,
+    /// The hypervisor is QEMU's emulator (TCG), which does not speculate.
+    pub emulated: bool,
 }
 
 impl CpuReport {
@@ -121,6 +123,8 @@ pub struct Mitigations {
     pub isolate_page_tables: bool,
     /// Whether user code can still steer the kernel's returns.
     pub return_predictions: ReturnPredictions,
+    /// Copied from the report: nothing speculates, so nothing is left open.
+    pub emulated: bool,
 }
 
 /// Whether return predictions trained in user mode can steer the kernel's
@@ -133,6 +137,25 @@ pub enum ReturnPredictions {
     /// No IBPB, or an IBPB that the microcode does not extend to return
     /// predictions; IBPB still runs on entry in case the CPU hides it.
     Open,
+}
+
+/// Kernel branches that user code could steer to read kernel memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exposure {
+    /// Spectre v2: neither IBRS nor IBPB on every entry.
+    IndirectBranches,
+    /// Retbleed or SRSO: no IBPB on entry that clears return predictions.
+    Returns,
+}
+
+impl Exposure {
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::IndirectBranches => "indirect branches",
+            Self::Returns => "returns",
+        }
+    }
 }
 
 /// Where IBPB runs.
@@ -185,6 +208,25 @@ impl Mitigations {
             } else {
                 ReturnPredictions::Open
             },
+            emulated: report.emulated,
+        }
+    }
+
+    /// What user code could still steer in the kernel, given whether IBPB
+    /// runs on every entry from user mode: `None` when nothing is left open.
+    /// The kernel then runs no user code at all.
+    #[must_use]
+    pub fn left_open(&self, entry_ibpb: bool) -> Option<Exposure> {
+        if self.emulated {
+            return None;
+        }
+        if self.branch_restriction == BranchRestriction::Missing && !entry_ibpb {
+            return Some(Exposure::IndirectBranches);
+        }
+        match self.return_predictions {
+            ReturnPredictions::Unaffected => None,
+            ReturnPredictions::ClearedOnEntry if entry_ibpb => None,
+            ReturnPredictions::ClearedOnEntry | ReturnPredictions::Open => Some(Exposure::Returns),
         }
     }
 
@@ -338,9 +380,32 @@ mod tests {
                 serialize_lfence: false,
                 isolate_page_tables: false,
                 return_predictions: ReturnPredictions::Unaffected,
+                emulated: false,
             }
         );
         assert_eq!(mitigations.spec_ctrl(), 0);
+    }
+
+    #[test]
+    fn user_code_runs_only_when_nothing_is_left_open() {
+        let nothing = Mitigations::for_cpu(CpuReport::default());
+        assert_eq!(nothing.left_open(false), Some(Exposure::IndirectBranches));
+        let emulated = Mitigations::for_cpu(CpuReport {
+            emulated: true,
+            ..CpuReport::default()
+        });
+        assert_eq!(emulated.left_open(false), None);
+        let intel = Mitigations::for_cpu(CpuReport {
+            leaf_7_edx: IBRS_IBPB,
+            ..CpuReport::default()
+        });
+        assert_eq!(intel.left_open(false), None);
+        let zen_2 = amd(ZEN_2, 0);
+        assert_eq!(zen_2.left_open(true), None);
+        assert_eq!(zen_2.left_open(false), Some(Exposure::IndirectBranches));
+        assert_eq!(amd(ZEN_4, 0).left_open(true), Some(Exposure::Returns));
+        let updated = amd(ZEN_4, SBPB);
+        assert_eq!(updated.left_open(true), None);
     }
 
     #[test]
