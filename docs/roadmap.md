@@ -46,7 +46,7 @@ The debt that puts the pillars at risk is closed before anything else is built.
    per block, whose root or counter is bound to a monotonic counter in TPM NV
    memory, since a sealed blob alone can be restored with an old disk), so any
    block changed or replayed offline is detected:
-   a new on-disk format, approved by Ivan.
+   a new on-disk format.
    (started: `flush` in `block`, `nvme` and `ahci`, and flushes around the
    `adkfs` journal, its replay and format; sealed `adkfs` volumes, format 6,
    with a tree of keyed tags, which `files` formats and requires for every
