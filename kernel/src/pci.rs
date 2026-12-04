@@ -1,5 +1,7 @@
 use alloc::vec::Vec;
 
+use adkos_bootinfo::{MemoryRegion, PAGE_SIZE};
+
 use crate::Platform;
 use crate::process::Pci;
 
@@ -185,7 +187,11 @@ pub fn decode_io(platform: &mut impl Platform, pci: &Pci) {
     platform.pci_write(address(pci, COMMAND), command | IO_SPACE);
 }
 
-pub fn claim_memory(platform: &mut impl Platform, pci: &Pci, bar: u8) -> Option<(u64, u64)> {
+/// Sizes memory BAR `bar`. The device's memory and I/O decoding stay off,
+/// for [`decode_memory`] to turn on once the range is claimed; a BAR that is
+/// not a memory BAR, or has no size that is a power of two, leaves the
+/// command register as it was.
+pub fn size_memory(platform: &mut impl Platform, pci: &Pci, bar: u8) -> Option<(u64, u64)> {
     let low = read(platform, pci, bar);
     if low & IO_BAR != 0 || !(BAR0..=LAST_BAR).contains(&bar) {
         return None;
@@ -209,8 +215,53 @@ pub fn claim_memory(platform: &mut impl Platform, pci: &Pci, bar: u8) -> Option<
         platform.pci_write(address(pci, COMMAND), command);
         return None;
     }
-    platform.pci_write(address(pci, COMMAND), command | MEMORY_SPACE);
     Some((base, size))
+}
+
+/// Turns on the device's memory decoding.
+pub fn decode_memory(platform: &mut impl Platform, pci: &Pci) {
+    let command = read(platform, pci, COMMAND) & 0xffff;
+    platform.pci_write(address(pci, COMMAND), command | MEMORY_SPACE);
+}
+
+/// Physical addresses from here on alias lower ones, since page table
+/// entries ignore their bits 52 and up.
+const PHYSICAL_END: u64 = 1 << 52;
+
+/// The physical ranges a device's registers must stay clear of: every region
+/// of the firmware's memory map, reserved ones included, the kernel's own
+/// registers, and the registers already claimed for another device.
+#[derive(Debug)]
+pub struct Claims {
+    taken: Vec<(u64, u64)>,
+}
+
+impl Claims {
+    #[must_use]
+    pub fn new(memory: &[MemoryRegion], kernel: Vec<(u64, u64)>) -> Self {
+        let mut taken = kernel;
+        taken.extend(memory.iter().map(|region| (region.start, region.bytes())));
+        Self { taken }
+    }
+
+    /// Claims the pages of `size` bytes at `base` for one device, unless they
+    /// reach memory or registers that are not the device's.
+    pub fn take(&mut self, base: u64, size: u64) -> bool {
+        let Some(end) = base
+            .checked_add(size.max(PAGE_SIZE))
+            .filter(|&end| end <= PHYSICAL_END)
+        else {
+            return false;
+        };
+        let free = base.is_multiple_of(PAGE_SIZE)
+            && !self.taken.iter().any(|&(start, size)| {
+                start < end && base < start.saturating_add(size.max(PAGE_SIZE))
+            });
+        if free {
+            self.taken.push((base, size));
+        }
+        free
+    }
 }
 
 /// Finds the capability `id` and its header, if its `size` bytes fit in the
