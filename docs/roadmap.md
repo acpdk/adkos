@@ -73,8 +73,10 @@ The debt that puts the pillars at risk is closed before anything else is built.
    address space switch, and on each entry where Retbleed or SRSO need it;
    VERW against MDS and TSA, with an AMD microcode check; system call numbers
    and handle indices masked against Spectre v1; SMT siblings kept offline;
-   bus mastering only for a claimed device
-   inside a DMA domain; ATS never enabled; frames of a domain that could not
+   bus mastering off from the kernel's first step on every endpoint but the
+   AMD IOMMU, USB controllers and a display showing the boot framebuffer, and
+   then only for a claimed device inside a DMA domain; every unit blocking DMA
+   from boot; ATS never enabled; frames of a domain that could not
    be cleared kept out of use; devices that may reach each other without the
    IOMMU grouped, with DMA for only one of them; interrupt remapping when
    every unit supports it, and no DMA for a driven device behind an IOMMU

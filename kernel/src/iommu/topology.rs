@@ -163,6 +163,13 @@ impl Scope {
     pub fn covers(&self, source: u16) -> bool {
         self.devices.contains(&source) || self.ranges.iter().any(|range| range.contains(&source))
     }
+
+    /// Whether the scope lists only display controllers, as the unit of an integrated GPU does;
+    /// `class` reads a function's class and subclass.
+    pub fn graphics_only(&self, mut class: impl FnMut(u16) -> u16) -> bool {
+        let display = |&source: &u16| crate::pci::is_display(class(source));
+        self.ranges.is_empty() && !self.devices.is_empty() && self.devices.iter().all(display)
+    }
 }
 
 /// The devices of segment 0 whose explicitly scoped unit could not start. Their DMA still goes

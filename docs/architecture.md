@@ -30,7 +30,10 @@ Pieces that make this safe and fast:
   can only touch the buffers it was granted. Without an IOMMU (some boards),
   drivers still run isolated, but DMA isolation is weaker and the system says so.
   With one, a device handed to a driver keeps bus mastering off when it cannot be
-  isolated or while interrupts are not remapped.
+  isolated or while interrupts are not remapped. The kernel's first step turns off
+  the bus mastering the firmware left on every PCI endpoint, and every unit then
+  blocks DMA until a device is isolated, except the few kinds listed in
+  [boot](boot.md#dma-at-the-handover).
 - **Shared-memory queues**: drivers and clients talk through submission
   and completion rings in shared memory, with batching; nobody waits on a ring
   (producers take a try-lock word and fail instead of waiting, see Known debt). The kernel
