@@ -8,6 +8,8 @@ use super::*;
 
 const IOTLB: u32 = 0x108;
 const RECORDS: u32 = 0x220;
+const DRAIN: u64 = 1 << 49 | 1 << 48;
+const QUEUE_DRAIN_WRITES: u64 = 1 << 6;
 
 struct Fake {
     registers: HashMap<u32, u64>,
@@ -17,6 +19,7 @@ struct Fake {
     freed: Vec<u64>,
     flushed: usize,
     stuck: bool,
+    refused: Option<u32>,
     frames: usize,
     head: u64,
     descriptors: Vec<u64>,
@@ -32,6 +35,7 @@ impl Fake {
             freed: Vec::new(),
             flushed: 0,
             stuck: false,
+            refused: None,
             frames: 16,
             head: 0,
             descriptors: Vec::new(),
@@ -70,9 +74,15 @@ impl Hardware for Fake {
         self.writes.push((offset, value));
         match offset {
             COMMAND => {
-                self.registers.insert(STATUS, value);
+                self.registers
+                    .insert(STATUS, value & !u64::from(FLUSH_WRITES));
             }
-            CONTEXT_COMMAND | IOTLB if !self.stuck => {}
+            CONTEXT_COMMAND | IOTLB if !self.stuck => {
+                let done = if offset == IOTLB { 1 << 57 } else { 1 << 59 };
+                let refused = self.refused == Some(offset);
+                self.registers
+                    .insert(offset, if refused { 0 } else { done });
+            }
             QUEUE_TAIL if !self.stuck && value != 0 => {
                 let queue = self.registers[&QUEUE_ADDRESS];
                 while self.head != value >> 4 {
@@ -469,6 +479,52 @@ mod topology {
         assert_eq!(owner(net, [(&explicit, false)], &lost), Some(0));
         assert_eq!(owner(gpu, [(&explicit, false)], &lost), None);
     }
+}
+
+#[test]
+fn invalidations_flush_the_write_buffer_drain_dma_and_check_they_were_done() {
+    let mut fake = Fake::new(
+        CAPABILITIES | NEEDS_WRITE_FLUSH | DRAINS_READS | DRAINS_WRITES,
+        EXTENDED_CAPABILITIES,
+    );
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    let flushes = |fake: &Fake| {
+        fake.writes
+            .iter()
+            .filter(|&&(at, value)| at == COMMAND && value as u32 & FLUSH_WRITES != 0)
+            .count()
+    };
+    assert_eq!(flushes(&fake), 1);
+    iommu.enable(&mut fake).unwrap();
+    assert_eq!(flushes(&fake), 2);
+    let iotlb = fake.writes.iter().find(|&&(at, _)| at == IOTLB).unwrap().1;
+    assert_eq!(iotlb & DRAIN, DRAIN);
+}
+
+#[test]
+fn an_invalidation_the_unit_did_not_perform_is_an_error() {
+    for register in [CONTEXT_COMMAND, IOTLB] {
+        let mut fake = Fake::new(CAPABILITIES, EXTENDED_CAPABILITIES);
+        let mut iommu = Iommu::new(&mut fake).unwrap();
+        fake.refused = Some(register);
+        assert_eq!(iommu.enable(&mut fake), Err(Error::Unsupported));
+    }
+}
+
+#[test]
+fn queued_invalidations_drain_only_what_the_unit_can() {
+    let mut fake = Fake::new(CAPABILITIES | DRAINS_WRITES, REMAPPING);
+    let mut iommu = Iommu::new(&mut fake).unwrap();
+    iommu.start_remapping(&mut fake, false).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    let iotlb = fake
+        .descriptors
+        .iter()
+        .find(|&&low| low & 0xf == 2)
+        .unwrap();
+    assert_eq!(iotlb & 0xc0, QUEUE_DRAIN_WRITES);
 }
 
 #[test]

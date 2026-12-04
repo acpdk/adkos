@@ -7,8 +7,18 @@ name = "adkos-abi"
 version = "0.1.0"
 
 [[package]]
+name = "adkos-crypto"
+version = "0.1.0"
+dependencies = [
+ "adkos-sign",
+]
+
+[[package]]
 name = "adkos-fs"
 version = "0.1.0"
+dependencies = [
+ "adkos-crypto",
+]
 
 [[package]]
 name = "adkos-fuzz"
@@ -49,6 +59,10 @@ dependencies = [
  "adkos-proto",
  "adkos-wire",
 ]
+
+[[package]]
+name = "adkos-sign"
+version = "0.1.0"
 
 [[package]]
 name = "adkos-wire"

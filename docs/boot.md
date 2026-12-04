@@ -566,11 +566,12 @@ key repeat, and keyboards that only speak the report protocol.
 
 ## File system
 
-`libs/fs` is our own file system (`adkfs` format 5) on 512-byte blocks
+`libs/fs` is our own file system (`adkfs` format 5, or 6 when sealed) on 512-byte blocks
 with 64-bit block numbers, tested on the host. Block 0 holds the magic, the
 size, the inode count, the journal length, the head of the orphan list and
 the 128-bit key of the directory hash, then come the journal, the
-free-block bitmap and the inode table. An inode takes 128 bytes and maps its
+free-block bitmap and the inode table (and on a sealed volume the tree of
+tags), then the data. An inode takes 128 bytes and maps its
 data with extents, five inline and the rest in chained extent blocks. A
 directory is a hash trie of 16-way nodes over leaves of names up to 255 bytes,
 indexed by SipHash-2-4 of the name under the volume's key (`files` draws it from `entropy`;
@@ -594,12 +595,44 @@ cleared. Between two flushes a disk with a write cache may land writes in any
 order, torn or not at all, and the checksum turns away a journal that did not
 land whole. Mounting replays a journal whose checksum matches and ignores any
 other, so a power loss leaves either the old or the new state, and once the
-first flush returns the new one. Replaying flushes the blocks it wrote before
+first flush returns the new one; a sealed volume also checks the journal
+against its superblock first, and turns away one changed or put back by hand
+(below). Replaying flushes the blocks it wrote before
 it clears the descriptor, and formatting flushes before and after it writes
 the superblock. A transaction holds at most 253 blocks or the journal length,
-whichever is smaller. An operation refused before it writes changes nothing on
+whichever is smaller; on a sealed volume that count includes the tree path and
+the superblock. An operation refused before it writes changes nothing on
 disk. A failed write or flush stops the volume: the next mount finds the old
 state, or the new one if the journal's flush had returned.
+
+A sealed volume (format 6, `Fs::format_sealed` and `Fs::mount_sealed`, in
+`libs/fs/src/seal.rs`) also authenticates every block from the bitmap on with
+a secret 256-bit key. A tree follows the inode table: each leaf holds 16-byte
+tags of 32 blocks, keyed BLAKE2b over the block number and the content, each
+node above holds the tags of 32 nodes below, and the superblock holds the tag
+of the top node, a generation, a boot epoch, a digest of the transaction that
+wrote it and a tag of its own. A block that is changed, moved or put back to
+an older version no longer matches its tag and reads as corrupt; a tag of
+zeros marks a block never written, which reads as zeros, so formatting writes
+only the blocks it fills. Every commit adds the changed tree path and the new
+superblock to its transaction, so the tree changes with the blocks under the
+same journal and flushes, and a transaction holds fewer data blocks. Mounting
+replays a journal only when its superblock is genuine, its digest matches the
+other blocks and it follows the superblock in force (or is the one in force,
+when its own blocks had already landed), so an older journal put back is
+ignored while block 0 is intact; its blocks must also come in order, each
+once, as a commit writes them, and the key of the directory hash is taken from
+the superblock replay installs. When block 0 itself fails its tag but keeps
+its magic and the geometry of the journaled superblock, any genuine journal is
+replayed, older ones included; damage to those fields stops the mount before
+replay writes anything. A sealed volume needs a journal of at least twice the
+room its metadata and tree paths take, so it cannot be formatted on a few
+hundred blocks. A whole volume put back to an older
+state still mounts: the boot epoch is there for a TPM counter to catch it, and
+both cases wait for it. A block read once is checked once: the page cache marks
+it until a write replaces it. Volumes of format 4 and 5 mount unauthenticated,
+with or without a key, and report no epoch, so a caller that requires a sealed
+volume checks `Fs::epoch`.
 
 The `files` process holds one lane to each block driver and a channel to the
 shell. It mounts the first disk with a file system, and formats a disk only
