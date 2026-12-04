@@ -105,7 +105,9 @@ const SCENARIOS: [(&str, Check); 29] = [
             .option("-cpu", UNPROTECTED_CPU)
             .boot()?;
         session.expect("adkos: speculation ibrs=off")?;
-        session.expect("adkos: stopped: programs could steer the kernel's indirect branches")?;
+        session.expect(
+            "adkos: stopped: programs could read the kernel through its indirect branches",
+        )?;
         Ok(())
     }),
     ("boots_with_memory_above_4_gib", |esp| {

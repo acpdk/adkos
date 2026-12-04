@@ -3,8 +3,8 @@ use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use adkos_kernel::speculation::{
-    BranchHistory, BranchRestriction, CpuReport, Exposure, Mitigations, PredictorBarrier,
-    ReturnPredictions,
+    BranchHistory, BranchRestriction, Buffers, CpuReport, Exposure, Mitigations, PredictorBarrier,
+    ReturnPredictions, TSA_FAMILY,
 };
 
 use super::gdt::KERNEL_DATA;
@@ -27,8 +27,6 @@ const TCG_SIGNATURE: [u32; 3] = [
     u32::from_le_bytes(*b"CGTC"),
     u32::from_le_bytes(*b"GTCG"),
 ];
-/// AMD Zen 3 and 4, whose microcode is checked against TSA.
-const TSA_FAMILY: u32 = 0x19;
 /// The AMD microcode patch level, present on every AMD CPU of `TSA_FAMILY`.
 const PATCH_LEVEL: u32 = 0x8b;
 /// Bits of `ENTRY_WORK`, written as literals in `entry_barrier!` and
@@ -172,13 +170,14 @@ static SERIALIZE_LFENCE: AtomicBool = AtomicBool::new(false);
 /// Whether user code can steer the kernel's returns: 0 no, 1 IBPB on entry
 /// prevents it, 2 yes.
 static RETURNS: AtomicU8 = AtomicU8::new(0);
-/// What user code could still steer in the kernel: 0 nothing, 1 indirect
-/// branches, 2 returns.
+/// What user code could still use to read the kernel: 0 nothing, 1 indirect
+/// branches, 2 returns, 3 CPU buffers.
 static LEFT_OPEN: AtomicU8 = AtomicU8::new(0);
 
 /// Decides on the boot processor what every CPU applies, so all of them agree.
 pub(super) fn detect() {
-    let mitigations = Mitigations::for_cpu(report());
+    let report = report();
+    let mitigations = Mitigations::for_cpu(report);
     let restriction = match mitigations.branch_restriction {
         BranchRestriction::Missing => 0,
         BranchRestriction::Enhanced => 1,
@@ -198,7 +197,7 @@ pub(super) fn detect() {
         mitigations.predictor_barrier != PredictorBarrier::Missing,
         Ordering::Relaxed,
     );
-    CLEAR_BUFFERS.store(mitigations.clear_buffers, Ordering::Relaxed);
+    CLEAR_BUFFERS.store(mitigations.buffers == Buffers::Cleared, Ordering::Relaxed);
     let serializing = !mitigations.serialize_lfence || serialize_lfence();
     SERIALIZE_LFENCE.store(
         mitigations.serialize_lfence && serializing,
@@ -226,20 +225,27 @@ pub(super) fn detect() {
         _ => 2,
     };
     RETURNS.store(returns, Ordering::Relaxed);
-    let left_open = match mitigations.left_open(ibpb) {
+    let exposure = if report.emulated {
+        None
+    } else {
+        mitigations.left_open(ibpb)
+    };
+    let left_open = match exposure {
         None => 0,
         Some(Exposure::IndirectBranches) => 1,
         Some(Exposure::Returns) => 2,
+        Some(Exposure::Buffers) => 3,
     };
     LEFT_OPEN.store(left_open, Ordering::Relaxed);
 }
 
-/// What user code could still steer in the kernel on this machine, if
+/// What user code could still use to read the kernel on this machine, if
 /// anything; the kernel must then run no user code.
 pub fn left_open() -> Option<Exposure> {
     match LEFT_OPEN.load(Ordering::Relaxed) {
         1 => Some(Exposure::IndirectBranches),
         2 => Some(Exposure::Returns),
+        3 => Some(Exposure::Buffers),
         _ => None,
     }
 }

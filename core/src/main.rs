@@ -474,7 +474,7 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
     if let Some(exposure) = arch::speculation_left_open() {
         let _ = writeln!(
             machine,
-            "adkos: stopped: programs could steer the kernel's {} on this CPU; it needs newer microcode or a hypervisor that exposes its branch controls",
+            "adkos: stopped: programs could read the kernel through {} on this CPU; it needs newer microcode or a hypervisor that exposes its branch controls",
             exposure.name()
         );
         halt()

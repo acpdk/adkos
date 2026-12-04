@@ -241,8 +241,8 @@ impl Machine {
 
     /// The options, with QEMU's default CPU named when none is. Under KVM a
     /// `qemu64` guest runs on the host's CPU, which speculates, so it also
-    /// gets IBRS and IBPB (`spec-ctrl`), without which the kernel runs no
-    /// programs; a model that removes them keeps them removed. TCG does not
+    /// gets IBRS and IBPB (`spec-ctrl`) and VERW that clears buffers
+    /// (`md-clear`), without which the kernel runs no programs; a model that removes them keeps them removed. TCG does not
     /// speculate and lacks the feature. `max` passes the host's CPUID
     /// through, so on a Zen 3 or 4 host whose KVM hides `SBPB` and
     /// `IBPB_BRTYPE` its scenarios stop before the first program.
@@ -257,7 +257,7 @@ impl Machine {
                     && pair[1].starts_with("qemu64")
                     && !pair[1].contains("-spec-ctrl")
                 {
-                    pair[1].push_str(",+spec-ctrl");
+                    pair[1].push_str(",+spec-ctrl,+md-clear");
                 }
             }
         }
