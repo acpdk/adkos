@@ -502,6 +502,12 @@ fn uses_the_console(session: &mut Session) -> Result {
         .nth(1)
         .and_then(|scale| scale.trim().parse::<usize>().ok())
         .ok_or_else(|| format!("unreadable display line {shown:?}"))?;
+    let rows = shown
+        .split("text=")
+        .nth(1)
+        .and_then(|text| text.split(['x', ' ']).nth(1))
+        .and_then(|rows| rows.parse::<usize>().ok())
+        .ok_or_else(|| format!("unreadable display line {shown:?}"))?;
     let width = shown
         .split("display ok ")
         .nth(1)
@@ -560,7 +566,7 @@ fn uses_the_console(session: &mut Session) -> Result {
     for line in &lines[10..] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
-    shows(session, scale, &lines)?;
+    shows(session, scale, rows, &lines)?;
     runs_programs(session)
 }
 
@@ -800,14 +806,18 @@ fn resolves_and_lends(session: &mut Session) -> Result {
     Ok(())
 }
 
-fn shows(session: &Session, scale: usize, lines: &[&str]) -> Result {
-    let cell = adkos_console::GLYPH * scale;
+/// Checks every pixel of `lines` against the font, where the screen of
+/// `rows` text rows shows them: the newest, above the prompt on the last
+/// row, once they no longer fit.
+fn shows(session: &Session, scale: usize, rows: usize, lines: &[&str]) -> Result {
+    let (width, height) = (adkos_console::WIDTH * scale, adkos_console::HEIGHT * scale);
+    let shown = &lines[(lines.len() + 1).saturating_sub(rows)..];
     let matches = |screen: &Screen| {
-        lines.iter().enumerate().all(|(row, line)| {
+        shown.iter().enumerate().all(|(row, line)| {
             line.bytes().enumerate().all(|(column, byte)| {
-                (0..cell).all(|y| {
-                    (0..cell).all(|x| {
-                        screen.lit(column * cell + x, row * cell + y)
+                (0..height).all(|y| {
+                    (0..width).all(|x| {
+                        screen.lit(column * width + x, row * height + y)
                             == adkos_console::lit(byte, scale, x, y)
                     })
                 })

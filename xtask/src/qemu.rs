@@ -205,7 +205,7 @@ impl Machine {
     }
 
     pub fn interactive(self) -> Result {
-        run(&mut self.command("mon:stdio")?.0)
+        run(&mut self.command("mon:stdio", window())?.0)
     }
 
     pub fn boot(self) -> Result<Session> {
@@ -213,7 +213,7 @@ impl Machine {
             Some((_, banks)) => Some(start_tpm(&self.esp, banks)?),
             None => None,
         };
-        let (mut command, [echo_port, stream_port]) = self.command("stdio")?;
+        let (mut command, [echo_port, stream_port]) = self.command("stdio", "none")?;
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -239,7 +239,7 @@ impl Machine {
         })
     }
 
-    fn command(&self, serial: &str) -> Result<(Command, [u16; 2])> {
+    fn command(&self, serial: &str, display: &str) -> Result<(Command, [u16; 2])> {
         let echo_port = free_port(|port| UdpSocket::bind(("127.0.0.1", port)).is_ok())?;
         let stream_port = free_port(|port| TcpListener::bind(("127.0.0.1", port)).is_ok())?;
         let firmware = Firmware::locate()?;
@@ -262,7 +262,7 @@ impl Machine {
                 "-nodefaults",
                 "-no-reboot",
                 "-display",
-                "none",
+                display,
                 "-serial",
                 serial,
                 "-vga",
@@ -386,6 +386,15 @@ fn accelerator() -> &'static str {
     } else {
         "tcg"
     }
+}
+
+/// The display of an interactive run: a window with the screen when there
+/// is a desktop to open it on, nothing otherwise.
+fn window() -> &'static str {
+    let desktop = cfg!(target_os = "macos")
+        || env::var_os("DISPLAY").is_some()
+        || env::var_os("WAYLAND_DISPLAY").is_some();
+    if desktop { "default" } else { "none" }
 }
 
 fn sibling(path: &Path, suffix: &str) -> PathBuf {

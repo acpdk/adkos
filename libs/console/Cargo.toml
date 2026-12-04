@@ -2,7 +2,7 @@
 name = "adkos-console"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "MIT AND OFL-1.1"
 publish.workspace = true
 
 [lints]

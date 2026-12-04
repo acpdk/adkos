@@ -502,8 +502,9 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
 - **Text on screen.** After its self-test, `display` paints the framebuffer
   in the terminal's background color and becomes the text terminal: it
   receives text over a one-way channel (the `screen` protocol,
-  `idl/screen.adl`) and draws it with an 8x8 font (`libs/console`, scaled 2x
-  from 1024 pixels wide), wrapping long lines and scrolling. The text may carry
+  `idl/screen.adl`) and draws it with the 12x24 adkos terminal font
+  (`libs/console`; 85x32 cells at 1024x768, scaled 2x when the screen would
+  hold more than 160x64), wrapping long lines and scrolling. The text may carry
   the small set of VT escape sequences that `libs/console` documents: colors,
   cursor moves along the line, erasing the rest of a row and clearing the
   screen. The cursor is a block in the accent color. The colors are those of
@@ -516,7 +517,7 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   home and end. Secrets typed at a prompt are not echoed and not kept.
 
 The boot scenarios take a QEMU screen dump after the shell session and compare
-every pixel of the twelve lines it printed with the font.
+every pixel of the lines it printed that are still on screen with the font.
 
 **Legacy interrupts.** The kernel keeps the MADT's I/O APICs and its ISA
 overrides (the line's global interrupt and its polarity and trigger). It

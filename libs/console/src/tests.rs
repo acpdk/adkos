@@ -2,7 +2,7 @@ extern crate std;
 
 use std::vec::Vec;
 
-use super::{Cell, DEFAULT, GLYPH, Grid, Screen, glyph, lit};
+use super::{Cell, DEFAULT, Grid, HEIGHT, Screen, WIDTH, glyph, lit};
 
 /// A screen of characters and colors, with the cursor's place.
 struct Cells {
@@ -45,13 +45,14 @@ impl Screen for Cells {
 
 #[test]
 fn glyphs_cover_printable_ascii_and_scale() {
-    assert_eq!(glyph(b' '), [0; GLYPH]);
+    assert_eq!(glyph(b' '), [0; HEIGHT]);
     assert_eq!(glyph(0x07), glyph(b'?'));
     assert_ne!(glyph(b'A'), glyph(b'B'));
     let dots =
-        |scale| (0..GLYPH * scale).flat_map(move |y| (0..GLYPH * scale).map(move |x| (x, y)));
+        |scale| (0..HEIGHT * scale).flat_map(move |y| (0..WIDTH * scale).map(move |x| (x, y)));
     let count = |scale| dots(scale).filter(|&(x, y)| lit(b'A', scale, x, y)).count();
     assert_eq!(count(2), 4 * count(1));
+    assert!((b' '..=b'~').all(|byte| glyph(byte).iter().all(|row| row >> WIDTH == 0)));
 }
 
 #[test]
