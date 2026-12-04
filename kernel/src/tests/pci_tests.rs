@@ -255,3 +255,70 @@ fn a_capability_that_runs_past_config_space_is_not_used() {
     assert_eq!(walk(0xf4, 0x0080_0005), (None, None));
     assert_eq!(walk(0xf0, 0x0080_0005), (None, Some(0xf0)));
 }
+
+#[test]
+fn bus_mastering_stops_on_endpoints_except_the_iommu_usb_and_a_shown_display() {
+    let (disk, bridge, iommu, display, idle, usb, probe) = (
+        function(0, 1, 0),
+        function(0, 2, 0),
+        function(0, 3, 0),
+        function(0, 4, 0),
+        function(0, 5, 0),
+        function(0, 6, 0),
+        function(0, 7, 0),
+    );
+    let device = |pci, id: u32, class: u32, header: u32, command: u32| {
+        [
+            (pci, 0x00, id, 0),
+            (pci, 0x08, class << 16, 0),
+            (pci, 0x0c, header << 16, 0),
+            (pci, 0x04, 0x0010_0000 | command, 0),
+        ]
+    };
+    let virtio = 0x0001_1af4;
+    let registers = [
+        device(disk, virtio, 0x0108, 0, 0x0006),
+        device(bridge, virtio, 0x0604, 1, 0x0006),
+        device(iommu, virtio, 0x0806, 0, 0x0006),
+        device(display, virtio, 0x0300, 0, 0x0007),
+        device(idle, virtio, 0x0200, 0, 0x0001),
+        device(usb, virtio, 0x0c03, 0, 0x0006),
+        device(probe, 0x11e8_1234, 0x00ff, 0, 0x0006),
+    ]
+    .concat();
+    for (framebuffer, stopped) in [(true, 2), (false, 3)] {
+        let mut platform = config_space(&registers);
+        assert_eq!(pci::stop_dma(&mut platform, framebuffer), stopped);
+        let command = |pci| platform.config[&at(&pci, 0x04)];
+        assert_eq!(command(disk), 0x0002);
+        assert_eq!(command(bridge), 0x0010_0006);
+        assert_eq!(command(iommu), 0x0010_0006);
+        assert_eq!(command(display) & 4 != 0, framebuffer);
+        assert_eq!(command(idle), 0x0010_0001);
+        assert_eq!(command(usb), 0x0010_0006);
+        assert_eq!(command(probe), 0x0002);
+    }
+}
+
+#[test]
+fn bus_mastering_stops_past_a_gap_that_drivers_are_not_offered() {
+    let (first, gap, third) = (function(0, 3, 0), function(0, 3, 1), function(0, 3, 2));
+    let mut platform = config_space(&[
+        (first, 0x00, 0x2922_8086, 0),
+        (first, 0x08, 0x0106_0000, 0),
+        (first, 0x0c, 0x0080_0000, 0),
+        (first, 0x04, 0x0006, 0),
+        (third, 0x00, 0x2930_8086, 0),
+        (third, 0x08, 0x0200_0000, 0),
+        (third, 0x0c, 0, 0),
+        (third, 0x04, 0x0006, 0),
+    ]);
+    assert_eq!(pci::stop_dma(&mut platform, false), 2);
+    assert_eq!(platform.config[&at(&third, 0x04)], 0x0002);
+    assert!(!platform.config.contains_key(&at(&gap, 0x04)));
+    let found: Vec<_> = pci::enumerate(&mut platform)
+        .iter()
+        .map(|pci| pci.function)
+        .collect();
+    assert_eq!(found, [0]);
+}

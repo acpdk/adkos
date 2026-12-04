@@ -14,6 +14,7 @@ const STATUS: u32 = 0x1c;
 const ROOT: u32 = 0x20;
 const CONTEXT_COMMAND: u32 = 0x28;
 const FAULT_STATUS: u32 = 0x34;
+const PROTECTED_MEMORY: u32 = 0x64;
 const SET_ROOT: u32 = 1 << 30;
 const TRANSLATE: u32 = 1 << 31;
 const ONE_SHOT: u32 = 0x96ff_ffff;
@@ -26,6 +27,7 @@ const FAULT_PENDING: u64 = 1 << 63;
 const THREE_LEVELS: u64 = 1 << 9;
 const FOUR_LEVELS: u64 = 1 << 10;
 const CACHING_MODE: u64 = 1 << 7;
+const PROTECTED_REGIONS: u64 = 0b11 << 5;
 const NEEDS_WRITE_FLUSH: u64 = 1 << 4;
 const DRAINS_READS: u64 = 1 << 55;
 const DRAINS_WRITES: u64 = 1 << 54;
@@ -294,6 +296,8 @@ impl Iommu {
         Ok(())
     }
 
+    /// Translates through the unit's own root table, which blocks every device not yet attached.
+    /// Translation the firmware left on is never turned off: the root table is swapped under it.
     pub fn enable(&mut self, hardware: &mut impl Hardware) -> Result<(), Error> {
         if self.enabled {
             return Ok(());
@@ -303,7 +307,17 @@ impl Iommu {
         self.invalidate(hardware)?;
         Self::command(hardware, TRANSLATE)?;
         self.enabled = true;
+        self.release_protected_regions(hardware);
         Ok(())
+    }
+
+    /// Turns off the protected memory regions (PLMR, PHMR) the firmware may have left on, which
+    /// would also block the DMA the kernel maps into them. `enable` calls it only once the unit
+    /// translates through its own blocking tables, which then stand in their place.
+    fn release_protected_regions(&self, hardware: &mut impl Hardware) {
+        if self.capability & PROTECTED_REGIONS != 0 {
+            hardware.write(PROTECTED_MEMORY, 0, false);
+        }
     }
 
     pub fn fault(&mut self, hardware: &mut impl Hardware) -> Option<(u16, u64)> {

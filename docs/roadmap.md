@@ -50,11 +50,14 @@ The debt that puts the pillars at risk is closed before anything else is built.
    memory, since a sealed blob alone can be restored with an old disk), so any
    block changed or replayed offline is detected:
    a new on-disk format.
-   (started: `flush` in `block`, `nvme` and `ahci`, and flushes around the
-   `adkfs` journal, its replay and format; sealed `adkfs` volumes, format 6,
-   with a tree of keyed tags, which `files` formats and requires for every
-   encrypted volume, and a TPM counter, moved once per boot and checked
-   against the superblock's epoch.)
+   (done: `flush` in `block`, `nvme` and `ahci`, and flushes around the
+   `adkfs` journal, its replay and format; property tests whose disk loses
+   any subset of the writes since the last flush; sealed `adkfs` volumes,
+   format 6, with a tree of keyed tags, which `files` formats and requires for
+   every encrypted volume, and a TPM counter, moved once per boot and checked
+   against the superblock's epoch. A copy of the disk taken since the last
+   boot still mounts: the disk integrity row of
+   [Known debt](debt.md#known-debt), kept by design.)
 4. Complete isolation: transient execution mitigations chosen per CPU from
    `ARCH_CAPABILITIES` on Intel and from CPUID, family, model and microcode
    revision on AMD (eIBRS or IBRS, IBPB and VERW between domains of different
@@ -73,13 +76,16 @@ The debt that puts the pillars at risk is closed before anything else is built.
    address space switch, and on each entry where Retbleed or SRSO need it;
    VERW against MDS and TSA, with an AMD microcode check; system call numbers
    and handle indices masked against Spectre v1; SMT siblings kept offline;
-   bus mastering only for a claimed device
-   inside a DMA domain; ATS never enabled; frames of a domain that could not
+   bus mastering off from the kernel's first step on every endpoint but the
+   AMD IOMMU, USB controllers and a display showing the boot framebuffer, and
+   then only for a claimed device inside a DMA domain; every unit blocking DMA
+   from boot; ATS never enabled; frames of a domain that could not
    be cleared kept out of use; devices that may reach each other without the
    IOMMU grouped, with DMA for only one of them; interrupt remapping when
-   every unit supports it; no program runs on a CPU that would leave the
-   kernel's indirect branches, returns or CPU buffers open to it. Pending: the IOMMU limits
-   and interrupt remapping rows of Known debt.)
+   every unit supports it, and no DMA for a driven device behind an IOMMU
+   without it; no program runs on a CPU that would leave the kernel's
+   indirect branches, returns or CPU buffers open to it. Pending: the IOMMU
+   limits row of Known debt.)
 
 **Exit**: items 1 to 4 done; every entry in Known debt carries its class,
 reason and stage; no critical entry is open; `ci-fast` and `ci-full` pass and the nightly run is

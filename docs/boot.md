@@ -21,7 +21,8 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    convention).
 6. `core` disables interrupts, switches to its own stack, checks the
    `BootInfo` magic and version, loads its GDT, TSS and IDT, unmaps the lower
-   half and reads the ACPI MADT (CPUs, I/O APICs) and FADT (PM timer). Without
+   half, turns bus mastering off on PCI endpoints (see "DMA at the handover"
+   below) and reads the ACPI MADT (CPUs, I/O APICs) and FADT (PM timer). Without
    usable ACPI it assumes one CPU. It masks the legacy PIC, switches the local
    APIC to x2APIC mode when the CPU has it (xAPIC through `IA32_APIC_BASE`
    otherwise), calibrates its timer against the ACPI PM timer or, failing that,
@@ -549,6 +550,48 @@ between checks.
 Not done yet: there is one keyboard layout, the font covers
 printable ASCII only and there is no cursor or colour.
 
+## DMA at the handover
+
+Until ExitBootServices the firmware alone guards memory from DMA. After it,
+devices keep the bus mastering and IOMMU state the firmware left, and the
+kernel closes that window in two steps:
+
+1. **Bus mastering off.** The first thing `core` does once it has its
+   descriptor tables, before it has a frame allocator, is walk PCI and clear
+   bus mastering on every endpoint (header type 0) that has it, and print
+   `bus mastering stopped functions=N`. Bridges keep forwarding for the
+   endpoints below them. Three kinds keep it: the AMD-Vi function (class
+   `0x0806`), which reads its own tables; USB controllers (class `0x0c03`),
+   through which the firmware may still emulate the PS/2 keyboard that
+   `input` reads, on a controller no driver takes; and, while the boot
+   framebuffer is shown, display controllers, which may scan it out of
+   memory. A driver's device gets bus mastering back only once the IOMMU
+   isolates it, or on a machine without an IOMMU (see "PCI and disks"), and
+   the isolation probe turns it on only for its own check.
+2. **Units block.** Once the kernel has read the DMAR and IVRS tables and
+   started interrupt remapping, it turns every unit it started on with its
+   own tables, which hold no device yet, so every device faults until it is
+   isolated for a driver: an empty VT-d root table, or an AMD-Vi device table
+   whose entries are valid with reads and writes refused. It prints
+   `iommu units=N active=yes blocking=N pre-boot=yes|no`. A VT-d unit whose
+   whole scope resolves to display controllers is left as the firmware set it while
+   the boot framebuffer is shown, since the kernel does not yet map the
+   reserved memory regions (RMRR) an integrated GPU scans out of. For the
+   same reason a USB controller behind a blocking unit no longer serves the
+   firmware's keyboard emulation.
+
+The kernel never turns firmware protection off before its own blocking tables
+are in place. On VT-d, translation the firmware left on stays on: the kernel's
+root table is swapped in under it, and only once the unit translates through
+it are the protected memory regions (PLMR, PHMR) released, which would also
+block the DMA the kernel maps into them. `pre-boot` reports whether the
+firmware announced DMA protection before the handover (the DMAR flag
+`DMA_CTRL_PLATFORM_OPT_IN`, or the IVRS `IVinfo` bit for DMA remapping); the
+order above already keeps it, so nothing else depends on it. An AMD-Vi unit
+the firmware left on is turned off for a moment while its tables are
+installed, with bus mastering already off. What stays open is in
+[Known debt](debt.md#known-debt).
+
 ## PCI and disks
 
 At boot the kernel walks PCI configuration space through the legacy
@@ -574,7 +617,7 @@ multi-function devices) and lists each function under `/dev` as
   console. Ports accept 1, 2 and 4 byte accesses, aligned and inside the range.
 - **Bus mastering.** A claimed device gets bus mastering, and so DMA, only
   once the IOMMU has isolated it, or when the machine has no IOMMU. Otherwise
-  the kernel clears any bus mastering the firmware left on, prints
+  the kernel turns its bus mastering, memory and I/O decoding off, prints
   `dma refused` with its address, and the driver gets no DMA. A DMAR or IVRS
   table the kernel cannot read still counts as an IOMMU, and then no device
   falls back to an include-all unit.
@@ -604,7 +647,9 @@ multi-function devices) and lists each function under `/dev` as
   freed with the process.
 
 Each driver's DMA is confined to its own IOMMU domain (Intel VT-d or AMD-Vi,
-with interrupt remapping where every unit supports it); the limits are
+with interrupt remapping where every unit supports it). While interrupts are
+not remapped, a driver's device behind an IOMMU gets no DMA and no memory or
+I/O decoding, since its writes could otherwise inject any interrupt; the limits are
 in [Known debt](debt.md#known-debt). Without an IOMMU a driver with a
 DMA handle can make its device reach any memory, so DMA is only given to
 drivers.

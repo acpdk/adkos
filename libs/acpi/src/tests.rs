@@ -463,6 +463,26 @@ fn amd_units_skip_named_devices_and_unknown_blocks() {
 }
 
 #[test]
+fn pre_boot_dma_protection_is_the_dmar_opt_in_or_the_ivrs_remap_bit() {
+    let protection = |signature: [u8; 4], info: &[u8]| {
+        let mut body = info.to_vec();
+        body.resize(12, 0);
+        let mut memory = machine(2, standard_madt());
+        memory.0.insert(FADT, sdt(signature, &body));
+        pre_boot_dma_protection(&memory, RSDP)
+    };
+    assert_eq!(protection(*b"DMAR", &[47, 0b101]), Ok(true));
+    assert_eq!(protection(*b"DMAR", &[47, 0b011]), Ok(false));
+    assert_eq!(protection(*b"IVRS", &[0b10, 0, 0, 0]), Ok(true));
+    assert_eq!(protection(*b"IVRS", &[0b01, 0, 0, 0]), Ok(false));
+    assert_eq!(protection(*b"DMAR", &[]), Ok(false));
+    assert_eq!(
+        pre_boot_dma_protection(&machine(2, standard_madt()), RSDP),
+        Ok(false)
+    );
+}
+
+#[test]
 fn only_full_hardware_units_are_reported() {
     let mut reserved = unit(0, 0xfed9_2000, &[]);
     reserved[0] = 1;

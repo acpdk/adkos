@@ -29,6 +29,10 @@ const FUNCTION_MASK: u32 = 1 << 30;
 const MEMORY_64: u32 = 0b100;
 const MAX_CAPABILITIES: usize = 48;
 const CONFIG_SIZE: u16 = 0x100;
+const HEADER_LAYOUT: u32 = 0x7f << 16;
+const DISPLAY_CLASS: u16 = 0x03;
+const IOMMU_CLASS: u16 = 0x0806;
+pub const USB_CLASS: u16 = 0x0c03;
 
 const fn address(pci: &Pci, offset: u8) -> u32 {
     ENABLE
@@ -75,6 +79,48 @@ fn read(platform: &mut impl Platform, pci: &Pci, offset: u8) -> u32 {
 
 pub fn enumerate(platform: &mut impl Platform) -> Vec<Pci> {
     let mut found = Vec::new();
+    each_function(platform, false, |_, pci| found.push(pci));
+    found
+}
+
+/// Turns bus mastering off on every PCI endpoint the firmware left it on, so that no device
+/// reaches memory before the kernel isolates it for a driver, and returns how many it stopped.
+/// It allocates nothing, so it runs before the kernel has memory. Bridges keep forwarding, since
+/// their endpoints are stopped.
+pub fn stop_dma(platform: &mut impl Platform, framebuffer: bool) -> usize {
+    let mut stopped = 0;
+    each_function(platform, true, |platform, pci| {
+        let endpoint = read(platform, &pci, HEADER) & HEADER_LAYOUT == 0;
+        let command = read(platform, &pci, COMMAND) & 0xffff;
+        if endpoint && command & BUS_MASTER != 0 && !keeps_dma(pci.class, framebuffer) {
+            platform.pci_write(address(&pci, COMMAND), command & !BUS_MASTER);
+            stopped += 1;
+        }
+    });
+    stopped
+}
+
+/// Whether a function of `class` keeps the bus mastering the firmware left: the IOMMU, which
+/// reads its own tables, a USB controller, through which the firmware may still emulate the
+/// PS/2 keyboard that `input` reads, and, while the boot `framebuffer` is shown, a display
+/// controller, which may scan it out of memory.
+const fn keeps_dma(class: u16, framebuffer: bool) -> bool {
+    class == IOMMU_CLASS || class == USB_CLASS || framebuffer && is_display(class)
+}
+
+#[must_use]
+pub const fn is_display(class: u16) -> bool {
+    class >> 8 == DISPLAY_CLASS
+}
+
+/// Visits every function on segment 0. With `past_gaps` a multi-function device's functions
+/// after a missing one are visited too; without it the scan stops at the gap, as drivers are
+/// offered today.
+fn each_function<P: Platform>(
+    platform: &mut P,
+    past_gaps: bool,
+    mut found: impl FnMut(&mut P, Pci),
+) {
     for bus in 0..=u8::MAX {
         for device in 0..32 {
             let mut functions = 1;
@@ -88,22 +134,24 @@ pub fn enumerate(platform: &mut impl Platform) -> Vec<Pci> {
                     id: 0,
                     class: 0,
                 };
+                function += 1;
                 let [vendor, id] = split(read(platform, &pci, ID));
+                if vendor == ABSENT && past_gaps {
+                    continue;
+                }
                 if vendor == ABSENT {
                     break;
                 }
-                if function == 0 && read(platform, &pci, HEADER) & MULTIFUNCTION != 0 {
+                if pci.function == 0 && read(platform, &pci, HEADER) & MULTIFUNCTION != 0 {
                     functions = 8;
                 }
                 pci.vendor = vendor;
                 pci.id = id;
                 pci.class = split(read(platform, &pci, CLASS))[1];
-                found.push(pci);
-                function += 1;
+                found(platform, pci);
             }
         }
     }
-    found
 }
 
 pub fn claim_io(platform: &mut impl Platform, pci: &Pci) -> Option<(u16, u16)> {
