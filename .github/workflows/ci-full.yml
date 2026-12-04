@@ -1,18 +1,15 @@
 # GitHub-hosted runner (free and unlimited in a public repository), with KVM.
 # See docs/runner.md.
 #
-# The stages of `cargo xtask ci-full` run as parallel jobs. On pull requests,
-# lint and host tests are left to ci-fast and each crate's Kani proofs run
-# only when something they build from changed; the merge queue, pushes to
-# main, the nightly schedule and manual runs prove everything. A pull request
-# that changes only Markdown files skips every job but the summary, except in
-# the merge queue. The `ci-full` job sums up and
-# always reports, so it can stay a required check.
+# The stages of `cargo xtask ci-full` run as parallel jobs. Pull requests run
+# only the boot scenarios, and none when they change only Markdown files; the
+# merge queue tests every pull request in full on top of main before it
+# merges, so main gets no run of its own. The nightly schedule saves the
+# caches that the other runs read. The `ci-full` job sums up and always
+# reports, so it can stay a required check.
 name: ci-full
 
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
   merge_group:
@@ -29,8 +26,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # Pull requests and the merge queue read the caches that main saves and save
-  # none of their own.
+  # Pull requests and the merge queue read the caches that the nightly
+  # schedule saves on main and save none of their own.
   SAVE_CACHE: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
 
 jobs:
@@ -103,8 +100,7 @@ jobs:
           ADKOS_REQUIRE_TOOLS: "1"
 
   coverage:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -120,8 +116,7 @@ jobs:
 
   miri:
     name: miri (${{ matrix.shard }}/${{ strategy.job-total }})
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -144,8 +139,7 @@ jobs:
           SHARDS: ${{ strategy.job-total }}
 
   loom:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -160,8 +154,7 @@ jobs:
       - run: cargo xtask loom
 
   timing:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -176,8 +169,7 @@ jobs:
       - run: cargo xtask timing
 
   fuzz:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -204,8 +196,7 @@ jobs:
           if-no-files-found: ignore
 
   kani:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: github.event_name != 'pull_request'
     name: kani (${{ matrix.crate }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -218,21 +209,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The base branch, to find what a pull request changes.
-          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
       - uses: ./.github/actions/setup
         with:
           cache-key: ci-full-kani-${{ matrix.crate }}
           save-cache: ${{ env.SAVE_CACHE }}
           kani: "true"
           tools: ""
-      - if: github.event_name == 'pull_request'
-        run: cargo xtask verify "$CRATE" --since "origin/$BASE"
-        env:
-          CRATE: ${{ matrix.crate }}
-          BASE: ${{ github.base_ref }}
-      - if: github.event_name != 'pull_request'
-        run: cargo xtask verify "$CRATE"
+      - run: cargo xtask verify "$CRATE"
         env:
           CRATE: ${{ matrix.crate }}
 
