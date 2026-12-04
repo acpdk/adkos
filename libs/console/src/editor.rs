@@ -66,6 +66,7 @@ pub struct Editor {
     keys: Keys,
     history: History,
     back: usize,
+    changed: Option<usize>,
 }
 
 impl Default for Editor {
@@ -89,6 +90,7 @@ impl Editor {
                 next: 0,
             },
             back: 0,
+            changed: None,
         }
     }
 
@@ -123,8 +125,12 @@ impl Editor {
             (Keys::Text, b' '..=b'~') => self.insert(key),
             _ => {}
         }
-        if self.keys == Keys::Text {
-            self.show(cursor, len, echo);
+        if let Some(from) = self.changed.take() {
+            self.redraw(cursor, len, from, echo);
+        } else if self.cursor > cursor {
+            move_cursor(echo, self.cursor - cursor, b'C');
+        } else {
+            move_cursor(echo, cursor - self.cursor, b'D');
         }
         false
     }
@@ -158,12 +164,14 @@ impl Editor {
         self.text
             .copy_within(self.cursor..self.len, self.cursor + 1);
         self.text[self.cursor] = key;
+        self.mark(self.cursor);
         (self.len, self.cursor) = (self.len + 1, self.cursor + 1);
     }
 
     fn remove(&mut self) {
         self.text
             .copy_within(self.cursor + 1..self.len, self.cursor);
+        self.mark(self.cursor);
         self.len -= 1;
     }
 
@@ -180,14 +188,20 @@ impl Editor {
         };
         self.text[..line.len()].copy_from_slice(line);
         (self.len, self.cursor, self.back) = (line.len(), line.len(), back);
+        self.mark(0);
     }
 
-    /// Redraws the line from its start, where the cursor was at `cursor` in
-    /// a line `len` long, blanks what the old line had past the new end, and
-    /// leaves the cursor at its new place.
-    fn show(&self, cursor: usize, len: usize, echo: &mut impl FnMut(&[u8])) {
-        move_cursor(echo, cursor, b'D');
-        echo(self.line());
+    /// Notes that the text changed from `index` on.
+    fn mark(&mut self, index: usize) {
+        self.changed = Some(self.changed.map_or(index, |changed| changed.min(index)));
+    }
+
+    /// Redraws the line from `from`, where the text changed, when the cursor
+    /// was at `cursor` in a line `len` long: blanks what the old line had past
+    /// the new end and leaves the cursor at its new place.
+    fn redraw(&self, cursor: usize, len: usize, from: usize, echo: &mut impl FnMut(&[u8])) {
+        move_cursor(echo, cursor - from, b'D');
+        echo(&self.text[from..self.len]);
         let blank = len.saturating_sub(self.len);
         echo(&BLANKS[..blank]);
         move_cursor(echo, self.len + blank - self.cursor, b'D');

@@ -201,3 +201,17 @@ fn other_sequences_are_ignored_whole() {
     type_keys(&mut editor, b"ab\x1b[1;5Cc\x1bOD\x1b[12~d\x1b[B", 20);
     assert_eq!(editor.line(), b"abdc");
 }
+
+#[test]
+fn the_echo_redraws_only_what_changed() {
+    let mut editor = super::Editor::new();
+    let mut echo = Vec::new();
+    for &key in b"abc\x1b[D" {
+        echo.clear();
+        editor.key(key, &mut |bytes| echo.extend_from_slice(bytes));
+    }
+    assert_eq!(echo, b"\x1b[1D");
+    echo.clear();
+    editor.key(b'x', &mut |bytes| echo.extend_from_slice(bytes));
+    assert_eq!(echo, b"xc\x1b[1D");
+}
