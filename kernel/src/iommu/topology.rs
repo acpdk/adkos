@@ -84,13 +84,11 @@ fn parent(bus: u16, bridges: &[Bridge]) -> Result<Option<&Bridge>, ()> {
     let mut parents = bridges
         .iter()
         .filter(|bridge| u16::from(bridge.secondary) == bus);
-    let Some(parent) = parents.next() else {
-        return Ok(None);
-    };
-    if parents.next().is_some() || parent.source >> 8 >= bus {
-        return Err(());
+    match (parents.next(), parents.next()) {
+        (None, _) => Ok(None),
+        (Some(parent), None) if parent.source >> 8 < bus => Ok(Some(parent)),
+        _ => Err(()),
     }
-    Ok(Some(parent))
 }
 
 /// Returns the requester IDs other than `source` that the device's DMA may carry when it reaches
