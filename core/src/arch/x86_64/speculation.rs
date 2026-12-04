@@ -170,14 +170,10 @@ static SERIALIZE_LFENCE: AtomicBool = AtomicBool::new(false);
 /// Whether user code can steer the kernel's returns: 0 no, 1 IBPB on entry
 /// prevents it, 2 yes.
 static RETURNS: AtomicU8 = AtomicU8::new(0);
-/// What user code could still use to read the kernel: 0 nothing, 1 indirect
-/// branches, 2 returns, 3 CPU buffers.
-static LEFT_OPEN: AtomicU8 = AtomicU8::new(0);
 
 /// Decides on the boot processor what every CPU applies, so all of them agree.
 pub(super) fn detect() {
-    let report = report();
-    let mitigations = Mitigations::for_cpu(report);
+    let mitigations = Mitigations::for_cpu(report());
     let restriction = match mitigations.branch_restriction {
         BranchRestriction::Missing => 0,
         BranchRestriction::Enhanced => 1,
@@ -225,28 +221,17 @@ pub(super) fn detect() {
         _ => 2,
     };
     RETURNS.store(returns, Ordering::Relaxed);
-    let exposure = if report.emulated {
-        None
-    } else {
-        mitigations.left_open(ibpb)
-    };
-    let left_open = match exposure {
-        None => 0,
-        Some(Exposure::IndirectBranches) => 1,
-        Some(Exposure::Returns) => 2,
-        Some(Exposure::Buffers) => 3,
-    };
-    LEFT_OPEN.store(left_open, Ordering::Relaxed);
 }
 
 /// What user code could still use to read the kernel on this machine, if
 /// anything; the kernel must then run no user code.
 pub fn left_open() -> Option<Exposure> {
-    match LEFT_OPEN.load(Ordering::Relaxed) {
-        1 => Some(Exposure::IndirectBranches),
-        2 => Some(Exposure::Returns),
-        3 => Some(Exposure::Buffers),
-        _ => None,
+    let report = report();
+    let entry_ibpb = ENTRY_WORK.load(Ordering::Relaxed) & ENTRY_IBPB != 0;
+    if report.emulated {
+        None
+    } else {
+        Mitigations::for_cpu(report).left_open(entry_ibpb)
     }
 }
 
