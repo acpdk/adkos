@@ -2,7 +2,8 @@ use alloc::vec::Vec;
 use core::arch::global_asm;
 use core::sync::atomic::Ordering;
 
-use super::gdt::{USER_CODE, USER_DATA, kernel_stack_slot};
+use super::gdt::{USER_CODE, USER_DATA};
+use super::trampoline::thread_top_slot;
 use super::{
     ADDRESS, HUGE, KERNEL_ROOT, LOWER_HALF_ENTRIES, NOT_PRESENT, PRESENT, USER, WRITABLE,
     entry as table_entry, leaf, no_execute, root_table, table,
@@ -28,6 +29,9 @@ global_asm!(
     "push r15",
     "mov [rdi], rsp",
     "mov [rsi], rsp",
+    "and rsp, -16",
+    "push rsi",
+    "push 0",
     "push {data}",
     "push rcx",
     "push {flags}",
@@ -48,8 +52,7 @@ global_asm!(
     "xor r13d, r13d",
     "xor r14d, r14d",
     "xor r15d, r15d",
-    super::speculation::exit_barrier!(),
-    "iretq",
+    super::trampoline::return_to_user!(),
     ".global adkos_leave_user",
     "adkos_leave_user:",
     "mov rsp, rdi",
@@ -62,6 +65,7 @@ global_asm!(
     "ret",
     ".global adkos_syscall_stub",
     "adkos_syscall_stub:",
+    super::trampoline::enter_from_user!("8"),
     super::speculation::entry_barrier!("8"),
     "push rcx", "push rdx", "push rsi", "push rdi",
     "push r8", "push r9", "push r10", "push r11",
@@ -78,8 +82,7 @@ global_asm!(
     "add rsp, 8",
     "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rdi", "pop rsi", "pop rdx", "pop rcx",
-    super::speculation::exit_barrier!(),
-    "iretq",
+    super::trampoline::return_to_user!(),
     data = const USER_DATA,
     code = const USER_CODE,
     flags = const USER_FLAGS,
@@ -98,7 +101,7 @@ unsafe extern "sysv64" {
 }
 
 pub unsafe fn enter_user(saved: *mut u64, entry: u64, stack: u64, argument: u64) {
-    let slot = kernel_stack_slot(super::cpu());
+    let slot = thread_top_slot(super::cpu());
     // SAFETY: the caller keeps interrupts disabled, loads the process root and keeps `saved` alive until `leave_user`.
     unsafe { adkos_enter_user(saved, slot, entry, stack, argument) }
 }
@@ -121,11 +124,6 @@ pub fn set_root(root: u64) {
             super::speculation::barrier();
         }
     }
-}
-
-pub fn set_kernel_stack(cpu: usize, top: u64) {
-    // SAFETY: the slot belongs to this CPU's task state and is written with interrupts disabled.
-    unsafe { kernel_stack_slot(cpu).write_unaligned(top) };
 }
 
 #[derive(Debug)]
