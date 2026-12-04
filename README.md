@@ -140,7 +140,7 @@ scenario is; `ADKOS_REQUIRE_TOOLS=1`, which CI sets,
 makes a missing or old tool fail instead. Scenarios that need a CPU feature the host
 lacks are still skipped. Run
 `cargo xtask` with no command to list them all, including `lint`, `verify`
-(Kani), `deny`, `miri`, `loom`, `timing`, `sanitize`, `kasan`, `coverage`, `fuzz`, `mutants` and
+(Kani), `deny`, `unused`, `miri`, `loom`, `timing`, `sanitize`, `kasan`, `coverage`, `fuzz`, `mutants` and
 `semver`; `build --kasan` and `run --kasan` build or boot the kernel under KASAN.
 
 ## Continuous integration
