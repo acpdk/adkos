@@ -239,25 +239,19 @@ impl Machine {
         })
     }
 
-    /// The options, with QEMU's default CPU named when none is. Under KVM a
-    /// `qemu64` guest runs on the host's CPU, which speculates, so it also
-    /// gets IBRS and IBPB (`spec-ctrl`) and VERW that clears buffers
-    /// (`md-clear`), without which the kernel runs no programs; a model that removes them keeps them removed. TCG does not
-    /// speculate and lacks the feature. `max` passes the host's CPUID
-    /// through, so on a Zen 3 or 4 host whose KVM hides `SBPB` and
-    /// `IBPB_BRTYPE` its scenarios stop before the first program.
+    /// The options, with QEMU's default CPU named when none is, and the CPU
+    /// model adjusted under KVM, where the guest runs on the host's CPU,
+    /// which speculates: see `cpu_for_kvm`.
     fn options_for_accelerator(&self) -> Vec<String> {
         let mut options: Vec<String> = self.options.iter().map(|&o| o.to_owned()).collect();
         if !self.options.contains(&"-cpu") {
             options.extend(["-cpu".to_owned(), "qemu64".to_owned()]);
         }
         if accelerator() == "kvm" {
+            let controls = host_has_branch_controls();
             for pair in options.chunks_exact_mut(2) {
-                if pair[0] == "-cpu"
-                    && pair[1].starts_with("qemu64")
-                    && !pair[1].contains("-spec-ctrl")
-                {
-                    pair[1].push_str(",+spec-ctrl,+md-clear");
+                if pair[0] == "-cpu" {
+                    pair[1] = cpu_for_kvm(&pair[1], controls);
                 }
             }
         }
@@ -403,6 +397,32 @@ fn free_port(free: impl Fn(u16) -> bool) -> Result<u16> {
         .map(|_| NEXT.fetch_add(1, Ordering::Relaxed))
         .find(|&port| free(port))
         .ok_or_else(|| "no free host port".into())
+}
+
+/// A `qemu64` model gets IBRS and IBPB (`spec-ctrl`) and VERW that clears
+/// buffers (`md-clear`), without which the kernel runs no programs. On a
+/// host whose own hypervisor gives it none, the guest cannot be protected,
+/// so it reports QEMU's emulator signature instead (a Hyper-V vendor id),
+/// and the kernel, which trusts its hypervisor, runs it as it runs TCG. A
+/// model that removes the controls or the hypervisor bit is left as it is.
+fn cpu_for_kvm(model: &str, host_has_controls: bool) -> String {
+    if model.contains("-spec-ctrl") || model.contains("-hypervisor") {
+        model.to_owned()
+    } else if !host_has_controls {
+        format!("{model},hv-relaxed,hv-vendor-id=TCGTCGTCGTCG")
+    } else if model.starts_with("qemu64") {
+        format!("{model},+spec-ctrl,+md-clear")
+    } else {
+        model.to_owned()
+    }
+}
+
+fn host_has_branch_controls() -> bool {
+    fs::read_to_string("/proc/cpuinfo").is_ok_and(|info| {
+        info.lines()
+            .find(|line| line.starts_with("flags"))
+            .is_some_and(|flags| flags.split_whitespace().any(|flag| flag == "ibpb"))
+    })
 }
 
 fn accelerator() -> &'static str {
