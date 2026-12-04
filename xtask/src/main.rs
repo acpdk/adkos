@@ -34,7 +34,8 @@ commands:
              nightly rust-src component); `--kasan` builds or runs it alone
   idl        generate libs/proto from the protocols in idl/; `idl --check`
              only fails if the generated code is out of date
-  lint       check formatting and run clippy for every target
+  lint       check formatting, run clippy and build the documentation of
+             every target, with warnings as errors
   size       fail if the kernel's lines or the unsafe sites exceed their budget
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>` proves
              one crate
@@ -47,7 +48,7 @@ commands:
   fuzz-short the short fuzz of ci-full: ten seconds per parser
   mutants    find parser and handle changes that no test notices (needs cargo-mutants)
   loom       explore every interleaving of the shared-memory ring under Loom
-  timing     check in a release build that AES and P-256 ECDH take the same time for every key, block and secret
+  timing     check in a release build that every primitive that handles a secret takes the same time for every input
   sanitize   host unit tests under AddressSanitizer and ThreadSanitizer (needs
              the nightly rust-src component)
   semver     fail if the public API of the app library or the protocols breaks
@@ -244,26 +245,33 @@ fn prove(crate_path: &str) -> Result {
 
 fn lint() -> Result {
     run(build::cargo().args(["fmt", "--all", "--check"]))?;
-    let host_packages = build::HOST_PACKAGES
+    let host_packages: Vec<&str> = build::HOST_PACKAGES
         .iter()
-        .flat_map(|package| ["--package", package]);
+        .flat_map(|package| ["--package", package])
+        .collect();
     run(build::cargo()
         .args(["clippy", "--all-targets", "--all-features"])
-        .args(host_packages)
+        .args(&host_packages)
         .args(["--", "-D", "warnings"]))?;
+    run(documentation().arg("--all-features").args(&host_packages))?;
     for (package, target) in build::TARGET_PACKAGES {
-        run(build::cargo().args([
-            "clippy",
-            "--package",
-            package,
-            "--target",
-            target,
-            "--",
-            "-D",
-            "warnings",
-        ]))?;
+        let package_and_target = ["--package", package, "--target", target];
+        run(build::cargo()
+            .arg("clippy")
+            .args(package_and_target)
+            .args(["--", "-D", "warnings"]))?;
+        run(documentation().args(package_and_target))?;
     }
     Ok(())
+}
+
+/// `cargo doc` that fails on a broken link or malformed doc comment, private
+/// items included.
+fn documentation() -> Command {
+    let mut doc = build::cargo();
+    doc.args(["doc", "--no-deps", "--document-private-items"])
+        .env("RUSTDOCFLAGS", "-D warnings");
+    doc
 }
 
 fn deny() -> Result {
