@@ -411,9 +411,9 @@ const AHCI_BAR: u8 = 0x24;
 const KEYBOARD_PORTS: (u16, u16) = (0x60, 5);
 const SERIAL_PORTS: (u16, u16) = (0x3f8, 6);
 
-/// Splits the pages free at boot, less the kernel's reserve, between the
-/// services in `ids` by weight, so their budgets never add up to more than
-/// was free.
+/// Splits the pages free at boot, less the kernel's reserve and the kernel
+/// heap their quotas and records can take, between the services in `ids` by
+/// weight, so their budgets never add up to more than was free.
 fn service(free: u64, ids: &[u32], id: u32) -> process::Quota {
     let weight = |id| match id {
         SHELL => 8,
@@ -421,11 +421,20 @@ fn service(free: u64, ids: &[u32], id: u32) -> process::Quota {
         USERS => 2,
         _ => 1,
     };
+    let quota = |id| process::Quota {
+        programs: if id == SHELL { SERVICE.programs } else { 0 },
+        ..SERVICE
+    };
     let weights = ids.iter().map(|&id| weight(id)).sum::<u64>().max(1);
-    let spare = free.saturating_sub(process::RESERVE_PAGES);
+    let kernel = ids
+        .iter()
+        .map(|&id| process::kernel_pages(quota(id)))
+        .sum::<u64>();
+    let spare = free.saturating_sub(process::RESERVE_PAGES + kernel);
+    let spare = spare - spare.div_ceil(process::RECORDS_PER_PAGE + 1);
     process::Quota {
         pages: spare / weights * weight(id),
-        ..SERVICE
+        ..quota(id)
     }
 }
 
@@ -1441,12 +1450,22 @@ mod tests {
     #[test]
     fn boot_services_split_the_free_memory_past_the_reserve() {
         let ids = [SHELL, FILES, USERS, NET, INPUT];
-        let free = process::RESERVE_PAGES + 1600;
+        let alone = process::Quota {
+            programs: 0,
+            ..SERVICE
+        };
+        let kernel = process::RESERVE_PAGES
+            + process::kernel_pages(SERVICE)
+            + 4 * process::kernel_pages(alone);
+        let records = 1600 / process::RECORDS_PER_PAGE;
+        let free = kernel + 1600 + records;
         let pages = ids.map(|id| service(free, &ids, id).pages);
         assert_eq!(pages, [800, 400, 200, 100, 100]);
         assert_eq!(pages.iter().sum::<u64>(), 1600);
         assert_eq!(service(free, &ids, SHELL).handles, SERVICE.handles);
-        assert_eq!(service(process::RESERVE_PAGES, &ids, SHELL).pages, 0);
+        assert_eq!(service(free, &ids, SHELL).programs, SERVICE.programs);
+        assert_eq!(service(free, &ids, FILES).programs, 0);
+        assert_eq!(service(kernel, &ids, SHELL).pages, 0);
     }
 
     #[test]

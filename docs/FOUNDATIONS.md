@@ -52,7 +52,7 @@ what works and where they fall short.
 
 ## Principles
 
-- **Solidity before features.** No stage of the [roadmap](roadmap.md#roadmap) after the first starts while the base has a critical fragility. Every shortcut or fixed limit is recorded in [Known debt](debt.md#known-debt); critical entries are closed before new features are added, and the rest carry the reason and the stage that removes them. Work counts as done only with tests, boot scenarios and the audit; otherwise it is started.
+- **Solidity before features.** No stage of the [roadmap](roadmap.md#roadmap) after the first starts while the base has a critical fragility. Every shortcut or fixed limit is recorded in [Known debt](debt.md#known-debt); critical entries are closed before new features are added, and the rest carry the reason and the stage that removes them. Work counts as done only with tests, boot scenarios and the review; otherwise it is started.
 - **Maximum result with minimum code, well organized.** Every part must earn its place; one general mechanism beats many special cases.
 - **Small, maintainable and scalable code.** The code stays as small as it can while staying clear:
   - *Size budget.* The kernel's lines (`core` and `kernel`, without tests, proofs or comments) and the `unsafe` sites in `boot`, `core`, `kernel`, `libs`, `user` and `fuzz` have a limit checked by `cargo xtask size` in `ci-fast`. A pull request that needs more raises the limit in `xtask/src/size.rs` and says why.
@@ -122,8 +122,8 @@ adkos/
 - W^X everywhere: no page is writable and executable at once, in the kernel and in user space.
 - ASLR for user space; KASLR for the kernel: the loader places the image at a random 2 MiB step inside 1 GiB and the physical window at a random 1 GiB step using RDRAND, applies the image's relocations and maps them read-only; the kernel places its heap, stacks and register pages at random 2 MiB steps.
 - Process isolation by address space, capabilities and the IOMMU; no ambient authority. The IOMMU is only a boundary when nothing goes around it: every IOTLB invalidation completes before a frame is reused, devices get no address translation service (ATS), and devices that can reach each other without the IOMMU (no PCIe access control services, ACS, on the path between them) share one domain and one driver ([Thunderclap](https://www.ndss-symposium.org/ndss-paper/thunderclap/)). (started: invalidations are waited for and checked, VT-d units flush their write buffer first and drain DMA when they can, and ATS is never enabled; a domain that cannot be cleared keeps its frames out of use; devices that may reach each other without the IOMMU share a group of which only the first isolated gets DMA, and the others are turned off, until the kernel reads ACS, roadmap item 4.)
-- Control flow protected in hardware where the CPU has it: CET shadow stacks and indirect branch tracking on `x86_64`, pointer authentication and branch target identification on `aarch64`, in the kernel and in user space, for the `unsafe` core and the assembly that Rust does not cover (planned: roadmap items 12 and 26).
-- Time protection between domains of different trust: besides the transient execution mitigations, the last-level cache is partitioned (Intel CAT or page colours) and core state is flushed on a switch between them, so one cannot time the other through shared caches ([time protection](https://arxiv.org/abs/1810.05345)) (planned: roadmap item 17).
+- Control flow protected in hardware where the CPU has it: CET shadow stacks and indirect branch tracking on `x86_64`, pointer authentication and branch target identification on `aarch64`, in the kernel and in user space, for the `unsafe` core and the assembly that Rust does not cover (planned: roadmap items 12 and 25).
+- Time protection between domains of different trust: besides the transient execution mitigations, the last-level cache is partitioned (Intel CAT or page colours) and core state is flushed on a switch between them, so one cannot time the other through shared caches ([time protection](https://arxiv.org/abs/1810.05345)) (planned: roadmap item 16).
 - Secrets and keys are kernel objects reached only through handles with explicit rights, never stored in plain files; a key service arrives with the drivers that need it.
 - Signed boot first: the loader verifies every image before running it, with a hybrid signature (ML-DSA-65 + Ed25519, plus SLH-DSA for the root of trust), and measures each stage into the TPM. (started: a root key, which adds SLH-DSA-SHAKE-192s to the hybrid pair, signs a versioned list of boot and program keys with revocations, checked by the loader against a version kept in a boot-only UEFI variable; the images are signed with a release record, a base version and a security floor, and the loader refuses any version below the highest floor seen.)
 - Users are encrypted by default: each user key combines Argon2id over the password with a key sealed in the TPM to the measured boot, so a stolen disk or an offline brute force gets nothing. Each file has its own key wrapped by the user key, with protection classes such as "only while the session is open"; erasing a file destroys its key. Disks use AES-256-XTS, or Adiantum on CPUs without AES instructions. (started: the loader measures its root key into PCR 12; `users` seals a machine secret to PCRs 12 and 15 through the TPM FIFO or CRB interface and caps PCR 15 after unsealing it; the file system is encrypted with AES-256-XTS under a random key that opens only with the TPM and a disk password, a server's generated secret or a printed recovery code, typed at boot; user keys combine it with Argon2id, passwords can change, attempts are rate-limited and every file has its own sealed key; files are sealed in the "only while unlocked" class with `set` or the "after first unlock" class with `set --keep`, whose key stays until the user is removed or the system restarts; a recovery key shown once on the console, wrapped like the password and bound to the machine, resets the password; CRB TPMs whose buffers lie outside the register page, such as AMD firmware TPMs, and FIDO2 pending).
@@ -150,7 +150,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 - **One official UI toolkit in Rust**, declarative and adaptive, with touch, accessibility and localization from the start. The compositor isolates windows: no app sees another's screen contents or input.
 - **Signed, self-contained packages** installed atomically with rollback and delta updates (blobs addressed by hash), each with its own storage; an update never gains a capability without asking the user ([updates](updates.md)). Several signed sources and sideloading with a warning, not one mandatory store.
 - **One minimal tool, `adk`**, built on cargo rather than replacing it: `new` with templates, `build`, `test`, `run` (in a host simulator or QEMU) and `sign`, with errors that name the manifest line to change ([developing](developers.md)).
-- **Left out on purpose**: a POSIX or C ABI as the native base (a minimal POSIX API may come as an optional capsule, item 27 of the [roadmap](roadmap.md#roadmap)), `fork` and signals, environment variables as global configuration, root and setuid, shared global libraries, a global registry, global screen and input access, unbounded background work, and `unsafe` in apps without justification.
+- **Left out on purpose**: a POSIX or C ABI as the native base (a minimal POSIX API may come as an optional capsule, item 26 of the [roadmap](roadmap.md#roadmap)), `fork` and signals, environment variables as global configuration, root and setuid, shared global libraries, a global registry, global screen and input access, unbounded background work, and `unsafe` in apps without justification.
 
 ## Quality and verification
 
@@ -158,49 +158,33 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 - Fuzzing, Kani proofs, Miri, property tests, an exhaustive test of channel collection, a 96 % line coverage floor, mutation testing and the other tools in [What each tool covers](#what-each-tool-covers), run in the CI tiers of the README. The plan for deeper proofs is roadmap item 13.
 - Benchmarks for syscall latency, context switch and I/O, tracked over time, are planned as step 1 of the [performance path](architecture.md#performance-path).
 - Every pull request is small, has one goal and brings its own documentation.
-  Before it merges, it is audited in the same pull request, and the pull
-  request summarizes what the audit found. A fresh agent does the audit,
-  seeing only the code and not the author's reasoning, so it does not confirm
-  the author's mistakes. The audit looks for bugs, design flaws and bad
-  practices and fixes them; checks that a person can follow the code (clear
-  names, short functions, a simple structure, no needless tricks); looks for
-  ways to make the code smaller, and for performance and security improvements, and applies them;
-  asks of every change whether it will have to be removed later (then it is
-  not added, unless it is recorded in Known debt with the reason and the stage
-  that removes it) and whether it makes building on the base easier or harder
-  (an interface that is hard to use, or a missing document or example, is
-  fixed before the merge);
-  and removes every comment except documentation (`///` and `//!`) and the
-  `// SAFETY:` comments that `unsafe` code really needs, kept short. It applies only what is viable and adds value
-  to the project, and does not repeat passes in a loop. Debt the pull request
-  adds (a shortcut, a fixed limit or a missing test) is fixed in it or
-  recorded in [Known debt](debt.md#known-debt) with the reason, and the pull request
-  does not merge without that entry; debt already recorded in code it touches
-  is fixed on the way when that is cheap.
-  The audit rejects any classical public-key algorithm (RSA, elliptic curves,
+  Before it merges it is reviewed in the same pull request, which says what
+  the review found. The review looks for bugs, design flaws and bad practices
+  and fixes them; checks that a person can follow the code (clear names, short
+  functions, a simple structure, no needless tricks); looks for ways to make
+  the code smaller, faster or safer; asks of every change whether it will have
+  to be removed later (then it is not added, unless it is recorded in Known
+  debt with the reason and the stage that removes it) and whether it makes
+  building on the base easier or harder (an interface that is hard to use, or
+  a missing document or example, is fixed before the merge); and keeps only
+  documentation comments (`///` and `//!`) and the short `// SAFETY:` comments
+  that `unsafe` code needs. Debt the pull request adds (a shortcut, a fixed
+  limit or a missing test) is fixed in it or recorded in
+  [Known debt](debt.md#known-debt) with the reason, and the pull request does
+  not merge without that entry; debt already recorded in code it touches is
+  fixed on the way when that is cheap.
+  The review rejects any classical public-key algorithm (RSA, elliptic curves,
   finite-field Diffie-Hellman) that protects something alone, any key under
   256 bits that guards secrecy or integrity and any new hash under 384 bits,
   unless external hardware fixes it and another factor covers it.
-- An attacker review runs every week on `main` and on every pull request that touches the trusted core, the services or a parser of untrusted input: a fresh agent that sees only the code tries to break isolation, capabilities, quotas, parsers and the chain of trust, and a finding counts only with a reproducer that fails ([attacker review](attacker.md)).
+- Changes to the trusted core, the services, a parser of untrusted input or
+  code that guards a secret also get a security review that tries to break isolation, capabilities,
+  quotas, parsers and the chain of trust. A finding counts only with a
+  reproducer that fails, which stays as a regression test once it is fixed.
+- A pull request merges only when `ci-fast` and `ci-full` pass and its review
+  is clean.
 - Every stage of the [roadmap](roadmap.md#roadmap) ends with a full review of the known debt and the
   documentation; pull requests in between do not sweep the whole list.
-
-### How the work is done
-
-An AI working through agents writes the code, tests and documents; Ivan
-supervises. The work moves in small steps, he is kept informed, and it does
-not stop to wait for him.
-
-- At most three or four threads of work run in parallel, each in its own area
-  (kernel, CI, documentation, services). A branch takes in `main` before it
-  merges.
-- A pull request is squash-merged once `ci-fast` and `ci-full` pass and its
-  audit is clean. Ivan approves the merge when the work starts; he is asked
-  again only when it changes the principles, an on-disk or wire format, or a
-  design decision that cannot be undone.
-- Technical decisions inside the principles are taken by the thread and
-  summarized for Ivan. No shortcut that changes a principle is taken to move
-  faster.
 
 ### What each tool covers
 
@@ -210,11 +194,12 @@ not stop to wait for him.
 | Clippy, rustfmt | `ci-fast` | lints on the whole workspace; every `unsafe` block carries a `// SAFETY:` comment | whether that comment is true |
 | Host unit tests | `ci-fast` | the pure logic of the kernel, libraries and services, with a seeded fuzzer of 200,000 system calls | anything that needs the hardware |
 | `cargo deny` | `ci-fast` | licenses, advisories, duplicate versions and crate sources | the crates' own code |
+| `cargo machete` | `ci-fast` | no crate of the workspace, `fuzz/` or `loom/` declares a dependency it never names | a dependency named but not needed |
 | `cargo xtask semver` | `ci-fast` | the public API of the app library and the protocols does not break without a new version | wire compatibility, kept by [wire.md](wire.md) and API levels |
 | QEMU scenarios | `ci-full` | boot, drivers, services and isolation end to end on several emulated CPU models | real device timing, firmware bugs and real cycle counts |
 | Coverage | `ci-full` | a 96 % line floor for the host tests | whether the covered lines are checked well (mutation testing does) |
 | Miri | `ci-full` | undefined behaviour in the host tests of the kernel, the shared libraries and the user runtime | inline assembly, MMIO and live page tables; slow tests run shrunk (see [Known debt](debt.md)) |
-| Kani | `ci-full` (changed crates on pull requests, all on merges and at night) | bounded proofs of rings, parsers, the handle table, the `adkfs` journal (not the replay checks of sealed volumes) and shared memory release | unbounded state; channel collection is beyond CBMC, so an exhaustive test covers three channels |
+| Kani | `ci-full` | bounded proofs of rings, parsers, the handle table, the `adkfs` journal (not the replay checks of sealed volumes) and shared memory release | unbounded state; channel collection is beyond CBMC, so an exhaustive test covers three channels |
 | Fuzzing | `ci-full` short, `nightly` ten minutes per target | message headers, parsers, the wire decoder, rings against a queue model, and the block, file and socket services (`libs/serve`) fed any valid IDL message, against a model of the disk and files | code reached only on hardware |
 | Property tests (proptest) | host tests, a few cases; `nightly`, 200,000 | `adkfs` operations, on plain and sealed volumes, against a model of the tree, cut by a power loss at any write or flush, whole or torn, on a disk whose write cache lands any subset of the writes since the last flush; a second cut during the recovering mount, and cuts while formatting | a cache that lands a write the disk said was flushed |
 | Loom | `ci-full` | every interleaving of the shared-memory ring's producers and consumer in the C11 memory model | code outside the ring; the kernel's own locks |

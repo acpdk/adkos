@@ -21,7 +21,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 const USAGE: &str = "\
 usage: cargo xtask <command> [--release | --kasan]
-       cargo xtask verify [<crate> [--since <rev>]]
+       cargo xtask verify [<crate>]
        cargo xtask semver [--since <rev>]
        cargo xtask miri [--shard <n>/<count>]
 
@@ -37,9 +37,9 @@ commands:
   lint       check formatting and run clippy for every target
   size       fail if the kernel's lines or the unsafe sites exceed their budget
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>` proves
-             one crate, and `--since <rev>` skips it when nothing it builds
-             from changed since <rev>
+             one crate
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
+  unused     fail if a crate declares a dependency it never uses (needs cargo-machete)
   miri       run the kernel and library unit tests under Miri (needs the nightly miri component);
              `--shard <n>/<count>` runs only shard n (from 0) of count, for parallel runners
   coverage   fail if host unit tests reach fewer lines than before (needs cargo-llvm-cov)
@@ -53,7 +53,7 @@ commands:
   semver     fail if the public API of the app library or the protocols breaks
              without a new version, against where HEAD left <rev> (default
              origin/main; needs cargo-semver-checks)
-  ci-fast    idl --check, size, lint, deny and host unit tests: minutes, for every pull request
+  ci-fast    idl --check, size, lint, deny, unused and host unit tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug and release, coverage, miri,
              loom, timing, a short fuzz, then verify: for every merge
   ci         same as ci-full
@@ -79,11 +79,11 @@ fn execute(args: &[String]) -> Result {
     };
     let command = args.first().map(String::as_str);
     let mut shard = None;
-    let proofs = if command == Some("verify") {
-        Proofs::parse(&args[1..])?
+    let mut proved = None;
+    if command == Some("verify") {
+        proved = verified_crate(&args[1..])?;
     } else if command == Some("miri") {
         shard = Shard::parse(&args[1..])?;
-        Proofs::default()
     } else {
         let allowed = |arg: &str| {
             arg == "--release" || arg == "--kasan" || (command == Some("idl") && arg == "--check")
@@ -97,8 +97,7 @@ fn execute(args: &[String]) -> Result {
         if let Some(unknown) = options.iter().find(|arg| !allowed(arg)) {
             return Err(format!("unknown option {unknown}\n\n{USAGE}").into());
         }
-        Proofs::default()
-    };
+    }
     build::prepare_keys()?;
     match command {
         Some("build") => build::system(profile).map(|esp| println!("{}", esp.display())),
@@ -111,8 +110,9 @@ fn execute(args: &[String]) -> Result {
         Some("idl") => idl::run(&build::workspace(), args.iter().any(|arg| arg == "--check")),
         Some("lint") => lint(),
         Some("size") => size::check(&build::workspace()),
-        Some("verify") => proofs.verify(),
+        Some("verify") => verify(proved),
         Some("deny") => deny(),
+        Some("unused") => unused_dependencies(),
         Some("miri") => miri(shard),
         Some("coverage") => coverage(),
         Some("fuzz") => fuzz(60),
@@ -132,7 +132,7 @@ fn execute(args: &[String]) -> Result {
             loom()?;
             timing()?;
             fuzz(SHORT_FUZZ_SECONDS)?;
-            Proofs::default().verify()
+            verify(None)
         }
         Some("nightly") => {
             let fuzzed = fuzz(600);
@@ -154,6 +154,7 @@ fn ci_fast() -> Result {
     size::check(&build::workspace())?;
     lint()?;
     deny()?;
+    unused_dependencies()?;
     host_tests()
 }
 
@@ -185,74 +186,38 @@ const VERIFIED: [&str; 10] = [
     "kernel",
 ];
 
-/// Which crates `verify` proves.
-#[derive(Debug, Default)]
-struct Proofs {
-    /// One crate of `VERIFIED`, or all of them.
-    crate_path: Option<&'static str>,
-    /// Skip the crate when nothing it builds from changed since this revision.
-    since: Option<String>,
-}
-
-/// Files that change what every proof builds or how it runs.
-const AFFECTS_EVERY_PROOF: [&str; 5] = [
-    "Cargo.toml",
-    "Cargo.lock",
-    "rust-toolchain.toml",
-    ".cargo/",
-    "xtask/",
-];
-
-impl Proofs {
-    fn parse(options: &[String]) -> Result<Self> {
-        let mut proofs = Self::default();
-        let mut options = options.iter();
-        while let Some(option) = options.next() {
-            if option == "--since" {
-                let revision = options.next().ok_or("--since needs a revision")?;
-                proofs.since = Some(revision.clone());
-            } else if let Some(found) = VERIFIED.iter().find(|path| **path == option.as_str()) {
-                if proofs.crate_path.replace(found).is_some() {
-                    return Err("verify takes one crate".into());
-                }
-            } else {
-                return Err(format!(
+/// The crate that `verify <crate>` names, or `None` for every crate of
+/// `VERIFIED`.
+fn verified_crate(options: &[String]) -> Result<Option<&'static str>> {
+    match options {
+        [] => Ok(None),
+        [option] => VERIFIED
+            .iter()
+            .find(|path| **path == option.as_str())
+            .copied()
+            .map(Some)
+            .ok_or_else(|| {
+                format!(
                     "unknown option {option}; verify takes one of {}\n\n{USAGE}",
                     VERIFIED.join(", ")
                 )
-                .into());
-            }
-        }
-        if proofs.since.is_some() && proofs.crate_path.is_none() {
-            return Err("--since needs a crate".into());
-        }
-        Ok(proofs)
+                .into()
+            }),
+        _ => Err("verify takes one crate".into()),
     }
+}
 
-    fn verify(&self) -> Result {
-        let crates = if self.crate_path.is_some() {
-            self.crate_path.as_slice()
-        } else {
-            &VERIFIED
-        };
-        for crate_path in crates {
-            if let Some(since) = &self.since {
-                match changed_inputs(crate_path, since) {
-                    Ok(false) => {
-                        println!(
-                            "verify {crate_path}: nothing it builds from changed since {since}, skipped"
-                        );
-                        continue;
-                    }
-                    Ok(true) => {}
-                    // Prove rather than skip when the change set is unknown.
-                    Err(error) => println!("verify {crate_path}: {error}; proving anyway"),
-                }
-            }
-            prove(crate_path)?;
-        }
-        Ok(())
+/// Proves one crate of `VERIFIED`, or all of them.
+fn verify(crate_path: Option<&str>) -> Result {
+    let crates = if crate_path.is_some() {
+        crate_path.as_slice()
+    } else {
+        &VERIFIED
+    };
+    for crate_path in crates {
+        prove(crate_path)?;
     }
+    Ok(())
 }
 
 /// Every harness of the crate, in parallel: one CBMC per core. Parallel
@@ -271,69 +236,9 @@ fn prove(crate_path: &str) -> Result {
     ]);
     run(&mut kani).map_err(|error| {
         format!(
-            "{error}\nverify needs Kani: cargo install --locked kani-verifier && cargo kani setup"
+            "{error}\nif a tool is missing, verify needs Kani: cargo install --locked kani-verifier && cargo kani setup"
         )
         .into()
-    })
-}
-
-/// Whether a file that the crate's proofs build from changed since `since`:
-/// the crate itself, a workspace crate it depends on, or a shared input.
-fn changed_inputs(crate_path: &str, since: &str) -> Result<bool> {
-    let workspace = build::workspace();
-    let diff = Command::new("git")
-        .current_dir(&workspace)
-        .args(["diff", "--name-only", &format!("{since}...HEAD"), "--"])
-        .output()?;
-    if !diff.status.success() {
-        return Err(format!("git diff against {since} failed").into());
-    }
-    let tree = build::cargo()
-        .args(["tree", "--target", "all", "--manifest-path"])
-        .arg(workspace.join(crate_path).join("Cargo.toml"))
-        .args([
-            "--edges",
-            "normal,build,dev",
-            "--prefix",
-            "none",
-            "--format",
-            "{p}",
-        ])
-        .output()?;
-    if !tree.status.success() {
-        return Err("cargo tree failed".into());
-    }
-    let workspace = workspace.to_string_lossy();
-    let inputs = local_dependencies(&String::from_utf8_lossy(&tree.stdout), &workspace);
-    Ok(touches(
-        String::from_utf8_lossy(&diff.stdout).lines(),
-        &inputs,
-    ))
-}
-
-/// The workspace-relative directories, with a trailing slash, of the path
-/// packages in `cargo tree --format {p}` output, such as
-/// `adkos-ring v0.1.0 (<workspace>/libs/ring)`.
-fn local_dependencies(tree: &str, workspace: &str) -> Vec<String> {
-    let mut directories: Vec<String> = tree
-        .lines()
-        .filter_map(|line| line.split_once(" (")?.1.split_once(')'))
-        .filter_map(|(path, _)| path.strip_prefix(workspace)?.strip_prefix('/'))
-        .map(|path| format!("{}/", path.trim_end_matches('/')))
-        .collect();
-    directories.sort();
-    directories.dedup();
-    directories
-}
-
-/// Whether one of the `changed` files lies in one of the `inputs`
-/// directories or is one of `AFFECTS_EVERY_PROOF`.
-fn touches<'a>(changed: impl IntoIterator<Item = &'a str>, inputs: &[String]) -> bool {
-    changed.into_iter().any(|file| {
-        AFFECTS_EVERY_PROOF
-            .iter()
-            .any(|shared| file == *shared || (shared.ends_with('/') && file.starts_with(shared)))
-            || inputs.iter().any(|input| file.starts_with(input.as_str()))
     })
 }
 
@@ -366,10 +271,19 @@ fn deny() -> Result {
     // fuzz/ and loom/ are workspaces of their own; this same deny.toml applies.
     for manifest in ["fuzz/Cargo.toml", "loom/Cargo.toml"] {
         run(build::cargo().args(["deny", "--manifest-path", manifest, "check"])).map_err(
-            |error| format!("{error}\ndeny needs cargo-deny: cargo install --locked cargo-deny"),
+            |error| format!("{error}\nif a tool is missing, deny needs cargo-deny: cargo install --locked cargo-deny"),
         )?;
     }
     Ok(())
+}
+
+/// Reads every manifest under the workspace, fuzz/ and loom/ included.
+fn unused_dependencies() -> Result {
+    let mut machete = Command::new("cargo-machete");
+    machete.current_dir(build::workspace());
+    run(&mut machete).map_err(|error| {
+        format!("{error}\nif a tool is missing, unused needs cargo-machete: cargo install --locked cargo-machete").into()
+    })
 }
 
 /// Loom runs on the stable toolchain, in its own workspace; optimised, since
@@ -427,7 +341,7 @@ fn sanitize() -> Result {
             );
         run(&mut test).map_err(|error| {
             format!(
-                "{error}\nsanitize needs: rustup toolchain install {toolchain} --component rust-src"
+                "{error}\nif a tool is missing, sanitize needs: rustup toolchain install {toolchain} --component rust-src"
             )
         })?;
     }
@@ -561,7 +475,7 @@ fn miri(shard: Option<Shard>) -> Result {
     build.args(["miri", "test", "--no-run"]).args(packages);
     if let Err(error) = run(&mut build) {
         return Err(format!(
-            "{error}\nmiri needs: rustup toolchain install {toolchain} --component miri"
+            "{error}\nif a tool is missing, miri needs: rustup toolchain install {toolchain} --component miri"
         )
         .into());
     }
@@ -608,7 +522,7 @@ fn coverage() -> Result {
         .arg(COVERAGE_FLOOR)
         .args(packages))
     .map_err(|error| {
-        format!("{error}\ncoverage needs cargo-llvm-cov: cargo install --locked cargo-llvm-cov")
+        format!("{error}\nif a tool is missing, coverage needs cargo-llvm-cov: cargo install --locked cargo-llvm-cov")
             .into()
     })
 }
@@ -653,7 +567,7 @@ fn fuzz(seconds: u32) -> Result {
         fuzz.args(["fuzz", "run", "--target", &host, target, "--"])
             .arg(format!("-max_total_time={seconds}"));
         run(&mut fuzz).map_err(|error| {
-            format!("{error}\nfuzz needs: cargo install --locked cargo-fuzz && rustup toolchain install {toolchain}")
+            format!("{error}\nif a tool is missing, fuzz needs: cargo install --locked cargo-fuzz && rustup toolchain install {toolchain}")
         })?;
     }
     Ok(())
@@ -691,7 +605,7 @@ fn semver(options: &[String]) -> Result {
     }
     run(&mut check).map_err(|error| {
         format!(
-            "{error}\nsemver needs cargo-semver-checks: cargo install --locked cargo-semver-checks"
+            "{error}\nif a tool is missing, semver needs cargo-semver-checks: cargo install --locked cargo-semver-checks"
         )
         .into()
     })
@@ -707,7 +621,7 @@ fn long_properties() -> Result {
 /// Which files are mutated is set in `.cargo/mutants.toml`.
 fn mutants() -> Result {
     run(build::cargo().arg("mutants")).map_err(|error| {
-        format!("{error}\nmutants needs cargo-mutants: cargo install --locked cargo-mutants").into()
+        format!("{error}\nif a tool is missing, mutants needs cargo-mutants: cargo install --locked cargo-mutants").into()
     })
 }
 
@@ -757,48 +671,17 @@ mod tests {
     }
 
     #[test]
-    fn verify_takes_a_known_crate_and_a_revision() -> Result {
-        let proofs = Proofs::parse(&options("libs/net --since origin/main"))?;
-        assert_eq!(proofs.crate_path, Some("libs/net"));
-        assert_eq!(proofs.since.as_deref(), Some("origin/main"));
-        assert!(Proofs::parse(&[])?.crate_path.is_none());
+    fn verify_takes_a_known_crate() -> Result {
+        assert_eq!(verified_crate(&options("libs/net"))?, Some("libs/net"));
+        assert_eq!(verified_crate(&[])?, None);
         Ok(())
     }
 
     #[test]
-    fn verify_refuses_unknown_crates_and_dangling_options() {
-        for bad in [
-            "libs/nope",
-            "libs/net libs/ring",
-            "--since",
-            "--since main",
-            "--release",
-        ] {
-            assert!(Proofs::parse(&options(bad)).is_err(), "{bad}");
+    fn verify_refuses_unknown_crates_and_options() {
+        for bad in ["libs/nope", "libs/net libs/ring", "--since", "--release"] {
+            assert!(verified_crate(&options(bad)).is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    fn local_dependencies_are_the_workspace_paths_in_the_tree() {
-        let tree = "adkos-net v0.1.0 (/w/libs/net)\n\
-                    adkos-ring v0.1.0 (/w/libs/ring)\n\
-                    adkos-ring v0.1.0 (/w/libs/ring) (*)\n\
-                    sha2 v0.10.8\n\
-                    other v1.0.0 (/wide/other)\n\
-                    macros v1.0.0 (proc-macro)\n";
-        assert_eq!(local_dependencies(tree, "/w"), ["libs/net/", "libs/ring/"]);
-    }
-
-    #[test]
-    fn touches_inputs_and_shared_files_only() {
-        let inputs = ["libs/net/".to_owned()];
-        assert!(touches(["libs/net/src/dns.rs"], &inputs));
-        assert!(touches(["Cargo.lock"], &inputs));
-        assert!(touches(["xtask/src/main.rs"], &inputs));
-        assert!(!touches(["libs/network/src/lib.rs"], &inputs));
-        assert!(!touches(["docs/README.md", "libs/fs/src/lib.rs"], &inputs));
-        assert!(!touches(["fuzz/Cargo.toml"], &inputs));
-        assert!(!touches([], &inputs));
     }
 
     #[test]

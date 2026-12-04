@@ -38,7 +38,10 @@ The debt that puts the pillars at risk is closed before anything else is built.
    records, page tables, program images and stacks, and IOMMU tables charged
    to a budget; file mapping copies charged to the reader.
    (started: the services started at boot split the memory free at boot,
-   less the reserve, so their budgets add up to at most what was free.)
+   less the reserve, so their budgets add up to at most what was free; page
+   tables, program images and stacks are charged to their process; the
+   kernel heap the quotas and records can take is set aside at boot, and
+   messages hold at most 4 KiB.)
 3. Flush in `block` and its drivers, and the `adkfs` journal ordered by it, so
    that a power loss with the disk's write cache on cannot corrupt a volume;
    the property tests then let writes land in any order between flushes;
@@ -46,7 +49,7 @@ The debt that puts the pillars at risk is closed before anything else is built.
    per block, whose root or counter is bound to a monotonic counter in TPM NV
    memory, since a sealed blob alone can be restored with an old disk), so any
    block changed or replayed offline is detected:
-   a new on-disk format, approved by Ivan.
+   a new on-disk format.
    (started: `flush` in `block`, `nvme` and `ahci`, and flushes around the
    `adkfs` journal, its replay and format; sealed `adkfs` volumes, format 6,
    with a tree of keyed tags, which `files` formats and requires for every
