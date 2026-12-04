@@ -1,6 +1,7 @@
-//! Checks that AES and P-256 take the same time whatever their keys and data, after dudect (Reparaz, Balasch
-//! and Verbauwhede, 2017): each operation is timed on one fixed input and on random inputs, in a
-//! random order, and Welch's t-test compares the two groups. A leak shows as a large t.
+//! Checks that the primitives that handle secrets take the same time whatever their keys and data,
+//! after dudect (Reparaz, Balasch and Verbauwhede, 2017): each operation is timed on one fixed input
+//! and on random inputs, in a random order, and Welch's t-test compares the two groups. A leak
+//! shows as a large t.
 //!
 //! Timing needs an optimised build and a quiet machine, so these tests are ignored by default and
 //! run by `cargo xtask timing`.
@@ -150,4 +151,92 @@ fn the_check_sees_a_data_dependent_loop() {
     });
     println!("leaky reference: t = {t:.2}");
     assert!(t.abs() >= LIMIT, "the check missed a leak: t = {t:.2}");
+}
+
+/// A tag compared with an early exit would answer a wrong first byte faster than a wrong last one.
+#[test]
+#[ignore = "needs a release build; run by cargo xtask timing"]
+fn tags_compare_in_the_same_time_wherever_they_differ() {
+    let stored = [0x42; adkos_crypto::TAG];
+    let mut last_differs = stored;
+    last_differs[adkos_crypto::TAG - 1] ^= 1;
+    let t = t_of(6, last_differs, |computed| {
+        black_box(adkos_crypto::tags_match(computed, &stored));
+    });
+    assert_constant("tag comparison", t);
+}
+
+#[test]
+#[ignore = "needs a release build; run by cargo xtask timing"]
+fn hmac_takes_the_same_time_for_every_key() {
+    let t = t_of(7, [0; 32], |key| {
+        black_box(adkos_crypto::hmac(key, &[b"message"]));
+    });
+    assert_constant("hmac", t);
+}
+
+#[test]
+#[ignore = "needs a release build; run by cargo xtask timing"]
+fn sealing_takes_the_same_time_for_every_key() {
+    let t = t_of(8, [0; 64], |key| {
+        let mut data = [0; 64];
+        black_box(adkos_crypto::seal(key, &[0; 16], &mut data));
+    });
+    assert_constant("seal", t);
+}
+
+/// A disk sector, encrypted under a fixed and under random keys.
+#[test]
+#[ignore = "needs a release build; run by cargo xtask timing"]
+fn sector_encryption_takes_the_same_time_for_every_key() {
+    let t = t_over(SAMPLES / 4, 9, [0; 64], |key| {
+        let mut sector = [0; 512];
+        adkos_crypto::Xts::new(key).encrypt(0, &mut sector);
+        black_box(sector);
+    });
+    assert_constant("xts", t);
+}
+
+#[test]
+#[ignore = "needs a release build; run by cargo xtask timing"]
+fn hashes_take_the_same_time_for_every_secret() {
+    let t = t_of(10, [0; 64], |secret| {
+        black_box(adkos_sign::sha512(secret));
+    });
+    assert_constant("sha-512", t);
+    let t = t_of(11, [0; 64], |secret| {
+        black_box(adkos_crypto::sha256(secret));
+    });
+    assert_constant("sha-256", t);
+    let t = t_of(12, [0; 64], |secret| {
+        let mut out = [0; 32];
+        adkos_crypto::blake2b(&mut out, &[secret]);
+        black_box(out);
+    });
+    assert_constant("blake2b", t);
+}
+
+/// Making a P-256 public key multiplies the base point by the secret.
+#[test]
+#[ignore = "needs a release build; run by cargo xtask timing"]
+fn p256_keys_take_the_same_time_for_every_secret() {
+    let mut one = [0; 32];
+    one[31] = 1;
+    let t = t_over(SAMPLES / 4, 13, one, |secret| {
+        black_box(adkos_crypto::p256_public(secret));
+    });
+    assert_constant("p256 public key", t);
+}
+
+/// Only the Ed25519 half of the signing seed varies. ML-DSA signing repeats until a candidate
+/// passes its bounds, as FIPS 204 specifies, so its time varies with the seed by design.
+#[test]
+#[ignore = "needs a release build; run by cargo xtask timing"]
+fn ed25519_signs_in_the_same_time_for_every_seed() {
+    let t = t_over(SAMPLES / 20, 14, [0; 32], |classic| {
+        let mut seed = [0; adkos_sign::SEED];
+        seed[..32].copy_from_slice(classic);
+        black_box(adkos_sign::sign(&seed, b"message"));
+    });
+    assert_constant("ed25519 sign", t);
 }
