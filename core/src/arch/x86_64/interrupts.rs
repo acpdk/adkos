@@ -101,7 +101,7 @@ global_asm!(
     "call {report}",
     "ud2",
     report = sym report,
-    entry = sym super::speculation::ENTRY_BARRIER,
+    entry = sym super::speculation::ENTRY_WORK,
 );
 
 global_asm!(
@@ -152,7 +152,7 @@ global_asm!(
     tick = sym super::apic::tick,
     device = sym device,
     clear = sym super::speculation::CLEAR_BUFFERS,
-    entry = sym super::speculation::ENTRY_BARRIER,
+    entry = sym super::speculation::ENTRY_WORK,
     selector = sym super::speculation::DATA_SELECTOR,
 );
 
