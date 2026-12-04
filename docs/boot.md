@@ -32,8 +32,9 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
 ## Signed images
 
 `libs/sign` is our own implementation of SHA-512, SHAKE128/256, Ed25519
-(RFC 8032) and ML-DSA-65 (FIPS 204), checked against the RFC vectors and
-against keys and signatures made by OpenSSL. Every key is hybrid (32 bytes
+(RFC 8032), ML-DSA-65 (FIPS 204) and SLH-DSA-SHAKE-192s (FIPS 205), checked
+against the RFC vectors, keys and signatures made by OpenSSL and a NIST ACVP
+vector. Every key is hybrid (32 bytes
 of Ed25519 and 1952 of ML-DSA-65), and the kernel and initrd are signed by a
 boot key from the key list below. The signed message is
 `adkos-boot-2`, a zero byte, the release record, the SHA-512 of the kernel and
@@ -44,9 +45,14 @@ kernel, the initrd or the signature stops the boot with `kernel or initrd
 signature is invalid`.
 
 The loader embeds one root public key, which signs nothing but the key list
-`\adkos\keys`: `adkos-keys-1`, a zero byte, a version, the listed keys, each
+`\adkos\keys`. The root adds SLH-DSA-SHAKE-192s, whose security rests on
+SHAKE256 alone, to the hybrid pair: its public key is 2,032 bytes and its
+signature 19,597, and all three signatures must verify, so the chain of trust
+holds even if lattices and curves both fall. SLH-DSA signs slowly (about three
+seconds on the build host) but verifies in milliseconds, and the root signs
+only a new list. The list is `adkos-keys-2`, a zero byte, a version, the listed keys, each
 with its purposes (boot images, programs or both), the SHA-512 of every
-revoked key, and the root's hybrid signature over all of it (`libs/keys`,
+revoked key, and the root's signature over all of it (`libs/keys`,
 tested on the host). The loader refuses a list that the root did not sign,
 then compares its version with the highest one it has seen, kept in the
 `AdkosKeyVersion` UEFI variable (non-volatile, boot services only, so the
@@ -79,8 +85,10 @@ above its version (refused) and a record edited after signing (refused).
 
 Rotating a signing key is publishing a new list, with a higher version, that
 adds the new key and revokes the old one; the root key stays offline.
-`cargo xtask` keeps a development root seed in `target/keys/boot.seed`
-(`ADKOS_ROOT_SEED` points elsewhere) and a signing seed in
+`cargo xtask` keeps a development root seed of 136 bytes (the hybrid seed,
+then the SLH-DSA secret seed, message seed and public seed) in
+`target/keys/boot.seed` (`ADKOS_ROOT_SEED` points elsewhere; a 64-byte seed
+from before SLH-DSA is refused and must be replaced) and a signing seed in
 `target/keys/signing.seed` (`ADKOS_SIGNING_SEED`), writes list version 1 with
 the signing key for both purposes, and signs every image with it. The
 `rotates_and_revokes_signing_keys` scenario boots a version 2 list that
@@ -716,7 +724,9 @@ vectors and values computed with Python's `cryptography` and `hashlib`.
 After verifying the kernel and initrd, the loader extends PCR 12 with its
 root public key (the key that signs the key list), through the firmware's TCG2 protocol when it
 has one (`signing key measured into pcr 12`). Measuring the key instead of the
-images keeps the seal valid across signed updates and key rotations.
+images keeps the seal valid across signed updates and key rotations; a new
+root key, such as the one that added SLH-DSA, changes PCR 12, so secrets
+sealed before it must be sealed again.
 
 When the ACPI `TPM2` table names the FIFO interface (start method 6), or the
 CRB interface (start method 7) with its control area in the register page,
