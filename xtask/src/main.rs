@@ -347,12 +347,11 @@ fn sanitize() -> Result {
 const HOST_TARGET: &str = "x86_64-unknown-linux-gnu";
 
 /// Libraries whose unit tests Miri interprets in seconds, run as one job.
-const MIRI_PACKAGES: [&str; 17] = [
+const MIRI_PACKAGES: [&str; 15] = [
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
     "adkos-console",
-    "adkos-crypto",
     "adkos-elf",
     "adkos-heap",
     "adkos-hid",
@@ -362,19 +361,20 @@ const MIRI_PACKAGES: [&str; 17] = [
     "adkos-ring",
     "adkos-serve",
     "adkos-shell",
-    "adkos-tpm",
     "adkos-user",
     "adkos-wire",
 ];
+
+/// The fast job, then each of `MIRI_SLOW`.
+const MIRI_JOBS: usize = 1 + MIRI_SLOW.len();
 
 /// Slower tests (minutes each under Miri, even at the reduced sizes their
 /// tests pick with `cfg(miri)`), each job its own process so they run side by
 /// side. A job that names a test filter is paired with one that skips it, so
 /// no test is lost.
-/// The fast job, then each of `MIRI_SLOW`.
-const MIRI_JOBS: usize = 1 + MIRI_SLOW.len();
-
-const MIRI_SLOW: [&[&str]; 9] = [
+const MIRI_SLOW: [&[&str]; 11] = [
+    &["--package", "adkos-crypto"],
+    &["--package", "adkos-tpm"],
     &["--package", "adkos-kernel", "--", "random_system_calls"],
     &[
         "--package",
