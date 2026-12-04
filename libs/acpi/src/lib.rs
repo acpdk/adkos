@@ -18,6 +18,8 @@ const EXTENDED_PM_TIMER: usize = 208;
 const TIMER_32_BITS: u32 = 1 << 8;
 const HARDWARE_REDUCED: u32 = 1 << 20;
 const SYSTEM_IO: u8 = 1;
+const DMAR_FLAGS: usize = 37;
+const DMA_CTRL_PLATFORM_OPT_IN: u8 = 1 << 2;
 const DMAR_STRUCTURES: usize = 48;
 const HARDWARE_UNIT: u16 = 0;
 const INCLUDE_ALL: u8 = 1;
@@ -27,6 +29,8 @@ const SCOPE_IO_APIC: u8 = 3;
 const SCOPE_HPET: u8 = 4;
 const MAX_SCOPE: usize = 64;
 pub const MAX_HOPS: usize = 4;
+const IVRS_INFO: usize = 36;
+const IVRS_DMA_REMAP: u32 = 1 << 1;
 const IVRS_BLOCKS: usize = 48;
 const MAX_AMD_UNITS: usize = 8;
 const SPECIAL_IO_APIC: u8 = 1;
@@ -209,6 +213,23 @@ fn scope<const N: usize>(mut bytes: &[u8]) -> ([Option<DeviceScope>; N], bool) {
         bytes = &bytes[len..];
     }
     (scopes, complete && bytes.is_empty())
+}
+
+/// Whether the firmware announces that it protected memory from DMA before the handover: the
+/// DMAR flag `DMA_CTRL_PLATFORM_OPT_IN` or the IVRS `IVinfo` bit for DMA remapping.
+pub fn pre_boot_dma_protection(memory: &impl PhysicalMemory, rsdp: u64) -> Result<bool, Error> {
+    let intel = find(memory, rsdp, *b"DMAR")?.is_some_and(|(dmar, _)| dmar_opts_in(dmar));
+    let amd = find(memory, rsdp, *b"IVRS")?.is_some_and(|(ivrs, _)| ivrs_opts_in(ivrs));
+    Ok(intel || amd)
+}
+
+fn dmar_opts_in(dmar: &[u8]) -> bool {
+    dmar.get(DMAR_FLAGS)
+        .is_some_and(|flags| flags & DMA_CTRL_PLATFORM_OPT_IN != 0)
+}
+
+fn ivrs_opts_in(ivrs: &[u8]) -> bool {
+    u32_at(ivrs, IVRS_INFO) & IVRS_DMA_REMAP != 0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

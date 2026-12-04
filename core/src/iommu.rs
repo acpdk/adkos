@@ -32,6 +32,7 @@ const PAGE: u64 = 0x1000;
 const AMD_REGISTERS: u64 = 0x4000;
 const PCI_ADDRESS: u16 = 0xcf8;
 const PCI_DATA: u16 = 0xcfc;
+const CLASS: u8 = 0x08;
 const HEADER_TYPE: u8 = 0x0c;
 const MULTIFUNCTION: u32 = 0x80 << 16;
 
@@ -134,6 +135,7 @@ struct Remapper {
     unit: Unit,
     all: bool,
     scope: Scope,
+    resolved: bool,
     io_apics: Vec<(u8, u16)>,
 }
 
@@ -291,6 +293,7 @@ pub fn start_amd(scope: &AmdUnit) -> bool {
                 .map(|&(first, last)| first..=last)
                 .collect(),
         },
+        resolved: true,
         io_apics: scope.io_apics.iter().flatten().copied().collect(),
     });
     true
@@ -300,7 +303,7 @@ pub fn start(scope: &RemappingUnit) -> bool {
     let (devices, io_apics, complete) = resolve(scope);
     let mut state = IOMMU.lock();
     state.present = true;
-    let Err(devices) = start_unit(&mut state.units, scope, devices, io_apics) else {
+    let Err(devices) = start_unit(&mut state.units, scope, (devices, complete), io_apics) else {
         if !scope.complete {
             state.lost.add(None);
         }
@@ -341,7 +344,7 @@ fn resolve(scope: &RemappingUnit) -> (Scope, Vec<(u8, u16)>, bool) {
 fn start_unit(
     units: &mut Vec<Remapper>,
     scope: &RemappingUnit,
-    devices: Scope,
+    (devices, resolved): (Scope, bool),
     io_apics: Vec<(u8, u16)>,
 ) -> Result<(), Scope> {
     let base = scope.base;
@@ -357,6 +360,7 @@ fn start_unit(
         unit,
         all: scope.all,
         scope: devices,
+        resolved,
         io_apics,
     });
     Ok(())
@@ -386,6 +390,29 @@ pub fn start_remapping(io_apics: impl Iterator<Item = u8>) -> bool {
             engine.start_remapping(unit, x2apic).is_ok() && started
         });
     state.remapping
+}
+
+/// Turns every started unit on with its own tables, so that every device not yet isolated for a
+/// driver is blocked, and returns how many units block. While the boot `framebuffer` is shown, a
+/// VT-d unit whose whole scope resolved to display controllers stays as the firmware left it: the
+/// kernel maps no reserved memory regions (RMRR) yet, and an integrated GPU blocked from them stops
+/// scanning out. A device of an unresolved scope entry would reach memory through such a unit while
+/// the kernel isolates it in the include-all unit, so its unit blocks.
+pub fn block(framebuffer: bool) -> usize {
+    let units = &mut IOMMU.lock().units;
+    units
+        .iter_mut()
+        .filter(|remapper| !(framebuffer && serves_only_graphics(remapper)))
+        .filter_map(|Remapper { engine, unit, .. }| engine.enable(unit).ok())
+        .count()
+}
+
+fn serves_only_graphics(remapper: &Remapper) -> bool {
+    let class = |source| (config(source, CLASS) >> 16) as u16;
+    matches!(remapper.engine, Engine::Intel(_))
+        && !remapper.all
+        && remapper.resolved
+        && remapper.scope.graphics_only(class)
 }
 
 fn remap(
