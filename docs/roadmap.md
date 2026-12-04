@@ -33,10 +33,12 @@ The debt that puts the pillars at risk is closed before anything else is built.
    it; limits and shortcuts in the code that are not yet listed are added.
    (done: the table in Known debt, which also defines the classes.)
 2. Memory quota for every process: a quota granted as a capability to every
-   process, including the services started at boot, whose shares of free
-   memory today may add up to more than there is, with their handle, message
-   and program quotas granted the same way; the kernel's heap records, page tables and DMA frames
-   charged to a budget; file mapping copies charged to the reader.
+   process, including the services started at boot, with their handle,
+   message and program quotas granted the same way; the kernel's heap
+   records, page tables, program images and stacks, and IOMMU tables charged
+   to a budget; file mapping copies charged to the reader.
+   (started: the services started at boot split the memory free at boot,
+   less the reserve, so their budgets add up to at most what was free.)
 3. Flush in `block` and its drivers, and the `adkfs` journal ordered by it, so
    that a power loss with the disk's write cache on cannot corrupt a volume;
    the property tests then let writes land in any order between flushes;

@@ -18,7 +18,8 @@ use handles::Table;
 use crate::speculation;
 
 const FIRST_LAUNCHED: u32 = 100;
-const RESERVE_PAGES: u64 = 2048;
+/// Pages no charge may take, kept for the kernel itself.
+pub const RESERVE_PAGES: u64 = 2048;
 const LAUNCH_SHARE: u64 = 4;
 const PAGE_BYTES: u64 = 4096;
 const USER_END: u64 = 1 << 47;
