@@ -180,6 +180,7 @@ not stop to wait for him.
 | Clippy, rustfmt | `ci-fast` | lints on the whole workspace; every `unsafe` block carries a `// SAFETY:` comment | whether that comment is true |
 | Host unit tests | `ci-fast` | the pure logic of the kernel, libraries and services, with a seeded fuzzer of 200,000 system calls | anything that needs the hardware |
 | `cargo deny` | `ci-fast` | licenses, advisories, duplicate versions and crate sources | the crates' own code |
+| `cargo machete` | `ci-fast` | no crate of the workspace, `fuzz/` or `loom/` declares a dependency it never names | a dependency named but not needed |
 | `cargo xtask semver` | `ci-fast` | the public API of the app library and the protocols does not break without a new version | wire compatibility, kept by [wire.md](wire.md) and API levels |
 | QEMU scenarios | `ci-full` | boot, drivers, services and isolation end to end on several emulated CPU models | real device timing, firmware bugs and real cycle counts |
 | Coverage | `ci-full` | a 96 % line floor for the host tests | whether the covered lines are checked well (mutation testing does) |

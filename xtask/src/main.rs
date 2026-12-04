@@ -35,6 +35,7 @@ commands:
              one crate, and `--since <rev>` skips it when nothing it builds
              from changed since <rev>
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
+  unused     fail if a crate declares a dependency it never uses (needs cargo-machete)
   miri       run the kernel and library unit tests under Miri (needs the nightly miri component);
              `--shard <n>/<count>` runs only shard n (from 0) of count, for parallel runners
   coverage   fail if host unit tests reach fewer lines than before (needs cargo-llvm-cov)
@@ -48,7 +49,7 @@ commands:
   semver     fail if the public API of the app library or the protocols breaks
              without a new version, against where HEAD left <rev> (default
              origin/main; needs cargo-semver-checks)
-  ci-fast    idl --check, size, lint, deny and host unit tests: minutes, for every pull request
+  ci-fast    idl --check, size, lint, deny, unused and host unit tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug and release, coverage, miri,
              loom, timing, a short fuzz, then verify: for every merge
   ci         same as ci-full
@@ -108,6 +109,7 @@ fn execute(args: &[String]) -> Result {
         Some("size") => size::check(&build::workspace()),
         Some("verify") => proofs.verify(),
         Some("deny") => deny(),
+        Some("unused") => unused_dependencies(),
         Some("miri") => miri(shard),
         Some("coverage") => coverage(),
         Some("fuzz") => fuzz(60),
@@ -149,6 +151,7 @@ fn ci_fast() -> Result {
     size::check(&build::workspace())?;
     lint()?;
     deny()?;
+    unused_dependencies()?;
     host_tests()
 }
 
@@ -365,6 +368,15 @@ fn deny() -> Result {
         )?;
     }
     Ok(())
+}
+
+/// Reads every manifest under the workspace, fuzz/ and loom/ included.
+fn unused_dependencies() -> Result {
+    let mut machete = Command::new("cargo-machete");
+    machete.current_dir(build::workspace());
+    run(&mut machete).map_err(|error| {
+        format!("{error}\nunused needs cargo-machete: cargo install --locked cargo-machete").into()
+    })
 }
 
 /// Loom runs on the stable toolchain, in its own workspace; optimised, since

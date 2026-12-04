@@ -28,7 +28,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           cache-key: ci-fast
-          tools: cargo-deny,cargo-semver-checks
+          tools: cargo-deny,cargo-machete,cargo-semver-checks
       - run: cargo xtask ci-fast
       - if: github.event_name == 'pull_request'
         run: cargo xtask semver --since "origin/$BASE"
