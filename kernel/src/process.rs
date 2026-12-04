@@ -49,7 +49,7 @@ const LAUNCH_SHARE: u64 = 4;
 const PAGE_BYTES: u64 = 4096;
 const USER_END: u64 = 1 << 47;
 /// One past the highest call number.
-const CALLS: u64 = call::FREE + 1;
+const CALLS: u64 = call::FILL + 1;
 pub const UNBOUNDED: u64 = u64::MAX;
 
 /// Page table frames that mapping a run of `pages` can add: at each of the
@@ -171,6 +171,8 @@ type Handle = handles::Entry<Object>;
 pub trait UserAccess {
     fn read(&mut self, address: u64, len: usize) -> Option<Vec<u8>>;
     fn write(&mut self, address: u64, bytes: &[u8]) -> bool;
+    /// Copies `bytes` into the frame at `physical` from `offset`; they fit.
+    fn write_frame(&mut self, physical: u64, offset: u64, bytes: &[u8]);
     fn console(&mut self, process: u32, bytes: &[u8]);
     fn map_device(&mut self, physical: u64, size: u64) -> Option<u64>;
     fn map_registers(&mut self, physical: u64, size: u64) -> Option<u64>;
@@ -621,7 +623,8 @@ impl System {
             call::EXIT => return Outcome::Exit(first),
             call::YIELD => return Outcome::Yield,
             call::VERSION => Ok(VERSION),
-            call::WRITE => self.write(&mut call, first, second, third),
+            call::WRITE => self.write(&mut call, first, (second, third), None),
+            call::FILL => self.write(&mut call, first, (second, third), Some(fourth)),
             call::DUPLICATE => self.duplicate(&mut call, first, Rights(second), third),
             call::CLOSE => self.close(&mut call, first),
             call::SEND => self.send(&mut call, first, second, third, fourth),
@@ -685,18 +688,30 @@ impl System {
         checked
     }
 
+    /// Writes `len` bytes at `address` to the console, or with an `offset`
+    /// into shared memory there (`fill`).
     fn write(
         &self,
         call: &mut Call<'_, impl UserAccess>,
         handle: u64,
-        address: u64,
-        len: u64,
+        (address, len): (u64, u64),
+        offset: Option<u64>,
     ) -> Result<u64, Error> {
-        let (Object::Console, _) = self.check(call, handle, Rights::WRITE, "write")? else {
-            return Err(Error::WrongObject);
-        };
+        let (object, _) = self.check(call, handle, Rights::WRITE, "write")?;
         let bytes = read_message(call, address, len)?;
-        call.user.console(call.id, &bytes);
+        match (object, offset) {
+            (Object::Console, None) => call.user.console(call.id, &bytes),
+            (Object::Memory { id }, Some(offset)) => {
+                let memory = self.memories.get(id).and_then(Option::as_ref);
+                fill(
+                    call.user,
+                    &memory.ok_or(Error::BadHandle)?.frames,
+                    offset,
+                    &bytes,
+                )?;
+            }
+            _ => return Err(Error::WrongObject),
+        }
         Ok(len)
     }
 
@@ -2081,6 +2096,23 @@ fn read_message(
         .filter(|&len| len <= MAX_MESSAGE)
         .and_then(|len| call.user.read(address, len))
         .ok_or(Error::BadAddress)
+}
+
+/// Copies `bytes` into `frames` from offset `at`, a frame at a time.
+fn fill(user: &mut impl UserAccess, frames: &[u64], at: u64, bytes: &[u8]) -> Result<(), Error> {
+    let mut at = usize::try_from(at).map_err(|_| Error::BadAddress)?;
+    let end = at.checked_add(bytes.len());
+    if end.is_none_or(|end| end > frames.len() * crate::FRAME_SIZE) {
+        return Err(Error::BadAddress);
+    }
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let within = at % crate::FRAME_SIZE;
+        let (now, later) = rest.split_at(rest.len().min(crate::FRAME_SIZE - within));
+        user.write_frame(frames[at / crate::FRAME_SIZE], within as u64, now);
+        (at, rest) = (at + now.len(), later);
+    }
+    Ok(())
 }
 
 fn key(record: &str) -> Option<&str> {

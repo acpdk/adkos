@@ -385,7 +385,8 @@ kernel stack of the next thread on every switch.
   submission queue, a page it names with `queue`, and `submit` runs up to 32
   entries in order and writes their results to the completion queue; each
   entry carries the call number and up to four arguments. Calls act on
-  handles that carry rights: `write`, `duplicate` (rights can only shrink,
+  handles that carry rights: `write` (up to 4 KiB, to the console), `fill`
+  (up to 4 KiB into shared memory at an offset), `duplicate` (rights can only shrink,
   and an optional clock deadline revokes the copy and closes the memory
   mapped through it), `close`, `send`,
   `receive`, `wait`, `map`, `describe`, `port_in`, `port_out` (1, 2 or 4
@@ -710,14 +711,13 @@ answers a page of at most twelve entries from a given index, and whether more
 follow, so a directory of any size is listed in pages; a file lists as
 itself. `get` answers up to 3 KiB of content from an offset, so larger files
 are read in pieces. `write` takes an offset, at most the file's size, and up
-to 3 KiB to write there, so larger files are written in pieces. `map` answers
-with the file's size and lends a shared-memory handle without the write right
-that holds a copy of the file, up to 1 MiB (256 shared pages); mapping it
-gives a read-only view, and a store into it faults. `files` keeps up to eight
-such copies and hands the same one to every reader until any request other
-than `list` or `get` drops them all, so a copy is a snapshot: later writes do
-not change it, and the next `map` makes a new one. The shell forwards `map`
-for files lent from `/file` only. A failure answers with the `Failure` code
+to 3 KiB to write there, so larger files are written in pieces. `map` takes
+a handle to shared memory the reader made, and so pays for, lent with the
+write right; `files` writes the file into it through `fill`, as far as it
+fits, closes the handle and answers with the file's size, so a reader whose
+memory was too small asks again with enough (up to 1 MiB, 256 shared pages).
+The copy is a snapshot: later writes do not change it. The shell forwards
+`map`, with the handle, for files lent from `/file` only. A failure answers with the `Failure` code
 of the file system error, which the shell prints by name; a request that does
 not decode answers with a common status code, and `files` goes on serving.
 

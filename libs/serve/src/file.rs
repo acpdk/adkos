@@ -30,12 +30,10 @@ pub fn path<'r>(request: &Request<'r>) -> &'r str {
     }
 }
 
-/// Read-only copies of files that `map` hands out, kept until a change.
-pub trait Copies<D> {
-    /// A handle to a copy of the file at `path`, and its size.
-    fn hand_out(&mut self, fs: &mut Fs<D>, path: &str) -> Result<(u64, u64), Error>;
-    /// Drops every copy, because a file may have changed.
-    fn forget(&mut self);
+/// Shared memory that readers lend with `map` for a copy of a file.
+pub trait LentMemory {
+    /// Writes `bytes` at `offset` of the memory `into`; false when they do not fit.
+    fn write(&mut self, into: u64, offset: u64, bytes: &[u8]) -> bool;
 }
 
 /// A listed entry, its name copied out of the file system.
@@ -47,8 +45,8 @@ pub enum Reply<'a> {
     Done,
     List(&'a [Listed], bool),
     Get(&'a [u8]),
-    /// The size of a copy and the handle to it.
-    Map(u64, u64),
+    /// The size of the file copied, maybe only in part, into lent memory.
+    Map(u64),
     Failed(Failure),
     /// A method of a later level that this code does not serve.
     Unknown,
@@ -57,7 +55,7 @@ pub enum Reply<'a> {
 /// Answers `request`; `owner` says it came from the users service.
 pub fn answer<'a, D: Device>(
     fs: &mut Fs<D>,
-    copies: &mut impl Copies<D>,
+    lent: &mut impl LentMemory,
     owner: bool,
     request: &Request<'_>,
     data: &'a mut [u8; file::MAX_DATA],
@@ -69,16 +67,8 @@ pub fn answer<'a, D: Device>(
     if private(path) != owner || renames_out {
         return Reply::Failed(Failure::Denied);
     }
-    if !matches!(
-        request,
-        Request::List(_) | Request::Get(_) | Request::Map(_)
-    ) {
-        copies.forget();
-    }
     let result = match request {
-        Request::Map(_) => copies
-            .hand_out(fs, path)
-            .map(|(handle, size)| Reply::Map(size, handle)),
+        Request::Map(map) => copy(fs, path, (lent, map.into.0), data).map(Reply::Map),
         Request::List(list) => {
             self::list(fs, path, list.start, listed).map(|more| Reply::List(listed, more))
         }
@@ -163,6 +153,29 @@ fn read<D: Device>(
         return Err(Error::TooLarge);
     }
     fs.read(inode, offset, data)
+}
+
+/// Copies the file at `path` into lent memory as far as it fits, through
+/// `chunk`, and returns its size.
+fn copy<D: Device>(
+    fs: &mut Fs<D>,
+    path: &str,
+    (lent, into): (&mut impl LentMemory, u64),
+    chunk: &mut [u8],
+) -> Result<u64, Error> {
+    let (inode, kind, size) = fs.lookup(path)?;
+    if kind == Kind::Directory {
+        return Err(Error::IsDirectory);
+    }
+    let mut offset = 0;
+    while offset < size {
+        let read = fs.read(inode, offset, chunk)?;
+        if read == 0 || !lent.write(into, offset, &chunk[..read]) {
+            break;
+        }
+        offset += read as u64;
+    }
+    Ok(size)
 }
 
 fn set_file<D: Device>(fs: &mut Fs<D>, path: &str, data: &[u8]) -> Result<(), Error> {

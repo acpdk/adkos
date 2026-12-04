@@ -174,6 +174,15 @@ pub fn clear_frame(physical: u64) {
     unsafe { (*table(physical)).fill(0) };
 }
 
+/// Copies `bytes` into the frame at `physical` from `offset`, within the frame.
+pub fn write_frame(physical: u64, offset: u64, bytes: &[u8]) {
+    let start = offset as usize;
+    assert!(start <= PAGE as usize && bytes.len() <= PAGE as usize - start);
+    let target = table(physical).cast::<u8>().wrapping_add(start);
+    // SAFETY: the range lies in a frame of live shared memory, mapped through the physical window; no reference is made, so a process that maps it only sees the bytes change.
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), target, bytes.len()) };
+}
+
 fn table(physical: u64) -> *mut [u64; 512] {
     core::ptr::with_exposed_provenance_mut(
         (PHYSICAL_OFFSET.load(Ordering::Relaxed) + physical) as usize,
