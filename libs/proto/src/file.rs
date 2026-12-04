@@ -842,8 +842,10 @@ impl wire::arbitrary::Arbitrary<'_> for WriteResponse {
     }
 }
 
-/// A read-only shared-memory copy of the file, and its size. Writes made
-/// after the call do not change the copy.
+/// Copies the file into `into`, shared memory the caller made, and so
+/// pays for, and lends with the write right, as far as it fits, and
+/// returns the file's size. Writes made after the call do not change the
+/// copy.
 ///
 /// Fails with [`Failure`].
 pub const MAP: u32 = 10;
@@ -853,6 +855,7 @@ pub const MAP: u32 = 10;
 #[non_exhaustive]
 pub struct MapRequest<'a> {
     pub path: wire::Text<'a, MAX_PATH>,
+    pub into: wire::Handle,
 }
 
 impl<'a> MapRequest<'a> {
@@ -862,17 +865,26 @@ impl<'a> MapRequest<'a> {
         self.path = path;
         self
     }
+
+    /// Sets `into`.
+    #[must_use]
+    pub const fn with_into(mut self, into: wire::Handle) -> Self {
+        self.into = into;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for MapRequest<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.path, encoder)?;
+        wire::Wire::encode(&self.into, encoder)?;
         Ok(())
     }
 
     fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
         Ok(Self {
             path: wire::Wire::decode(decoder)?,
+            into: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -882,6 +894,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for MapRequest<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         Self {
             path: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            into: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -891,7 +904,6 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for MapRequest<'a> {
 #[non_exhaustive]
 pub struct MapResponse {
     pub size: u64,
-    pub copy: wire::Handle,
 }
 
 impl MapResponse {
@@ -901,26 +913,17 @@ impl MapResponse {
         self.size = size;
         self
     }
-
-    /// Sets `copy`.
-    #[must_use]
-    pub const fn with_copy(mut self, copy: wire::Handle) -> Self {
-        self.copy = copy;
-        self
-    }
 }
 
 impl wire::Wire<'_> for MapResponse {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.size, encoder)?;
-        wire::Wire::encode(&self.copy, encoder)?;
         Ok(())
     }
 
     fn decode(decoder: &mut wire::Decoder<'_>) -> Result<Self, wire::Error> {
         Ok(Self {
             size: wire::Wire::decode(decoder)?,
-            copy: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -930,7 +933,6 @@ impl wire::arbitrary::Arbitrary<'_> for MapResponse {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, level: u32) -> Self {
         Self {
             size: wire::arbitrary::Arbitrary::arbitrary(source, level),
-            copy: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -1214,13 +1216,13 @@ mod tests {
             WriteRequest::default()
         );
         assert_eq!(
-            MapRequest::default().with_path(<wire::Text<'_, MAX_PATH>>::default()),
+            MapRequest::default()
+                .with_path(<wire::Text<'_, MAX_PATH>>::default())
+                .with_into(<wire::Handle>::default()),
             MapRequest::default()
         );
         assert_eq!(
-            MapResponse::default()
-                .with_size(<u64>::default())
-                .with_copy(<wire::Handle>::default()),
+            MapResponse::default().with_size(<u64>::default()),
             MapResponse::default()
         );
     }

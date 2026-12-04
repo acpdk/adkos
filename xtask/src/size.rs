@@ -8,10 +8,10 @@ use std::path::Path;
 
 use crate::Result;
 
-const KERNEL_LINES: usize = 9_494;
+const KERNEL_LINES: usize = 9_530;
 /// Every crate not listed here has no `unsafe` at all.
 const UNSAFE_BUDGET: [(&str, usize); 4] =
-    [("boot", 40), ("core", 172), ("libs/heap", 15), ("user", 30)];
+    [("boot", 40), ("core", 173), ("libs/heap", 15), ("user", 30)];
 
 const KERNEL_CRATES: [&str; 2] = ["core/src", "kernel/src"];
 const SOURCE_ROOTS: [&str; 6] = ["boot", "core", "kernel", "libs", "user", "fuzz"];

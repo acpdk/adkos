@@ -24,6 +24,7 @@ struct User {
     unmapped: Vec<(u64, u64)>,
     freed_heap: Vec<(u64, u64)>,
     held: u64,
+    frames: Vec<(u64, u64, Vec<u8>)>,
 }
 
 impl UserAccess for User {
@@ -116,6 +117,10 @@ impl UserAccess for User {
 
     fn held(&mut self) -> u64 {
         self.held
+    }
+
+    fn write_frame(&mut self, physical: u64, offset: u64, bytes: &[u8]) {
+        self.frames.push((physical, offset, bytes.to_vec()));
     }
 
     fn start(&mut self, id: u32, image: Image, argument: u64) -> bool {
@@ -3145,4 +3150,59 @@ fn a_dma_buffer_needs_room_for_its_page_tables_and_iommu_tables() {
         assert_eq!(address == 0x7000_0000, mapped);
     }
     assert_eq!(system.processes[&A].used, 16);
+}
+
+#[test]
+fn writes_into_shared_memory_land_in_its_frames() {
+    let (mut system, mut user) = system();
+    let memory = call(&mut system, &mut user, A, call::SHARE, [2, 0, 0, 0]);
+    user.memory.insert(0x2000, vec![5; 10]);
+    let write = |system: &mut System, user: &mut User, handle, offset| {
+        call(system, user, A, call::FILL, [handle, 0x2000, 10, offset])
+    };
+    assert_eq!(write(&mut system, &mut user, memory, 4090), 10);
+    assert_eq!(
+        user.frames,
+        [(0x10_0000, 4090, vec![5; 6]), (0x10_1000, 0, vec![5; 4])]
+    );
+    assert_eq!(
+        write(&mut system, &mut user, memory, 8183),
+        Error::BadAddress.code()
+    );
+    let empty = call(
+        &mut system,
+        &mut user,
+        A,
+        call::FILL,
+        [memory, 0x2000, 0, 8192],
+    );
+    assert_eq!(empty, 0);
+    let read_only = call(
+        &mut system,
+        &mut user,
+        A,
+        call::DUPLICATE,
+        [memory, Rights::READ.0, FOREVER, 0],
+    );
+    assert_eq!(
+        write(&mut system, &mut user, read_only, 0),
+        Error::AccessDenied.code()
+    );
+    let console = system.grant(A, Object::Console, Rights::ALL).unwrap();
+    assert_eq!(
+        write(&mut system, &mut user, console, 0),
+        Error::WrongObject.code()
+    );
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::WRITE,
+            [memory, 0x2000, 10, 0]
+        ),
+        Error::WrongObject.code()
+    );
+    assert_eq!(user.frames.len(), 2);
+    assert!(user.console.is_empty());
 }

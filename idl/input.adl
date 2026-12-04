@@ -2,6 +2,9 @@
 /// them on the same one-way channel, so the shell reads keys without knowing
 /// where they come from.
 protocol input = 2 @since(0) {
-    /// One key: printable ASCII, a newline for enter and 8 for backspace.
+    /// One byte of what is typed, as a serial terminal sends it: printable
+    /// ASCII, a newline for enter, 8 for backspace, and the VT sequences of
+    /// the arrows (`ESC [ A` to `ESC [ D`), home (`ESC [ H`), end
+    /// (`ESC [ F`) and delete (`ESC [ 3 ~`), one byte per event.
     @0 event key(key: u8);
 }

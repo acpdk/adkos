@@ -385,7 +385,8 @@ kernel stack of the next thread on every switch.
   submission queue, a page it names with `queue`, and `submit` runs up to 32
   entries in order and writes their results to the completion queue; each
   entry carries the call number and up to four arguments. Calls act on
-  handles that carry rights: `write`, `duplicate` (rights can only shrink,
+  handles that carry rights: `write` (up to 4 KiB, to the console), `fill`
+  (up to 4 KiB into shared memory at an offset), `duplicate` (rights can only shrink,
   and an optional clock deadline revokes the copy and closes the memory
   mapped through it), `close`, `send`,
   `receive`, `wait`, `map`, `describe`, `port_in`, `port_out` (1, 2 or 4
@@ -497,8 +498,10 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   access, so no process gets I/O privilege. `input` gets the PS/2 controller
   (read and write) and the serial port (read only, the kernel still writes
   logs there), sleeps until one of them interrupts, translates PS/2 scancodes (set 1, US layout with
-  shift) and sends each key to the shell as a `key` event of
-  the `input` protocol (`idl/input.adl`).
+  shift) and sends each key to the shell as `key` events of
+  the `input` protocol (`idl/input.adl`). The arrows, home, end and delete
+  become the VT sequences a serial terminal sends for them, so the shell
+  reads the keyboard and the serial port the same way.
 
 - **Text on screen.** After its self-test, `display` paints the framebuffer
   in the terminal's background color and becomes the text terminal: it
@@ -511,7 +514,10 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   the project's site: text `#E6EBF0` on `#10151D`, amber `#E0A548`, red
   `#EE7A70`. Scrolling moves the pixels up one text row in a single copy and
   paints the last row, instead of redrawing glyphs. The shell sends every
-  line it prints to the screen as well as to the serial port.
+  line it prints to the screen as well as to the serial port. It echoes
+  what is typed as it is typed, with the line editor of `libs/console`:
+  backspace, delete, the arrows to move and to go through the last 32 lines,
+  home and end. Secrets typed at a prompt are not echoed and not kept.
 
 The boot scenarios take a QEMU screen dump after the shell session and compare
 every pixel of the twelve lines it printed with the font.
@@ -614,7 +620,8 @@ both without knowing where they come from. The driver:
   sets the configuration, the boot protocol and idle rate 0, and configures
   that endpoint;
 - keeps one 8-byte report request queued, and for each report sends every
-  key that was not down in the previous one (US layout with shift).
+  key that was not down in the previous one (US layout with shift, and the
+  arrows, home, end and delete as VT sequences, as `input` sends them).
 
 It sleeps on its interrupt between events. The `types_on_a_usb_keyboard`
 scenario adds `qemu-xhci` and `usb-kbd`, waits for `xhci keyboard port=`,
@@ -710,14 +717,13 @@ answers a page of at most twelve entries from a given index, and whether more
 follow, so a directory of any size is listed in pages; a file lists as
 itself. `get` answers up to 3 KiB of content from an offset, so larger files
 are read in pieces. `write` takes an offset, at most the file's size, and up
-to 3 KiB to write there, so larger files are written in pieces. `map` answers
-with the file's size and lends a shared-memory handle without the write right
-that holds a copy of the file, up to 1 MiB (256 shared pages); mapping it
-gives a read-only view, and a store into it faults. `files` keeps up to eight
-such copies and hands the same one to every reader until any request other
-than `list` or `get` drops them all, so a copy is a snapshot: later writes do
-not change it, and the next `map` makes a new one. The shell forwards `map`
-for files lent from `/file` only. A failure answers with the `Failure` code
+to 3 KiB to write there, so larger files are written in pieces. `map` takes
+a handle to shared memory the reader made, and so pays for, lent with the
+write right; `files` writes the file into it through `fill`, as far as it
+fits, closes the handle and answers with the file's size, so a reader whose
+memory was too small asks again with enough (up to 1 MiB, 256 shared pages).
+The copy is a snapshot: later writes do not change it. The shell forwards
+`map`, with the handle, for files lent from `/file` only. A failure answers with the `Failure` code
 of the file system error, which the shell prints by name; a request that does
 not decode answers with a common status code, and `files` goes on serving.
 
