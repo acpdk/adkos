@@ -770,14 +770,15 @@ fn a_whole_older_volume_mounts_until_the_epoch_catches_it() {
 }
 
 #[test]
-fn a_volume_of_format_5_still_mounts_with_a_seal_key() {
+fn a_volume_of_format_5_is_refused_with_a_seal_key() {
     let mut disk = disk(4096);
     let mut fs = Fs::format_with_key(&mut disk, 4096, [1; 16]).unwrap();
     fs.create("/old", Kind::File).unwrap();
     drop(fs);
-    let mut fs = Fs::mount_sealed(&mut disk, SEAL).unwrap();
-    assert_eq!(fs.epoch(), None);
-    assert!(fs.lookup("/old").is_ok());
+    let before = disk.blocks.clone();
+    assert_eq!(Fs::mount_sealed(&mut disk, SEAL).err(), Some(Error::Denied));
+    assert_eq!(disk.blocks, before);
+    assert!(Fs::mount(&mut disk).unwrap().lookup("/old").is_ok());
 }
 
 #[test]
