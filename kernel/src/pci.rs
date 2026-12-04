@@ -14,6 +14,9 @@ const ABSENT: u16 = 0xffff;
 const MULTIFUNCTION: u32 = 0x80 << 16;
 const IO_BAR: u32 = 1;
 const IO_SPACE: u32 = 1;
+/// Ports below this belong to the chipset: PCI configuration, timers,
+/// interrupt controllers, serial, PS/2 and ACPI.
+const FIRST_DEVICE_PORT: u16 = 0x1000;
 const BUS_MASTER: u32 = 1 << 2;
 const MEMORY_SPACE: u32 = 1 << 1;
 const CAPABILITIES: u32 = 1 << 20;
@@ -154,21 +157,32 @@ fn each_function<P: Platform>(
     }
 }
 
-pub fn claim_io(platform: &mut impl Platform, pci: &Pci) -> Option<(u16, u16)> {
+/// Sizes BAR 0 as an I/O range with the device's I/O decoding off, and
+/// leaves it off for [`decode_io`] to turn on once the range is claimed. A
+/// range below port `0x1000`, past port `0xffff` or whose size is not
+/// a power of two is refused, so a device cannot hand its driver the
+/// chipset's ports.
+pub fn size_io(platform: &mut impl Platform, pci: &Pci) -> Option<(u16, u16)> {
     let bar = read(platform, pci, BAR0);
     if bar & IO_BAR == 0 {
         return None;
     }
+    let command = read(platform, pci, COMMAND) & 0xffff;
+    platform.pci_write(address(pci, COMMAND), command & !IO_SPACE);
     platform.pci_write(address(pci, BAR0), u32::MAX);
     let mask = read(platform, pci, BAR0) & !3;
     platform.pci_write(address(pci, BAR0), bar);
     let base = u16::try_from(bar & !3).ok()?;
     let count = u16::try_from(mask.wrapping_neg() & 0xffff)
         .ok()
-        .filter(|&count| count > 0)?;
+        .filter(|count| count.is_power_of_two())?;
+    (base >= FIRST_DEVICE_PORT && base.checked_add(count - 1).is_some()).then_some((base, count))
+}
+
+/// Turns on the device's I/O decoding.
+pub fn decode_io(platform: &mut impl Platform, pci: &Pci) {
     let command = read(platform, pci, COMMAND) & 0xffff;
     platform.pci_write(address(pci, COMMAND), command | IO_SPACE);
-    Some((base, count))
 }
 
 pub fn claim_memory(platform: &mut impl Platform, pci: &Pci, bar: u8) -> Option<(u64, u64)> {

@@ -612,9 +612,14 @@ multi-function devices) and lists each function under `/dev` as
   The boot check supervises the code-writing fault program with two restarts
   and expects `restarted 1 of 2`, `2 of 2` and then the final kill.
 - **Block driver.** For every legacy virtio block device (`1af4:1001`, up to
-  four) the kernel sizes its I/O BAR, turns on I/O decoding and starts a
-  `block` process with a ports handle for that BAR, a DMA handle and the
+  four) the kernel sizes its I/O BAR with I/O decoding off, turns decoding on
+  once the BAR is claimed and starts a `block` process with a ports handle for that BAR, a DMA handle and the
   console. Ports accept 1, 2 and 4 byte accesses, aligned and inside the range.
+  A BAR below port `0x1000`, where the chipset's own ports live (PCI
+  configuration among them), past the last port, with a size that is not a
+  power of two, or over ports already claimed for another device is refused:
+  its I/O decoding stays off and the device gets no driver. The same holds
+  for the virtio network device.
 - **Bus mastering.** A claimed device gets bus mastering, and so DMA, only
   once the IOMMU has isolated it, or when the machine has no IOMMU. Otherwise
   the kernel turns its bus mastering, memory and I/O decoding off, prints
