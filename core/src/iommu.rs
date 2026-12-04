@@ -141,6 +141,7 @@ struct Remapper {
 
 struct State {
     units: Vec<Remapper>,
+    registers: Vec<(u64, u64)>,
     lost: Lost,
     bridges: Option<Vec<Bridge>>,
     present: bool,
@@ -152,6 +153,7 @@ struct State {
 
 static IOMMU: SpinLock<State> = SpinLock::new(State {
     units: Vec::new(),
+    registers: Vec::new(),
     lost: Lost::new(),
     bridges: None,
     present: false,
@@ -269,6 +271,7 @@ fn usable(units: &[Remapper], segment: u16, base: u64, size: u64) -> bool {
 pub fn start_amd(scope: &AmdUnit) -> bool {
     let state = &mut *IOMMU.lock();
     state.present = true;
+    state.registers.push((scope.base, AMD_REGISTERS));
     let units = &mut state.units;
     if !usable(units, scope.segment, scope.base, AMD_REGISTERS) {
         return false;
@@ -303,6 +306,7 @@ pub fn start(scope: &RemappingUnit) -> bool {
     let (devices, io_apics, complete) = resolve(scope);
     let mut state = IOMMU.lock();
     state.present = true;
+    state.registers.push((scope.base, PAGE));
     let Err(devices) = start_unit(&mut state.units, scope, (devices, complete), io_apics) else {
         if !scope.complete {
             state.lost.add(None);
@@ -486,6 +490,11 @@ pub fn isolate(pci: &Pci) -> bool {
         isolated.push(source);
     }
     done
+}
+
+/// The register ranges of every IOMMU unit the firmware lists, started or not.
+pub fn registers() -> Vec<(u64, u64)> {
+    IOMMU.lock().registers.clone()
 }
 
 pub fn mark_present(parsed: bool) {

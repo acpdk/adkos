@@ -134,22 +134,22 @@ fn size_io_sizes_the_port_range_and_refuses_chipset_ports_odd_sizes_or_wrapping(
 }
 
 #[test]
-fn claim_memory_rejects_odd_sizes_and_bars_out_of_range() {
+fn size_memory_rejects_odd_sizes_and_bars_out_of_range() {
     let pci = function(0, 4, 0);
     let mut odd = config_space(&[
         (pci, 0x04, 0x0000_0003, 0),
         (pci, 0x10, 0xfebd_0000, 0xffff_a000),
     ]);
-    assert_eq!(pci::claim_memory(&mut odd, &pci, 0x10), None);
+    assert_eq!(pci::size_memory(&mut odd, &pci, 0x10), None);
     assert_eq!(odd.config[&at(&pci, 0x04)], 0x0000_0003);
     let mut early = config_space(&[(pci, 0x0c, 0xfebd_0000, 0xffff_f000)]);
-    assert_eq!(pci::claim_memory(&mut early, &pci, 0x0c), None);
+    assert_eq!(pci::size_memory(&mut early, &pci, 0x0c), None);
     let mut last = config_space(&[(pci, 0x04, 0, 0), (pci, 0x24, 0xfebd_0004, 0xffff_f004)]);
     assert_eq!(
-        pci::claim_memory(&mut last, &pci, 0x24),
+        pci::size_memory(&mut last, &pci, 0x24),
         Some((0xfebd_0000, 0x1000))
     );
-    assert_eq!(last.config[&at(&pci, 0x04)], 0x0000_0002);
+    assert_eq!(last.config[&at(&pci, 0x04)], 0);
 }
 
 #[test]
@@ -335,4 +335,36 @@ fn bus_mastering_stops_past_a_gap_that_drivers_are_not_offered() {
         .map(|pci| pci.function)
         .collect();
     assert_eq!(found, [0]);
+}
+
+#[test]
+fn device_registers_stay_clear_of_memory_and_registers_that_are_not_theirs() {
+    use adkos_bootinfo::{MemoryKind, MemoryRegion};
+    let region = |start, kind| MemoryRegion {
+        start,
+        pages: 16,
+        kind,
+    };
+    let memory = [
+        region(0x10_0000, MemoryKind::Usable),
+        region(0xb000_0000, MemoryKind::Reserved),
+        region(0xfe00_0000, MemoryKind::AcpiNonVolatile),
+    ];
+    let mut claims = pci::Claims::new(&memory, Vec::from([(0xfee0_0000, 0x1000)]));
+    for (base, size, claimed) in [
+        (0x10_8000, 0x4000, false),
+        (0x10_0000 | 1 << 52, 0x4000, false),
+        (0xb000_8000, 0x8000, false),
+        (0xfe00_f000, 0x1000, false),
+        (0xfee0_0800, 0x800, false),
+        (0xfee0_0000, 0x10, false),
+        (0xfebd_0800, 0x800, false),
+        (0xffff_ffff_ffff_f000, 0x2000, false),
+        (0xf_ffff_ffff_f000, 0x1000, true),
+        (0xfebd_0000, 0x800, true),
+        (0xfebd_0000, 0x800, false),
+        (0xfebd_1000, 0x1000, true),
+    ] {
+        assert_eq!(claims.take(base, size), claimed, "{base:#x}+{size:#x}");
+    }
 }
