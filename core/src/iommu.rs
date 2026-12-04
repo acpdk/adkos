@@ -37,6 +37,8 @@ const MULTIFUNCTION: u32 = 0x80 << 16;
 
 pub struct Unit {
     base: u64,
+    /// Frames this unit has taken one at a time so far.
+    taken: u64,
 }
 
 enum Engine {
@@ -141,6 +143,8 @@ struct State {
     bridges: Option<Vec<Bridge>>,
     present: bool,
     isolated: Vec<u16>,
+    /// Table frames each domain's DMA mappings have added, by source.
+    tables: Vec<(u16, u64)>,
 }
 
 static IOMMU: SpinLock<State> = SpinLock::new(State {
@@ -149,6 +153,7 @@ static IOMMU: SpinLock<State> = SpinLock::new(State {
     bridges: None,
     present: false,
     isolated: Vec::new(),
+    tables: Vec::new(),
 });
 
 fn config(source: u16, offset: u8) -> u32 {
@@ -221,6 +226,7 @@ impl Hardware for Unit {
     fn allocate(&mut self) -> Option<u64> {
         let frame = crate::allocate_frame()?;
         arch::clear_frame(frame);
+        self.taken += 1;
         Some(frame)
     }
 
@@ -263,7 +269,10 @@ pub fn start_amd(scope: &AmdUnit) -> bool {
     if !usable(units, scope.segment, scope.base, AMD_REGISTERS) {
         return false;
     }
-    let mut unit = Unit { base: scope.base };
+    let mut unit = Unit {
+        base: scope.base,
+        taken: 0,
+    };
     let Ok(iommu) = AmdIommu::new(&mut unit) else {
         return false;
     };
@@ -337,7 +346,7 @@ fn start_unit(
     if !usable(units, scope.segment, base, PAGE) {
         return Err(devices);
     }
-    let mut unit = Unit { base };
+    let mut unit = Unit { base, taken: 0 };
     let Ok(iommu) = Iommu::new(&mut unit) else {
         return Err(devices);
     };
@@ -467,16 +476,38 @@ fn with_domain<T>(pci: &Pci, action: impl FnOnce(&mut Engine, &mut Unit) -> T) -
 }
 
 pub fn map(pci: &Pci, physical: u64, pages: u64) -> bool {
-    with_domain(pci, |iommu, unit| {
-        iommu
-            .map(unit, source(pci), physical, physical, pages)
-            .is_ok()
-    })
-    .unwrap_or(true)
+    let State {
+        units,
+        lost,
+        tables,
+        ..
+    } = &mut *IOMMU.lock();
+    let Some(Remapper { engine, unit, .. }) = owner(units, lost, source(pci)) else {
+        return true;
+    };
+    let before = unit.taken;
+    let mapped = engine.map(unit, source(pci), physical, physical, pages);
+    let added = unit.taken - before;
+    match tables.iter_mut().find(|(owner, _)| *owner == source(pci)) {
+        Some((_, count)) => *count += added,
+        None => tables.push((source(pci), added)),
+    }
+    mapped.is_ok()
+}
+
+/// Table frames the DMA mappings of `pci`'s domain have added since it was last cleared.
+pub fn tables(pci: &Pci) -> u64 {
+    let state = IOMMU.lock();
+    let found = state.tables.iter().find(|(owner, _)| *owner == source(pci));
+    found.map_or(0, |&(_, count)| count)
 }
 
 #[must_use]
 pub fn clear(pci: &Pci) -> bool {
+    IOMMU
+        .lock()
+        .tables
+        .retain(|(owner, _)| *owner != source(pci));
     with_domain(pci, |iommu, unit| iommu.clear(unit, source(pci))).is_none_or(|done| done.is_ok())
 }
 

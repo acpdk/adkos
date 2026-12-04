@@ -42,7 +42,7 @@ commands:
   fuzz-short the short fuzz of ci-full: ten seconds per parser
   mutants    find parser and handle changes that no test notices (needs cargo-mutants)
   loom       explore every interleaving of the shared-memory ring under Loom
-  timing     check in a release build that AES and P-256 ECDH take the same time for every key, block and secret
+  timing     check in a release build that every primitive that handles a secret takes the same time for every input
   sanitize   host unit tests under AddressSanitizer and ThreadSanitizer (needs
              the nightly rust-src component)
   semver     fail if the public API of the app library or the protocols breaks

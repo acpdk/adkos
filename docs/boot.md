@@ -398,10 +398,12 @@ kernel stack of the next thread on every switch.
   and never executable, at a random address, and counts them, together with
   shared memory and DMA pages, against the process's memory budget. The
   budget also pays for the frames the kernel maps for the process on its
-  own: its image, its stack and every page table. They are charged before
+  own: its image, its stack, every page table and, for a driver, the IOMMU
+  tables of its device's DMA domain. They are charged before
   the process first runs, which it does not if they do not fit, and after
   each call; a call that maps memory needs room for the page tables it can
-  add, one per 2 MiB, 1 GiB and 512 GiB it spans plus three. The
+  add, one per 2 MiB, 1 GiB and 512 GiB it spans plus three, and twice
+  that for a DMA buffer, whose IOMMU tables need as many. The
   kernel splits the memory free at boot, less its 8 MiB reserve and the
   kernel heap the services' quotas can take, between them by weight, so
   their budgets never add up to more than was free: 8 for the shell, which lends from it to the programs it

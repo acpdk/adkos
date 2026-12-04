@@ -187,7 +187,8 @@ pub trait UserAccess {
     fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64>;
     fn unmap_shared(&mut self, address: u64, pages: u64) -> bool;
     fn unmap_heap(&mut self, address: u64, pages: u64) -> bool;
-    /// Frames the caller's address space holds, page tables included.
+    /// Frames the caller's address space holds, page tables included, and
+    /// the IOMMU tables of its device.
     fn held(&mut self) -> u64;
     fn start(&mut self, id: u32, image: Image, argument: u64) -> bool;
 }
@@ -1043,13 +1044,13 @@ impl System {
             .map_or(FOREVER, |(_, _, until)| until);
         match object {
             Object::Display(display) => {
-                self.charge(call, 0, display.size.div_ceil(PAGE_BYTES))?;
+                self.charge(call, 0, tables_for(display.size.div_ceil(PAGE_BYTES)))?;
                 call.user
                     .map_device(display.base, display.size)
                     .ok_or(Error::NoMemory)
             }
             Object::Registers { base, size } => {
-                self.charge(call, 0, size.div_ceil(PAGE_BYTES))?;
+                self.charge(call, 0, tables_for(size.div_ceil(PAGE_BYTES)))?;
                 let address = call.user.map_registers(base, size).ok_or(Error::NoMemory)?;
                 if call.user.write(physical, &size.to_le_bytes()) {
                     Ok(address)
@@ -1058,7 +1059,7 @@ impl System {
                 }
             }
             Object::Dma if (1..=MAX_DMA_PAGES).contains(&pages) => {
-                self.charge(call, pages, pages)?;
+                self.charge(call, pages, 2 * tables_for(pages))?;
                 let mapped = call.user.map_memory(pages, self.device(call.id));
                 if mapped.is_ok() || mapped == Err(true) {
                     self.own(call.id, pages);
@@ -1098,7 +1099,7 @@ impl System {
         if !call.user.write(pages, &count.to_le_bytes()) {
             return Err(Error::BadAddress);
         }
-        self.charge(call, 0, count)?;
+        self.charge(call, 0, tables_for(count))?;
         let memory = self
             .memories
             .get(id)
@@ -1204,7 +1205,7 @@ impl System {
         if !(1..=MAX_ALLOCATION_PAGES).contains(&pages) {
             return Err(Error::BadAddress);
         }
-        self.charge(call, pages, pages)?;
+        self.charge(call, pages, tables_for(pages))?;
         let Some(address) = call.user.map_heap(pages) else {
             self.refund(call.id, pages);
             return Err(Error::NoMemory);
@@ -1257,19 +1258,19 @@ impl System {
     }
 
     /// Charges `pages` to the caller, if its budget also has room for the
-    /// page tables that mapping `mapped` pages can add.
+    /// `tables` frames of page tables the call can add.
     fn charge(
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
         pages: u64,
-        mapped: u64,
+        tables: u64,
     ) -> Result<(), Error> {
         let held = call.user.held();
         self.admit(call.id, held);
         let free = call.user.stats().free_kib / 4;
         let process = self.processes.get_mut(&call.id).ok_or(Error::BadHandle)?;
         let used = process.used.saturating_add(pages);
-        if used.saturating_add(tables_for(mapped)) > process.budget
+        if used.saturating_add(tables) > process.budget
             || free.saturating_sub(pages) < RESERVE_PAGES
         {
             call.user.audit(format_args!(
