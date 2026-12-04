@@ -486,7 +486,10 @@ fn claim(
         let Some(ports) = pci::size_io(platform, pci) else {
             continue;
         };
-        if taken.iter().any(|other| overlaps(ports, other)) {
+        let space = (pci::Space::Io, u64::from(ports.0), u64::from(ports.1));
+        if taken.iter().any(|other| overlaps(ports, other))
+            || !pci::inside_bridges(platform, pci, space)
+        {
             pci::allow_dma(platform, pci, false);
             continue;
         }
@@ -667,7 +670,8 @@ fn claim_registers(
     bar: u8,
 ) -> Option<process::Object> {
     let (base, size) = pci::size_memory(platform, pci, bar)?;
-    if claims.take(base, size) {
+    let space = (pci::Space::Memory, base, size);
+    if pci::inside_bridges(platform, pci, space) && claims.take(base, size) {
         pci::decode_memory(platform, pci);
         return Some(process::Object::Registers { base, size });
     }
