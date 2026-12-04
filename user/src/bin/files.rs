@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use adkos_crypto::Xts;
-use adkos_fs::{BLOCK, Device, Error, Fs, Kind, MAX_BLOCKS};
+use adkos_fs::{BLOCK, Device, Error, Fs, Kind, MAX_BLOCKS, SEAL_KEY};
 use adkos_proto::file::{self, Request};
 use adkos_serve::file::{self as serve, Reply};
 use adkos_user::{
@@ -27,6 +27,7 @@ const SCRATCH: &[u8] = b"adkos-scratch";
 const BODY: usize = MAX_MESSAGE - 12;
 const CRYPT: &[u8] = b"adkos-crypt\0";
 const KEY: usize = 64;
+const SEAL: &[u8] = b"adkos volume seal";
 
 struct Disk(block::Client);
 
@@ -219,14 +220,21 @@ fn open(users: u64, disk: Disk, first: &[u8; BLOCK], sectors: u64) -> Option<Fs<
         )
     };
     let (key, sealed) = ask(users, &request)?;
-    let key = &key;
+    let seal = seal_key(&key);
     let mut volume = Volume {
         disk,
-        cipher: Some(Xts::new(key)),
+        cipher: Some(Xts::new(&key)),
         first: 1,
     };
     if !fresh {
-        return Fs::mount(volume).ok();
+        let mounted = Fs::mount_sealed(volume, seal);
+        if matches!(mounted, Err(Error::Denied)) {
+            let _ = write(
+                CONSOLE,
+                b"files refused an encrypted volume that is not sealed",
+            );
+        }
+        return mounted.ok();
     }
     let mut header = [0; BLOCK];
     let len = u16::try_from(sealed.len()).ok()?;
@@ -238,14 +246,37 @@ fn open(users: u64, disk: Disk, first: &[u8; BLOCK], sectors: u64) -> Option<Fs<
     volume.disk.write(0, &header).then_some(())?;
     let mut key = [0; 16];
     adkos_user::entropy(&mut key).ok()?;
-    Fs::format_with_key(volume, (sectors - 1).min(MAX_BLOCKS), key).ok()
+    Fs::format_sealed(volume, (sectors - 1).min(MAX_BLOCKS), key, seal).ok()
+}
+
+/// The key that authenticates the blocks of an encrypted volume, kept apart
+/// from the key that encrypts them.
+fn seal_key(key: &[u8; KEY]) -> [u8; SEAL_KEY] {
+    let derived = adkos_crypto::derive(key, SEAL, b"");
+    let mut seal = [0; SEAL_KEY];
+    seal.copy_from_slice(&derived[..SEAL_KEY]);
+    seal
 }
 
 fn main(argument: u64) -> u64 {
     let disks = argument & 0xff;
     let token = argument >> 8;
     let users = FIRST_DISK + disks;
-    let clients = [SHELL, users];
+    match mount_first(disks, token, users) {
+        Ok(Some(fs)) => serve(fs, [SHELL, users]),
+        Ok(None) => {
+            if write(CONSOLE, b"files found no file system").is_err() {
+                return 1;
+            }
+            0
+        }
+        Err(()) => 1,
+    }
+}
+
+/// Mounts the first disk with a file system, after confirming a trial base
+/// slot. Kept out of `main` so its frame is gone while `files` serves.
+fn mount_first(disks: u64, token: u64, users: u64) -> Result<Option<Fs<Volume>>, ()> {
     let mut asked = false;
     let mut found = Vec::new();
     for index in 0..disks.min(MAX_DISKS) {
@@ -299,18 +330,15 @@ fn main(argument: u64) -> u64 {
             .is_err()
                 || write(CONSOLE, line.as_bytes()).is_err()
             {
-                return 1;
+                return Err(());
             }
-            return serve(fs, clients);
+            return Ok(Some(fs));
         }
     }
     if !asked {
         tell_none(users);
     }
-    if write(CONSOLE, b"files found no file system").is_err() {
-        return 1;
-    }
-    0
+    Ok(None)
 }
 
 /// Read-only copies of files handed out by `MAP`, shared by every reader until a change.

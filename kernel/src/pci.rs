@@ -56,12 +56,17 @@ pub fn bus_master(
     );
 }
 
-pub fn set_bus_master(platform: &mut impl Platform, pci: &Pci, on: bool) {
-    let command = read(platform, pci, COMMAND) & 0xffff & !BUS_MASTER;
-    platform.pci_write(
-        address(pci, COMMAND),
-        command | if on { BUS_MASTER } else { 0 },
-    );
+/// Turns bus mastering on, or turns it off together with memory and I/O decoding, so that a
+/// device refused DMA neither sends it nor answers the peer-to-peer writes of a device in its
+/// group, which never reach the IOMMU.
+pub fn allow_dma(platform: &mut impl Platform, pci: &Pci, allowed: bool) {
+    let command = read(platform, pci, COMMAND) & 0xffff;
+    let command = if allowed {
+        command | BUS_MASTER
+    } else {
+        command & !(BUS_MASTER | MEMORY_SPACE | IO_SPACE)
+    };
+    platform.pci_write(address(pci, COMMAND), command);
 }
 
 fn read(platform: &mut impl Platform, pci: &Pci, offset: u8) -> u32 {

@@ -304,7 +304,7 @@ kernel stack of the next thread on every switch.
   gets exactly its rights (code read and execute, data never execute) and the
   `R_X86_64_RELATIVE` relocations are applied for the chosen base; any other
   relocation or a relocation outside writable data is refused.
-- **Layout.** The image and a 64 KiB stack (read, write, never execute) are
+- **Layout.** The image and a 128 KiB stack (read, write, never execute) are
   placed at random pages (ASLR), from `RDRAND` when the CPU has a
   working one and from a mixed TSC otherwise. Nothing else is mapped, so a stack
   overflow or a stray pointer faults.
@@ -636,9 +636,9 @@ room its metadata and tree paths take, so it cannot be formatted on a few
 hundred blocks. A whole volume put back to an older
 state still mounts: the boot epoch is there for a TPM counter to catch it, and
 both cases wait for it. A block read once is checked once: the page cache marks
-it until a write replaces it. Volumes of format 4 and 5 mount unauthenticated,
-with or without a key, and report no epoch, so a caller that requires a sealed
-volume checks `Fs::epoch`.
+it until a write replaces it. Volumes of format 4 and 5 mount unauthenticated
+with `Fs::mount`, and `Fs::mount_sealed` refuses them before writing anything,
+so an unsealed volume cannot stand in for a sealed one.
 
 The `files` process holds one lane to each block driver and a channel to the
 shell. It mounts the first disk with a file system, and formats a disk only
@@ -726,9 +726,13 @@ sends the new secret in clear, once, when the machine or the volume is set up.
   encrypted: `users` makes and seals a new machine secret, `files` writes
   `adkos-crypt`, the length and the sealed blob to sector 0, and the file
   system lives from sector 1 on, every block encrypted with AES-256-XTS under
-  a key derived from the machine secret, with the block number as the tweak;
+  a key derived from the machine secret, with the block number as the tweak,
+  and the volume is sealed (format 6) under a second key derived from that
+  one;
 - a disk whose first sector starts with `adkos-crypt` is opened by sending
-  the blob to `users`, which unseals it;
+  the blob to `users`, which unseals it, and mounts only if it is sealed, so
+  an encrypted volume of format 5 or older is refused rather than read
+  unauthenticated;
 - a plain `adkfs` disk mounts unencrypted (`encrypted=no`), and `users` keeps
   its sealed blob in `/file/users/machine`.
 

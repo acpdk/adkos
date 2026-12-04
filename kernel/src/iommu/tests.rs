@@ -449,6 +449,45 @@ mod topology {
         );
     }
 
+    #[test]
+    fn devices_behind_one_root_slot_share_a_group() {
+        let root_port = bridge(0x0008, 1, 3, Link::Express);
+        let switch_up = bridge(0x0100, 2, 3, Link::Express);
+        let switch_down = [
+            bridge(0x0200, 3, 3, Link::Express),
+            bridge(0x0208, 4, 4, Link::Express),
+        ];
+        let bridges = [root_port, switch_up, switch_down[0], switch_down[1]];
+        assert_eq!(group(0x0300, &bridges), Some(0x0008));
+        assert_eq!(group(0x0400, &bridges), Some(0x0008));
+        assert_eq!(group(0x0008, &bridges), Some(0x0008));
+        assert_eq!(
+            group(0x00fa, &bridges),
+            Some(0x00f8),
+            "one multifunction device"
+        );
+        assert_eq!(group(0x0010, &bridges), Some(0x0010));
+        let clash = [
+            bridge(0x0008, 2, 2, Link::Express),
+            bridge(0x0010, 2, 2, Link::Express),
+        ];
+        assert_eq!(group(0x0200, &clash), None);
+    }
+
+    #[test]
+    fn only_one_device_of_a_group_is_alone() {
+        let bridges = [bridge(0x0008, 1, 1, Link::Express)];
+        assert!(alone(0x0100, &[0x0010, 0x0100], &bridges));
+        assert!(!alone(0x0108, &[0x0100], &bridges));
+        assert!(!alone(0x0009, &[0x0100], &bridges), "the root port itself");
+        assert!(alone(0x0010, &[0x0100], &bridges));
+        let clash = [
+            bridge(0x0008, 1, 1, Link::Express),
+            bridge(0x0010, 1, 1, Link::Express),
+        ];
+        assert!(!alone(0x0100, &[], &clash));
+    }
+
     fn scope(devices: &[u16], bridges: &[Bridge]) -> Scope {
         let mut scope = Scope::new();
         scope.devices.extend_from_slice(devices);
