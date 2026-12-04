@@ -46,6 +46,7 @@ pub const CURSOR: u32 = 0x004d_b6a2;
 /// The colors, as `0xRRGGBB`: entries 0 to 7 are chosen by the codes 30 to
 /// 37 and 40 to 47 (black, red, green, yellow, blue, magenta, cyan and
 /// white) and entries 8 to 15 by the bright codes 90 to 97 and 100 to 107.
+/// Entries 9 to 14 are dark, meant as paper: as ink they barely show.
 pub const PALETTE: [u32; 16] = [
     0x000b_0f15,
     0x00ee_7a70,
@@ -83,10 +84,12 @@ pub fn glyph(character: char) -> u8 {
 }
 
 /// How much pixel `x`, `y` of `glyph`, drawn `scale` times as large, is
-/// covered: 0 for none, up to [`LEVELS`] for all of it.
+/// covered: 0 for none, up to [`LEVELS`] for all of it. A `scale` of 0
+/// counts as 1.
 #[must_use]
 pub fn coverage(glyph: u8, scale: usize, x: usize, y: usize) -> u8 {
     let (_, bytes) = font::GLYPHS[usize::from(glyph) % font::GLYPHS.len()];
+    let scale = scale.max(1);
     let pixel = y / scale % HEIGHT * WIDTH + x / scale % WIDTH;
     bytes[pixel / 2] >> (pixel % 2 * 4) & LEVELS
 }
@@ -185,11 +188,13 @@ pub struct Grid {
     character: Utf8,
 }
 
-/// A UTF-8 character read so far: its bits and how many bytes it still needs.
+/// A UTF-8 character read so far: its bits, how many bytes it still needs
+/// and how many it has in all.
 #[derive(Clone, Copy, Debug, Default)]
 struct Utf8 {
     bits: u32,
     needed: u8,
+    length: usize,
 }
 
 impl Grid {
@@ -252,10 +257,7 @@ impl Grid {
         if byte >= 0x80 {
             return self.utf8(byte, screen);
         }
-        if self.character.needed > 0 {
-            self.character.needed = 0;
-            self.put('?', screen);
-        }
+        self.drop_unfinished(screen);
         match byte {
             b'\n' => self.newline(screen),
             b'\r' => self.column = 0,
@@ -265,33 +267,47 @@ impl Grid {
         }
     }
 
+    /// Reads a byte of a UTF-8 character, drawing it once it is whole and
+    /// `?` for a byte that cannot start or continue one, or for an overlong
+    /// or invalid character.
     fn utf8(&mut self, byte: u8, screen: &mut impl Screen) {
-        let Utf8 { bits, needed } = self.character;
-        self.character = match (needed, byte) {
-            (0, 0xc2..=0xdf) => Utf8 {
-                bits: u32::from(byte & 0x1f),
-                needed: 1,
-            },
-            (0, 0xe0..=0xef) => Utf8 {
-                bits: u32::from(byte & 0x0f),
-                needed: 2,
-            },
-            (0, 0xf0..=0xf4) => Utf8 {
-                bits: u32::from(byte & 0x07),
-                needed: 3,
-            },
-            (1.., 0x80..=0xbf) => Utf8 {
-                bits: bits << 6 | u32::from(byte & 0x3f),
+        let Utf8 {
+            bits,
+            needed,
+            length,
+        } = self.character;
+        if needed > 0 && (0x80..=0xbf).contains(&byte) {
+            let bits = bits << 6 | u32::from(byte & 0x3f);
+            self.character = Utf8 {
+                bits,
                 needed: needed - 1,
-            },
-            _ => {
-                self.character = Utf8::default();
-                return self.put('?', screen);
+                length,
+            };
+            if needed == 1 {
+                let character = char::from_u32(bits).filter(|c| c.len_utf8() == length);
+                self.put(character.unwrap_or('?'), screen);
             }
+            return;
+        }
+        self.drop_unfinished(screen);
+        let (bits, length) = match byte {
+            0xc2..=0xdf => (byte & 0x1f, 2),
+            0xe0..=0xef => (byte & 0x0f, 3),
+            0xf0..=0xf4 => (byte & 0x07, 4),
+            _ => return self.put('?', screen),
         };
-        if self.character.needed == 0 {
-            let character = char::from_u32(self.character.bits).unwrap_or('?');
-            self.put(character, screen);
+        self.character = Utf8 {
+            bits: u32::from(bits),
+            needed: length - 1,
+            length: usize::from(length),
+        };
+    }
+
+    /// Draws `?` for a UTF-8 character cut short by the byte that follows.
+    fn drop_unfinished(&mut self, screen: &mut impl Screen) {
+        if self.character.needed > 0 {
+            self.character.needed = 0;
+            self.put('?', screen);
         }
     }
 

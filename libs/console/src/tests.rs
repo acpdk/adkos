@@ -247,3 +247,56 @@ fn mix_blends_each_channel_by_coverage() {
     assert_eq!(mix(0, 0x00ff_ffff, 5), 0x0055_5555);
     assert_eq!(mix(0, 0x00ff_ffff, 99), 0x00ff_ffff);
 }
+
+#[test]
+fn a_lead_byte_after_a_cut_character_starts_the_next() {
+    let mut grid = Grid::new(4, 1);
+    let mut cells = Cells::new(4, 1);
+    grid.write(b"\xc3\xc3\xb1\xe2\x94\xc3\xa1", &mut cells);
+    assert_eq!(cells.text(), ["?\u{f1}?\u{e1}"]);
+}
+
+#[test]
+fn overlong_and_invalid_characters_are_drawn_as_question_marks() {
+    let mut grid = Grid::new(5, 1);
+    let mut cells = Cells::new(5, 1);
+    grid.write(
+        b"\xe0\x81\x81\xf0\x80\x81\x81\xed\xa0\x80\xf4\x90\x80\x80a",
+        &mut cells,
+    );
+    assert_eq!(cells.text(), ["????a"]);
+}
+
+#[test]
+fn a_scale_of_zero_draws_at_size() {
+    assert_eq!(
+        coverage(glyph('A'), 0, 3, 12),
+        coverage(glyph('A'), 1, 3, 12)
+    );
+}
+
+#[test]
+fn any_byte_stream_stays_inside_the_grid() {
+    let mut grid = Grid::new(3, 2);
+    let mut cells = Cells::new(3, 2);
+    let mut seed = 1_u32;
+    let alphabet = [0x1b, b'[', b'9', b';', b'\n', 0xc3, 0xe2, 0x94];
+    let bytes: Vec<u8> = (0..100_000)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let [_, random, pick, _] = seed.to_le_bytes();
+            alphabet
+                .get(usize::from(pick % 10))
+                .copied()
+                .unwrap_or(random)
+        })
+        .collect();
+    for chunk in bytes.chunks(7) {
+        grid.write(chunk, &mut cells);
+    }
+    assert!(
+        cells
+            .cursor
+            .is_some_and(|(column, row)| column < 3 && row < 2)
+    );
+}
