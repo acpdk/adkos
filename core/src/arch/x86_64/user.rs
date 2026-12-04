@@ -86,7 +86,7 @@ global_asm!(
     dispatch = sym crate::user::dispatch,
     clear = sym super::speculation::CLEAR_BUFFERS,
     selector = sym super::speculation::DATA_SELECTOR,
-    entry = sym super::speculation::ENTRY_BARRIER,
+    entry = sym super::speculation::ENTRY_WORK,
 );
 
 unsafe extern "sysv64" {
