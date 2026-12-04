@@ -48,7 +48,7 @@ global_asm!(
     "xor r13d, r13d",
     "xor r14d, r14d",
     "xor r15d, r15d",
-    super::speculation::clear_buffers!(),
+    super::speculation::exit_barrier!(),
     "iretq",
     ".global adkos_leave_user",
     "adkos_leave_user:",
@@ -78,7 +78,7 @@ global_asm!(
     "add rsp, 8",
     "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rdi", "pop rsi", "pop rdx", "pop rcx",
-    super::speculation::clear_buffers!(),
+    super::speculation::exit_barrier!(),
     "iretq",
     data = const USER_DATA,
     code = const USER_CODE,
@@ -86,7 +86,9 @@ global_asm!(
     dispatch = sym crate::user::dispatch,
     clear = sym super::speculation::CLEAR_BUFFERS,
     selector = sym super::speculation::DATA_SELECTOR,
+    user_spec = sym super::speculation::USER_SPEC_CTRL,
     entry = sym super::speculation::ENTRY_WORK,
+    kernel_spec = sym super::speculation::KERNEL_SPEC_CTRL,
 );
 
 unsafe extern "sysv64" {

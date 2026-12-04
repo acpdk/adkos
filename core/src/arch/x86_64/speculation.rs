@@ -19,18 +19,35 @@ const DE_CFG: u32 = 0xc001_1029;
 const DE_CFG_LFENCE_SERIALIZE: u64 = 1 << 1;
 /// "Genu", the first four bytes of the vendor string in EBX of leaf 0.
 const INTEL_VENDOR: u32 = 0x756e_6547;
-/// Bits of `ENTRY_WORK`, written as literals in `entry_barrier!`.
+/// Bits of `ENTRY_WORK`, written as literals in `entry_barrier!` and
+/// `exit_barrier!`.
 const ENTRY_IBPB: u8 = 1;
 const ENTRY_CLEAR_HISTORY: u8 = 2;
+const ENTRY_IBRS: u8 = 4;
 
-/// Clears CPU buffers with VERW when the interrupt frame at `rsp` returns to
-/// user mode and the CPU needs it. Changes only the flags, which `iretq`
-/// restores. The `global_asm!` that uses it passes `clear` and `selector`.
-macro_rules! clear_buffers {
+/// When the interrupt frame at `rsp` returns to user mode, writes the user
+/// value of `IA32_SPEC_CTRL` if IBRS is set on entry, and clears CPU buffers
+/// with VERW if the CPU needs it. Keeps every register and changes only the
+/// flags, which `iretq` restores. The `global_asm!` that uses it passes
+/// `entry`, `user_spec`, `clear` and `selector`.
+macro_rules! exit_barrier {
     () => {
         concat!(
             "test byte ptr [rsp + 8], 3\n",
             "jz 9f\n",
+            "test byte ptr [rip + {entry}], 4\n",
+            "jz 10f\n",
+            "push rax\n",
+            "push rcx\n",
+            "push rdx\n",
+            "mov ecx, 0x48\n",
+            "mov eax, dword ptr [rip + {user_spec}]\n",
+            "mov edx, dword ptr [rip + {user_spec} + 4]\n",
+            "wrmsr\n",
+            "pop rdx\n",
+            "pop rcx\n",
+            "pop rax\n",
+            "10:\n",
             "cmp byte ptr [rip + {clear}], 0\n",
             "je 9f\n",
             "verw word ptr [rip + {selector}]\n",
@@ -38,14 +55,15 @@ macro_rules! clear_buffers {
         )
     };
 }
-pub(super) use clear_buffers;
+pub(super) use exit_barrier;
 
 /// On entry from user mode, when the interrupt frame whose code segment
 /// sits `$cs` bytes above `rsp` came from there, runs what `ENTRY_WORK` asks
-/// for: IBPB, before the kernel's first return, and the branch history
-/// clear. The LFENCE keeps a mispredicted user mode check from running ahead
-/// without them. Keeps every register and changes only the flags. The
-/// `global_asm!` that uses it passes `entry`.
+/// for: the kernel value of `IA32_SPEC_CTRL` before the first indirect
+/// branch, IBPB before the first return, and the branch history clear. The
+/// LFENCE keeps a mispredicted user mode check from running ahead without
+/// them. Keeps every register and changes only the flags. The
+/// `global_asm!` that uses it passes `entry` and `kernel_spec`.
 macro_rules! entry_barrier {
     ($cs:literal) => {
         concat!(
@@ -58,6 +76,13 @@ macro_rules! entry_barrier {
             "push rax\n",
             "push rcx\n",
             "push rdx\n",
+            "test byte ptr [rip + {entry}], 4\n",
+            "jz 11f\n",
+            "mov ecx, 0x48\n",
+            "mov eax, dword ptr [rip + {kernel_spec}]\n",
+            "mov edx, dword ptr [rip + {kernel_spec} + 4]\n",
+            "wrmsr\n",
+            "11:\n",
             "test byte ptr [rip + {entry}], 1\n",
             "jz 6f\n",
             "mov ecx, 0x49\n",
@@ -80,7 +105,8 @@ macro_rules! entry_barrier {
 }
 pub(super) use entry_barrier;
 
-/// Read by `entry_barrier!`: `ENTRY_IBPB` and `ENTRY_CLEAR_HISTORY`. The
+/// Read by `entry_barrier!` and `exit_barrier!`: `ENTRY_IBPB`,
+/// `ENTRY_CLEAR_HISTORY` and `ENTRY_IBRS`. The
 /// history clear, `adkos_clear_branch_history`, is Intel's sequence against
 /// branch history injection: five rounds of five taken branches between
 /// calls 64 bytes apart, ended by the LFENCE of `entry_barrier!`. It
@@ -113,14 +139,17 @@ global_asm!(
     "ret",
 );
 
-/// Read by `clear_buffers!`.
+/// `IA32_SPEC_CTRL` while the kernel runs and while user code runs.
+pub(super) static KERNEL_SPEC_CTRL: AtomicU64 = AtomicU64::new(0);
+pub(super) static USER_SPEC_CTRL: AtomicU64 = AtomicU64::new(0);
+
+/// Read by `exit_barrier!`.
 pub(super) static CLEAR_BUFFERS: AtomicBool = AtomicBool::new(false);
 /// The VERW operand: any valid, writable data selector.
 pub(super) static DATA_SELECTOR: u16 = KERNEL_DATA;
 
 static BRANCH_RESTRICTION: AtomicU8 = AtomicU8::new(0);
 static BRANCH_HISTORY: AtomicU8 = AtomicU8::new(0);
-static SPEC_CTRL_VALUE: AtomicU64 = AtomicU64::new(0);
 static PREDICTOR_BARRIER: AtomicBool = AtomicBool::new(false);
 static SERIALIZE_LFENCE: AtomicBool = AtomicBool::new(false);
 
@@ -131,6 +160,7 @@ pub(super) fn detect() {
         BranchRestriction::Missing => 0,
         BranchRestriction::Enhanced => 1,
         BranchRestriction::Automatic => 2,
+        BranchRestriction::OnEntry => 3,
     };
     BRANCH_RESTRICTION.store(restriction, Ordering::Relaxed);
     let history = match mitigations.branch_history {
@@ -139,7 +169,8 @@ pub(super) fn detect() {
         BranchHistory::Cleared => 2,
     };
     BRANCH_HISTORY.store(history, Ordering::Relaxed);
-    SPEC_CTRL_VALUE.store(mitigations.spec_ctrl(), Ordering::Relaxed);
+    KERNEL_SPEC_CTRL.store(mitigations.spec_ctrl(), Ordering::Relaxed);
+    USER_SPEC_CTRL.store(mitigations.user_spec_ctrl(), Ordering::Relaxed);
     PREDICTOR_BARRIER.store(
         mitigations.predictor_barrier != PredictorBarrier::Missing,
         Ordering::Relaxed,
@@ -160,6 +191,9 @@ pub(super) fn detect() {
     }
     if clear_history {
         work |= ENTRY_CLEAR_HISTORY;
+    }
+    if mitigations.branch_restriction == BranchRestriction::OnEntry {
+        work |= ENTRY_IBRS;
     }
     ENTRY_WORK.store(work, Ordering::Relaxed);
 }
@@ -209,7 +243,7 @@ fn report() -> CpuReport {
 #[must_use]
 pub(super) fn apply() -> bool {
     let serializing = !SERIALIZE_LFENCE.load(Ordering::Relaxed) || serialize_lfence();
-    let spec_ctrl = SPEC_CTRL_VALUE.load(Ordering::Relaxed);
+    let spec_ctrl = KERNEL_SPEC_CTRL.load(Ordering::Relaxed);
     if spec_ctrl != 0 {
         write_msr(SPEC_CTRL, spec_ctrl);
     }
@@ -267,6 +301,7 @@ pub fn report_line() -> [(&'static str, &'static str); 5] {
     let ibrs = match BRANCH_RESTRICTION.load(Ordering::Relaxed) {
         1 => "enhanced",
         2 => "automatic",
+        3 => "on-entry",
         _ => "off",
     };
     [
