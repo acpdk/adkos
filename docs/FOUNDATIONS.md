@@ -33,7 +33,7 @@ The base has two aims, with the same weight:
 will be when complete, not for what exists today. No tool, library or code is
 added that will have to be removed later. When a stage truly cannot avoid a
 temporary piece, it is recorded in [Known debt](debt.md#known-debt) with the
-stage that removes it.
+reason and the stage that removes it.
 
 adkos is a personal project: the operating system its author wanted to build
 since childhood, with no commercial goal. The design, the code and the
@@ -166,8 +166,10 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
   names, short functions, a simple structure, no needless tricks); looks for
   ways to make the code smaller, and for performance and security improvements, and applies them;
   asks of every change whether it will have to be removed later (then it is
-  not added) and whether it makes building on the base easier or harder (a
-  hard interface, a missing document or example is fixed before the merge);
+  not added, unless it is recorded in Known debt with the reason and the stage
+  that removes it) and whether it makes building on the base easier or harder
+  (an interface that is hard to use, or a missing document or example, is
+  fixed before the merge);
   and removes every comment except documentation (`///` and `//!`) and the
   `// SAFETY:` comments that `unsafe` code really needs, kept short. It applies only what is viable and adds value
   to the project, and does not repeat passes in a loop. Debt the pull request
