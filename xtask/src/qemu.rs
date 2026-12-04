@@ -79,9 +79,14 @@ impl Firmware {
     }
 }
 
+/// The IOMMU every machine has unless a scenario picks another or none, since
+/// the kernel gives drivers DMA only behind one.
+const INTEL_IOMMU: &str = "intel-iommu,intremap=on";
+
 #[derive(Debug)]
 pub struct Machine {
     esp: PathBuf,
+    iommu: Option<&'static str>,
     memory_mib: u32,
     cpus: u32,
     options: Vec<&'static str>,
@@ -96,6 +101,7 @@ impl Machine {
     pub fn new(esp: PathBuf) -> Self {
         Self {
             esp,
+            iommu: Some(INTEL_IOMMU),
             memory_mib: 256,
             cpus: 1,
             options: Vec::new(),
@@ -142,6 +148,15 @@ impl Machine {
 
     pub fn uses(&self, value: &str) -> bool {
         self.options.contains(&value) || self.scratch.starts_with(value)
+    }
+
+    /// Replaces the default Intel IOMMU with `device`, or leaves the machine
+    /// without one.
+    pub fn iommu(self, device: Option<&'static str>) -> Self {
+        Self {
+            iommu: device,
+            ..self
+        }
     }
 
     pub fn sata(self) -> Self {
@@ -328,6 +343,9 @@ impl Machine {
             } else {
                 Vec::new()
             })
+            .args(self.iommu.map_or(Vec::new(), |device| {
+                vec!["-machine", "kernel-irqchip=split", "-device", device]
+            }))
             .args(self.options_for_accelerator())
             .args(if let Some((device, _)) = self.tpm {
                 vec![

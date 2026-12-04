@@ -565,8 +565,8 @@ kernel closes that window in two steps:
    through which the firmware may still emulate the PS/2 keyboard that
    `input` reads, on a controller no driver takes; and, while the boot
    framebuffer is shown, display controllers, which may scan it out of
-   memory. A driver's device gets bus mastering back only once the IOMMU
-   isolates it, or on a machine without an IOMMU (see "PCI and disks"), and
+   memory. A driver's device gets bus mastering back only once an IOMMU
+   isolates it (see "PCI and disks"), and
    the isolation probe turns it on only for its own check.
 2. **Units block.** Once the kernel has read the DMAR and IVRS tables and
    started interrupt remapping, it turns every unit it started on with its
@@ -612,12 +612,18 @@ multi-function devices) and lists each function under `/dev` as
   The boot check supervises the code-writing fault program with two restarts
   and expects `restarted 1 of 2`, `2 of 2` and then the final kill.
 - **Block driver.** For every legacy virtio block device (`1af4:1001`, up to
-  four) the kernel sizes its I/O BAR, turns on I/O decoding and starts a
-  `block` process with a ports handle for that BAR, a DMA handle and the
+  four) the kernel sizes its I/O BAR with I/O decoding off, turns decoding on
+  once the BAR is claimed and starts a `block` process with a ports handle for that BAR, a DMA handle and the
   console. Ports accept 1, 2 and 4 byte accesses, aligned and inside the range.
+  A BAR below port `0x1000`, where the chipset's own ports live (PCI
+  configuration among them), past the last port, with a size that is not a
+  power of two, or over ports already claimed for another device is refused:
+  its I/O decoding stays off and the device gets no driver. The same holds
+  for the virtio network device.
 - **Bus mastering.** A claimed device gets bus mastering, and so DMA, only
-  once the IOMMU has isolated it, or when the machine has no IOMMU. Otherwise
-  the kernel turns its bus mastering, memory and I/O decoding off, prints
+  once an IOMMU has isolated it and interrupts are remapped; a machine
+  without an IOMMU gives no driver DMA. Otherwise the kernel turns its bus
+  mastering, memory and I/O decoding off, prints
   `dma refused` with its address, and the driver gets no DMA. A DMAR or IVRS
   table the kernel cannot read still counts as an IOMMU, and then no device
   falls back to an include-all unit.
@@ -650,9 +656,15 @@ Each driver's DMA is confined to its own IOMMU domain (Intel VT-d or AMD-Vi,
 with interrupt remapping where every unit supports it). While interrupts are
 not remapped, a driver's device behind an IOMMU gets no DMA and no memory or
 I/O decoding, since its writes could otherwise inject any interrupt; the limits are
-in [Known debt](debt.md#known-debt). Without an IOMMU a driver with a
-DMA handle can make its device reach any memory, so DMA is only given to
-drivers.
+in [Known debt](debt.md#known-debt). Without an IOMMU a device with bus
+mastering could reach any memory, so such a machine gives no driver DMA: the
+kernel and user mode run, and its disk, network and USB drivers start but
+cannot reach their devices. Every QEMU scenario therefore boots with an IOMMU
+(Intel unless it picks AMD), except `refuses_dma_without_an_iommu` and
+`boots_without_acpi`, which check that the drivers start without DMA.
+Without KVM, QEMU may leave the Intel IOMMU's extended interrupt mode off;
+the kernel then remaps no interrupts for an x2APIC CPU (`-cpu max`), and
+such a machine gives no driver DMA.
 
 Not done yet: devices that are not legacy virtio and PCIe ECAM for extended
 configuration space.

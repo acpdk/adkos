@@ -63,7 +63,7 @@ what works and where they fall short.
 - **Efficiency per watt, behind security.** Every profile, from a server to a laptop or a phone, gets the most work out of each joule and each byte: idle hardware sleeps, background work waits or runs on efficient cores, and unused memory is given back. An efficiency measure is accepted only when it weakens no security property and, under the performance policy, leaves no benchmark median worse; otherwise it is left out.
 - **Own design, own code.** No third-party kernel code. External crates only for host tooling, and only when checked (`cargo xtask deny`) and reviewed (`cargo xtask vet`): today libfuzzer-sys for the fuzzers, proptest for the `adkfs` property tests and Loom for the ring's interleavings.
 - **Capabilities, not ambient authority.** A process can only touch what it was explicitly handed.
-- **Small trusted core.** All `unsafe` lives in one kernel crate, the loader's firmware boundary and the user runtime's system call instruction; everything else is safe Rust.
+- **Small trusted core.** All `unsafe` lives in one kernel crate, the loader's firmware boundary and the user runtime's system call instruction; everything else is safe Rust. The heap allocator and the user runtime's DMA, shared-memory and allocator code are still exceptions, listed in [Known debt](debt.md#known-debt).
 - **Faults stay contained.** Drivers and services run isolated and are restarted on failure; one crash never takes down the system.
 - **Asynchronous by default.** Kernel interfaces are queue-based and non-blocking; blocking is a userspace convenience.
 - **One uniform model.** Every resource is a typed object reached through a handle and a per-process namespace.
@@ -71,6 +71,34 @@ what works and where they fall short.
 - **A base, not a product.** adkos is a profile-neutral base: the same system runs a headless server today and carries a desktop, or any other environment, tomorrow as ordinary programs on top. It targets no niche: a server, a desktop, a phone, an embedded device or an HPC node are all profiles of the same base. The base assumes no profile, and the parts only some profiles need stay optional; it exposes stable, generic, versioned interfaces (display, input, audio, network, storage, time, power, and USB devices through those classes) that upper layers build on without kernel changes.
 - **Post-quantum is the only way; classical public-key cryptography is treated as broken.** Every secret, signature and key exchange must stay safe against an attacker with a quantum computer, today and for data recorded today and decrypted later. RSA, elliptic curves (Ed25519, X25519, ECDSA, ECDH) and finite-field Diffie-Hellman may only appear combined with a post-quantum scheme, so that breaking them gains nothing; they never protect anything alone. Symmetric primitives use 256-bit keys and hashes of at least 384 bits, except where external hardware fixes a smaller one (a TPM bank), which is then never the only protection.
 - **Measure before optimizing, verify before trusting.**
+
+## Hardware target
+
+When every stage of the [roadmap](roadmap.md#roadmap) is done, adkos is a
+documented standard base that runs on all hardware meeting its minimums, on
+`x86_64`, `aarch64` and `riscv64`, with drivers written for the standards
+([drivers by standard](architecture.md#drivers-by-standard-not-by-product))
+and never ported from other systems. Other hardware is built on top of the
+finished base.
+
+The minimums, because the security model rests on each of them:
+
+- **64-bit UEFI.** On `aarch64`, machines that follow Arm SystemReady (UEFI
+  with ACPI, or with a standard Devicetree). No legacy BIOS.
+- **An IOMMU**: Intel VT-d, AMD-Vi, an Arm SMMU or the RISC-V IOMMU. Without
+  one a device can reach any memory, so a driver could not be isolated.
+- **A TPM 2.0**, discrete or in firmware, for sealed keys and measured boot.
+
+Order: `x86_64` first; then `aarch64`, starting with SystemReady machines; then
+`riscv64` (roadmap item 26). Systems on a chip without a standard description
+or public documentation, such as Apple Silicon, and boards below the
+minimums, such as the Raspberry Pi 4 and 5 (no SMMU and no TPM), are outside
+the base for now.
+
+On a machine without an IOMMU the base runs, but no driver gets DMA, so its
+disks, network and USB do not work. Below the TPM minimum it still runs: the
+disk opens with its password alone, an entry of
+[Known debt](debt.md#known-debt) whose future is studied after stage 1.
 
 ## Lessons from history
 
@@ -99,7 +127,7 @@ In [architecture.md](architecture.md).
 - **Formatting**: `rustfmt` with the repository config, enforced by `cargo xtask lint`.
 - **Lints**: `clippy::pedantic` denied by default, with explicit reviewed exceptions. `clippy::indexing_slicing` and `clippy::arithmetic_side_effects` are denied too, so a hostile length or offset cannot panic or wrap: code uses `get`, slice splitting and checked, saturating or wrapping arithmetic, which states what happens at the edge. Tests may index. `libs/crypto` and `libs/sign` are exempt for good, since their fixed-size block and limb arithmetic reads as its specification and known-answer tests, fuzzing and debug overflow checks guard it, and so is `xtask`, a host tool; the crates that have not moved yet are listed in [Known debt](debt.md#known-debt).
 - **Documentation**: `cargo xtask lint` builds every crate's documentation, private items included, and fails on any rustdoc warning, such as a link to an item that does not exist.
-- **Unsafe**: `#![forbid(unsafe_code)]` in every crate except `core`, `boot` (UEFI calls cannot be made safely) and the user runtime library (`user/src/lib.rs`, which issues the system call instruction); user programs themselves forbid it.
+- **Unsafe**: `#![forbid(unsafe_code)]` in every crate except `core`, `boot` (UEFI calls cannot be made safely) and the user runtime library (`user/src/lib.rs`, which issues the system call instruction); user programs themselves forbid it. The exceptions still left are in [Known debt](debt.md#known-debt).
 - **Errors**: no `unwrap`, `expect` or `panic!` outside boot invariants; typed errors in every interface.
 - **Dependencies**: `no_std`, written in-house for the kernel; toolchain pinned in `rust-toolchain.toml`.
 - **Size**: small modules and functions, one responsibility per crate.
@@ -123,8 +151,8 @@ adkos/
 - W^X everywhere: no page is writable and executable at once, in the kernel and in user space.
 - ASLR for user space; KASLR for the kernel: the loader places the image at a random 2 MiB step inside 1 GiB and the physical window at a random 1 GiB step using RDRAND, applies the image's relocations and maps them read-only; the kernel places its heap, stacks and register pages at random 2 MiB steps.
 - Process isolation by address space, capabilities and the IOMMU; no ambient authority. The IOMMU is only a boundary when nothing goes around it: every IOTLB invalidation completes before a frame is reused, devices get no address translation service (ATS), and devices that can reach each other without the IOMMU (no PCIe access control services, ACS, on the path between them) share one domain and one driver ([Thunderclap](https://www.ndss-symposium.org/ndss-paper/thunderclap/)). (started: bus mastering is off from the kernel's first step on every PCI endpoint but the few that need it and every unit blocks all DMA from early boot until a device is isolated, except one that serves only the boot display; invalidations are waited for and checked, VT-d units flush their write buffer first and drain DMA when they can, and ATS is never enabled; a domain that cannot be cleared keeps its frames out of use; devices that may reach each other without the IOMMU share a group of which only the first isolated gets DMA, and the others are turned off, until the kernel reads ACS, roadmap item 4.)
-- Control flow protected in hardware where the CPU has it: CET shadow stacks and indirect branch tracking on `x86_64`, pointer authentication and branch target identification on `aarch64`, in the kernel and in user space, for the `unsafe` core and the assembly that Rust does not cover (planned: roadmap items 12 and 25).
-- Time protection between domains of different trust: besides the transient execution mitigations, the last-level cache is partitioned (Intel CAT or page colours) and core state is flushed on a switch between them, so one cannot time the other through shared caches ([time protection](https://arxiv.org/abs/1810.05345)) (planned: roadmap item 16).
+- Control flow protected in hardware where the CPU has it: CET shadow stacks and indirect branch tracking on `x86_64`, pointer authentication and branch target identification on `aarch64`, in the kernel and in user space, for the `unsafe` core and the assembly that Rust does not cover (planned: roadmap items 12 and 26).
+- Time protection between domains of different trust: besides the transient execution mitigations, the last-level cache is partitioned (Intel CAT or page colours) and core state is flushed on a switch between them, so one cannot time the other through shared caches ([time protection](https://arxiv.org/abs/1810.05345)) (planned: roadmap item 17).
 - Secrets and keys are kernel objects reached only through handles with explicit rights, never stored in plain files; a key service arrives with the drivers that need it.
 - Signed boot first: the loader verifies every image before running it, with a hybrid signature (ML-DSA-65 + Ed25519, plus SLH-DSA for the root of trust), and measures each stage into the TPM. (started: a root key, which adds SLH-DSA-SHAKE-192s to the hybrid pair, signs a versioned list of boot and program keys with revocations, checked by the loader against a version kept in a boot-only UEFI variable; the images are signed with a release record, a base version and a security floor, and the loader refuses any version below the highest floor seen.)
 - Users are encrypted by default: each user key combines Argon2id over the password with a key sealed in the TPM to the measured boot, so a stolen disk or an offline brute force gets nothing. Each file has its own key wrapped by the user key, with protection classes such as "only while the session is open"; erasing a file destroys its key. Disks use AES-256-XTS, or Adiantum on CPUs without AES instructions. (started: the loader measures its root key into PCR 12; `users` seals a machine secret to PCRs 12 and 15 through the TPM FIFO or CRB interface and caps PCR 15 after unsealing it; the file system is encrypted with AES-256-XTS under a random key that opens only with the TPM and a disk password, a server's generated secret or a printed recovery code, typed at boot; user keys combine it with Argon2id, passwords can change, attempts are rate-limited and every file has its own sealed key; files are sealed in the "only while unlocked" class with `set` or the "after first unlock" class with `set --keep`, whose key stays until the user is removed or the system restarts; a recovery key shown once on the console, wrapped like the password and bound to the machine, resets the password; CRB TPMs whose buffers lie outside the register page, such as AMD firmware TPMs, and FIDO2 pending).
