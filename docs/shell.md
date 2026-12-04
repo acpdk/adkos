@@ -167,6 +167,63 @@ owning service grants with some rights.
 8. **Aliases are optional.** Unix aliases (`cd`, `cat`, `ps`, `kill`) can be
    turned on, and they only expand to the native verbs.
 
+## Scripts
+
+A script is shell lines saved in a file, for the jobs a server administrator
+repeats: backups, log rotation, health checks and deployments, run by hand or
+on a schedule. It is the same language as the prompt, so there is nothing
+else to learn and no other interpreter to trust. Seven keywords are added;
+they control the lines and are not commands, so the nine verbs stay the only
+ones.
+
+| Keyword | Meaning |
+| --- | --- |
+| `params <name>...` | first line only: the arguments `run` must give, in order |
+| `let <name> = <line>` | keep a value: text, a number with its unit, a record or a list of records |
+| `if <a> <op> <b> { } else { }` | the comparisons of `where` |
+| `for <name> in <pipeline> { }` | once per record of a list; the only loop |
+| `fn <name> <param>... { }` | a group of lines; it may call only functions defined before it |
+| `try { } else { }` | the only way to go on after a failed line |
+| `exit <code>` | end with this code |
+
+`$name` reads a value and `$name.field` one field of a record.
+
+```
+params dir days
+fn old path {
+    ls $path | where age > $days
+}
+for f in old $dir {
+    rm $f.path --force
+}
+let free = get /sys/mem free
+if $free < 100M {
+    try { do /svc/cache restart } else { exit 2 }
+}
+```
+
+- **Every script ends.** There is no `while`, no recursion and no `eval`, so
+  the number of steps is bounded by the text and the lists it reads. A loop
+  that must run forever is a service, not a script. A step budget and the
+  sizes of text and lists come from the process quota.
+- **A script is a program.** `run --cap /vol/data backup.ash /file/logs 7`
+  starts a new shell process holding only those handles, which runs the file.
+  A path not reached through them fails and is written to `/cap/audit`. A
+  script file needs a signature (`backup.ash.sig`) exactly like a program.
+- **Unattended.** A script never waits for a person: a destructive line
+  without `--force` fails instead of asking, and it has no powerbox. `run
+  --dry` passes `--dry` to every destructive line.
+- **Exit codes.** A failed line outside `try` stops the script with a non-zero
+  code and that line's error; the caller sees `exited code=N`, as for a
+  program.
+- **Logged.** Each run writes its start, end, code and stopping error to
+  `/sys/log` under the script's name; `do /sys/log add <text>` adds a line.
+- **Scheduled.** A scheduled script is an object under `/svc`, declared in the
+  signed profile or created with `new /svc/backup script=backup.ash every=1d
+  at=03:00 cap=/vol/data`. It has fixed handles, a time limit and the fields
+  `last`, `code` and `next`. Two runs of one task never overlap, and a run
+  missed while the machine was off happens once at boot.
+
 ## Examples
 
 ```
@@ -211,3 +268,4 @@ unlock" class), read and erase that user's sealed files (see
 <path>` is the powerbox: the program can reach that one file and no other
 ([boot.md](boot.md#sessions-the-powerbox-and-confirmations)). The other verbs
 and branches arrive as the services behind them exist.
+[Scripts](#scripts) are designed and not built yet (roadmap item 10).
