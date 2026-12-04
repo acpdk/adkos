@@ -33,8 +33,9 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
 
 `libs/sign` is our own implementation of SHA-512, SHAKE128/256, Ed25519
 (RFC 8032) and ML-DSA-65 (FIPS 204), checked against the RFC vectors and
-against keys and signatures made by OpenSSL. The loader embeds one hybrid
-public key (32 bytes of Ed25519 and 1952 of ML-DSA-65). The signed message is
+against keys and signatures made by OpenSSL. Every key is hybrid (32 bytes
+of Ed25519 and 1952 of ML-DSA-65), and the kernel and initrd are signed by a
+boot key from the key list below. The signed message is
 `adkos-boot-2`, a zero byte, the release record, the SHA-512 of the kernel and
 the SHA-512 of the initrd; `\adkos\signature` holds the Ed25519 signature followed by the
 ML-DSA-65 signature (context `adkos`, 3373 bytes in all). Both must verify, so
@@ -90,8 +91,9 @@ rollback), and a forged list (refused). Signing is deterministic and runs only
 on the build host; it is not hardened against timing attacks.
 
 Not covered yet: the loader itself is trusted as it is, so its own signature
-by UEFI Secure Boot (with our key enrolled) and a measured boot into the TPM
-are still to come; the boot options in `\adkos\cmdline` are not signed.
+by UEFI Secure Boot (with our key enrolled) is still to come; it measures only
+its root key into the TPM ([below](#encrypted-users-and-the-tpm)), and the boot
+options in `\adkos\cmdline` are not signed.
 
 ## Base slots (A/B)
 
@@ -151,7 +153,7 @@ so a trial on USB storage falls back once its tries run out.
 
 ## Signed programs
 
-Programs on disk run only when signed with the same hybrid key. The shell
+Programs on disk run only when signed with a program key of the verified key list. The shell
 reads a file and its `.sig` companion through the `files` service and hands
 both to the kernel in one `LOAD` call (handle with the launcher's WRITE right,
 at most 1 MiB of ELF plus the 3373-byte signature). The kernel copies the
@@ -365,7 +367,7 @@ kernel stack of the next thread on every switch.
   own when it calls `spawn` or `load`, and gets it back when the program
   ends, less what the program still has out: its queued messages and its
   shared memory stay charged to the parent until they are received or
-  freed. Asking for none gives a sixteenth of the free memory, never more
+  freed. Asking for none gives a quarter of the free memory, never more
   than the parent has left. The shell grants one with `run <program> ...
   memory <MiB>`. Shared memory stays charged to its creator until its
   frames are freed, and a restarted service keeps being charged for what
@@ -542,7 +544,7 @@ drivers.
 Not done yet: devices that are not legacy virtio and PCIe ECAM for extended
 configuration space.
 
-## USB keyboard (xHCI)
+## USB (xHCI)
 
 The kernel hands the first xHCI controller (class 0x0c03, BAR 0) to `xhci`
 as an uncached register handle, with DMA, its MSI-X vector and the same
@@ -550,7 +552,7 @@ write end of the key channel that `input` uses, so the shell reads keys from
 both without knowing where they come from. The driver:
 
 - takes the controller from the firmware (USB legacy support capability),
-  resets it, sets one device slot, the device context array (with scratchpad
+  resets it, sets up to eight device slots, the device context array (with scratchpad
   buffers when the controller asks for them), a 64-entry command ring and one
   event ring segment on interrupter 0, and starts it with interrupts on;
 - resets every connected port that is not yet enabled, then enables a slot
@@ -567,7 +569,13 @@ scenario adds `qemu-xhci` and `usb-kbd`, waits for `xhci keyboard port=`,
 types `get /sys/mem free` through the QEMU monitor, and expects `xhci first
 key` and the shell's echo of the line.
 
-Not done yet: hubs, more than one device, mass storage, other HID devices,
+Hubs up to USB 2 are enumerated (five tiers, eight devices; the first
+keyboard found is used), and bulk-only
+mass storage is probed: the driver reads its capacity and first sector, but
+nothing mounts it yet. The `reads_usb_storage_behind_a_hub` scenario puts a
+keyboard and a disk behind a hub and expects both.
+
+Not done yet: SuperSpeed hubs, mounting mass storage, other HID devices,
 key repeat, and keyboards that only speak the report protocol.
 
 ## File system
@@ -676,15 +684,18 @@ lane), HMAC-SHA-512, P-256 ECDH in constant time, a one-block HKDF and
 cut to 32 bytes, compared in constant time). Its tests check the published
 vectors and values computed with Python's `cryptography` and `hashlib`.
 
-After verifying the kernel and initrd, the loader extends PCR 12 with the
-public key that verified them, through the firmware's TCG2 protocol when it
+After verifying the kernel and initrd, the loader extends PCR 12 with its
+root public key (the key that signs the key list), through the firmware's TCG2 protocol when it
 has one (`signing key measured into pcr 12`). Measuring the key instead of the
-images keeps the seal valid across signed updates.
+images keeps the seal valid across signed updates and key rotations.
 
-When the ACPI `TPM2` table names the FIFO interface (start method 6), the
-kernel hands the TPM registers at `0xfed40000` (locality 0, 4 KiB) to
-`users` as an uncached register handle and tells it so in its argument.
-`users` drives the TIS FIFO with byte accesses and burst counts, and builds
+When the ACPI `TPM2` table names the FIFO interface (start method 6), or the
+CRB interface (start method 7) with its control area in the register page,
+the kernel hands the TPM registers at `0xfed40000` (locality 0, 4 KiB) to
+`users` as an uncached register handle and tells it which interface in its
+argument. `users` drives the TIS FIFO with byte accesses and burst counts, or
+the CRB command buffer (the `keeps_users_sealed_with_a_crb_tpm` scenario boots
+with a CRB TPM and checks both protection classes and recovery), and builds
 TPM 2.0 commands with `libs/tpm` (tested against the specification encoding
 and, during development, against swtpm). The machine secret is 32 random
 bytes, kernel entropy mixed with `GetRandom`, sealed under an ECC P-256
@@ -766,9 +777,13 @@ whose failures are a typed code that the shell prints as a short reason
 one to itself:
 `do /user/<name> create <password>`, `do /user/<name> unlock <password>`,
 `do /user/<name> lock`, `do /user/<name> password <old> <new>`,
-`set /user/<name>/<file> <text>` and
-`get /user/<name>/<file>`. It echoes those lines with the password replaced by
-`***`. Every boot scenario expects `users ok tpm=no`; the
+`do /user/<name> recover <key> <new>`, `do /user/<name> remove`,
+`set /user/<name>/<file> <text>` (class "only while unlocked": unreadable
+after `lock`), `keep /user/<name>/<file> <text>` (class "after first unlock":
+readable until the user is removed or the system restarts) and
+`get /user/<name>/<file>`. The shell echoes those lines with the password or
+recovery key replaced by `***`. Creating a user prints its recovery key once;
+`recover` uses it to set a new password. Every boot scenario expects `users ok tpm=no`; the
 `keeps_users_encrypted_with_a_tpm` scenario (skipped without swtpm, except in
 CI, which installs it and sets `ADKOS_REQUIRE_TOOLS` so that a missing tool
 fails the run) attaches a
@@ -809,8 +824,8 @@ user's files, key and counter, destroying their keys, and
 `rm /user/<name>/<file>` erases one file of an unlocked user.
 
 Not done yet: CRB firmware TPMs whose buffers lie outside the register page
-(AMD fTPM), TPM dictionary-attack counters, an encrypted `Create` when sealing, a recovery key,
-protection classes, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A restarted `users`
+(AMD fTPM), TPM dictionary-attack counters, an encrypted `Create` when sealing, a recovery
+key that can be printed or replaced, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A restarted `users`
 cannot unseal again until a reboot.
 
 ## Network
@@ -901,8 +916,10 @@ prints the records that come back, following [shell.md](shell.md).
 - **Verbs.** `help`, `ls` and `get` (`get /sys/mem free` prints one field).
   `help <path>` lists the fields of the records under a path. Under `/file`
   the shell asks the `files` service instead: `ls` lists a directory, `get`
-  prints a file, `new <path> [dir]` creates, `set <path> <text>` writes and
-  `rm <path>` removes. Writing anywhere else answers `ReadOnly`.
+  prints a file, `new <path> [dir]` creates, `set <path> <text>` writes,
+  `mv <from> <to>` moves or renames and `rm <path>` removes; writing anywhere
+  else answers `ReadOnly`. `run` starts a program
+  ([Sessions](#sessions-the-powerbox-and-confirmations)).
 - **Filters.** `where <field> <op> <value>` (`= != < > <= >=`, numbers compare
   as numbers), `sort <field> [desc]`, `pick <field>...`, `first <n>` and
   `count`, chained with `|`.
