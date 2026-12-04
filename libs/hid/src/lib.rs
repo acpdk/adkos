@@ -97,17 +97,40 @@ pub fn translate(usage: u8, shifted: bool) -> Option<u8> {
     }
 }
 
+/// The VT sequence an editing key sends, as a serial terminal sends it: the
+/// arrows, home, end and delete.
+fn editing(usage: u8) -> Option<&'static [u8]> {
+    EDITING
+        .iter()
+        .find(|&&(code, _)| code == usage)
+        .map(|&(_, bytes)| bytes)
+}
+
+/// Passes to `key` the bytes of the keys pressed in `report` and not in
+/// `previous`.
 pub fn pressed(previous: &[u8; REPORT], report: &[u8; REPORT], mut key: impl FnMut(u8)) {
     let shifted = report[0] & SHIFTS != 0;
     for &usage in &report[2..] {
-        if usage > 3
-            && !previous[2..].contains(&usage)
-            && let Some(byte) = translate(usage, shifted)
-        {
+        if usage <= 3 || previous[2..].contains(&usage) {
+            continue;
+        }
+        if let Some(byte) = translate(usage, shifted) {
             key(byte);
+        } else if let Some(bytes) = editing(usage) {
+            bytes.iter().copied().for_each(&mut key);
         }
     }
 }
+
+const EDITING: [(u8, &[u8]); 7] = [
+    (0x4a, b"\x1b[H"),
+    (0x4c, b"\x1b[3~"),
+    (0x4d, b"\x1b[F"),
+    (0x4f, b"\x1b[C"),
+    (0x50, b"\x1b[D"),
+    (0x51, b"\x1b[B"),
+    (0x52, b"\x1b[A"),
+];
 
 const STORAGE: u8 = 8;
 const SCSI: u8 = 6;

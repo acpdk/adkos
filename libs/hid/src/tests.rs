@@ -55,6 +55,15 @@ fn reports_only_newly_pressed_keys() {
 }
 
 #[test]
+fn editing_keys_send_vt_sequences() {
+    let mut keys = Vec::new();
+    pressed(&[0; 8], &[0, 0, 0x52, 0x50, 0x4c, 0x68, 0, 0], |key| {
+        keys.push(key);
+    });
+    assert_eq!(keys, b"\x1b[A\x1b[D\x1b[3~");
+}
+
+#[test]
 fn finds_bulk_only_storage_and_its_two_endpoints() {
     let config = [
         9, 2, 32, 0, 1, 1, 0, 0x80, 50, //

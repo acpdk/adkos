@@ -20,6 +20,10 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
+mod editor;
+
+pub use editor::{Editor, HISTORY, MAX_LINE};
+
 pub const GLYPH: usize = 8;
 pub const MAX_COLUMNS: usize = 160;
 pub const MAX_ROWS: usize = 64;

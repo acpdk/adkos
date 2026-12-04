@@ -10,7 +10,10 @@ pub const PROTOCOL: u32 = 2;
 /// The first API level with this protocol.
 pub const SINCE: u32 = 0;
 
-/// One key: printable ASCII, a newline for enter and 8 for backspace.
+/// One byte of what is typed, as a serial terminal sends it: printable
+/// ASCII, a newline for enter, 8 for backspace, and the VT sequences of
+/// the arrows (`ESC [ A` to `ESC [ D`), home (`ESC [ H`), end
+/// (`ESC [ F`) and delete (`ESC [ 3 ~`), one byte per event.
 pub const KEY: u32 = 0;
 
 /// The event of [`KEY`].
