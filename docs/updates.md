@@ -64,8 +64,8 @@ list that already exists.
 - **Revocation works**: a revoked key is in the next key list and every
   verifier refuses it from then on; signatures carry no "valid at signing time"
   escape hatch.
-- **Updates do not lock users out**: user secrets are sealed to the *signing
-  key* measured in PCR 12, not to the hash of an image, so a new base unseals
+- **Updates do not lock users out**: user secrets are sealed to the *root
+  key* that signs the key list, measured in PCR 12, not to the hash of an image, so a new base unseals
   the same secrets and an image signed by anyone else does not.
 
 ## Supply chain
