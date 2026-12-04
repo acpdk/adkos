@@ -146,22 +146,33 @@ impl MemoryRegion {
     const fn continues_with(&self, next: &Self) -> bool {
         self.kind as u32 == next.kind as u32 && self.end() == next.start
     }
+
+    /// Grows to cover `next` when it continues this region; false otherwise.
+    fn absorb(&mut self, next: &Self) -> bool {
+        match self.pages.checked_add(next.pages) {
+            Some(pages) if self.continues_with(next) => {
+                self.pages = pages;
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 pub fn normalize(regions: &mut [MemoryRegion]) -> usize {
     regions.sort_unstable_by_key(|region| region.start);
     let mut len: usize = 0;
     for index in 0..regions.len() {
-        let region = regions[index];
-        if region.pages == 0 {
+        let Some(&region) = regions.get(index).filter(|region| region.pages > 0) else {
             continue;
-        }
-        match len.checked_sub(1).map(|last| &mut regions[last]) {
-            Some(last) if last.continues_with(&region) => last.pages += region.pages,
-            _ => {
-                regions[len] = region;
-                len += 1;
-            }
+        };
+        let merged = len
+            .checked_sub(1)
+            .and_then(|last| regions.get_mut(last))
+            .is_some_and(|last| last.absorb(&region));
+        if !merged && let Some(slot) = regions.get_mut(len) {
+            *slot = region;
+            len = len.saturating_add(1);
         }
     }
     len
@@ -186,12 +197,15 @@ pub fn covers(ranges: &(impl Iterator<Item = Range<u64>> + Clone), wanted: &Rang
 
 #[must_use]
 pub const fn slide(random: Option<u64>, room: u64, align: u64) -> u64 {
-    match random {
-        Some(value) if align > 0 => match (room / align).checked_add(1) {
-            Some(slots) => value % slots * align,
-            None => value,
-        },
-        _ => 0,
+    let (Some(value), Some(steps)) = (random, room.checked_div(align)) else {
+        return 0;
+    };
+    let Some(slots) = steps.checked_add(1) else {
+        return value;
+    };
+    match value.checked_rem(slots) {
+        Some(slot) => slot.saturating_mul(align),
+        None => 0,
     }
 }
 
@@ -242,6 +256,15 @@ mod tests {
         ];
         let len = normalize(&mut regions);
         assert_eq!(regions[..len], [region(0x1000, 1, MemoryKind::Usable)]);
+    }
+
+    #[test]
+    fn normalize_keeps_regions_apart_when_their_page_count_would_overflow() {
+        let mut regions = [
+            region(0, u64::MAX, MemoryKind::Usable),
+            region(u64::MAX, u64::MAX, MemoryKind::Usable),
+        ];
+        assert_eq!(normalize(&mut regions), 2);
     }
 
     #[test]

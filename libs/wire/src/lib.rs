@@ -13,6 +13,7 @@
 //! [`Wire`]; nothing here allocates, panics or uses `unsafe`.
 #![no_std]
 #![forbid(unsafe_code)]
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 /// Version of the header layout; it only changes if the header does.
 pub const VERSION: u16 = 2;
