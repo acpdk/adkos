@@ -10,7 +10,7 @@ pub mod iommu;
 mod memory;
 pub mod pci;
 pub mod process;
-mod random;
+pub mod random;
 pub mod speculation;
 
 use alloc::boxed::Box;

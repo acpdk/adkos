@@ -25,6 +25,26 @@ struct User {
     freed_heap: Vec<(u64, u64)>,
     held: u64,
     frames: Vec<(u64, u64, Vec<u8>)>,
+    stuck_clock: bool,
+}
+
+/// A CPU without generators when its counter is stuck, otherwise one with `RDRAND`.
+struct Sources {
+    stuck: bool,
+}
+
+impl crate::random::Sources for Sources {
+    fn seed(&mut self) -> Option<u64> {
+        None
+    }
+
+    fn random(&mut self) -> Option<u64> {
+        (!self.stuck).then_some(0x1234)
+    }
+
+    fn jitter(&mut self) -> u64 {
+        0
+    }
 }
 
 impl UserAccess for User {
@@ -136,8 +156,10 @@ impl UserAccess for User {
         found.map(|index| self.interrupts.remove(index)).is_some()
     }
 
-    fn entropy(&mut self) -> u64 {
-        0x1234
+    fn entropy(&mut self, pool: &mut crate::random::Pool) {
+        pool.harvest(&mut Sources {
+            stuck: self.stuck_clock,
+        });
     }
 }
 
@@ -942,6 +964,20 @@ fn clock_and_entropy_need_no_handle() {
     }
     let error = call(&mut system, &mut user, A, call::ENTROPY, [0, 8, 0, 0]);
     assert_eq!(error, Error::BadAddress.code());
+}
+
+#[test]
+fn entropy_blocks_without_a_strong_source() {
+    let (mut system, mut user) = system();
+    user.stuck_clock = true;
+    let outcome = submit(&mut system, &mut user, A, call::ENTROPY, [0x3000, 8, 0, 0]);
+    assert_eq!(outcome, Outcome::Block(91));
+    assert!(!user.memory.contains_key(&0x3000));
+    user.stuck_clock = false;
+    assert_eq!(
+        call(&mut system, &mut user, A, call::ENTROPY, [0x3000, 8, 0, 0]),
+        8
+    );
 }
 
 #[test]
