@@ -30,6 +30,8 @@ Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):
   that removes it.
 - Post-quantum cryptography only: classical public-key algorithms never
   protect anything alone, keys are 256 bits and new hashes at least 384.
+- A new external crate or version needs an audit (`cargo vet certify`); host
+  tooling may instead get an exemption in its workspace's `supply-chain/config.toml`.
 
 Pull requests are squash-merged, so the title becomes the commit message.
 Say in the description if you used an LLM; it is expected here, not a problem.
