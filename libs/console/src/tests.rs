@@ -114,3 +114,12 @@ fn unknown_and_broken_sequences_draw_nothing() {
     assert_eq!(cells.text(), ["abcd  "]);
     assert_eq!(grid.color, DEFAULT);
 }
+
+#[test]
+fn values_past_the_limit_are_dropped_not_merged() {
+    let mut grid = Grid::new(4, 1);
+    let mut cells = Cells::new(4, 1);
+    grid.write(b"\x1b[1;1;1;3;2ma\rb", &mut cells);
+    assert_eq!(cells.text(), ["b   "]);
+    assert_eq!(cells.rows[0][0].color, DEFAULT);
+}

@@ -92,7 +92,8 @@ pub trait Screen {
     fn scroll(&mut self);
 }
 
-/// The numbers of an escape sequence read so far.
+/// The numbers of an escape sequence read so far: the first [`MAX_VALUES`],
+/// with any later ones dropped.
 #[derive(Clone, Copy, Debug, Default)]
 struct Values {
     numbers: [u16; MAX_VALUES],
@@ -102,19 +103,19 @@ struct Values {
 
 impl Values {
     fn digit(&mut self, digit: u8) {
-        let index = self.count.min(MAX_VALUES - 1);
-        let number = &mut self.numbers[index];
-        *number = number
-            .saturating_mul(10)
-            .saturating_add(u16::from(digit - b'0'));
+        if let Some(number) = self.numbers.get_mut(self.count) {
+            *number = number
+                .saturating_mul(10)
+                .saturating_add(u16::from(digit - b'0'));
+        }
     }
 
     fn next(&mut self) {
-        self.count = (self.count + 1).min(MAX_VALUES - 1);
+        self.count = (self.count + 1).min(MAX_VALUES);
     }
 
     fn all(&self) -> &[u16] {
-        &self.numbers[..=self.count]
+        &self.numbers[..=self.count.min(MAX_VALUES - 1)]
     }
 
     /// The first number as a count of cells: 1 when it is missing or zero.
