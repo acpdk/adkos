@@ -51,10 +51,10 @@ system above the base, the same format on a server, a laptop and a kiosk.
   to a capsule does not exist in its namespace, so nothing is reached by a
   global name.
 - **Quotas**: what each capsule is lent out of the session's own budget, so the
-  whole tree is bounded by what the profile was given (this needs roadmap item 2,
-since services started at boot are not bounded yet). A profile may also bind
-  memory to a NUMA node and grant isolated cores, which are capabilities like
-  any other ([performance path](architecture.md#performance-path)).
+  whole tree is bounded by what the profile was given (until item 14 applies a
+  profile, the services started at boot get fixed quotas from the kernel). A
+  profile may also bind memory to a NUMA node and grant isolated cores, which
+  are capabilities like any other ([performance path](architecture.md#performance-path)).
 - **Tasks**: scheduled [scripts](shell.md#scripts), each with its handles,
   period and time limit.
 - **Publishers**: the keys accepted for third-party capsules beyond the
