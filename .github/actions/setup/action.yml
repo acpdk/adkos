@@ -48,7 +48,7 @@ runs:
       shell: bash
       run: |
         sudo apt-get update -q
-        sudo apt-get install -yq --no-install-recommends qemu-system-x86 ovmf swtpm
+        sudo apt-get install -yq --no-install-recommends qemu-system-x86 ovmf swtpm swtpm-tools
         # Ubuntu 26.04 splits ovmf into ovmf-generic and friends; look for the files.
         find /usr/share -name 'OVMF_*.fd' | sort
         code=$(find /usr/share -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' | sort -r | head -1)

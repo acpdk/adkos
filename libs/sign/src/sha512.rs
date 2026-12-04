@@ -92,6 +92,18 @@ const INITIAL: [u64; 8] = [
     0x5be0_cd19_137e_2179,
 ];
 
+/// The initial values of SHA-384 (FIPS 180-4, 5.3.4).
+const INITIAL_384: [u64; 8] = [
+    0xcbbb_9d5d_c105_9ed8,
+    0x629a_292a_367c_d507,
+    0x9159_015a_3070_dd17,
+    0x152f_ecd8_f70e_5939,
+    0x6733_2667_ffc0_0b31,
+    0x8eb4_4a87_6858_1511,
+    0xdb0c_2e0d_64f9_8fa7,
+    0x47b5_481d_befa_4fa4,
+];
+
 #[derive(Debug, Clone)]
 pub struct Sha512 {
     state: [u64; 8],
@@ -204,4 +216,17 @@ pub fn sha512(data: &[u8]) -> [u8; 64] {
     let mut hasher = Sha512::new();
     hasher.update(data);
     hasher.finish()
+}
+
+/// SHA-384: SHA-512 from other initial values, cut to 48 bytes.
+#[must_use]
+pub fn sha384(data: &[u8]) -> [u8; 48] {
+    let mut hasher = Sha512 {
+        state: INITIAL_384,
+        ..Sha512::new()
+    };
+    hasher.update(data);
+    let mut out = [0; 48];
+    out.copy_from_slice(&hasher.finish()[..48]);
+    out
 }

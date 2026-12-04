@@ -5,7 +5,7 @@ use std::vec::Vec;
 use super::keccak::{SHAKE128, SHAKE256, Shake};
 use super::{
     PUBLIC_KEY, ROOT_SEED, ROOT_SIGNATURE, SEED, SIGNATURE, ed25519, public_key, root_public_key,
-    root_sign, root_verify, sha512, sign, slhdsa, verify,
+    root_sign, root_verify, sha384, sha512, sign, slhdsa, verify,
 };
 
 fn hex(text: &str) -> Vec<u8> {
@@ -64,6 +64,30 @@ fn hashes_match_published_values() {
     assert_eq!(
         shake(SHAKE128, &long, 200)[192..],
         hex("312d73f25c0b28a4")[..]
+    );
+}
+
+/// The SHA-384 examples of FIPS 180-4 (NIST CSRC), for one block, two
+/// blocks and the empty message.
+#[test]
+fn sha384_matches_the_nist_examples() {
+    assert_eq!(
+        sha384(b"abc").to_vec(),
+        hex(
+            "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+        )
+    );
+    assert_eq!(
+        sha384(b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu").to_vec(),
+        hex(
+            "09330c33f71147e83d192fc782cd1b4753111b173b3b05d22fa08086e3b0f712fcc7c71a557e2db966c3e9fa91746039"
+        )
+    );
+    assert_eq!(
+        sha384(b"").to_vec(),
+        hex(
+            "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b"
+        )
     );
 }
 

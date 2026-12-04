@@ -86,7 +86,8 @@ pub struct Machine {
     cpus: u32,
     options: Vec<&'static str>,
     scratch: &'static str,
-    tpm: Option<&'static str>,
+    /// The TPM's device and the PCR banks swtpm allocates in a new TPM.
+    tpm: Option<(&'static str, &'static str)>,
     slots: bool,
     kept: bool,
 }
@@ -182,16 +183,18 @@ impl Machine {
         Self { kept: true, ..self }
     }
 
+    /// A FIFO TPM with SHA-256 and SHA-384 PCR banks.
     pub fn tpm(self) -> Self {
         Self {
-            tpm: Some("tpm-tis"),
+            tpm: Some(("tpm-tis", "sha256,sha384")),
             ..self
         }
     }
 
+    /// A CRB TPM with only the SHA-256 PCR bank, as many PC TPMs have.
     pub fn crb_tpm(self) -> Self {
         Self {
-            tpm: Some("tpm-crb"),
+            tpm: Some(("tpm-crb", "sha256")),
             ..self
         }
     }
@@ -206,10 +209,9 @@ impl Machine {
     }
 
     pub fn boot(self) -> Result<Session> {
-        let tpm = if self.tpm.is_some() {
-            Some(start_tpm(&self.esp)?)
-        } else {
-            None
+        let tpm = match self.tpm {
+            Some((_, banks)) => Some(start_tpm(&self.esp, banks)?),
+            None => None,
         };
         let (mut command, [echo_port, stream_port]) = self.command("stdio")?;
         let mut child = command
@@ -308,7 +310,7 @@ impl Machine {
                 Vec::new()
             })
             .args(&self.options)
-            .args(if let Some(device) = self.tpm {
+            .args(if let Some((device, _)) = self.tpm {
                 vec![
                     "-chardev".to_owned(),
                     format!("socket,id=tpm,path={}", escape(&socket(&self.esp, "tpm.sock")?)),
@@ -337,10 +339,18 @@ impl Machine {
     }
 }
 
-fn start_tpm(esp: &Path) -> Result<Child> {
+/// Starts swtpm on the TPM state the machine kept, or on a new TPM with
+/// `banks` allocated.
+fn start_tpm(esp: &Path, banks: &str) -> Result<Child> {
     let state = sibling(esp, "tpm");
     let socket = socket(esp, "tpm.sock")?;
-    fs::create_dir_all(&state)?;
+    if !state.exists() {
+        fs::create_dir_all(&state)?;
+        run(Command::new("swtpm_setup")
+            .args(["--tpm2", "--pcr-banks", banks, "--tpmstate"])
+            .arg(&state)
+            .stdout(Stdio::null()))?;
+    }
     let _ = fs::remove_file(&socket);
     let child = Command::new("swtpm")
         .args(["socket", "--tpm2", "--terminate", "--tpmstate"])
@@ -452,14 +462,18 @@ fn parse_version(text: &str) -> Option<(u32, u32)> {
     Some((numbers.next()??, numbers.next()??))
 }
 
+/// Whether swtpm and `swtpm_setup`, which allocates its PCR banks, are
+/// installed.
 #[must_use]
 pub fn has_tpm() -> bool {
-    Command::new("swtpm")
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    ["swtpm", "swtpm_setup"].iter().all(|program| {
+        Command::new(program)
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    })
 }
 
 pub fn printable(raw: &str) -> String {

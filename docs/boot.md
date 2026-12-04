@@ -715,7 +715,9 @@ request answers `Denied`.
 
 ## Encrypted users and the TPM
 
-`libs/crypto` is our own AES-256 (and XTS), SHA-256, BLAKE2b, Argon2id (one
+`libs/crypto` is our own AES-256 (and XTS), SHA-256, SHA-384 (SHA-512 from
+`libs/sign` with its own initial values, checked against the FIPS 180-4
+examples), BLAKE2b, Argon2id (one
 lane), HMAC-SHA-512, P-256 ECDH in constant time, a one-block HKDF and
 `seal`/`open` (AES-256-CTR, then HMAC-SHA-512 over the nonce and ciphertext
 cut to 32 bytes, compared in constant time). Its tests check the published
@@ -734,7 +736,8 @@ the kernel hands the TPM registers at `0xfed40000` (locality 0, 4 KiB) to
 `users` as an uncached register handle and tells it which interface in its
 argument. `users` drives the TIS FIFO with byte accesses and burst counts, or
 the CRB command buffer (the `keeps_users_sealed_with_a_crb_tpm` scenario boots
-with a CRB TPM and checks both protection classes and recovery), and builds
+with a CRB TPM that has only the SHA-256 bank, expects a seal with
+`bank=sha256 aes=256`, and checks both protection classes and recovery), and builds
 TPM 2.0 commands with `libs/tpm` (tested against the specification encoding
 and, during development, against swtpm). The machine secret is 32 random
 bytes, kernel entropy mixed with `GetRandom`, sealed under an ECC P-256
@@ -743,6 +746,33 @@ storage primary as a keyed-hash object whose only authorization is a
 After unsealing it, `users` extends PCR 15 and checks that a second unseal
 fails, so no later program can get the secret before a reboot. Without a TPM
 the machine secret is zero and only the password protects the keys.
+
+Each sealed blob records a profile: the hash of its PCR bank, policy, session
+and names, and the AES key size of the storage primary that wraps it. When
+sealing, `users` asks the TPM for its allocated banks (`GetCapability`) and
+takes SHA-384 when a SHA-384 bank holds PCRs 12 and 15 and the loader's
+measurement reached it (PCR 12 is not zero there), otherwise SHA-256, which
+is all many PC TPMs allocate. The loader needs no choice of its own: it
+measures through the firmware's `HashLogExtendEvent`, which extends every
+active bank. The policy digest, the sealed object's and the primary's name
+algorithm, the session's salt (`KDFe`), key, HMACs and XOR mask (`KDFa`) all
+use that hash. The primary wraps with AES-256-CFB when `TestParms` accepts it;
+otherwise `users` keeps AES-128-CFB, which the TPM 2.0 PC profile requires
+of every TPM. The principle allows it because the key is fixed by the
+hardware and is never the only guard: the sealed secret is one factor of each
+disk slot and account, next to a password through Argon2id. `users` prints
+the choice on the console (`users sealed bank=sha384 aes=256`, or `aes=128`).
+On release `users` takes the profile from the blob and never asks the TPM
+again, so a device that answers for the TPM on a later boot cannot steer the
+release to a weaker bank or key. Changing the profile in the blob does not
+help either: the primary it names has another name than the one pinned, and
+the TPM checks the sealed object's policy digest and its parent's key. Only
+the first seal follows the TPM's answers, and a device on the bus at that
+moment already sees the new secret in clear (below). PCR 15 is capped in
+every bank among SHA-256 and SHA-384 that holds PCRs 12 and 15. The
+session's nonces are as long as its hash's digest. The boot counter's NV
+index keeps its SHA-256 name: it guards no secret, and changing it would
+refuse counters already defined.
 
 The secret crosses the bus encrypted. `users` unseals through a policy session
 salted with an ephemeral P-256 ECDH share against the storage primary
@@ -760,10 +790,14 @@ a device that answers for the TPM. It does not stop an active attacker on the
 bus of a discrete TPM who sends commands of their own: the policy needs no
 secret, only the right PCRs, so they can unseal through their own session
 before PCR 15 is capped, or after a TPM reset with PCR 12 replayed. User files
-stay behind their passwords. Blobs sealed before pinning are refused as a
-corrupt seal and left on disk: only an earlier release opens them. On such a
+stay behind their passwords. Blobs sealed before pinning, or before the
+profile was recorded, are refused as a corrupt seal and left on disk: only an
+earlier release opens them. An encrypted disk with such a blob still opens
+with its recovery code (the shell asks for it as for a changed TPM, `tpm
+changed, type the recovery code`), and its accounts, bound to the old machine
+secret, stay unavailable (`users unavailable reason=corrupt seal`). On such a
 machine the data is copied off under the earlier release; after the update the
-machine is set up from scratch, which seals a new, pinned machine secret, and
+machine is set up from scratch, which seals a new machine secret, and
 the old volume is not opened again. The session's ECDH
 secret comes from the kernel's generator, which without RDRAND is seeded from
 the timestamp counter alone (see Known debt). Sealing itself still
@@ -896,10 +930,13 @@ readable until the user is removed or the system restarts) and
 `get /user/<name>/<file>`. The shell echoes those lines with the password or
 recovery key replaced by `***`. Creating a user prints its recovery key once;
 `recover` uses it to set a new password. Every boot scenario expects `users ok tpm=no`; the
-`keeps_users_encrypted_with_a_tpm` scenario (skipped without swtpm, except in
-CI, which installs it and sets `ADKOS_REQUIRE_TOOLS` so that a missing tool
+`keeps_users_encrypted_with_a_tpm` scenario (skipped without swtpm and
+`swtpm_setup`, except in
+CI, which installs them and sets `ADKOS_REQUIRE_TOOLS` so that a missing tool
 fails the run) attaches a
-`tpm-tis` backed by swtpm and a blank scratch disk, expects the measurement,
+`tpm-tis` backed by swtpm with SHA-256 and SHA-384 banks (allocated by
+`swtpm_setup` when the TPM is new) and a blank scratch disk, expects the
+measurement and a seal with `bank=sha384 aes=256`,
 answers the first boot's questions (a weak password is refused, then the
 first user is created with a strong one), expects an encrypted format and
 `users ok tpm=yes`, stores a note,
