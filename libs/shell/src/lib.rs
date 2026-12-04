@@ -178,19 +178,31 @@ pub struct Request<'a> {
 
 impl Request<'_> {
     #[must_use]
-    pub const fn secret(&self) -> Option<&'static str> {
-        match self.action {
-            Account::Create => Some("create"),
-            Account::Unlock => Some("unlock"),
-            Account::Password => Some("password"),
-            Account::Recover => Some("recover"),
-            _ => None,
-        }
-    }
-
-    #[must_use]
     pub const fn confirm(&self) -> bool {
         matches!(self.action, Account::Create | Account::Remove)
+    }
+}
+
+/// What the shell echoes of a typed line. A `do` on a user takes no
+/// arguments, since its secrets are asked for afterwards, so only its first
+/// three words are shown: anything after them may be a password typed by
+/// mistake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Echo<'a>(pub &'a str);
+
+impl fmt::Display for Echo<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let line = self.0;
+        if !(line.split_whitespace().next() == Some("do") && line.contains(USERS)) {
+            return out.write_str(line);
+        }
+        for (index, word) in line.split_whitespace().take(3).enumerate() {
+            if index > 0 {
+                out.write_char(' ')?;
+            }
+            out.write_str(word)?;
+        }
+        Ok(())
     }
 }
 
@@ -211,30 +223,15 @@ pub fn account(line: &str) -> Option<Result<Request<'_>, Error>> {
         ("set", false, false) => (Account::Set, text),
         ("set", true, false) => (Account::Keep, text),
         ("rm", false, false) if text.trim().is_empty() => (Account::Erase, ""),
-        ("do", false, true) => {
-            let text = text.trim();
-            let (word, password) = text.split_once(' ').unwrap_or((text, ""));
-            let password = password.trim();
-            match (word, password.is_empty()) {
-                ("create", false) => (Account::Create, password),
-                ("unlock", false) => (Account::Unlock, password),
-                ("lock", true) => (Account::Lock, ""),
-                ("remove", true) => (Account::Remove, ""),
-                (verb @ ("password" | "recover"), false)
-                    if password
-                        .split_once(' ')
-                        .is_some_and(|(_, new)| !new.trim().is_empty()) =>
-                {
-                    let action = if verb == "password" {
-                        Account::Password
-                    } else {
-                        Account::Recover
-                    };
-                    (action, password)
-                }
-                _ => return Some(Err(Error::BadArguments)),
-            }
-        }
+        ("do", false, true) => match text.trim() {
+            "create" => (Account::Create, ""),
+            "unlock" => (Account::Unlock, ""),
+            "lock" => (Account::Lock, ""),
+            "remove" => (Account::Remove, ""),
+            "password" => (Account::Password, ""),
+            "recover" => (Account::Recover, ""),
+            _ => return Some(Err(Error::BadArguments)),
+        },
         _ => return Some(Err(Error::BadArguments)),
     };
     if name.is_empty() {
