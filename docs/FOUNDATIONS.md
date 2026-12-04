@@ -4,12 +4,36 @@ Status: the reference for every design decision, together with [architecture.md]
 
 ## Vision
 
-A general-purpose operating system designed and written from scratch in Rust.
-The project builds the base: the kernel, its stable interfaces and the drivers
-needed to boot and test it. Apps, services, the desktop and most drivers are
-built on top of it as ordinary isolated programs. Every subsystem is our own design and our own code. We study the history of
-operating systems to keep what proved right and discard what proved wrong, and
-we do not copy code or graft pieces from other projects.
+adkos is a base, not a finished product. The project builds a minimal
+operating system written from scratch in Rust: the kernel, its stable
+interfaces, the drivers needed to boot and test it, and the tools and
+documentation to build on it. It is not designed around any app, desktop or
+device. Apps, services, desktops, systems for phones or devices and most
+drivers are what others build on top, as ordinary isolated programs, and the
+base assumes nothing about them. Every subsystem is our own design and our own
+code. We study the history of operating systems to keep what proved right and
+discard what proved wrong, and we do not copy code or graft pieces from other
+projects.
+
+The base has two aims, with the same weight:
+
+1. **Secure by itself.** The base is minimal, robust and secure by default.
+   Its security does not depend on the user: in everyday use, on a laptop or
+   a phone, nobody has to know how anything works or take a security decision
+   to stay safe. On a server, an administrator can harden it further, but
+   starts from a base that is already safe.
+2. **Easy to build on.** Building on adkos must be extremely easy and simple
+   for any developer, from someone who writes their own system by hand in Rust
+   to a team that makes a desktop or a system for phones or devices. That is
+   why the stable interfaces (the IDL and the ABI), the `adk` tool, a clear
+   API, the documentation and the examples have the same priority as
+   security.
+
+**Design for the finished base.** Every decision is taken for the base as it
+will be when complete, not for what exists today. No tool, library or code is
+added that will have to be removed later. When a stage truly cannot avoid a
+temporary piece, it is recorded in [Known debt](debt.md#known-debt) with the
+stage that removes it.
 
 adkos is a personal project: the operating system its author wanted to build
 since childhood, with no commercial goal. The design, the code and the
@@ -19,11 +43,12 @@ what works and where they fall short.
 ## Goals
 
 1. **Security**: memory safety by construction, least privilege by default, a small audited trusted core.
-2. **Robustness**: a solid base before new features; no known fragility is carried forward.
-3. **Efficiency**: no unnecessary copies or context switches on hot paths; measurable performance budgets.
-4. **Maintainability**: small crates with clear boundaries, consistent style, automated checks.
-5. **Scalability**: multi-core from the first boot, several architectures through a thin hardware layer.
-6. **Full hardware use**: every core, memory node, CPU extension, queue and accelerator present is used, and nothing is wasted when idle.
+2. **Ease of building on top**: stable IDL and ABI, the `adk` tool, a clear API, documentation and examples, ranked with security.
+3. **Robustness**: a solid base before new features; no known fragility is carried forward.
+4. **Efficiency**: no unnecessary copies or context switches on hot paths; measurable performance budgets.
+5. **Maintainability**: small crates with clear boundaries, consistent style, automated checks.
+6. **Scalability**: multi-core from the first boot, several architectures through a thin hardware layer.
+7. **Full hardware use**: every core, memory node, CPU extension, queue and accelerator present is used, and nothing is wasted when idle.
 
 ## Principles
 
@@ -140,6 +165,9 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
   practices and fixes them; checks that a person can follow the code (clear
   names, short functions, a simple structure, no needless tricks); looks for
   ways to make the code smaller, and for performance and security improvements, and applies them;
+  asks of every change whether it will have to be removed later (then it is
+  not added) and whether it makes building on the base easier or harder (a
+  hard interface, a missing document or example is fixed before the merge);
   and removes every comment except documentation (`///` and `//!`) and the
   `// SAFETY:` comments that `unsafe` code really needs, kept short. It applies only what is viable and adds value
   to the project, and does not repeat passes in a loop. Debt the pull request
