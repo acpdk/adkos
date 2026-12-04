@@ -410,15 +410,20 @@ const AHCI_BAR: u8 = 0x24;
 const KEYBOARD_PORTS: (u16, u16) = (0x60, 5);
 const SERIAL_PORTS: (u16, u16) = (0x3f8, 6);
 
-fn service(free: u64, id: u32) -> process::Quota {
-    let share = match id {
-        SHELL => 2,
+/// Splits the pages free at boot, less the kernel's reserve, between the
+/// services in `ids` by weight, so their budgets never add up to more than
+/// was free.
+fn service(free: u64, ids: &[u32], id: u32) -> process::Quota {
+    let weight = |id| match id {
+        SHELL => 8,
         FILES => 4,
-        USERS => 8,
-        _ => 16,
+        USERS => 2,
+        _ => 1,
     };
+    let weights = ids.iter().map(|&id| weight(id)).sum::<u64>().max(1);
+    let spare = free.saturating_sub(process::RESERVE_PAGES);
     process::Quota {
-        pages: free / share,
+        pages: spare / weights * weight(id),
         ..SERVICE
     }
 }
@@ -490,8 +495,9 @@ fn start_drivers(
     platform.system(&mut |system| {
         let [keys, reader] = system.channel();
         let both = Rights::READ.with(Rights::WRITE);
-        for &(id, _) in &drivers {
-            system.create(id, service(free, id));
+        let ids = drivers.iter().map(|&(id, _)| id).collect::<Vec<_>>();
+        for &id in &ids {
+            system.create(id, service(free, &ids, id));
         }
         terminal(system, keys, reader);
         system.programs(initrd, program_keys);
@@ -765,8 +771,9 @@ fn check_user(
     platform.system(&mut |system| {
         let [left, right] = system.channel();
         let both = process::Rights::READ.with(process::Rights::WRITE);
-        for (id, ..) in PROCESSES {
-            system.create(id, service(free, id));
+        let ids = PROCESSES.map(|(id, ..)| id);
+        for id in ids {
+            system.create(id, service(free, &ids, id));
             system.watch(id);
             if id != PONG {
                 system.grant(id, process::Object::Console, process::Rights::ALL);
@@ -1431,13 +1438,14 @@ mod tests {
     }
 
     #[test]
-    fn boot_services_get_a_share_of_the_free_memory() {
-        let pages = |id| service(1600, id).pages;
-        assert_eq!(
-            [SHELL, FILES, USERS, NET, 1].map(pages),
-            [800, 400, 200, 100, 100]
-        );
-        assert_eq!(service(1600, SHELL).handles, SERVICE.handles);
+    fn boot_services_split_the_free_memory_past_the_reserve() {
+        let ids = [SHELL, FILES, USERS, NET, INPUT];
+        let free = process::RESERVE_PAGES + 1600;
+        let pages = ids.map(|id| service(free, &ids, id).pages);
+        assert_eq!(pages, [800, 400, 200, 100, 100]);
+        assert_eq!(pages.iter().sum::<u64>(), 1600);
+        assert_eq!(service(free, &ids, SHELL).handles, SERVICE.handles);
+        assert_eq!(service(process::RESERVE_PAGES, &ids, SHELL).pages, 0);
     }
 
     #[test]
