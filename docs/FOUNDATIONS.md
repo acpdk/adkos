@@ -57,11 +57,11 @@ what works and where they fall short.
 - **Small, maintainable and scalable code.** The code stays as small as it can while staying clear:
   - *Size budget.* The kernel's lines (`core` and `kernel`, without tests, proofs or comments) and the `unsafe` sites of each crate in `boot`, `core`, `kernel`, `libs`, `user` and `fuzz` have a limit checked by `cargo xtask size` in `ci-fast`; a crate not listed there may have no `unsafe` at all. A pull request that needs more raises the limit in `xtask/src/size.rs` and says why.
   - *Out of the kernel.* Whatever can run outside the kernel does, as a capsule, never in the core.
-  - *Few dependencies,* pinned in `Cargo.lock` and audited by `cargo xtask deny`; each new one needs a stated reason.
+  - *Few dependencies,* pinned in `Cargo.lock`, checked by `cargo xtask deny` and reviewed by a person under `cargo xtask vet`; each new one needs a stated reason.
   - *Scale by composition.* New features come as capsules and IDL protocols, not as code added to the base.
   - *Sweep at each phase end.* Dead and duplicated code is removed when a phase closes.
 - **Efficiency per watt, behind security.** Every profile, from a server to a laptop or a phone, gets the most work out of each joule and each byte: idle hardware sleeps, background work waits or runs on efficient cores, and unused memory is given back. An efficiency measure is accepted only when it weakens no security property and, under the performance policy, leaves no benchmark median worse; otherwise it is left out.
-- **Own design, own code.** No third-party kernel code. External crates only for host tooling, and only when audited (`cargo xtask deny`): today libfuzzer-sys for the fuzzers, proptest for the `adkfs` property tests and Loom for the ring's interleavings.
+- **Own design, own code.** No third-party kernel code. External crates only for host tooling, and only when checked (`cargo xtask deny`) and reviewed (`cargo xtask vet`): today libfuzzer-sys for the fuzzers, proptest for the `adkfs` property tests and Loom for the ring's interleavings.
 - **Capabilities, not ambient authority.** A process can only touch what it was explicitly handed.
 - **Small trusted core.** All `unsafe` lives in one kernel crate, the loader's firmware boundary and the user runtime's system call instruction; everything else is safe Rust.
 - **Faults stay contained.** Drivers and services run isolated and are restarted on failure; one crash never takes down the system.
@@ -98,6 +98,7 @@ In [architecture.md](architecture.md).
 - **No comments**: code explains itself through names, types and small functions. The exceptions are documentation comments (`///` and `//!`) and a `// SAFETY:` comment, required on every `unsafe` block and `unsafe impl` in `core`, `boot` and the user runtime, stating the invariants that make it sound; `clippy::undocumented_unsafe_blocks` enforces it.
 - **Formatting**: `rustfmt` with the repository config, enforced by `cargo xtask lint`.
 - **Lints**: `clippy::pedantic` denied by default, with explicit reviewed exceptions.
+- **Documentation**: `cargo xtask lint` builds every crate's documentation, private items included, and fails on any rustdoc warning, such as a link to an item that does not exist.
 - **Unsafe**: `#![forbid(unsafe_code)]` in every crate except `core`, `boot` (UEFI calls cannot be made safely) and the user runtime library (`user/src/lib.rs`, which issues the system call instruction); user programs themselves forbid it.
 - **Errors**: no `unwrap`, `expect` or `panic!` outside boot invariants; typed errors in every interface.
 - **Dependencies**: `no_std`, written in-house for the kernel; toolchain pinned in `rust-toolchain.toml`.
@@ -192,9 +193,11 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 |------|---------|--------|----------------|
 | `cargo xtask size` | `ci-fast` | the kernel's lines and each crate's `unsafe` sites stay within their budget | whether the code is clear or needed |
 | Clippy, rustfmt | `ci-fast` | lints on the whole workspace; every `unsafe` block carries a `// SAFETY:` comment | whether that comment is true |
+| Rustdoc | `ci-fast` | every documentation comment of the workspace, private items included, builds without warnings and its links resolve | whether the text is true |
 | Host unit tests | `ci-fast` | the pure logic of the kernel, libraries and services, with a seeded fuzzer of 200,000 system calls | anything that needs the hardware |
 | `cargo deny` | `ci-fast` | licenses, advisories, duplicate versions and crate sources | the crates' own code |
 | `cargo machete` | `ci-fast` | no crate of the workspace, `fuzz/` or `loom/` declares a dependency it never names | a dependency named but not needed |
+| `cargo vet` | `ci-fast` | every external crate version has a person's audit, ours or one imported from Mozilla, Google, the Bytecode Alliance, ISRG or Zcash, a trusted publisher, or a listed exemption; a crate that ships needs `safe-to-deploy`, host tooling `safe-to-run` | exempted crates, and what an auditor missed |
 | `cargo xtask semver` | `ci-fast` | the public API of the app library and the protocols does not break without a new version | wire compatibility, kept by [wire.md](wire.md) and API levels |
 | QEMU scenarios | `ci-full` | boot, drivers, services and isolation end to end on several emulated CPU models | real device timing, firmware bugs and real cycle counts |
 | Coverage | `ci-full` | a 96 % line floor for the host tests | whether the covered lines are checked well (mutation testing does) |

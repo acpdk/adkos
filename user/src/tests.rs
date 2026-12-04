@@ -103,14 +103,14 @@ fn framebuffer_draws_and_scrolls_inside_its_rows() {
     screen.set(0, 3, 99);
     assert_eq!(screen.get(3, 0), None);
     assert_eq!(screen.get(0, 3), None);
-    screen.scroll(1);
+    screen.scroll(1, 5);
     assert_eq!(screen.get(1, 0), Some(11));
     assert_eq!(screen.get(2, 1), Some(22));
-    assert_eq!(screen.get(0, 2), Some(0));
-    screen.scroll(0);
+    assert_eq!(screen.get(0, 2), Some(5));
+    screen.scroll(0, 5);
     assert_eq!(screen.get(1, 1), Some(21));
-    screen.scroll(5);
-    assert!((0..3).all(|y| (0..3).all(|x| screen.get(x, y) == Some(0))));
+    screen.scroll(5, 6);
+    assert!((0..3).all(|y| (0..3).all(|x| screen.get(x, y) == Some(6))));
     assert!([3, 7, 11].iter().all(|&index| pixels[index] == 7));
 }
 

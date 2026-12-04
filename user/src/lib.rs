@@ -798,14 +798,16 @@ impl Framebuffer {
         }
     }
 
-    pub fn scroll(&mut self, rows: usize) {
+    /// Moves the picture up by `rows` pixel rows and paints the rows left
+    /// free at the bottom in `fill`.
+    pub fn scroll(&mut self, rows: usize, fill: u32) {
         let rows = rows.min(self.height);
         let kept = (self.height - rows) * self.stride;
         // SAFETY: the kernel mapped stride * height pixels at `base`; both ranges lie inside it and `copy` allows overlap.
         unsafe { core::ptr::copy(self.base.wrapping_add(rows * self.stride), self.base, kept) };
         for y in self.height - rows..self.height {
             for x in 0..self.width {
-                self.set(x, y, 0);
+                self.set(x, y, fill);
             }
         }
     }

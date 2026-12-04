@@ -140,7 +140,7 @@ scenario is; `ADKOS_REQUIRE_TOOLS=1`, which CI sets,
 makes a missing or old tool fail instead. Scenarios that need a CPU feature the host
 lacks are still skipped. Run
 `cargo xtask` with no command to list them all, including `lint`, `verify`
-(Kani), `deny`, `unused`, `miri`, `loom`, `timing`, `sanitize`, `kasan`, `coverage`, `fuzz`, `mutants` and
+(Kani), `deny`, `unused`, `vet`, `miri`, `loom`, `timing`, `sanitize`, `kasan`, `coverage`, `fuzz`, `mutants` and
 `semver`; `build --kasan` and `run --kasan` build or boot the kernel under KASAN.
 
 ## Continuous integration
@@ -150,7 +150,7 @@ CI runs in three tiers on GitHub-hosted runners, described in
 
 | Tier      | When                                   | What it runs                                                      |
 |-----------|----------------------------------------|-------------------------------------------------------------------|
-| `ci-fast` | every pull request and the merge queue | generated protocol code, size budget, lint, dependency checks, host unit tests, public API check (`semver`) |
+| `ci-fast` | every pull request and the merge queue | generated protocol code, size budget, lint and documentation, dependency checks, host unit tests, public API check (`semver`) |
 | `ci-full` | the merge queue and every night; pull requests run only its boot scenarios | boot scenarios, coverage, Miri, Loom, timing, short fuzzing and Kani, as parallel jobs (none when a pull request changes only Markdown) |
 | `nightly` | every night                            | long fuzzing, long property tests, ASan and TSan on host tests, boot scenarios under KASAN, mutation testing |
 

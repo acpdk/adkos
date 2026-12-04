@@ -1,10 +1,10 @@
 extern crate std;
 
-use std::string::String;
+use std::string::{String, ToString};
 
 use super::{
-    Account, Command, Error, HELP, Host, Launch, Names, Request, Verb, account, connection, launch,
-    names,
+    Account, Command, Echo, Error, HELP, Host, Launch, Names, Request, Verb, account, connection,
+    launch, names,
 };
 
 const PROC: &str = "id=7 handles=2\nid=8 handles=3\nid=9 handles=3\nid=10 handles=1\n";
@@ -237,12 +237,12 @@ fn user_commands_name_the_user_the_item_and_hide_passwords() {
         }))
     };
     assert_eq!(
-        account("do /user/ana create two words"),
-        request(Account::Create, "ana", "", "two words")
+        account("do /user/ana create"),
+        request(Account::Create, "ana", "", "")
     );
     assert_eq!(
-        account("do /user/ana unlock pw"),
-        request(Account::Unlock, "ana", "", "pw")
+        account("do /user/ana unlock"),
+        request(Account::Unlock, "ana", "", "")
     );
     assert_eq!(
         account("do /user/ana lock"),
@@ -286,11 +286,15 @@ fn user_commands_name_the_user_the_item_and_hide_passwords() {
         Some(Err(Error::BadArguments))
     );
     assert_eq!(
-        account("do /user/ana recover 12ab-34cd new pw"),
-        request(Account::Recover, "ana", "", "12ab-34cd new pw")
+        account("do /user/ana recover"),
+        request(Account::Recover, "ana", "", "")
     );
     assert_eq!(
-        account("do /user/ana recover 12ab-34cd"),
+        account("do /user/ana password"),
+        request(Account::Password, "ana", "", "")
+    );
+    assert_eq!(
+        account("do /user/ana recover 12ab-34cd new"),
         Some(Err(Error::BadArguments))
     );
     assert_eq!(
@@ -298,7 +302,15 @@ fn user_commands_name_the_user_the_item_and_hide_passwords() {
         Some(Err(Error::BadArguments))
     );
     assert_eq!(
-        account("do /user/ana create"),
+        account("do /user/ana create two words"),
+        Some(Err(Error::BadArguments))
+    );
+    assert_eq!(
+        account("do /user/ana unlock pw"),
+        Some(Err(Error::BadArguments))
+    );
+    assert_eq!(
+        account("do /user/ana password old new"),
         Some(Err(Error::BadArguments))
     );
     assert_eq!(
@@ -309,12 +321,22 @@ fn user_commands_name_the_user_the_item_and_hide_passwords() {
     assert_eq!(account("get /user//notes"), Some(Err(Error::BadArguments)));
     assert_eq!(account("get /file/notes"), None);
     assert_eq!(account("help"), None);
-    let secret = |line| {
-        account(line)
-            .and_then(Result::ok)
-            .and_then(|request| request.secret())
-    };
-    assert_eq!(secret("do /user/ana unlock pw"), Some("unlock"));
-    assert_eq!(secret("do /user/ana recover code pw"), Some("recover"));
-    assert_eq!(secret("get /user/ana/notes"), None);
+}
+
+#[test]
+fn echo_never_shows_what_follows_a_user_action() {
+    let echo = |line| Echo(line).to_string();
+    assert_eq!(echo("do /user/ana unlock hunter2"), "do /user/ana unlock");
+    assert_eq!(
+        echo("do  /user/ana   password a b"),
+        "do /user/ana password"
+    );
+    assert_eq!(echo("do --keep /user/ana unlock pw"), "do --keep");
+    assert_eq!(echo("do /user/ana hunter2"), "do /user/ana");
+    assert_eq!(echo("do /user/ana lock"), "do /user/ana lock");
+    assert_eq!(
+        echo("set /user/ana/notes hi there"),
+        "set /user/ana/notes hi there"
+    );
+    assert_eq!(echo("do /svc/usb restart now"), "do /svc/usb restart now");
 }
