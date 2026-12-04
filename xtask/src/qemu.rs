@@ -88,6 +88,7 @@ pub struct Machine {
     scratch: &'static str,
     tpm: Option<&'static str>,
     slots: bool,
+    kept: bool,
 }
 
 impl Machine {
@@ -100,6 +101,7 @@ impl Machine {
             scratch: "virtio-blk-pci,drive=scratch,disable-legacy=off",
             tpm: None,
             slots: false,
+            kept: false,
         }
     }
 
@@ -112,6 +114,17 @@ impl Machine {
 
     pub fn slot_disk(&self) -> PathBuf {
         sibling(&self.esp, "slots.img")
+    }
+
+    /// Passes the host CPU through (or QEMU's richest model without KVM), so
+    /// `RDRAND`, and with it KASLR, and the CPU's own mitigations are seen.
+    pub fn host_cpu(self) -> Self {
+        let model = if accelerator() == "kvm" {
+            "host"
+        } else {
+            "max"
+        };
+        self.option("-cpu", model)
     }
 
     pub fn cpus(self, cpus: u32) -> Self {
@@ -157,6 +170,16 @@ impl Machine {
 
     pub fn disk(&self) -> PathBuf {
         sibling(&self.esp, "scratch.img")
+    }
+
+    /// Where swtpm keeps the TPM's state between boots.
+    pub fn tpm_state(&self) -> PathBuf {
+        sibling(&self.esp, "tpm")
+    }
+
+    /// Boots from the scratch disk a previous boot left, instead of a new one.
+    pub fn kept_disk(self) -> Self {
+        Self { kept: true, ..self }
     }
 
     pub fn tpm(self) -> Self {
@@ -301,7 +324,11 @@ impl Machine {
                 "-drive",
                 &format!(
                     "if=none,id=scratch,format=raw,file={}",
-                    escape(&scratch_disk(&self.esp, self.tpm.is_some())?)
+                    escape(&if self.kept {
+                        self.disk()
+                    } else {
+                        scratch_disk(&self.esp, self.tpm.is_some())?
+                    })
                 ),
                 "-device",
                 self.scratch,
@@ -405,6 +432,24 @@ fn forward(stream: impl Read + Send + 'static, prefix: &'static str, lines: Send
             buffer.clear();
         }
     });
+}
+
+#[must_use]
+pub fn version() -> Option<(u32, u32)> {
+    let output = Command::new("qemu-system-x86_64")
+        .arg("--version")
+        .output()
+        .ok()?;
+    parse_version(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn parse_version(text: &str) -> Option<(u32, u32)> {
+    let mut numbers = text
+        .split_whitespace()
+        .nth(3)?
+        .split('.')
+        .map(|part| part.parse().ok());
+    Some((numbers.next()??, numbers.next()??))
 }
 
 #[must_use]
@@ -665,6 +710,19 @@ fn fs_error(error: adkos_fs::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_qemu_version() {
+        assert_eq!(
+            parse_version("QEMU emulator version 6.2.0 (Debian 1:6.2+dfsg-2ubuntu6)\n"),
+            Some((6, 2))
+        );
+        assert_eq!(
+            parse_version("QEMU emulator version 10.1.0\n"),
+            Some((10, 1))
+        );
+        assert_eq!(parse_version("qemu: not found"), None);
+    }
 
     #[test]
     fn printable_strips_terminal_escapes_and_control_characters() {

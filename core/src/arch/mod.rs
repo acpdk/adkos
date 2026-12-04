@@ -10,3 +10,6 @@ pub use x86_64::{
     set_root, share_kernel_half, speculation, start_processors, start_timer, switch,
     take_interrupt, ticks, usage, wait_for_interrupt, x2apic,
 };
+
+#[cfg(all(target_arch = "x86_64", kasan))]
+pub use x86_64::map_read_only;

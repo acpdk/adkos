@@ -218,3 +218,19 @@ fn only_remapped_vectors_reach_the_processor() {
     let (frame, index) = iommu.entry(0x18);
     assert_eq!(fake.table(frame)[index + 2], 0);
 }
+
+#[test]
+fn a_domain_that_cannot_be_cleared_keeps_its_tables() {
+    let mut fake = Fake::new();
+    let mut iommu = AmdIommu::new(&mut fake).unwrap();
+    iommu.attach(&mut fake, 0x0018).unwrap();
+    iommu.enable(&mut fake).unwrap();
+    iommu.map(&mut fake, 0x0018, 0x10_0000, 0x5000, 1).unwrap();
+    fake.stuck = true;
+    assert_eq!(iommu.clear(&mut fake, 0x0018), Err(Error::Timeout));
+    assert_eq!(fake.freed, 0);
+    fake.stuck = false;
+    fake.frames = fake.tables.len();
+    assert_eq!(iommu.clear(&mut fake, 0x0018), Err(Error::NoMemory));
+    assert_eq!(fake.freed, 0);
+}

@@ -35,7 +35,7 @@ const CODE_64: u64 = 0x18;
 const LONG_MODE: u64 = 1 << 8;
 const PRESENT_WRITABLE: u64 = 0b11;
 const HUGE: u64 = 1 << 7;
-const STACK_SIZE: usize = 16 * 1024;
+const STACK_SIZE: usize = 16 * 1024 * crate::STACK_SCALE;
 const INIT_TICKS: u64 = 2;
 const STARTUP_TICKS: u64 = 2;
 const ARRIVAL_TICKS: u64 = 50;
@@ -284,7 +284,10 @@ extern "sysv64" fn processor_main(cpu: usize) -> ! {
     gdt::load(cpu);
     interrupts::install();
     write_msr(CPU_INDEX, cpu as u64);
-    super::protect();
+    if !super::protect() {
+        // Never arrives, so the boot processor counts it offline.
+        super::halt();
+    }
     apic::start_local_timer();
     ARRIVED.store(cpu, Ordering::Release);
     let start = apic::cpu_ticks(cpu);

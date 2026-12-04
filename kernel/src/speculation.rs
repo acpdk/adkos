@@ -2,6 +2,8 @@
 //! what it reports. `core` reads the registers, applies the result on every
 //! CPU and acts on it at each change of trust domain.
 
+use core::ops::RangeInclusive;
+
 /// CPUID leaf 7, subleaf 0, EDX.
 const MD_CLEAR: u32 = 1 << 10;
 const IBRS_IBPB: u32 = 1 << 26;
@@ -10,11 +12,20 @@ const ARCH_CAPABILITIES: u32 = 1 << 29;
 const BHI_CTRL: u32 = 1 << 4;
 /// CPUID leaf `0x8000_0008`, EBX.
 const AMD_IBPB: u32 = 1 << 12;
+const AMD_IBRS: u32 = 1 << 14;
 /// CPUID leaf `0x8000_0021`, EAX.
+const LFENCE_ALWAYS_SERIALIZING: u32 = 1 << 2;
 const VERW_CLEAR: u32 = 1 << 5;
 const AUTOMATIC_IBRS: u32 = 1 << 8;
+const SRSO_NO: u32 = 1 << 29;
+const SRSO_USER_KERNEL_NO: u32 = 1 << 30;
+/// AMD families 0x15 to 0x17 (up to Zen 2) and Hygon Dhyana are open to
+/// Retbleed, Zen 3 to 5 to SRSO, as Linux lists them.
+const RETBLEED_FAMILIES: RangeInclusive<u32> = 0x15..=0x18;
+const SRSO_FAMILIES: RangeInclusive<u32> = 0x19..=0x1a;
 /// `IA32_ARCH_CAPABILITIES`.
 const IBRS_ALL: u64 = 1 << 1;
+const BHI_NO: u64 = 1 << 20;
 /// `IA32_SPEC_CTRL`.
 const SPEC_CTRL_IBRS: u64 = 1;
 const SPEC_CTRL_BHI_DIS_S: u64 = 1 << 10;
@@ -23,6 +34,8 @@ const SPEC_CTRL_BHI_DIS_S: u64 = 1 << 10;
 /// `IA32_ARCH_CAPABILITIES`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CpuReport {
+    pub intel: bool,
+    pub leaf_1_eax: u32,
     pub leaf_7_edx: u32,
     pub leaf_7_2_edx: u32,
     pub extended_8_ebx: u32,
@@ -36,6 +49,30 @@ impl CpuReport {
     pub fn has_capabilities(&self) -> bool {
         self.leaf_7_edx & ARCH_CAPABILITIES != 0
     }
+
+    /// The display family of CPUID leaf 1: the base family, plus the extended
+    /// family when the base is 0xF.
+    #[must_use]
+    pub fn family(&self) -> u32 {
+        let base = (self.leaf_1_eax >> 8) & 0xf;
+        if base == 0xf {
+            base + ((self.leaf_1_eax >> 20) & 0xff)
+        } else {
+            base
+        }
+    }
+}
+
+/// How branch history from user mode is kept from steering kernel branches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchHistory {
+    /// `IA32_SPEC_CTRL.BHI_DIS_S`, set once on each CPU.
+    Disabled,
+    /// Intel CPUs without `BHI_CTRL`: a loop of taken branches overwrites the
+    /// history on every entry from user mode.
+    Cleared,
+    /// The CPU reports `BHI_NO`, or is not an Intel CPU.
+    Unaffected,
 }
 
 /// How indirect branch predictions are kept from crossing into the kernel.
@@ -45,6 +82,9 @@ pub enum BranchRestriction {
     Enhanced,
     /// AMD automatic IBRS: `EFER.AIBRSE` set once on each CPU.
     Automatic,
+    /// `IA32_SPEC_CTRL.IBRS` set on every entry from user mode and cleared on
+    /// every return to it, on CPUs with IBRS but neither of the above.
+    OnEntry,
     /// Neither; see docs/debt.md.
     Missing,
 }
@@ -52,49 +92,109 @@ pub enum BranchRestriction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mitigations {
     pub branch_restriction: BranchRestriction,
-    /// `IA32_SPEC_CTRL.BHI_DIS_S`: branch history does not steer kernel branches.
-    pub branch_history: bool,
-    /// IBPB and a refilled return stack whenever another address space is loaded.
-    pub predictor_barrier: bool,
+    pub branch_history: BranchHistory,
+    pub predictor_barrier: PredictorBarrier,
     /// VERW clears CPU buffers before every return to user mode.
     pub clear_buffers: bool,
+    /// The entry barrier's LFENCE stops speculation only once `DE_CFG` makes
+    /// it dispatch serializing, which AMD before Zen 3 leaves to software.
+    pub serialize_lfence: bool,
+}
+
+/// Where IBPB runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PredictorBarrier {
+    /// The CPU has no IBPB.
+    Missing,
+    /// With a refilled return stack whenever another address space is loaded.
+    OnSwitch,
+    /// Also on every entry from user mode, before the kernel's first return,
+    /// so return predictions trained in user mode (Retbleed, SRSO) are gone.
+    OnSwitchAndEntry,
 }
 
 impl Mitigations {
     #[must_use]
     pub fn for_cpu(report: CpuReport) -> Self {
-        let branch_restriction = if report.has_capabilities() && report.capabilities & IBRS_ALL != 0
-        {
-            BranchRestriction::Enhanced
-        } else if report.extended_21_eax & AUTOMATIC_IBRS != 0 {
-            BranchRestriction::Automatic
-        } else {
-            BranchRestriction::Missing
-        };
+        let family = report.family();
+        let return_predictions_leak = RETBLEED_FAMILIES.contains(&family)
+            || (SRSO_FAMILIES.contains(&family)
+                && report.extended_21_eax & (SRSO_NO | SRSO_USER_KERNEL_NO) == 0);
+        let predictor_barrier =
+            if report.leaf_7_edx & IBRS_IBPB == 0 && report.extended_8_ebx & AMD_IBPB == 0 {
+                PredictorBarrier::Missing
+            } else if return_predictions_leak {
+                PredictorBarrier::OnSwitchAndEntry
+            } else {
+                PredictorBarrier::OnSwitch
+            };
+        let branch_restriction = branch_restriction(report, predictor_barrier);
+        let serialize_lfence = predictor_barrier == PredictorBarrier::OnSwitchAndEntry
+            && RETBLEED_FAMILIES.contains(&family)
+            && report.extended_21_eax & LFENCE_ALWAYS_SERIALIZING == 0;
         Self {
             branch_restriction,
-            branch_history: report.leaf_7_2_edx & BHI_CTRL != 0,
-            predictor_barrier: report.leaf_7_edx & IBRS_IBPB != 0
-                || report.extended_8_ebx & AMD_IBPB != 0,
+            branch_history: branch_history(report),
+            predictor_barrier,
             clear_buffers: report.leaf_7_edx & MD_CLEAR != 0
                 || report.extended_21_eax & VERW_CLEAR != 0,
+            serialize_lfence,
         }
     }
 
-    /// The value to write to `IA32_SPEC_CTRL`, or zero to leave it alone.
+    /// The value to write to `IA32_SPEC_CTRL` while the kernel runs, or zero
+    /// to leave it alone.
     #[must_use]
     pub fn spec_ctrl(&self) -> u64 {
-        let ibrs = if self.branch_restriction == BranchRestriction::Enhanced {
+        let ibrs = if matches!(
+            self.branch_restriction,
+            BranchRestriction::Enhanced | BranchRestriction::OnEntry
+        ) {
             SPEC_CTRL_IBRS
         } else {
             0
         };
-        let history = if self.branch_history {
+        let history = if self.branch_history == BranchHistory::Disabled {
             SPEC_CTRL_BHI_DIS_S
         } else {
             0
         };
         ibrs | history
+    }
+
+    /// The value of `IA32_SPEC_CTRL` while user code runs.
+    #[must_use]
+    pub fn user_spec_ctrl(&self) -> u64 {
+        if self.branch_restriction == BranchRestriction::OnEntry {
+            self.spec_ctrl() & !SPEC_CTRL_IBRS
+        } else {
+            self.spec_ctrl()
+        }
+    }
+}
+
+/// IBPB on every entry already discards user predictions, so IBRS on entry
+/// is only needed without it.
+fn branch_restriction(report: CpuReport, barrier: PredictorBarrier) -> BranchRestriction {
+    let has_ibrs = report.leaf_7_edx & IBRS_IBPB != 0 || report.extended_8_ebx & AMD_IBRS != 0;
+    if report.has_capabilities() && report.capabilities & IBRS_ALL != 0 {
+        BranchRestriction::Enhanced
+    } else if report.extended_21_eax & AUTOMATIC_IBRS != 0 {
+        BranchRestriction::Automatic
+    } else if has_ibrs && barrier != PredictorBarrier::OnSwitchAndEntry {
+        BranchRestriction::OnEntry
+    } else {
+        BranchRestriction::Missing
+    }
+}
+
+fn branch_history(report: CpuReport) -> BranchHistory {
+    if report.leaf_7_2_edx & BHI_CTRL != 0 {
+        BranchHistory::Disabled
+    } else if report.intel && !(report.has_capabilities() && report.capabilities & BHI_NO != 0) {
+        BranchHistory::Cleared
+    } else {
+        BranchHistory::Unaffected
     }
 }
 
@@ -109,9 +209,10 @@ mod tests {
             mitigations,
             Mitigations {
                 branch_restriction: BranchRestriction::Missing,
-                branch_history: false,
-                predictor_barrier: false,
+                branch_history: BranchHistory::Unaffected,
+                predictor_barrier: PredictorBarrier::Missing,
                 clear_buffers: false,
+                serialize_lfence: false,
             }
         );
         assert_eq!(mitigations.spec_ctrl(), 0);
@@ -120,14 +221,15 @@ mod tests {
     #[test]
     fn a_recent_intel_cpu_gets_enhanced_ibrs_bhi_ibpb_and_verw() {
         let mitigations = Mitigations::for_cpu(CpuReport {
+            intel: true,
             leaf_7_edx: MD_CLEAR | IBRS_IBPB | ARCH_CAPABILITIES,
             leaf_7_2_edx: BHI_CTRL,
             capabilities: IBRS_ALL,
             ..CpuReport::default()
         });
         assert_eq!(mitigations.branch_restriction, BranchRestriction::Enhanced);
-        assert!(mitigations.branch_history);
-        assert!(mitigations.predictor_barrier);
+        assert_eq!(mitigations.branch_history, BranchHistory::Disabled);
+        assert_eq!(mitigations.predictor_barrier, PredictorBarrier::OnSwitch);
         assert!(mitigations.clear_buffers);
         assert_eq!(
             mitigations.spec_ctrl(),
@@ -136,15 +238,62 @@ mod tests {
     }
 
     #[test]
-    fn an_old_intel_cpu_without_enhanced_ibrs_gets_only_ibpb_and_verw() {
+    fn an_old_intel_cpu_without_enhanced_ibrs_sets_ibrs_on_entry() {
         let mitigations = Mitigations::for_cpu(CpuReport {
             leaf_7_edx: MD_CLEAR | IBRS_IBPB,
             ..CpuReport::default()
         });
-        assert_eq!(mitigations.branch_restriction, BranchRestriction::Missing);
-        assert!(mitigations.predictor_barrier);
+        assert_eq!(mitigations.branch_restriction, BranchRestriction::OnEntry);
+        assert_eq!(mitigations.predictor_barrier, PredictorBarrier::OnSwitch);
         assert!(mitigations.clear_buffers);
-        assert_eq!(mitigations.spec_ctrl(), 0);
+        assert_eq!(mitigations.spec_ctrl(), SPEC_CTRL_IBRS);
+        assert_eq!(mitigations.user_spec_ctrl(), 0);
+    }
+
+    #[test]
+    fn ibrs_on_entry_keeps_bhi_dis_s_in_user_mode() {
+        let mitigations = Mitigations::for_cpu(CpuReport {
+            leaf_7_edx: IBRS_IBPB,
+            leaf_7_2_edx: BHI_CTRL,
+            ..CpuReport::default()
+        });
+        assert_eq!(
+            mitigations.spec_ctrl(),
+            SPEC_CTRL_IBRS | SPEC_CTRL_BHI_DIS_S
+        );
+        assert_eq!(mitigations.user_spec_ctrl(), SPEC_CTRL_BHI_DIS_S);
+    }
+
+    #[test]
+    fn amd_cpus_with_ibpb_on_entry_need_no_ibrs_on_entry() {
+        let amd_ibrs = |leaf_1_eax| {
+            Mitigations::for_cpu(CpuReport {
+                leaf_1_eax,
+                extended_8_ebx: AMD_IBPB | AMD_IBRS,
+                ..CpuReport::default()
+            })
+            .branch_restriction
+        };
+        assert_eq!(amd_ibrs(ZEN_2), BranchRestriction::Missing);
+        assert_eq!(amd_ibrs(INTEL), BranchRestriction::OnEntry);
+    }
+
+    #[test]
+    fn user_mode_keeps_the_kernel_value_unless_ibrs_is_set_on_entry() {
+        for report in [
+            CpuReport {
+                leaf_7_edx: ARCH_CAPABILITIES,
+                capabilities: IBRS_ALL,
+                ..CpuReport::default()
+            },
+            CpuReport {
+                extended_21_eax: AUTOMATIC_IBRS,
+                ..CpuReport::default()
+            },
+        ] {
+            let mitigations = Mitigations::for_cpu(report);
+            assert_eq!(mitigations.user_spec_ctrl(), mitigations.spec_ctrl());
+        }
     }
 
     #[test]
@@ -167,6 +316,36 @@ mod tests {
     }
 
     #[test]
+    fn intel_cpus_without_bhi_control_clear_the_history_on_entry() {
+        let history = |leaf_7_edx, capabilities| {
+            Mitigations::for_cpu(CpuReport {
+                intel: true,
+                leaf_7_edx,
+                capabilities,
+                ..CpuReport::default()
+            })
+            .branch_history
+        };
+        assert_eq!(history(IBRS_IBPB, 0), BranchHistory::Cleared);
+        assert_eq!(history(ARCH_CAPABILITIES, IBRS_ALL), BranchHistory::Cleared);
+        assert_eq!(
+            history(ARCH_CAPABILITIES, BHI_NO),
+            BranchHistory::Unaffected
+        );
+        assert_eq!(history(0, BHI_NO), BranchHistory::Cleared);
+    }
+
+    #[test]
+    fn other_vendors_do_not_clear_the_history() {
+        let mitigations = Mitigations::for_cpu(CpuReport {
+            leaf_1_eax: ZEN_2,
+            extended_8_ebx: AMD_IBPB,
+            ..CpuReport::default()
+        });
+        assert_eq!(mitigations.branch_history, BranchHistory::Unaffected);
+    }
+
+    #[test]
     fn an_amd_zen_4_gets_automatic_ibrs_and_ibpb_without_verw() {
         let mitigations = Mitigations::for_cpu(CpuReport {
             extended_8_ebx: AMD_IBPB,
@@ -174,9 +353,105 @@ mod tests {
             ..CpuReport::default()
         });
         assert_eq!(mitigations.branch_restriction, BranchRestriction::Automatic);
-        assert!(mitigations.predictor_barrier);
+        assert_eq!(mitigations.predictor_barrier, PredictorBarrier::OnSwitch);
         assert!(!mitigations.clear_buffers);
         assert_eq!(mitigations.spec_ctrl(), 0);
+    }
+
+    const BULLDOZER: u32 = 0x0060_0f12;
+    const ZEN_2: u32 = 0x0083_0f10;
+    const ZEN_4: u32 = 0x00a1_0f11;
+    const ZEN_5: u32 = 0x00b4_0f40;
+    const INTEL: u32 = 0x0009_06a3;
+
+    fn amd(leaf_1_eax: u32, extended_21_eax: u32) -> Mitigations {
+        Mitigations::for_cpu(CpuReport {
+            leaf_1_eax,
+            extended_8_ebx: AMD_IBPB,
+            extended_21_eax,
+            ..CpuReport::default()
+        })
+    }
+
+    #[test]
+    fn families_are_read_from_leaf_1() {
+        let family = |leaf_1_eax| {
+            CpuReport {
+                leaf_1_eax,
+                ..CpuReport::default()
+            }
+            .family()
+        };
+        assert_eq!(family(BULLDOZER), 0x15);
+        assert_eq!(family(ZEN_2), 0x17);
+        assert_eq!(family(ZEN_4), 0x19);
+        assert_eq!(family(ZEN_5), 0x1a);
+        assert_eq!(family(INTEL), 6);
+    }
+
+    #[test]
+    fn amd_cpus_open_to_retbleed_or_srso_get_ibpb_on_every_entry() {
+        assert_eq!(
+            amd(BULLDOZER, 0).predictor_barrier,
+            PredictorBarrier::OnSwitchAndEntry
+        );
+        assert_eq!(
+            amd(ZEN_2, 0).predictor_barrier,
+            PredictorBarrier::OnSwitchAndEntry
+        );
+        assert_eq!(
+            amd(ZEN_4, AUTOMATIC_IBRS).predictor_barrier,
+            PredictorBarrier::OnSwitchAndEntry
+        );
+        assert_eq!(
+            amd(ZEN_5, AUTOMATIC_IBRS).predictor_barrier,
+            PredictorBarrier::OnSwitchAndEntry
+        );
+    }
+
+    #[test]
+    fn cpus_free_of_retbleed_and_srso_enter_without_ibpb() {
+        assert_eq!(
+            amd(ZEN_4, AUTOMATIC_IBRS | SRSO_NO).predictor_barrier,
+            PredictorBarrier::OnSwitch
+        );
+        assert_eq!(
+            amd(ZEN_5, AUTOMATIC_IBRS | SRSO_USER_KERNEL_NO).predictor_barrier,
+            PredictorBarrier::OnSwitch
+        );
+        assert_eq!(
+            Mitigations::for_cpu(CpuReport {
+                leaf_1_eax: INTEL,
+                leaf_7_edx: IBRS_IBPB,
+                ..CpuReport::default()
+            })
+            .predictor_barrier,
+            PredictorBarrier::OnSwitch
+        );
+    }
+
+    #[test]
+    fn lfence_is_made_serializing_only_where_the_entry_barrier_needs_it() {
+        assert!(amd(BULLDOZER, 0).serialize_lfence);
+        assert!(amd(ZEN_2, 0).serialize_lfence);
+        assert!(!amd(ZEN_2, LFENCE_ALWAYS_SERIALIZING).serialize_lfence);
+        assert!(!amd(ZEN_4, AUTOMATIC_IBRS).serialize_lfence);
+        assert!(
+            !Mitigations::for_cpu(CpuReport {
+                leaf_1_eax: ZEN_2,
+                ..CpuReport::default()
+            })
+            .serialize_lfence
+        );
+    }
+
+    #[test]
+    fn without_ibpb_there_is_no_entry_barrier() {
+        let mitigations = Mitigations::for_cpu(CpuReport {
+            leaf_1_eax: ZEN_2,
+            ..CpuReport::default()
+        });
+        assert_eq!(mitigations.predictor_barrier, PredictorBarrier::Missing);
     }
 
     #[test]

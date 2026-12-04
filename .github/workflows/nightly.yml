@@ -1,5 +1,5 @@
 # GitHub-hosted runner (free and unlimited in a public repository).
-# Optional self-hosted runner: docs/runner.md.
+# See docs/runner.md.
 name: nightly
 
 on:
@@ -27,6 +27,7 @@ jobs:
         with:
           cache-key: nightly
           nightly: "true"
+          qemu: "true"
           tools: cargo-deny,cargo-fuzz,cargo-mutants
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

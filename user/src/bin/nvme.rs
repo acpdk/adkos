@@ -5,7 +5,7 @@
 use adkos_user::{
     Dma, Error, Registers, barrier,
     block::{self, SECTOR},
-    clock, pause,
+    clock, nvme, pause,
 };
 
 adkos_user::entry!(main);
@@ -98,7 +98,7 @@ impl Controller {
         if capabilities & NVM_COMMANDS == 0 || (capabilities >> 48) & 0xf != 0 {
             return Err(Error::WrongObject);
         }
-        let depth = DEPTH.min((capabilities & 0xffff) as u16 + 1);
+        let depth = nvme::queue_depth(capabilities, DEPTH).ok_or(Error::WrongObject)?;
         let timeout = (capabilities >> 24 & 0xff) * 500;
         let timeout = timeout.max(MIN_TIMEOUT);
         let stride = 4 << (capabilities >> 32 & 0xf);

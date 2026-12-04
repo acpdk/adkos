@@ -67,7 +67,11 @@ earlier release ever runs again ([updates](updates.md)). Both variables are
 trusted only with exactly the boot-only attributes and their size; a variable
 of the same name created from the running system with other attributes is
 deleted and treated as absent, so it cannot block the loader from recording
-the real value. `cargo xtask` writes version 1 with floor 0, and the
+the real value. When the firmware refuses to raise either variable the loader
+stops with `cannot record the key list version` or `cannot record the
+security floor` rather than boot with the old value in force. A variable store
+that is cleared still reads as a first boot; binding both values to the TPM
+closes that. `cargo xtask` writes version 1 with floor 0, and the
 `enforces_the_base_security_floor` scenario boots version 3 with floor 2,
 version 2 (allowed by the floor), version 1 (refused), a record whose floor is
 above its version (refused) and a record edited after signing (refused).
@@ -309,12 +313,26 @@ kernel stack of the next thread on every switch.
 - **Speculation.** The boot processor reads CPUID and `IA32_ARCH_CAPABILITIES`
   and every CPU applies what they ask for (`adkos-kernel::speculation` decides,
   with host tests): enhanced IBRS (Intel) or automatic IBRS (AMD) so user
-  branch predictions do not steer the kernel, `BHI_DIS_S` against branch
-  history injection, IBPB and a refilled return stack whenever another
+  branch predictions do not steer the kernel; on CPUs with only plain IBRS
+  (for example Intel before Cascade Lake) and no IBPB on entry, IBRS set on
+  every entry from user mode and cleared on every return instead, which also
+  covers Retbleed on Intel. Then `BHI_DIS_S` against branch
+  history injection (on Intel CPUs without it and without `BHI_NO`, Intel's
+  loop of taken branches overwrites the history on every entry from user
+  mode instead), IBPB and a refilled return stack whenever another
   process's address space is loaded, and VERW before every return to user
-  mode against MDS-class leaks and AMD TSA. Boot prints them
-  (`adkos: speculation ibrs=... bhi=... ibpb=... verw=...`); what is still
-  missing is listed in Known debt.
+  mode against MDS-class leaks and AMD TSA. On AMD CPUs open to Retbleed
+  (families 0x15 to 0x17 and Hygon 0x18) or SRSO (Zen 3 to 5, families 0x19
+  and 0x1a, unless the CPU reports `SRSO_NO` or `SRSO_USER_KERNEL_NO`), IBPB
+  also runs on every entry from user mode, before the kernel's first return;
+  it costs a few thousand cycles per system call and interrupt from user
+  mode, because return thunks need a compiler option stable Rust lacks. On
+  the Retbleed families without `LFENCE_ALWAYS_SERIALIZING` the kernel sets
+  `DE_CFG` bit 1 so the barrier's LFENCE stops speculation, and leaves entry
+  IBPB off if the boot processor does not keep the bit; another processor that
+  does not keep it stays offline. Boot
+  prints them (`adkos: speculation ibrs=... bhi=... ibpb=... verw=...
+  entry-ibpb=...`); what is still missing is listed in Known debt.
 - **Syscalls.** `int 0x80` (the only gate user code may raise) takes the call
   number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and
   returns in `rax`; negative values are errors. Only `queue`, `submit` and
@@ -465,8 +483,11 @@ multi-function devices) and lists each function under `/dev` as
 - **Supervisor.** Every driver and service is supervised. When one is
   killed, the kernel first clears bus mastering on the PCI device it was
   given, so the device can no longer write into memory that is about to be
-  freed. Then it starts the same program again, up to three times, with the
-  same handle table: its channel ends never close, so its peers keep their
+  freed, and has the IOMMU drop the driver's mappings. If the IOMMU cannot,
+  the kernel keeps every frame of that process until reboot instead of
+  reusing memory the device may still reach, and leaves bus mastering off.
+  Then it starts the same program again, up to three times, with the same
+  handle table: its channel ends never close, so its peers keep their
   handles and simply wait. Bus mastering comes back for the new instance,
   which resets its device before using it. A clean exit is never restarted.
   The boot check supervises the code-writing fault program with two restarts
@@ -667,6 +688,31 @@ After unsealing it, `users` extends PCR 15 and checks that a second unseal
 fails, so no later program can get the secret before a reboot. Without a TPM
 the machine secret is zero and only the password protects the keys.
 
+The secret crosses the bus encrypted. `users` unseals through a policy session
+salted with an ephemeral P-256 ECDH share against the storage primary
+(`KDFe`, then the session key by `KDFa`), with the encrypt attribute set, so
+the TPM masks its answer with a `KDFa` stream over the session key and both
+nonces (XOR parameter encryption, which the TPM 2.0 library recommends; a TPM
+without it refuses the session and the volume stays closed). The policy
+also requires `PolicyAuthValue`, so the TPM checks an HMAC of the unseal
+command under the session key, which covers the request to encrypt, and
+`users` checks the HMAC of the answer before decrypting it. When sealing,
+`users` appends the primary's name to the blob; before every unseal it refuses
+a blob without one or a primary whose name differs, so a device on the bus
+cannot stand in for the TPM's key. This closes passive sniffing of the bus and
+a device that answers for the TPM. It does not stop an active attacker on the
+bus of a discrete TPM who sends commands of their own: the policy needs no
+secret, only the right PCRs, so they can unseal through their own session
+before PCR 15 is capped, or after a TPM reset with PCR 12 replayed. User files
+stay behind their passwords. Blobs sealed before pinning are refused as a
+corrupt seal and left on disk: only an earlier release opens them. On such a
+machine the data is copied off under the earlier release; after the update the
+machine is set up from scratch, which seals a new, pinned machine secret, and
+the old volume is not opened again. The session's ECDH
+secret comes from the kernel's generator, which without RDRAND is seeded from
+the timestamp counter alone (see Known debt). Sealing itself still
+sends the new secret in clear, once, when the machine or the volume is set up.
+
 `files` asks `users` for the volume key before mounting, with one call of the
 `volume` protocol of `idl/volume.adl` (`none`, `new` or `open`):
 
@@ -731,7 +777,7 @@ user's files, key and counter, destroying their keys, and
 `rm /user/<name>/<file>` erases one file of an unlocked user.
 
 Not done yet: CRB firmware TPMs whose buffers lie outside the register page
-(AMD fTPM), TPM dictionary-attack counters and encrypted TPM sessions, a recovery key,
+(AMD fTPM), TPM dictionary-attack counters, an encrypted `Create` when sealing, a recovery key,
 protection classes, per-user sessions outside the shell, a graphical picker, and Adiantum for CPUs without AES instructions. A restarted `users`
 cannot unseal again until a reboot.
 
