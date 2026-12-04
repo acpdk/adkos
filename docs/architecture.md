@@ -57,7 +57,7 @@ What still cannot be survived: a bug in the kernel itself, which is why it stays
 small, in Rust and verified where possible; faults in the CPU, RAM or interrupt
 controller, including a core that silently computes wrong results (periodic
 self-tests catch some of these and take the core out of service, roadmap item
-18, but not what it corrupted before); and devices that hang the bus or have
+19, but not what it corrupted before); and devices that hang the bus or have
 no way to reset. Losing the driver that holds the root file
 system pauses the system until it restarts, instead of crashing it.
 

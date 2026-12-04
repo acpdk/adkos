@@ -79,6 +79,8 @@ ordinary host process and serves its routed protocols in the same process.
 (one capsule and its profile). Each comes with the smallest manifest that
 works, unit tests, a simulator test, a QEMU scenario, a CI workflow that runs
 `adk test` on every supported level, and a `.gitignore` that keeps keys out.
+The base ships only the `service` template, without the simulator test;
+roadmap item 14 says when the others come.
 The driver template targets a device class from `idl/` and runs against a
 virtio device in QEMU, since the simulator has no hardware.
 
