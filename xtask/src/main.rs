@@ -322,7 +322,8 @@ fn loom() -> Result {
     run(build::cargo().args(["test", "--release", "--manifest-path", "loom/Cargo.toml"]))
 }
 
-/// One test at a time, so the timings do not disturb each other.
+/// One test at a time, so the timings do not disturb each other, printing every
+/// t so a run shows how far each primitive is from the limit.
 fn timing() -> Result {
     run(build::cargo().args([
         "test",
@@ -334,6 +335,7 @@ fn timing() -> Result {
         "--",
         "--ignored",
         "--test-threads=1",
+        "--nocapture",
     ]))
 }
 
