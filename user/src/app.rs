@@ -5,9 +5,9 @@ use core::fmt::{self, Write};
 use adkos_wire::{Bytes, Text, Wire};
 
 use crate::{
-    Error, MAX_MESSAGE, Shared, close, file as files,
+    Error, MAX_MESSAGE, MAX_SHARED_PAGES, Shared, close, duplicate, file as files,
     lane::{self, Lane},
-    socket, write,
+    rights, socket, write,
 };
 
 pub const CONSOLE: u64 = 0;
@@ -46,9 +46,10 @@ impl Drop for Handle {
 }
 
 pub mod file {
-    use super::{Error, Handle, PARENT, Shared, Vec, files};
+    use super::{Error, MAX_SHARED_PAGES, PARENT, Shared, Vec, close, duplicate, files, rights};
 
     const PIECE: usize = 2048;
+    const PAGE: u64 = 4096;
 
     fn fault(fault: files::Fault) -> Error {
         match fault {
@@ -82,16 +83,34 @@ pub mod file {
         Ok(())
     }
 
-    /// Maps a read-only copy of the lent file and returns it with the file's size. Writes to the
-    /// file after the call do not change the copy; storing into it faults.
+    /// Copies the lent file into shared memory of this program's own and
+    /// returns it with the file's size. Writes to the file after the call do
+    /// not change the copy. A file over one page takes a second try, and each
+    /// try keeps one of the program's mappings.
     pub fn map() -> Result<(Shared, usize), Error> {
-        let (size, handle) = files::map(PARENT, "").map_err(fault)?;
-        let handle = Handle(handle);
-        let shared = Shared::map(handle.raw())?;
-        Ok((
-            shared,
-            usize::try_from(size).map_err(|_| Error::BadAddress)?,
-        ))
+        let mut pages = 1;
+        loop {
+            let (memory, shared) = Shared::create(pages)?;
+            let lent = duplicate(memory, rights::WRITE | rights::TRANSFER);
+            let _ = close(memory);
+            let lent = lent?;
+            let size = files::map(PARENT, "", lent).map_err(|failure| {
+                // The handle is still ours when the request was never sent.
+                let _ = close(lent);
+                fault(failure)
+            })?;
+            let needed = size.div_ceil(PAGE).max(1);
+            if needed <= pages {
+                return Ok((
+                    shared,
+                    usize::try_from(size).map_err(|_| Error::BadAddress)?,
+                ));
+            }
+            if needed > MAX_SHARED_PAGES {
+                return Err(Error::NoMemory);
+            }
+            pages = needed;
+        }
     }
 
     /// Asks for a file by its path, which only works when the parent lends one.

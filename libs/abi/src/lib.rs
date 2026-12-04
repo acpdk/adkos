@@ -1,7 +1,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub const VERSION: u64 = 18;
+pub const VERSION: u64 = 19;
 pub const MAX_SHARED_PAGES: u64 = 256;
 pub const MAX_MAPPINGS: usize = 64;
 pub const FOREVER: u64 = u64::MAX;
@@ -39,6 +39,7 @@ pub mod call {
     pub const SUBMIT: u64 = 23;
     pub const PRESSURE: u64 = 24;
     pub const FREE: u64 = 25;
+    pub const FILL: u64 = 26;
 }
 
 /// Memory pressure levels, read from a pressure handle.

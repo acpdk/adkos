@@ -98,6 +98,14 @@ pub fn write(handle: u64, bytes: &[u8]) -> Result<u64, Error> {
     checked(call::WRITE, [handle, address(bytes), bytes.len() as u64, 0])
 }
 
+/// Writes up to 4 KiB into shared memory at `offset` through its handle.
+pub fn fill(handle: u64, offset: u64, bytes: &[u8]) -> Result<u64, Error> {
+    checked(
+        call::FILL,
+        [handle, address(bytes), bytes.len() as u64, offset],
+    )
+}
+
 pub fn duplicate(handle: u64, rights: u64) -> Result<u64, Error> {
     duplicate_until(handle, rights, FOREVER)
 }
@@ -1351,7 +1359,7 @@ impl Registers {
 /// Calls to a file service over the `file` protocol, at its first level.
 pub mod file {
     pub use adkos_proto::file::*;
-    use adkos_wire::{Bytes, MAX_MESSAGE, Text, Wire};
+    use adkos_wire::{Bytes, Handle, MAX_MESSAGE, Text, Wire};
 
     use super::protocol;
 
@@ -1473,12 +1481,16 @@ pub mod file {
         done(channel, &request)
     }
 
-    /// The file's size and a read-only shared-memory handle holding a copy of it.
-    pub fn map(channel: u64, at: &str) -> Result<(u64, u64), Fault> {
+    /// Copies the file into the shared memory `into` lends with the write
+    /// right, as far as it fits, and returns the file's size.
+    pub fn map(channel: u64, at: &str, into: u64) -> Result<u64, Fault> {
         let mut buffer = [0; MAX_MESSAGE];
-        let request = Request::Map(MapRequest::default().with_path(text(at)));
-        let mapped = call::<MapResponse>(channel, &request, &mut buffer, &mut 0)?;
-        Ok((mapped.size, mapped.copy.0))
+        let request = Request::Map(
+            MapRequest::default()
+                .with_path(text(at))
+                .with_into(Handle(into)),
+        );
+        call::<MapResponse>(channel, &request, &mut buffer, &mut 0).map(|mapped| mapped.size)
     }
 }
 

@@ -29,7 +29,7 @@ released level never changes. A level is retired only as
 
 ## System calls
 
-`libs/abi::VERSION` (today 18) is an internal counter that goes up with every
+`libs/abi::VERSION` (today 19) is an internal counter that goes up with every
 change while everything is at level 0. From adkos 1 on, system calls belong to
 the level: calls, numbers, rights and errors are only added, never renumbered
 or changed, and a level's calls keep working while the level is supported.

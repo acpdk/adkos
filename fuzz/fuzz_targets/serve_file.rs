@@ -5,11 +5,11 @@
 //! mount again afterwards.
 #![no_main]
 
-use adkos_fs::{BLOCK, Device, Error, Fs, Kind};
+use adkos_fs::{BLOCK, Device, Fs};
 use adkos_proto::file::{
     self, Failure, GetRequest, GetResponse, ListResponse, MapResponse, NewResponse, Request, SINCE,
 };
-use adkos_serve::file::{Copies, Listed, PRIVATE, Reply, answer, path};
+use adkos_serve::file::{LentMemory, Listed, PRIVATE, Reply, answer, path};
 use adkos_wire::arbitrary::{Arbitrary, Source};
 use adkos_wire::{self as wire, Bytes, Header, MAX_HANDLES, MAX_MESSAGE, message};
 use libfuzzer_sys::fuzz_target;
@@ -36,22 +36,16 @@ impl Device for &mut Memory {
     }
 }
 
-/// Copies that are only numbers: handing out checks what `files` checks.
-#[derive(Default)]
-struct Numbered(Vec<u32>);
+/// Lent memory of one page, as a reader's first try lends.
+struct Page([u8; 4096]);
 
-impl<D: Device> Copies<D> for Numbered {
-    fn hand_out(&mut self, fs: &mut Fs<D>, path: &str) -> Result<(u64, u64), Error> {
-        let (inode, kind, size) = fs.lookup(path)?;
-        if kind == Kind::Directory {
-            return Err(Error::IsDirectory);
-        }
-        self.0.push(inode);
-        Ok((u64::from(inode), size))
-    }
-
-    fn forget(&mut self) {
-        self.0.clear();
+impl LentMemory for Page {
+    fn write(&mut self, _: u64, offset: u64, bytes: &[u8]) -> bool {
+        let at = usize::try_from(offset).unwrap_or(usize::MAX);
+        let target = at
+            .checked_add(bytes.len())
+            .and_then(|end| self.0.get_mut(at..end));
+        target.map(|target| target.copy_from_slice(bytes)).is_some()
     }
 }
 
@@ -100,12 +94,13 @@ fn encode(request: &Request<'_>, reply: Reply<'_>) -> Result<usize, wire::Error>
             bytes,
             handles,
         ),
-        Reply::Map(size, copy) => {
-            let response = MapResponse::default()
-                .with_size(size)
-                .with_copy(wire::Handle(copy));
-            message(header, &response, SINCE, bytes, handles)
-        }
+        Reply::Map(size) => message(
+            header,
+            &MapResponse::default().with_size(size),
+            SINCE,
+            bytes,
+            handles,
+        ),
         Reply::Failed(failure) => {
             let header = Header {
                 kind: wire::Kind::Error,
@@ -122,7 +117,7 @@ fuzz_target!(|data: &[u8]| {
     let mut source = Source::new(data);
     let mut memory = Memory(vec![[0; BLOCK]; BLOCKS]);
     let mut fs = Fs::format(&mut memory, BLOCKS as u64).expect("a volume formats");
-    let mut copies = Numbered::default();
+    let mut lent = Page([0; 4096]);
     let mut data = [0; file::MAX_DATA];
     let mut listed: Vec<Listed> = Vec::new();
     while !source.is_empty() {
@@ -130,7 +125,7 @@ fuzz_target!(|data: &[u8]| {
         let request = Request::arbitrary(&mut source, SINCE);
         let reply = answer(
             &mut fs,
-            &mut copies,
+            &mut lent,
             owner,
             &request,
             &mut data,
@@ -156,7 +151,7 @@ fuzz_target!(|data: &[u8]| {
                     .with_offset(0),
             );
             let mut back = [0; file::MAX_DATA];
-            let read = answer(&mut fs, &mut copies, owner, &get, &mut back, &mut listed);
+            let read = answer(&mut fs, &mut lent, owner, &get, &mut back, &mut listed);
             let expected = &set.data.0[..set.data.0.len().min(file::MAX_DATA)];
             assert!(
                 matches!(read, Reply::Get(got) if got == expected),

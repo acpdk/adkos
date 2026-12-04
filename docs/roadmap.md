@@ -15,7 +15,7 @@ after the four stages.
 
 - **Boot and tooling**: workspace, `cargo xtask lint`, `test` and `run`, our UEFI loader, boot scenarios across CPU models.
 - **Kernel core**: physical and virtual memory, frame allocator, 1 GiB pages for the physical window and 2 MiB pages for large heap allocations (with 2 MiB and 4 KiB pages as the fallback), exceptions, ACPI discovery, local APIC timer, SMP start-up, kernel heap, preemptive SMP scheduler, I/O APIC routing, MSI and MSI-X.
-- **Objects and user mode**: handles with audited rights that can be narrowed and given an expiry, revoked with their objects released and the mappings made through them closed when it passes, even while queued in a message, channels that move handles, blocking waits, system calls through a per-process submission and completion queue, quotas of pages, handles, messages and programs lent by the parent, memory pressure handles that wake a process or its parent as memory tightens, read-only file snapshots shared between readers through `map` in `files`, lanes (two shared-memory rings per client) for block and socket traffic, shared memory with reference-counted frames and multi-producer rings, user mode, position-independent ELF programs from the initrd with ASLR.
+- **Objects and user mode**: handles with audited rights that can be narrowed and given an expiry, revoked with their objects released and the mappings made through them closed when it passes, even while queued in a message, channels that move handles, blocking waits, system calls through a per-process submission and completion queue, quotas of pages, handles, messages and programs lent by the parent, memory pressure handles that wake a process or its parent as memory tightens, file snapshots through `map` in `files`, written into memory the reader lends, lanes (two shared-memory rings per client) for block and socket traffic, shared memory with reference-counted frames and multi-producer rings, user mode, position-independent ELF programs from the initrd with ASLR.
 - **Drivers in user space**: supervisor that restarts crashed drivers and stops their DMA while they are down; Intel VT-d with one DMA domain per driver across several remapping units, with endpoint and bridge scopes and requester IDs aliased by conventional PCI bridges, queued invalidation and interrupt remapping that checks each interrupt's source; AMD-Vi with one DMA domain per driver from the IVRS device ranges and one interrupt table per device; PCI enumeration; display, PS/2 and serial input, virtio block and net, NVMe, AHCI with MSI, xHCI with USB 2 hubs, a USB keyboard and bulk-only mass storage probing.
 - **Storage and network**: `adkfs` format 5 with a write-ahead journal, 64-bit block numbers, names up to 255 bytes, directories indexed by a hash trie, atomic `rename` (`mv`), replacing writes of any size spread over several transactions and swapped in atomically, a cache of 64 pages of 4 KiB, each filled with one disk request, and crash-safe removal of large files; sealed volumes (format 6), where every block is checked against a tree of keyed tags, for every encrypted volume; and the `files` service, which programs can also write at an offset; Ethernet, ARP, IPv4, ICMP, UDP, DHCP, TCP, DNS and a socket service open to any program, with outgoing connections.
 - **Verification**: Kani proofs for rings, parsers, handles and shared memory release, an exhaustive test of channel collection, fuzzing of system calls (with unreachable channels freed) and of the services guided by the IDL, property tests of `adkfs` with power loss, public API checks, Miri on the host tests of the kernel, the user runtime and the shared libraries including the cryptography at reduced sizes, a 96 % line coverage floor and mutation testing.
@@ -37,11 +37,11 @@ The debt that puts the pillars at risk is closed before anything else is built.
    message and program quotas granted the same way; the kernel's heap
    records, page tables, program images and stacks, and IOMMU tables charged
    to a budget; file mapping copies charged to the reader.
-   (started: the services started at boot split the memory free at boot,
-   less the reserve, so their budgets add up to at most what was free; page
-   tables, program images, stacks and IOMMU tables are charged to their
-   process; the kernel heap the quotas and records can take is set aside at
-   boot, and messages hold at most 4 KiB.)
+   (done: the services started at boot split the memory free at boot, less
+   the reserve and the kernel heap their quotas can take, so their budgets
+   add up to at most what was free; page tables, program images, stacks and
+   IOMMU tables are charged to their process; messages hold at most 4 KiB;
+   and readers lend `files` the memory for their copies.)
 3. Flush in `block` and its drivers, and the `adkfs` journal ordered by it, so
    that a power loss with the disk's write cache on cannot corrupt a volume;
    the property tests then let writes land in any order between flushes;

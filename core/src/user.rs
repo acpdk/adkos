@@ -182,6 +182,10 @@ impl UserAccess for Access<'_> {
         self.space.unmap_shared(address, pages)
     }
 
+    fn write_frame(&mut self, physical: u64, offset: u64, bytes: &[u8]) {
+        arch::write_frame(physical, offset, bytes);
+    }
+
     fn held(&mut self) -> u64 {
         self.space.held() + self.device.map_or(0, |pci| crate::iommu::tables(&pci))
     }

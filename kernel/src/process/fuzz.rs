@@ -71,6 +71,7 @@ impl UserAccess for Machine {
     fn held(&mut self) -> u64 {
         0
     }
+    fn write_frame(&mut self, _: u64, _: u64, _: &[u8]) {}
     fn map_heap(&mut self, _: u64) -> Option<u64> {
         Some(0x9000_0000)
     }

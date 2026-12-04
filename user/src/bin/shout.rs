@@ -38,7 +38,7 @@ fn main(_: u64) -> u64 {
             say!("shout saw a wrong copy");
             return 3;
         }
-        say!("shout mapped its file read-only");
+        say!("shout mapped a copy of its file");
     }
     let end = u64::try_from(text.len()).unwrap_or(u64::MAX);
     let tail = file::write_at(end, b"!").and_then(|()| file::read_at(end));

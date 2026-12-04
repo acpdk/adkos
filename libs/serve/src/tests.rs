@@ -11,7 +11,7 @@ use adkos_proto::{block, file, socket};
 use adkos_wire::{Bytes, Handle, Header, Text, decode};
 
 use crate::block::{Answer, Disk, MAX_BYTES, Page};
-use crate::file::{Copies, Reply};
+use crate::file::{LentMemory, Reply};
 use crate::socket::{Outcome, encode, handle, patience, ready};
 
 struct Memory(Vec<u8>, bool);
@@ -169,18 +169,18 @@ impl Device for &mut Volume {
     }
 }
 
+/// Lent memory of a fixed size that records what lands in it.
 #[derive(Default)]
-struct Counted(u32, u32);
+struct Window(Vec<u8>);
 
-impl<D: Device> Copies<D> for Counted {
-    fn hand_out(&mut self, fs: &mut Fs<D>, path: &str) -> Result<(u64, u64), adkos_fs::Error> {
-        let (_, _, size) = fs.lookup(path)?;
-        self.0 += 1;
-        Ok((u64::from(self.0), size))
-    }
-
-    fn forget(&mut self) {
-        self.1 += 1;
+impl LentMemory for Window {
+    fn write(&mut self, into: u64, offset: u64, bytes: &[u8]) -> bool {
+        let at = usize::try_from(offset).unwrap();
+        let fits = into == 1 && at + bytes.len() <= self.0.len();
+        if fits {
+            self.0[at..at + bytes.len()].copy_from_slice(bytes);
+        }
+        fits
     }
 }
 
@@ -192,18 +192,12 @@ fn path(path: &str) -> Text<'_, { file::MAX_PATH }> {
 fn files_keep_the_private_tree_to_its_owner_and_answer_every_call() {
     let mut volume = Volume(vec![[0; BLOCK]; 1024]);
     let mut fs = Fs::format(&mut volume, 1024).unwrap();
-    let mut copies = Counted::default();
+    let mut lent = Window::default();
     let mut data = [0; file::MAX_DATA];
     let mut listed = Vec::new();
     let mut ask = |owner: bool, request: file::Request<'_>| {
-        let reply = crate::file::answer(
-            &mut fs,
-            &mut copies,
-            owner,
-            &request,
-            &mut data,
-            &mut listed,
-        );
+        let reply =
+            crate::file::answer(&mut fs, &mut lent, owner, &request, &mut data, &mut listed);
         std::format!("{reply:?}")
     };
     let denied = std::format!("{:?}", Reply::Failed(file::Failure::Denied));
@@ -254,8 +248,6 @@ fn files_keep_the_private_tree_to_its_owner_and_answer_every_call() {
     );
     assert_eq!(ask(false, get("/docs/a", 12)), "Failed(TooLarge)");
     assert_eq!(ask(false, get("/docs", 0)), "Failed(IsDirectory)");
-    let map = |at| file::Request::Map(file::MapRequest::default().with_path(path(at)));
-    assert_eq!(ask(false, map("/docs/a")), "Map(11, 1)");
     for at in 0..14 {
         let name = std::format!("/docs/{at:02}");
         assert_eq!(
@@ -287,9 +279,41 @@ fn files_keep_the_private_tree_to_its_owner_and_answer_every_call() {
     assert_eq!(ask(false, new_dir("/docs/c")), "Failed(Exists)");
     assert_eq!(ask(false, new_dir("/docs/ x")), "Failed(BadName)");
     assert_eq!(ask(false, set("/docs/big", &[1; 3000])), "Done");
-    assert!(copies.1 > 0);
     let (_, kind, size) = fs.lookup("/docs/c").unwrap();
     assert_eq!((kind, size), (Kind::File, 11));
+}
+
+#[test]
+fn map_copies_a_file_into_lent_memory_as_far_as_it_fits() {
+    let mut volume = Volume(vec![[0; BLOCK]; 1024]);
+    let mut fs = Fs::format(&mut volume, 1024).unwrap();
+    let mut lent = Window(vec![0; 16]);
+    let (mut data, mut listed) = ([0; file::MAX_DATA], Vec::new());
+    let mut ask = |request: file::Request<'_>| {
+        let reply =
+            crate::file::answer(&mut fs, &mut lent, false, &request, &mut data, &mut listed);
+        std::format!("{reply:?}")
+    };
+    let new_dir = file::NewDirectoryRequest::default().with_path(path("/docs"));
+    assert_eq!(ask(file::Request::NewDirectory(new_dir)), "Done");
+    for (at, bytes) in [("/docs/a", &b"hello world"[..]), ("/docs/big", &[1; 3000])] {
+        let set = file::SetRequest::default()
+            .with_path(path(at))
+            .with_data(Bytes(bytes));
+        assert_eq!(ask(file::Request::Set(set)), "Done");
+    }
+    let map = |at, into| {
+        file::Request::Map(
+            file::MapRequest::default()
+                .with_path(path(at))
+                .with_into(Handle(into)),
+        )
+    };
+    assert_eq!(ask(map("/docs/big", 1)), "Map(3000)");
+    assert_eq!(ask(map("/docs/a", 2)), "Map(11)");
+    assert_eq!(ask(map("/docs", 1)), "Failed(IsDirectory)");
+    assert_eq!(ask(map("/docs/a", 1)), "Map(11)");
+    assert_eq!(lent.0, b"hello world\0\0\0\0\0");
 }
 
 #[test]
