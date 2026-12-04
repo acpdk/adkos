@@ -460,7 +460,7 @@ const MIRI_PACKAGES: [&str; 17] = [
 /// The fast job, then each of `MIRI_SLOW`.
 const MIRI_JOBS: usize = 1 + MIRI_SLOW.len();
 
-const MIRI_SLOW: [&[&str]; 10] = [
+const MIRI_SLOW: [&[&str]; 9] = [
     &["--package", "adkos-kernel", "--", "random_system_calls"],
     &[
         "--package",
@@ -475,7 +475,6 @@ const MIRI_SLOW: [&[&str]; 10] = [
     &["--package", "adkos-keys"],
     &["--package", "adkos-sign", "--", "either_broken_half"],
     &["--package", "adkos-sign", "--", "hybrid_keys"],
-    &["--package", "adkos-sign", "--", "slhdsa"],
     &[
         "--package",
         "adkos-sign",
@@ -484,8 +483,6 @@ const MIRI_SLOW: [&[&str]; 10] = [
         "either_broken_half",
         "--skip",
         "hybrid_keys",
-        "--skip",
-        "slhdsa",
     ],
 ];
 

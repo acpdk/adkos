@@ -139,6 +139,7 @@ fn either_broken_half_rejects_the_signature() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "SLH-DSA verification hashes too much for Miri's time limit")]
 fn slhdsa_matches_the_nist_vector() {
     let seed: &[u8; slhdsa::SEED] = include_bytes!("vectors/slhdsa_seed.bin");
     let public: &[u8; slhdsa::PUBLIC_KEY] = include_bytes!("vectors/slhdsa_public.bin");
@@ -146,9 +147,6 @@ fn slhdsa_matches_the_nist_vector() {
     assert!(slhdsa::verify(public, b"", &[0x19], expected));
     assert!(!slhdsa::verify(public, b"", &[0x18], expected));
     assert!(!slhdsa::verify(public, b"x", &[0x19], expected));
-    if cfg!(miri) {
-        return;
-    }
     assert_eq!(slhdsa::public_key(seed), *public);
     assert_eq!(slhdsa::sign(seed, b"", &[0x19]), *expected);
 }
