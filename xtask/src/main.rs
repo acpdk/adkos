@@ -29,12 +29,15 @@ commands:
              nightly rust-src component); `--kasan` builds or runs it alone
   idl        generate libs/proto from the protocols in idl/; `idl --check`
              only fails if the generated code is out of date
-  lint       check formatting and run clippy for every target
+  lint       check formatting, run clippy and build the documentation of
+             every target, with warnings as errors
   size       fail if the kernel's lines or the unsafe sites exceed their budget
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>` proves
              one crate
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
   unused     fail if a crate declares a dependency it never uses (needs cargo-machete)
+  vet        fail if an external crate has no audit, trusted publisher or
+             exemption in supply-chain/ (needs cargo-vet and the network)
   miri       run the kernel and library unit tests under Miri (needs the nightly miri component);
              `--shard <n>/<count>` runs only shard n (from 0) of count, for parallel runners
   coverage   fail if host unit tests reach fewer lines than before (needs cargo-llvm-cov)
@@ -42,13 +45,13 @@ commands:
   fuzz-short the short fuzz of ci-full: ten seconds per parser
   mutants    find parser and handle changes that no test notices (needs cargo-mutants)
   loom       explore every interleaving of the shared-memory ring under Loom
-  timing     check in a release build that AES and P-256 ECDH take the same time for every key, block and secret
+  timing     check in a release build that every primitive that handles a secret takes the same time for every input
   sanitize   host unit tests under AddressSanitizer and ThreadSanitizer (needs
              the nightly rust-src component)
   semver     fail if the public API of the app library or the protocols breaks
              without a new version, against where HEAD left <rev> (default
              origin/main; needs cargo-semver-checks)
-  ci-fast    idl --check, size, lint, deny, unused and host unit tests: minutes, for every pull request
+  ci-fast    idl --check, size, lint, deny, unused, vet and host unit tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug and release, coverage, miri,
              loom, timing, a short fuzz, then verify: for every merge
   ci         same as ci-full
@@ -108,6 +111,7 @@ fn execute(args: &[String]) -> Result {
         Some("verify") => verify(proved),
         Some("deny") => deny(),
         Some("unused") => unused_dependencies(),
+        Some("vet") => vet(),
         Some("miri") => miri(shard),
         Some("coverage") => coverage(),
         Some("fuzz") => fuzz(60),
@@ -150,6 +154,7 @@ fn ci_fast() -> Result {
     lint()?;
     deny()?;
     unused_dependencies()?;
+    vet()?;
     host_tests()
 }
 
@@ -239,26 +244,33 @@ fn prove(crate_path: &str) -> Result {
 
 fn lint() -> Result {
     run(build::cargo().args(["fmt", "--all", "--check"]))?;
-    let host_packages = build::HOST_PACKAGES
+    let host_packages: Vec<&str> = build::HOST_PACKAGES
         .iter()
-        .flat_map(|package| ["--package", package]);
+        .flat_map(|package| ["--package", package])
+        .collect();
     run(build::cargo()
         .args(["clippy", "--all-targets", "--all-features"])
-        .args(host_packages)
+        .args(&host_packages)
         .args(["--", "-D", "warnings"]))?;
+    run(documentation().arg("--all-features").args(&host_packages))?;
     for (package, target) in build::TARGET_PACKAGES {
-        run(build::cargo().args([
-            "clippy",
-            "--package",
-            package,
-            "--target",
-            target,
-            "--",
-            "-D",
-            "warnings",
-        ]))?;
+        let package_and_target = ["--package", package, "--target", target];
+        run(build::cargo()
+            .arg("clippy")
+            .args(package_and_target)
+            .args(["--", "-D", "warnings"]))?;
+        run(documentation().args(package_and_target))?;
     }
     Ok(())
+}
+
+/// `cargo doc` that fails on a broken link or malformed doc comment, private
+/// items included.
+fn documentation() -> Command {
+    let mut doc = build::cargo();
+    doc.args(["doc", "--no-deps", "--document-private-items"])
+        .env("RUSTDOCFLAGS", "-D warnings");
+    doc
 }
 
 fn deny() -> Result {
@@ -279,6 +291,24 @@ fn unused_dependencies() -> Result {
     run(&mut machete).map_err(|error| {
         format!("{error}\nif a tool is missing, unused needs cargo-machete: cargo install --locked cargo-machete").into()
     })
+}
+
+/// fuzz/ and loom/ are workspaces of their own, each with its supply-chain/.
+/// The imports from other auditors are fetched again on every run and not
+/// kept in the repository, since they name the auditors' email addresses.
+fn vet() -> Result {
+    for directory in ["", "fuzz", "loom"] {
+        let directory = build::workspace().join(directory);
+        std::fs::write(directory.join("supply-chain/imports.lock"), "")?;
+        let vet = |args: &[&str]| {
+            run(build::cargo().current_dir(&directory).arg("vet").args(args)).map_err(|error| {
+                format!("{error}\nif a tool is missing, vet needs cargo-vet: cargo install --locked cargo-vet")
+            })
+        };
+        vet(&["regenerate", "imports"])?;
+        vet(&["--locked"])?;
+    }
+    Ok(())
 }
 
 /// Loom runs on the stable toolchain, in its own workspace; optimised, since
@@ -347,12 +377,11 @@ fn sanitize() -> Result {
 const HOST_TARGET: &str = "x86_64-unknown-linux-gnu";
 
 /// Libraries whose unit tests Miri interprets in seconds, run as one job.
-const MIRI_PACKAGES: [&str; 17] = [
+const MIRI_PACKAGES: [&str; 15] = [
     "adkos-abi",
     "adkos-acpi",
     "adkos-bootinfo",
     "adkos-console",
-    "adkos-crypto",
     "adkos-elf",
     "adkos-heap",
     "adkos-hid",
@@ -362,19 +391,19 @@ const MIRI_PACKAGES: [&str; 17] = [
     "adkos-ring",
     "adkos-serve",
     "adkos-shell",
-    "adkos-tpm",
     "adkos-user",
     "adkos-wire",
 ];
 
-/// Slower tests (minutes each under Miri, even at the reduced sizes their
-/// tests pick with `cfg(miri)`), each job its own process so they run side by
-/// side. A job that names a test filter is paired with one that skips it, so
-/// no test is lost.
 /// The fast job, then each of `MIRI_SLOW`.
 const MIRI_JOBS: usize = 1 + MIRI_SLOW.len();
 
-const MIRI_SLOW: [&[&str]; 9] = [
+/// Slower tests (minutes each under Miri, even where tests shrink their sizes
+/// with `cfg(miri)`), each job its own process so they run side by side. A job that names a test filter is paired with one that skips it, so
+/// no test is lost.
+const MIRI_SLOW: [&[&str]; 11] = [
+    &["--package", "adkos-crypto"],
+    &["--package", "adkos-tpm"],
     &["--package", "adkos-kernel", "--", "random_system_calls"],
     &[
         "--package",

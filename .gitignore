@@ -5,3 +5,6 @@ fuzz/corpus
 fuzz/artifacts
 fuzz/coverage
 mutants.out*
+supply-chain/imports.lock
+fuzz/supply-chain/imports.lock
+loom/supply-chain/imports.lock
