@@ -27,10 +27,11 @@ real fault boundary is a separate address space. So the kernel is split in two:
 Pieces that make this safe and fast:
 
 - **IOMMU**: each driver gets its own DMA domain, so a faulty driver or device
-  can only touch the buffers it was granted. Without an IOMMU (some boards),
-  drivers still run isolated, but DMA isolation is weaker and the system says so.
-  With one, a device handed to a driver keeps bus mastering off when it cannot be
-  isolated or while interrupts are not remapped.
+  can only touch the buffers it was granted. An IOMMU is one of the
+  [hardware minimums](FOUNDATIONS.md#hardware-target): a device handed to a
+  driver keeps bus mastering off when it cannot be isolated or while interrupts
+  are not remapped (a machine without an IOMMU still gives drivers DMA today,
+  see Known debt).
 - **Shared-memory queues**: drivers and clients talk through submission
   and completion rings in shared memory, with batching; nobody waits on a ring
   (producers take a try-lock word and fail instead of waiting, see Known debt). The kernel
@@ -83,7 +84,7 @@ system pauses the system until it restarts, instead of crashing it.
 - Our own UEFI loader, written in Rust.
 - The loader is designed for A/B system images with automatic rollback: it boots the image marked good, tries a new one a limited number of times, and falls back when it does not confirm a healthy boot. Images are verified by signature before they run. (started: slots are GPT partitions whose attribute bits keep priority, tries and success, `files` confirms the slot it booted from, and the security floor rises only with a confirmed slot; see [boot](boot.md#base-slots-ab).) The full update design, for the base and for packages, is in [updates](updates.md).
 - Secure Boot, a chain of trust from firmware to every component, signed transactional updates and automatic recovery build on the signed, measured boot already in place.
-- `x86_64` first; then `aarch64`, first on QEMU `virt` and then on one board with a public reference manual (TI AM62x or NXP i.MX), and `riscv64`, after the four stages of the roadmap (roadmap item 26).
+- `x86_64` first; then `aarch64`, first on QEMU `virt` and then on Arm SystemReady machines that meet the [hardware minimums](FOUNDATIONS.md#hardware-target), and `riscv64`, after the four stages of the roadmap (roadmap item 26).
 - In the kernel, architecture-specific code is meant to live only under `core/src/arch/<arch>`; today the KASAN, IOMMU and PCI code in `core`, `kernel/src/speculation.rs`, the loader and the user runtime's system call are also `x86_64`-only.
 
 ## Real hardware first
