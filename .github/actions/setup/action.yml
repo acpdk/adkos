@@ -11,12 +11,12 @@ inputs:
     default: "false"
   tools:
     description: Extra cargo tools, comma separated (taiki-e/install-action), or empty
-    default: cargo-deny,cargo-machete
+    default: cargo-deny,cargo-machete,cargo-vet
   kani:
     description: Install Kani (cached in ~/.kani)
     default: "false"
   cache-key:
-    description: Cargo cache key, one per job (and matrix entry)
+    description: Cargo cache key, one per job (and matrix entry); jobs that run the same command may share one
     required: true
   save-cache:
     description: Save the cargo cache at the end of the job
@@ -34,7 +34,7 @@ runs:
       run: rustup toolchain install nightly --profile minimal -c miri,rust-src
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
-        key: ${{ inputs.cache-key }}
+        shared-key: ${{ inputs.cache-key }}
         save-if: ${{ inputs.save-cache }}
         workspaces: |
           . -> target

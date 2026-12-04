@@ -398,20 +398,22 @@ kernel stack of the next thread on every switch.
   and never executable, at a random address, and counts them, together with
   shared memory and DMA pages, against the process's memory budget. The
   budget also pays for the frames the kernel maps for the process on its
-  own: its image, its stack and every page table. They are charged before
+  own: its image, its stack, every page table and, for a driver, the IOMMU
+  tables of its device's DMA domain. They are charged before
   the process first runs, which it does not if they do not fit, and after
   each call; a call that maps memory needs room for the page tables it can
-  add, one per 2 MiB, 1 GiB and 512 GiB it spans plus three. The
-  kernel splits the memory free at boot, less its 8 MiB reserve, between
-  the services it starts by weight, so their budgets never add up to more
-  than was free: 8 for the shell, which lends from it to the programs it
+  add, one per 2 MiB, 1 GiB and 512 GiB it spans plus three, and twice
+  that for a DMA buffer, whose IOMMU tables need as many. The
+  kernel splits the memory free at boot, less its 8 MiB reserve and the
+  kernel heap the services' quotas can take, between them by weight, so
+  their budgets never add up to more than was free: 8 for the shell, which lends from it to the programs it
   runs, 4 for `files`, 2 for `users` and 1 for every other service. A
   parent grants each program it launches a budget out of its own when it
   calls `spawn` or `load`, and gets it back when the program
-  ends, less what the program still has out: its queued messages and its
-  shared memory stay charged to the parent until they are received or
-  freed. Asking for none gives a quarter of the free memory, never more
-  than the parent has left. The shell grants one with `run <program> ...
+  ends, less what the program still has out: its shared memory stays
+  charged to the parent until freed, and its queued messages count against
+  the parent's message quota until received. Asking for none gives a
+  quarter of the free memory, never more than the parent has left. The shell grants one with `run <program> ...
   memory <MiB>`. Shared memory stays charged to its creator until its
   frames are freed, and a restarted service keeps being charged for what
   its last run lent. No allocation may leave less than 8 MiB free for the
@@ -447,10 +449,11 @@ kernel stack of the next thread on every switch.
   8439). It is seeded with 256 bits from RDRAND, or from the time stamp
   counter on CPUs without it, mixes 64 fresh bits into its key on every call
   and replaces its key after each use, so earlier output cannot be rebuilt.
-- **IPC.** A channel has two ends, each a handle. `send` queues up to 4 KiB
+- **IPC.** A channel has two ends, each a handle. `send` queues up to 4 KiB,
+  refusing more as a bad address (larger data goes through shared memory),
   and can move one handle with the `transfer` right to the other side, where
-  `receive` installs it; a full queue (64 messages) or an empty one answers
-  "would block", and a closed peer answers "peer closed". A channel and any
+  `receive` installs it; a sender out of its message quota or an empty
+  queue answers "would block", and a closed peer answers "peer closed". A channel and any
   handles still in flight are freed when no handle to either end is left.
   All processes and channels live in one table behind one lock for now.
   Messages start with a versioned header (format version, protocol, method,
@@ -892,7 +895,7 @@ While `files` waits for its answer, `users` serves the shell, which asks
 
 - `new`: the shell prints `new disk: type the first user's name, or nothing
   for a server`. On a personal machine the person types a name and a
-  password; the password is the disk secret (one secret, as FileVault does)
+  password, twice; the password is the disk secret (one secret, as FileVault does)
   and must pass `volume::strong_pin` (eight characters with letters and
   digits), and `setup` creates that first account with it, as `do
   /user/<name> create` does, so the shell prints the account's recovery key
@@ -949,14 +952,16 @@ The shell talks to `users` over the `account` protocol of `idl/account.adl`,
 whose failures are a typed code that the shell prints as a short reason
 (`wrong password`, `locked`, `not found`), while `users` keeps the detailed
 one to itself:
-`do /user/<name> create <password>`, `do /user/<name> unlock <password>`,
-`do /user/<name> lock`, `do /user/<name> password <old> <new>`,
-`do /user/<name> recover <key> <new>`, `do /user/<name> remove`,
+`do /user/<name> create`, `unlock`, `lock`, `password`, `recover` and `remove`,
 `set /user/<name>/<file> <text>` (class "only while unlocked": unreadable
 after `lock`), `set --keep /user/<name>/<file> <text>` (class "after first unlock":
 readable until the user is removed or the system restarts) and
-`get /user/<name>/<file>`. The shell echoes those lines with the password or
-recovery key replaced by `***`. Creating a user prints its recovery key once;
+`get /user/<name>/<file>`. Secrets never go on the command line: after
+`unlock`, `password` or `recover` the shell asks for the password, the old
+one or the recovery key, and every new password is asked for twice and
+refused when the two differ. Nothing typed at these prompts is echoed, and a
+`do` on a user is echoed only up to its action, so a password typed after it,
+or in its place, by mistake is not shown. Creating a user prints its recovery key once;
 `recover` uses it to set a new password. Every boot scenario expects `users ok tpm=no`; the
 `keeps_users_encrypted_with_a_tpm` scenario (skipped without swtpm and
 `swtpm_setup`, except in

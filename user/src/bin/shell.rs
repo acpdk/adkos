@@ -4,6 +4,7 @@
 
 extern crate alloc;
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
@@ -13,7 +14,8 @@ use adkos_proto::file::Request as FileRequest;
 use adkos_wire::{self as wire, Bytes, Text, status};
 
 use adkos_shell::{
-    Account, Command, Host, Launch, Names, Peer, Request, Verb, account, connection, launch, names,
+    Account, Command, Echo, Host, Launch, Names, Peer, Request, Verb, account, connection, launch,
+    names,
 };
 use adkos_user::{
     Ended, Error, FOREVER, MAX_MESSAGE, Options, Quota, Text as Line, account as accounts, channel,
@@ -498,21 +500,22 @@ fn talk(id: u16, text: &str, deadline: u64) -> Result<Vec<u8>, socket::Fault> {
     }
 }
 
-/// The call to the users service that `request` asks for.
-fn account_call<'r>(request: &Request<'r>) -> accounts::Request<'r> {
-    let (old, new) = request.text.split_once(' ').unwrap_or_default();
-    let (old, new) = (Text(old), Text(new.trim()));
-    let (name, item, text) = (Text(request.name), Text(request.item), Text(request.text));
+/// The call to the users service that `request` asks for, with the secrets
+/// typed at its prompts: `old` is the current password or the recovery key,
+/// `new` the password to set.
+fn account_call<'r>(request: &Request<'r>, old: &'r str, new: &'r str) -> accounts::Request<'r> {
+    let (old, new) = (Text(old), Text(new));
+    let (name, item) = (Text(request.name), Text(request.item));
     match request.action {
         Account::Create => accounts::Request::Create(
             accounts::CreateRequest::default()
                 .with_name(name)
-                .with_password(text),
+                .with_password(new),
         ),
         Account::Unlock => accounts::Request::Unlock(
             accounts::UnlockRequest::default()
                 .with_name(name)
-                .with_password(text),
+                .with_password(old),
         ),
         Account::Lock => accounts::Request::Lock(accounts::LockRequest::default().with_name(name)),
         Account::Remove => {
@@ -572,8 +575,30 @@ fn user(
             return writeln!(console, "cancelled");
         }
     }
-    let call = account_call(request);
-    let (name, item) = (request.name, request.item);
+    let name = request.name;
+    let (mut old, mut new, mut again) = ([0; LINE], [0; LINE], [0; LINE]);
+    let old = match request.action {
+        Account::Unlock => ask_secret(console, format_args!("password for {name}:"), &mut old)?,
+        Account::Password => {
+            ask_secret(console, format_args!("old password for {name}:"), &mut old)?
+        }
+        Account::Recover => {
+            ask_secret(console, format_args!("recovery key for {name}:"), &mut old)?
+        }
+        _ => "",
+    };
+    let new = match request.action {
+        Account::Create | Account::Password | Account::Recover => {
+            let asked = format_args!("new password for {name}:");
+            match ask_new(console, asked, &mut new, &mut again)? {
+                Some(new) => new,
+                None => return writeln!(console, "error: passwords differ"),
+            }
+        }
+        _ => "",
+    };
+    let call = account_call(request, old, new);
+    let item = request.item;
     let mut slot = 0;
     let shown = match request.action {
         Account::Create => accounts::call::<accounts::CreateResponse<'_>>(
@@ -645,6 +670,30 @@ fn open_disk(console: &mut Console) -> fmt::Result {
     }
 }
 
+/// Shows `prompt` and returns the secret typed after it. The shell never
+/// echoes what is typed at a prompt.
+fn ask_secret<'l>(
+    console: &mut Console,
+    prompt: fmt::Arguments<'_>,
+    line: &'l mut [u8; LINE],
+) -> Result<&'l str, fmt::Error> {
+    writeln!(console, "{prompt}")?;
+    ask_line(line, false)
+}
+
+/// Asks for a new password twice, so that a typing mistake cannot lock the
+/// person out. `None` when the two differ.
+fn ask_new<'l>(
+    console: &mut Console,
+    prompt: fmt::Arguments<'_>,
+    new: &'l mut [u8; LINE],
+    again: &mut [u8; LINE],
+) -> Result<Option<&'l str>, fmt::Error> {
+    let new = ask_secret(console, prompt, new)?;
+    let again = ask_secret(console, format_args!("type it again:"), again)?;
+    Ok((new == again).then_some(new))
+}
+
 /// A line typed by the person, trimmed; an empty one when it is not text.
 fn ask_line(line: &mut [u8; LINE], shown: bool) -> Result<&str, fmt::Error> {
     let len = read_line(line, shown).ok_or(fmt::Error)?;
@@ -662,12 +711,15 @@ fn set_up_disk(console: &mut Console) -> fmt::Result {
     )?;
     let mut name = [0; LINE];
     let name = ask_line(&mut name, true)?;
-    let mut password = [0; LINE];
+    let (mut password, mut again) = ([0; LINE], [0; LINE]);
     let password = if name.is_empty() {
         ""
     } else {
-        writeln!(console, "password for {name}, which also opens the disk:")?;
-        ask_line(&mut password, false)?
+        let asked = format_args!("password for {name}, which also opens the disk:");
+        match ask_new(console, asked, &mut password, &mut again)? {
+            Some(password) => password,
+            None => return writeln!(console, "error: passwords differ"),
+        }
     };
     let request = accounts::Request::Setup(
         accounts::SetupRequest::default()
@@ -789,20 +841,13 @@ fn main(_: u64) -> u64 {
         }
         let len = editor.line().len();
         line[..len].copy_from_slice(editor.line());
-        editor.finish(true);
         let text = core::str::from_utf8(&line[..len]).unwrap_or_default();
+        let echo = format!("{}", Echo(text));
+        editor.finish(echo.split_whitespace().eq(text.split_whitespace()));
         if text.trim().is_empty() {
             continue;
         }
-        let shown = match account(text).and_then(Result::ok) {
-            Some(request) if request.secret().is_some() => log(format_args!(
-                "> do /user/{} {} ***",
-                request.name,
-                request.secret().unwrap_or_default()
-            )),
-            _ => log(format_args!("> {text}")),
-        };
-        if shown
+        if log(format_args!("> {echo}"))
             .and_then(|()| execute(text, &mut reply, &mut console))
             .is_err()
         {

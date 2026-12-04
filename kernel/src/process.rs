@@ -1,4 +1,4 @@
-use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+use alloc::collections::{BTreeMap, BTreeSet, LinkedList};
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -18,6 +18,31 @@ use handles::Table;
 use crate::speculation;
 
 const FIRST_LAUNCHED: u32 = 100;
+/// Kernel heap bytes that one handle of a quota can take at most: its slot
+/// and its place in a wait list, both arrays that grow by doubling and leave
+/// their old blocks in the kernel heap, and its share of a channel or exit.
+const HANDLE_BYTES: u64 = 768;
+/// Kernel heap bytes that one queued message takes: a body that always
+/// holds `MAX_MESSAGE` bytes, so every body reuses blocks of one size, and
+/// its place in an inbox.
+const MESSAGE_BYTES: u64 = MAX_MESSAGE as u64 + 256;
+/// Kernel bytes that one process takes at most: its records and its 64 KiB
+/// kernel stack (256 KiB under KASAN, whose test builds may run short).
+const PROCESS_BYTES: u64 = 80 << 10;
+/// Budget pages that can make the kernel keep one page of records (heap
+/// ranges, mappings, frame lists), at most 64 bytes for each page.
+pub const RECORDS_PER_PAGE: u64 = PAGE_BYTES / 64;
+
+/// Kernel heap pages that a process and its descendants can take with
+/// `quota`, since a parent lends its children only out of its own.
+#[must_use]
+pub const fn kernel_pages(quota: Quota) -> u64 {
+    let bytes = quota.handles * HANDLE_BYTES
+        + quota.messages * MESSAGE_BYTES
+        + (quota.programs + 1) * PROCESS_BYTES;
+    bytes.div_ceil(PAGE_BYTES)
+}
+
 /// Pages no charge may take, kept for the kernel itself.
 pub const RESERVE_PAGES: u64 = 2048;
 const LAUNCH_SHARE: u64 = 4;
@@ -162,7 +187,8 @@ pub trait UserAccess {
     fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64>;
     fn unmap_shared(&mut self, address: u64, pages: u64) -> bool;
     fn unmap_heap(&mut self, address: u64, pages: u64) -> bool;
-    /// Frames the caller's address space holds, page tables included.
+    /// Frames the caller's address space holds, page tables included, and
+    /// the IOMMU tables of its device.
     fn held(&mut self) -> u64;
     fn start(&mut self, id: u32, image: Image, argument: u64) -> bool;
 }
@@ -183,12 +209,14 @@ struct Message {
     bytes: Vec<u8>,
     handle: Option<Handle>,
     sender: Option<Owner>,
-    pages: u64,
 }
 
+/// Each queued message is a heap block of its own, so an inbox that drains
+/// keeps no buffer sized for the most it ever held.
 #[derive(Debug, Default)]
+#[expect(clippy::linkedlist, reason = "a drained queue keeps no buffer")]
 struct Channel {
-    inbox: [VecDeque<Message>; 2],
+    inbox: [LinkedList<Message>; 2],
     references: [usize; 2],
 }
 
@@ -811,40 +839,18 @@ impl System {
         if transfer != NO_HANDLE {
             self.check(call, transfer, Rights::TRANSFER, "transfer")?;
         }
-        let pages = if len > MAX_MESSAGE as u64 {
-            let pages = len.div_ceil(PAGE_BYTES);
-            self.charge(call, pages, 0)?;
-            pages
-        } else {
-            0
-        };
-        let Some(bytes) = usize::try_from(len)
-            .ok()
-            .and_then(|len| call.user.read(address, len))
-        else {
-            self.refund(call.id, pages);
-            return Err(Error::BadAddress);
-        };
+        let mut bytes = Vec::with_capacity(MAX_MESSAGE);
+        bytes.extend_from_slice(&read_message(call, address, len)?);
         let handle = if transfer == NO_HANDLE {
             None
         } else {
-            match self.take(call, transfer, Rights::TRANSFER, "transfer") {
-                Ok(handle) => Some(handle),
-                Err(error) => {
-                    self.refund(call.id, pages);
-                    return Err(error);
-                }
-            }
+            Some(self.take(call, transfer, Rights::TRANSFER, "transfer")?)
         };
-        if let Some(process) = self.processes.get_mut(&call.id) {
-            process.lent += pages;
-        }
         if let Some(channel) = self.channels[id].as_mut() {
             channel.inbox[peer].push_back(Message {
                 bytes,
                 handle,
                 sender: Some(owner),
-                pages,
             });
         }
         if let Some(sender) = self.processes.get_mut(&call.id) {
@@ -1038,13 +1044,13 @@ impl System {
             .map_or(FOREVER, |(_, _, until)| until);
         match object {
             Object::Display(display) => {
-                self.charge(call, 0, display.size.div_ceil(PAGE_BYTES))?;
+                self.charge(call, 0, tables_for(display.size.div_ceil(PAGE_BYTES)))?;
                 call.user
                     .map_device(display.base, display.size)
                     .ok_or(Error::NoMemory)
             }
             Object::Registers { base, size } => {
-                self.charge(call, 0, size.div_ceil(PAGE_BYTES))?;
+                self.charge(call, 0, tables_for(size.div_ceil(PAGE_BYTES)))?;
                 let address = call.user.map_registers(base, size).ok_or(Error::NoMemory)?;
                 if call.user.write(physical, &size.to_le_bytes()) {
                     Ok(address)
@@ -1053,7 +1059,7 @@ impl System {
                 }
             }
             Object::Dma if (1..=MAX_DMA_PAGES).contains(&pages) => {
-                self.charge(call, pages, pages)?;
+                self.charge(call, pages, 2 * tables_for(pages))?;
                 let mapped = call.user.map_memory(pages, self.device(call.id));
                 if mapped.is_ok() || mapped == Err(true) {
                     self.own(call.id, pages);
@@ -1093,7 +1099,7 @@ impl System {
         if !call.user.write(pages, &count.to_le_bytes()) {
             return Err(Error::BadAddress);
         }
-        self.charge(call, 0, count)?;
+        self.charge(call, 0, tables_for(count))?;
         let memory = self
             .memories
             .get(id)
@@ -1199,7 +1205,7 @@ impl System {
         if !(1..=MAX_ALLOCATION_PAGES).contains(&pages) {
             return Err(Error::BadAddress);
         }
-        self.charge(call, pages, pages)?;
+        self.charge(call, pages, tables_for(pages))?;
         let Some(address) = call.user.map_heap(pages) else {
             self.refund(call.id, pages);
             return Err(Error::NoMemory);
@@ -1252,19 +1258,19 @@ impl System {
     }
 
     /// Charges `pages` to the caller, if its budget also has room for the
-    /// page tables that mapping `mapped` pages can add.
+    /// `tables` frames of page tables the call can add.
     fn charge(
         &mut self,
         call: &mut Call<'_, impl UserAccess>,
         pages: u64,
-        mapped: u64,
+        tables: u64,
     ) -> Result<(), Error> {
         let held = call.user.held();
         self.admit(call.id, held);
         let free = call.user.stats().free_kib / 4;
         let process = self.processes.get_mut(&call.id).ok_or(Error::BadHandle)?;
         let used = process.used.saturating_add(pages);
-        if used.saturating_add(tables_for(mapped)) > process.budget
+        if used.saturating_add(tables) > process.budget
             || free.saturating_sub(pages) < RESERVE_PAGES
         {
             call.user.audit(format_args!(
@@ -1597,7 +1603,7 @@ impl System {
                 continue;
             };
             for (end, _) in ends.iter().enumerate().filter(|(_, reached)| !**reached) {
-                orphans.extend(channel.inbox[end].drain(..));
+                orphans.extend(core::mem::take(&mut channel.inbox[end]));
             }
             if *ends == [false, false] {
                 self.channels[id] = None;
@@ -1869,7 +1875,6 @@ impl System {
                 bytes: bytes.clone(),
                 handle: None,
                 sender: None,
-                pages: 0,
             });
         }
         let exit = self
@@ -2007,7 +2012,6 @@ impl System {
         for message in messages.filter(|message| message.sender == child) {
             message.sender = Some(parent);
             kept.messages += 1;
-            kept.pages += message.pages;
         }
         for memory in self.memories.iter_mut().flatten() {
             if Some(memory.owner) == child {
@@ -2022,7 +2026,6 @@ impl System {
         if let Some(sender) = message.sender {
             let lent = Quota {
                 messages: 1,
-                pages: message.pages,
                 ..Quota::default()
             };
             self.repay(sender, lent);
