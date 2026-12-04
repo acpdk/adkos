@@ -243,7 +243,9 @@ impl Machine {
     /// `qemu64` guest runs on the host's CPU, which speculates, so it also
     /// gets IBRS and IBPB (`spec-ctrl`), without which the kernel runs no
     /// programs; a model that removes them keeps them removed. TCG does not
-    /// speculate and lacks the feature.
+    /// speculate and lacks the feature. `max` passes the host's CPUID
+    /// through, so on a Zen 3 or 4 host whose KVM hides `SBPB` and
+    /// `IBPB_BRTYPE` its scenarios stop before the first program.
     fn options_for_accelerator(&self) -> Vec<String> {
         let mut options: Vec<String> = self.options.iter().map(|&o| o.to_owned()).collect();
         if !self.options.contains(&"-cpu") {
@@ -251,7 +253,10 @@ impl Machine {
         }
         if accelerator() == "kvm" {
             for pair in options.chunks_exact_mut(2) {
-                if pair[0] == "-cpu" && pair[1].starts_with("qemu64") {
+                if pair[0] == "-cpu"
+                    && pair[1].starts_with("qemu64")
+                    && !pair[1].contains("-spec-ctrl")
+                {
                     pair[1].push_str(",+spec-ctrl");
                 }
             }
