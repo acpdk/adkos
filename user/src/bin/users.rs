@@ -363,6 +363,41 @@ impl Tpm {
         }
         Ok(())
     }
+
+    /// Defines the boot counter if it is missing and moves it on once, so
+    /// it holds a value; answers that value.
+    fn create_counter(&mut self) -> Result<u64, Failure> {
+        match adkos_tpm::done(&self.call(&adkos_tpm::define_counter())?) {
+            Ok(()) | Err(adkos_tpm::DEFINED) => self.advance(),
+            Err(_) => Err("counter refused"),
+        }
+    }
+
+    /// Refuses an index that someone else defined in place of the counter.
+    fn check_counter(&mut self) -> Result<(), Failure> {
+        let public = self.call(&adkos_tpm::read_counter_public())?;
+        match adkos_tpm::counter_is_genuine(&public) {
+            Ok(true) => Ok(()),
+            _ => Err("counter replaced"),
+        }
+    }
+
+    fn read_counter(&mut self) -> Result<u64, Failure> {
+        adkos_tpm::counter_value(&self.call(&adkos_tpm::read_counter())?)
+            .map_err(|_| "counter unreadable")
+    }
+
+    fn epoch(&mut self) -> Result<u64, Failure> {
+        self.check_counter()?;
+        self.read_counter()
+    }
+
+    fn advance(&mut self) -> Result<u64, Failure> {
+        self.check_counter()?;
+        let answer = self.call(&adkos_tpm::increment_counter())?;
+        adkos_tpm::done(&answer).map_err(|_| "counter refused")?;
+        self.read_counter()
+    }
 }
 
 /// The files service, on its channel.
@@ -452,51 +487,7 @@ impl Service {
                 Err(_) => return Err("startup"),
             }
         }
-        let mut buffer = [0; MAX_MESSAGE];
-        let (header, body, handle) =
-            protocol::wait_message(FILES, &mut buffer).map_err(|_| "no storage")?;
-        if let Some(handle) = handle {
-            let _ = close(handle);
-        }
-        let request =
-            volume::Request::decode(&header, body, &[], volume::SINCE).map_err(|_| "no storage")?;
-        let none = matches!(request, volume::Request::None(_));
-        let opened = match request {
-            volume::Request::New(_) => self.fresh(),
-            volume::Request::Open(open) => {
-                let blob = Vec::from(open.sealed.0);
-                self.release(&blob).map(|secret| (secret, blob))
-            }
-            volume::Request::None(_) => Ok(([0; SECRET], Vec::new())),
-            _ => Err("no storage"),
-        };
-        let key = opened
-            .as_ref()
-            .ok()
-            .map(|(secret, _)| adkos_crypto::derive(secret, VOLUME, b""));
-        let level = volume::SINCE;
-        let sent = match (&request, &opened, &key) {
-            (volume::Request::None(_), Ok(_), _) => {
-                protocol::answer(FILES, &header, Ok(&volume::NoneResponse::default()), level)
-            }
-            (volume::Request::New(_), Ok((_, sealed)), Some(key)) => {
-                let response = volume::NewResponse::default()
-                    .with_key(wire::Bytes(key))
-                    .with_sealed(wire::Bytes(sealed));
-                protocol::answer(FILES, &header, Ok(&response), level)
-            }
-            (volume::Request::Open(_), Ok(_), Some(key)) => {
-                let response = volume::OpenResponse::default().with_key(wire::Bytes(key));
-                protocol::answer(FILES, &header, Ok(&response), level)
-            }
-            _ => Err(adkos_user::Error::BadCall),
-        };
-        if sent.is_err() {
-            let refused = volume::Failure::Refused.value();
-            protocol::answer::<u32>(FILES, &header, Err(refused), level)
-                .map_err(|_| "no storage")?;
-        }
-        let (mut secret, mut sealed) = opened?;
+        let (mut secret, mut sealed, none) = self.open_volume()?;
         self.files.directory(ROOT)?;
         if none {
             sealed = match self.files.read(MACHINE) {
@@ -514,6 +505,62 @@ impl Service {
             tpm.cap(&sealed)?;
         }
         Ok(secret)
+    }
+
+    /// Answers the one `volume` request of `files`, and once an opened volume
+    /// is checked against the boot counter, its request to move it on.
+    fn open_volume(&mut self) -> Result<([u8; SECRET], Vec<u8>, bool), Failure> {
+        let mut buffer = [0; MAX_MESSAGE];
+        let (header, body) = receive(&mut buffer)?;
+        let request =
+            volume::Request::decode(&header, body, &[], volume::SINCE).map_err(|_| "no storage")?;
+        let opened = match &request {
+            volume::Request::New(_) => self.fresh().and_then(|(secret, sealed)| {
+                let epoch = self.tpm.as_mut().map_or(Ok(0), Tpm::create_counter)?;
+                Ok((secret, sealed, epoch))
+            }),
+            volume::Request::Open(open) => {
+                let blob = Vec::from(open.sealed.0);
+                self.release(&blob).and_then(|secret| {
+                    let epoch = self.tpm.as_mut().map_or(Ok(0), Tpm::epoch)?;
+                    Ok((secret, blob, epoch))
+                })
+            }
+            volume::Request::None(_) => Ok(([0; SECRET], Vec::new(), 0)),
+            _ => Err("no storage"),
+        };
+        answer_volume(&header, &request, &opened)?;
+        let (secret, sealed, epoch) = opened?;
+        if matches!(request, volume::Request::Open(_)) && epoch != 0 {
+            self.answer_advance()?;
+        }
+        let none = matches!(request, volume::Request::None(_));
+        Ok((secret, sealed, none))
+    }
+
+    fn answer_advance(&mut self) -> Result<(), Failure> {
+        let mut buffer = [0; MAX_MESSAGE];
+        let (header, body) = receive(&mut buffer)?;
+        let request = volume::Request::decode(&header, body, &[], volume::SINCE);
+        let epoch = match request {
+            Ok(volume::Request::Advance(_)) => self.tpm.as_mut().map_or(Err("gone"), Tpm::advance),
+            _ => Err("no storage"),
+        };
+        let level = volume::SINCE;
+        let sent = match epoch {
+            Ok(epoch) => {
+                let response = volume::AdvanceResponse::default().with_epoch(epoch);
+                protocol::answer(FILES, &header, Ok(&response), level)
+            }
+            Err(_) => protocol::answer::<u32>(
+                FILES,
+                &header,
+                Err(volume::Failure::Refused.value()),
+                level,
+            ),
+        };
+        sent.map_err(|_| "no storage")?;
+        epoch.map(drop)
     }
 
     fn fresh(&mut self) -> Result<([u8; SECRET], Vec<u8>), Failure> {
@@ -781,6 +828,52 @@ enum Answer {
     Recovery(String),
     Data(Vec<u8>),
     Sealed(usize),
+}
+
+/// Waits for the next request of `files`, closing any handle it carries.
+fn receive(buffer: &mut [u8; MAX_MESSAGE]) -> Result<(wire::Header, &[u8]), Failure> {
+    let (header, body, handle) = protocol::wait_message(FILES, buffer).map_err(|_| "no storage")?;
+    if let Some(handle) = handle {
+        let _ = close(handle);
+    }
+    Ok((header, body))
+}
+
+/// Answers `files` with the key of its volume and the boot counter's value,
+/// or refuses.
+fn answer_volume(
+    header: &wire::Header,
+    request: &volume::Request<'_>,
+    opened: &Result<([u8; SECRET], Vec<u8>, u64), Failure>,
+) -> Result<(), Failure> {
+    let level = volume::SINCE;
+    let key = |secret| adkos_crypto::derive(secret, VOLUME, b"");
+    let sent = match (request, opened) {
+        (volume::Request::None(_), Ok(_)) => {
+            protocol::answer(FILES, header, Ok(&volume::NoneResponse::default()), level)
+        }
+        (volume::Request::New(_), Ok((secret, sealed, epoch))) => {
+            let key = key(secret);
+            let response = volume::NewResponse::default()
+                .with_key(wire::Bytes(&key))
+                .with_sealed(wire::Bytes(sealed))
+                .with_epoch(*epoch);
+            protocol::answer(FILES, header, Ok(&response), level)
+        }
+        (volume::Request::Open(_), Ok((secret, _, epoch))) => {
+            let key = key(secret);
+            let response = volume::OpenResponse::default()
+                .with_key(wire::Bytes(&key))
+                .with_epoch(*epoch);
+            protocol::answer(FILES, header, Ok(&response), level)
+        }
+        _ => Err(adkos_user::Error::BadCall),
+    };
+    if sent.is_err() {
+        let refused = volume::Failure::Refused.value();
+        protocol::answer::<u32>(FILES, header, Err(refused), level).map_err(|_| "no storage")?;
+    }
+    Ok(())
 }
 
 /// The account every request names first.
