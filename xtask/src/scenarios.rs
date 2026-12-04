@@ -17,6 +17,9 @@ use adkos_gpt::Slot;
 const PROTECTED_CPU: &str = "qemu64,+smep,+smap,+umip,+rdrand";
 /// An Intel CPU without `IA32_ARCH_CAPABILITIES`, so open to Meltdown.
 const MELTDOWN_CPU: &str = "qemu64,vendor=GenuineIntel,+smep,+smap";
+/// A CPU without IBRS or IBPB, that does not say it runs under a hypervisor,
+/// so the kernel cannot tell it from unpatched hardware.
+const UNPROTECTED_CPU: &str = "qemu64,-hypervisor,-spec-ctrl";
 
 /// QEMU 10 and later translate DMA from emulated devices behind an AMD IOMMU only with `dma-remap=on`; older versions always do and reject the option.
 fn amd_iommu() -> &'static str {
@@ -32,7 +35,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 30] = [
+const SCENARIOS: [(&str, Check); 31] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -95,6 +98,16 @@ const SCENARIOS: [(&str, Check); 30] = [
             "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
             "adkos: protections nx=on smep=on smap=on",
         )
+    }),
+    ("runs_no_programs_on_a_cpu_without_branch_controls", |esp| {
+        let mut session = Machine::new(esp.to_path_buf())
+            .option("-cpu", UNPROTECTED_CPU)
+            .boot()?;
+        session.expect("adkos: speculation ibrs=off")?;
+        session.expect(
+            "adkos: stopped: programs could read the kernel through its indirect branches",
+        )?;
+        Ok(())
     }),
     ("boots_with_memory_above_4_gib", |esp| {
         boots(

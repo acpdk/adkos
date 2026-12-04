@@ -3,7 +3,8 @@ use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use adkos_kernel::speculation::{
-    BranchHistory, BranchRestriction, CpuReport, Mitigations, PredictorBarrier, ReturnPredictions,
+    BranchHistory, BranchRestriction, Buffers, CpuReport, Exposure, Mitigations, PredictorBarrier,
+    ReturnPredictions, TSA_FAMILY,
 };
 
 use super::gdt::KERNEL_DATA;
@@ -19,8 +20,13 @@ const DE_CFG: u32 = 0xc001_1029;
 const DE_CFG_LFENCE_SERIALIZE: u64 = 1 << 1;
 /// Leaf 1, ECX: set when running under a hypervisor.
 const HYPERVISOR: u32 = 1 << 31;
-/// AMD Zen 3 and 4, whose microcode is checked against TSA.
-const TSA_FAMILY: u32 = 0x19;
+/// The hypervisor's CPUID leaf, and the signature of QEMU's emulator in it.
+const HYPERVISOR_LEAF: u32 = 0x4000_0000;
+const TCG_SIGNATURE: [u32; 3] = [
+    u32::from_le_bytes(*b"TCGT"),
+    u32::from_le_bytes(*b"CGTC"),
+    u32::from_le_bytes(*b"GTCG"),
+];
 /// The AMD microcode patch level, present on every AMD CPU of `TSA_FAMILY`.
 const PATCH_LEVEL: u32 = 0x8b;
 /// Bits of `ENTRY_WORK`, written as literals in `entry_barrier!` and
@@ -187,7 +193,7 @@ pub(super) fn detect() {
         mitigations.predictor_barrier != PredictorBarrier::Missing,
         Ordering::Relaxed,
     );
-    CLEAR_BUFFERS.store(mitigations.clear_buffers, Ordering::Relaxed);
+    CLEAR_BUFFERS.store(mitigations.buffers == Buffers::Cleared, Ordering::Relaxed);
     let serializing = !mitigations.serialize_lfence || serialize_lfence();
     SERIALIZE_LFENCE.store(
         mitigations.serialize_lfence && serializing,
@@ -215,6 +221,18 @@ pub(super) fn detect() {
         _ => 2,
     };
     RETURNS.store(returns, Ordering::Relaxed);
+}
+
+/// What user code could still use to read the kernel on this machine, if
+/// anything; the kernel must then run no user code.
+pub fn left_open() -> Option<Exposure> {
+    let report = report();
+    let entry_ibpb = ENTRY_WORK.load(Ordering::Relaxed) & ENTRY_IBPB != 0;
+    if report.emulated {
+        None
+    } else {
+        Mitigations::for_cpu(report).left_open(entry_ibpb)
+    }
 }
 
 /// Makes LFENCE dispatch serializing and says whether the CPU kept the bit.
@@ -253,8 +271,13 @@ fn report() -> CpuReport {
         },
         capabilities: 0,
         microcode: 0,
+        emulated: false,
     };
     let bare_metal = leaf_1.ecx & HYPERVISOR == 0;
+    if !bare_metal {
+        let leaf = __cpuid(HYPERVISOR_LEAF);
+        report.emulated = [leaf.ebx, leaf.ecx, leaf.edx] == TCG_SIGNATURE;
+    }
     if leaf_0.ebx == AMD_VENDOR && report.family() == TSA_FAMILY && bare_metal {
         report.microcode = read_msr(PATCH_LEVEL) as u32;
     }
