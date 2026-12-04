@@ -267,9 +267,9 @@ fn p256_keys_take_the_same_time_for_every_secret() {
 fn ed25519_signs_in_the_same_time_for_every_seed() {
     assert_constant("ed25519 sign", |seed| {
         t_over(SAMPLES / 20, seed, [0; 32], |classic| {
-            let mut seed = [0; adkos_sign::SEED];
-            seed[..32].copy_from_slice(classic);
-            black_box(adkos_sign::sign(&seed, b"message"));
+            let mut signing_seed = [0; adkos_sign::SEED];
+            signing_seed[..32].copy_from_slice(classic);
+            black_box(adkos_sign::sign(&signing_seed, b"message"));
         })
     });
 }
