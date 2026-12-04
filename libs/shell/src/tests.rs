@@ -331,7 +331,8 @@ fn echo_never_shows_what_follows_a_user_action() {
         echo("do  /user/ana   password a b"),
         "do /user/ana password"
     );
-    assert_eq!(echo("do --keep /user/ana unlock pw"), "do --keep /user/ana");
+    assert_eq!(echo("do --keep /user/ana unlock pw"), "do --keep");
+    assert_eq!(echo("do /user/ana hunter2"), "do /user/ana");
     assert_eq!(echo("do /user/ana lock"), "do /user/ana lock");
     assert_eq!(
         echo("set /user/ana/notes hi there"),

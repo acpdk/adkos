@@ -183,26 +183,41 @@ impl Request<'_> {
     }
 }
 
+/// The actions `do /user/<name> <action>` takes, by the word that names them.
+const ACTIONS: [(&str, Account); 6] = [
+    ("create", Account::Create),
+    ("unlock", Account::Unlock),
+    ("lock", Account::Lock),
+    ("remove", Account::Remove),
+    ("password", Account::Password),
+    ("recover", Account::Recover),
+];
+
+fn action(word: &str) -> Option<Account> {
+    ACTIONS
+        .iter()
+        .find(|(name, _)| *name == word)
+        .map(|&(_, action)| action)
+}
+
 /// What the shell echoes of a typed line. A `do` on a user takes no
-/// arguments, since its secrets are asked for afterwards, so only its first
-/// three words are shown: anything after them may be a password typed by
-/// mistake.
+/// arguments, since its secrets are asked for afterwards, so only its verb,
+/// its path and a known action are shown: any other word may be a password
+/// typed by mistake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Echo<'a>(pub &'a str);
 
 impl fmt::Display for Echo<'_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let line = self.0;
-        if !(line.split_whitespace().next() == Some("do") && line.contains(USERS)) {
-            return out.write_str(line);
+        let mut words = self.0.split_whitespace();
+        if words.next() != Some("do") || !self.0.contains(USERS) {
+            return out.write_str(self.0);
         }
-        for (index, word) in line.split_whitespace().take(3).enumerate() {
-            if index > 0 {
-                out.write_char(' ')?;
-            }
-            out.write_str(word)?;
+        write!(out, "do {}", words.next().unwrap_or_default())?;
+        match words.next().filter(|word| action(word).is_some()) {
+            Some(word) => write!(out, " {word}"),
+            None => Ok(()),
         }
-        Ok(())
     }
 }
 
@@ -223,14 +238,9 @@ pub fn account(line: &str) -> Option<Result<Request<'_>, Error>> {
         ("set", false, false) => (Account::Set, text),
         ("set", true, false) => (Account::Keep, text),
         ("rm", false, false) if text.trim().is_empty() => (Account::Erase, ""),
-        ("do", false, true) => match text.trim() {
-            "create" => (Account::Create, ""),
-            "unlock" => (Account::Unlock, ""),
-            "lock" => (Account::Lock, ""),
-            "remove" => (Account::Remove, ""),
-            "password" => (Account::Password, ""),
-            "recover" => (Account::Recover, ""),
-            _ => return Some(Err(Error::BadArguments)),
+        ("do", false, true) => match action(text.trim()) {
+            Some(action) => (action, ""),
+            None => return Some(Err(Error::BadArguments)),
         },
         _ => return Some(Err(Error::BadArguments)),
     };

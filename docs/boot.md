@@ -930,8 +930,8 @@ readable until the user is removed or the system restarts) and
 `unlock`, `password` or `recover` the shell asks for the password, the old
 one or the recovery key, and every new password is asked for twice and
 refused when the two differ. Nothing typed at these prompts is echoed, and a
-`do` on a user is echoed only up to its action, so a password typed after it
-by mistake is not shown. Creating a user prints its recovery key once;
+`do` on a user is echoed only up to its action, so a password typed after it,
+or in its place, by mistake is not shown. Creating a user prints its recovery key once;
 `recover` uses it to set a new password. Every boot scenario expects `users ok tpm=no`; the
 `keeps_users_encrypted_with_a_tpm` scenario (skipped without swtpm and
 `swtpm_setup`, except in
