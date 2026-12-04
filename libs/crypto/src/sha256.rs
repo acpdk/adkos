@@ -123,11 +123,7 @@ impl Sha256 {
             self.update(&[0]);
         }
         self.update(&bits.to_be_bytes());
-        let mut digest = [0; 32];
-        for (chunk, word) in digest.chunks_exact_mut(4).zip(self.state) {
-            chunk.copy_from_slice(&word.to_be_bytes());
-        }
-        digest
+        core::array::from_fn(|at| self.state[at / 4].to_be_bytes()[at % 4])
     }
 
     fn compress(&mut self, block: &[u8; 64]) {

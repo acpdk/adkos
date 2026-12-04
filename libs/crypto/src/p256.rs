@@ -1,7 +1,9 @@
 //! Elliptic-curve Diffie–Hellman on NIST P-256 in constant time: field
 //! arithmetic in Montgomery form with masks instead of branches, the complete
 //! addition formulas of Renes, Costello and Batina (2015) for every addition
-//! and doubling, and one addition per scalar bit whatever the bit.
+//! and doubling, and one addition per scalar bit whatever the bit. Only the
+//! checks of the inputs (a secret out of range, a point off the curve) return
+//! early, on values that are rejected.
 
 type Field = [u64; 4];
 
