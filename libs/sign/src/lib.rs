@@ -17,7 +17,7 @@ mod mldsa;
 mod sha512;
 mod slhdsa;
 
-pub use sha512::{Sha512, sha512};
+pub use sha512::{Sha512, sha384, sha512};
 
 pub const SEED: usize = 64;
 pub const PUBLIC_KEY: usize = ed25519::PUBLIC_KEY + mldsa::PUBLIC_KEY;

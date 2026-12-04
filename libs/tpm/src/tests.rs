@@ -30,29 +30,115 @@ fn commands_match_the_specification_encoding() {
     assert_eq!(startup(), hex("80010000000c000001440000"));
     assert_eq!(flush(0x8000_0001), hex("80010000000e0000016580000001"));
     assert_eq!(
-        policy_pcr(0x0300_0000),
+        policy_pcr(0x0300_0000, Hash::Sha256),
         hex("80010000001a0000017f03000000000000000001000b03009000")
     );
-    let extended = extend(&[0xaa; DIGEST]);
     assert_eq!(
-        &extended[..33],
-        &hex("800200000041000001820000000f0000000940000009000000000000000001000b")[..]
+        policy_pcr(0x0300_0000, Hash::Sha384),
+        hex("80010000001a0000017f03000000000000000001000c03009000")
     );
-    assert_eq!(expected_len(&extended), Some(extended.len()));
+    let extended = extend(&[Hash::Sha256], b"event");
+    assert_eq!(
+        extended,
+        [
+            &hex("800200000041000001820000000f0000000940000009000000000000000001000b")[..],
+            &adkos_crypto::sha256(b"event"),
+        ]
+        .concat()
+    );
+    let both = extend(&[Hash::Sha256, Hash::Sha384], b"event");
+    assert_eq!(
+        both,
+        [
+            &hex("800200000073000001820000000f0000000940000009000000000000000002000b")[..],
+            &adkos_crypto::sha256(b"event"),
+            &[0, 0x0c],
+            &adkos_crypto::sha384(b"event"),
+        ]
+        .concat()
+    );
+    assert_eq!(expected_len(&both), Some(both.len()));
+    assert_eq!(
+        pcr_banks(),
+        hex("8001000000160000017a000000050000000000000001")
+    );
+}
+
+const OLD: Profile = Profile {
+    hash: Hash::Sha256,
+    aes: 128,
+};
+const STRONG: Profile = Profile {
+    hash: Hash::Sha384,
+    aes: 256,
+};
+
+#[test]
+fn test_parms_asks_for_the_primary_parameters() {
+    assert_eq!(
+        test_parms(STRONG),
+        hex("8001000000180000018a0023000601000043001000030010")
+    );
+    assert_eq!(
+        test_parms(OLD),
+        hex("8001000000180000018a0023000600800043001000030010")
+    );
+}
+
+#[test]
+fn banks_holding_both_pcrs_are_listed() {
+    let answer = |entries: &[u8], count: u32| {
+        let body = [&[0][..], &5u32.to_be_bytes(), &count.to_be_bytes(), entries].concat();
+        response(0, &body)
+    };
+    let all = hex("000403ffffff000b03009000000c03009010000d03ffffff");
+    assert_eq!(
+        banks(&answer(&all, 4)),
+        Ok(vec![Hash::Sha256, Hash::Sha384])
+    );
+    let only_12 = hex("000b03009000000c03001000");
+    assert_eq!(banks(&answer(&only_12, 2)), Ok(vec![Hash::Sha256]));
+    let short_select = hex("000c01ff");
+    assert_eq!(banks(&answer(&short_select, 1)), Ok(vec![]));
+    assert_eq!(banks(&answer(&all, 5)), Err(MALFORMED));
+    let wrong = [&[0][..], &6u32.to_be_bytes(), &0u32.to_be_bytes()].concat();
+    assert_eq!(banks(&response(0, &wrong)), Err(MALFORMED));
+    assert_eq!(banks(&response(0x9a2, &[])), Err(0x9a2));
 }
 
 #[test]
 fn the_seal_policy_binds_the_measured_key_and_pcr_15_at_its_reset_value() {
-    let policy = policy(&[5; DIGEST]);
+    let policy = policy(Hash::Sha256, &[5; 32]);
     assert_eq!(
-        policy.to_vec(),
+        policy,
         hex("edc745f40541a5f4cfcb8f66184260ca756afdb5d5caea652eab3715b79e01fb")
     );
-    let command = create(0x8000_0000, &[7; 32], &policy);
-    assert!(command.windows(DIGEST).any(|window| window == policy));
-    assert_eq!(read_pcrs(), hex("8001000000140000017e00000001000b03009000"));
+    let command = create(0x8000_0000, &[7; 32], &policy, Hash::Sha256);
+    assert!(command.windows(32).any(|window| window == policy));
+    assert!(command.windows(4).any(|window| window == hex("0008000b")));
+    assert_eq!(
+        read_pcrs(Hash::Sha256),
+        hex("8001000000140000017e00000001000b03009000")
+    );
     assert_eq!(expected_len(&command), Some(command.len()));
-    assert_eq!(expected_len(&primary()), Some(primary().len()));
+    assert_eq!(expected_len(&primary(OLD)), Some(primary(OLD).len()));
+    let strong = policy_of_sha384();
+    assert_eq!(
+        strong,
+        hex(
+            "d9ecd901631edb58bbcc5019462587a6e93b82ffbcd3d1c0f096d0cf7dff1ba676f78867fd37be206e61c6590fa20926"
+        )
+    );
+    let command = create(0x8000_0000, &[7; 32], &strong, Hash::Sha384);
+    assert!(command.windows(48).any(|window| window == strong));
+    assert!(command.windows(4).any(|window| window == hex("0008000c")));
+    assert_eq!(
+        read_pcrs(Hash::Sha384),
+        hex("8001000000140000017e00000001000c03009000")
+    );
+    let created = primary(STRONG);
+    assert!(created.windows(4).any(|window| window == hex("00060100")));
+    assert_eq!(expected_len(&created), Some(created.len()));
 }
 
 #[test]
@@ -76,18 +162,37 @@ fn responses_are_checked_and_parsed() {
     assert_eq!(expected_len(&[0x80, 1, 0, 0, 0, 4]), None);
     let values = [
         &[0, 0, 0, 7][..],
-        &selection(),
+        &selection(Hash::Sha256),
         &[0, 0, 0, 2, 0, 32],
         &[1; 32],
         &[0, 32],
         &[2; 32],
     ]
     .concat();
-    assert_eq!(pcr_values(&response(0, &values)), Ok([[1; 32], [2; 32]]));
+    let read = |values: &[u8], hash| pcr_values(&response(0, values), hash);
+    assert_eq!(read(&values, Hash::Sha256), Ok([vec![1; 32], vec![2; 32]]));
     assert_eq!(
-        pcr_values(&response(0, &values[..values.len() - 1])),
+        read(&values[..values.len() - 1], Hash::Sha256),
         Err(MALFORMED)
     );
+    assert_eq!(read(&values, Hash::Sha384), Err(MALFORMED));
+    let strong = [
+        &[0, 0, 0, 7][..],
+        &selection(Hash::Sha384),
+        &[0, 0, 0, 2, 0, 48],
+        &[1; 48],
+        &[0, 48],
+        &[2; 48],
+    ]
+    .concat();
+    assert_eq!(read(&strong, Hash::Sha384), Ok([vec![1; 48], vec![2; 48]]));
+    let mut narrow = strong.clone();
+    narrow[19] = 32;
+    assert_eq!(read(&narrow, Hash::Sha384), Err(MALFORMED));
+}
+
+fn policy_of_sha384() -> Vec<u8> {
+    policy(Hash::Sha384, &[5; 48])
 }
 
 #[test]
@@ -153,88 +258,157 @@ fn tpm_point() -> [u8; 64] {
     hex(&[SHARED_X, SHARED_Y].concat()).try_into().unwrap()
 }
 
-#[test]
-fn the_primary_key_is_parsed_and_named() {
-    let area = [
-        &template()[..],
+fn created(area: &[u8]) -> Vec<u8> {
+    let body = [
+        &[0x80, 0, 0, 1, 0, 0, 0, 0][..],
+        &u16::try_from(area.len()).unwrap().to_be_bytes(),
+        area,
+    ]
+    .concat();
+    response(0, &body)
+}
+
+fn area(profile: Profile) -> Vec<u8> {
+    [
+        &template(profile)[..],
         &[0, 32],
         &hex(SHARED_X),
         &[0, 32],
         &hex(SHARED_Y),
     ]
-    .concat();
-    let body = [
-        &[0x80, 0, 0, 1, 0, 0, 0, 0][..],
-        &u16::try_from(area.len()).unwrap().to_be_bytes(),
-        &area,
-    ]
-    .concat();
-    let primary = primary_key(&response(0, &body)).unwrap();
+    .concat()
+}
+
+#[test]
+fn the_primary_key_is_parsed_and_named() {
+    let primary = primary_key(&created(&area(OLD)), OLD).unwrap();
     assert_eq!(primary.handle, 0x8000_0001);
     assert_eq!(primary.point, tpm_point());
     assert_eq!(
-        primary.name.to_vec(),
+        primary.name,
         hex("000b100dca452ea397196111500cca7a8071e739b6630de3db1bb458e707e457b6f4")
     );
-    let mut other = body.clone();
-    other[10 + 4] ^= 1;
-    assert_eq!(primary_key(&response(0, &other)), Err(MALFORMED));
+    let strong = primary_key(&created(&area(STRONG)), STRONG).unwrap();
+    assert_eq!(
+        strong.name,
+        hex(
+            "000ce928010c80aa540ba036ddd6eec74e2d693d88f9eea79c001dc9ebd5fe27b1c0e961a28633c93983ebf602954c7eb00b"
+        )
+    );
+    assert_eq!(primary_key(&created(&area(OLD)), STRONG), Err(MALFORMED));
+    let mut other = area(OLD);
+    other[4] ^= 1;
+    assert_eq!(primary_key(&created(&other), OLD), Err(MALFORMED));
     let x = hex(SHARED_X);
-    let stripped = [&template()[..], &[0, 31], &x[1..], &[0, 32], &hex(SHARED_Y)].concat();
-    let body_of = |area: &[u8]| {
-        [
-            &[0x80, 0, 0, 1, 0, 0, 0, 0][..],
-            &u16::try_from(area.len()).unwrap().to_be_bytes(),
-            area,
-        ]
-        .concat()
-    };
+    let stripped = [
+        &template(OLD)[..],
+        &[0, 31],
+        &x[1..],
+        &[0, 32],
+        &hex(SHARED_Y),
+    ]
+    .concat();
     let mut padded = tpm_point();
     padded[0] = 0;
     assert_eq!(
-        primary_key(&response(0, &body_of(&stripped))).map(|primary| primary.point),
+        primary_key(&created(&stripped), OLD).map(|primary| primary.point),
         Ok(padded)
     );
-    let short = [&body[..body.len() - 1], &[]].concat();
-    assert_eq!(primary_key(&response(0, &short)), Err(MALFORMED));
+    let whole = created(&area(OLD));
+    let short = whole[..whole.len() - 1].to_vec();
+    assert_eq!(primary_key(&short, OLD), Err(MALFORMED));
 }
 
 /// Values from an independent Python model of TPM 2.0 part 1 (`KDFe`, `KDFa`
-/// and XOR parameter encryption), with the ECDH pair of RFC 5903.
+/// and XOR parameter encryption, with `hashlib` and `hmac`), with the ECDH
+/// pair of RFC 5903.
+struct Model {
+    hash: Hash,
+    salt: &'static str,
+    key: &'static str,
+    cipher: &'static str,
+    proof: &'static str,
+    request: &'static str,
+    mask: &'static str,
+    long_key_mask: &'static str,
+}
+
+const MODELS: [Model; 2] = [
+    Model {
+        hash: Hash::Sha256,
+        salt: "2589bb2dd3472dd50d6a9fba9e61e5b7dd9870a61f4ce3bf4d4a56fbbb6e1224",
+        key: "e437a7e7cbc0a6b9be7df7be63143030bbeb954ff21bef955a340542419b757a",
+        cipher: "3cad411c90ab319682c9a6ee13399e5274599def1b3e57bb9a1646780e41d6bb",
+        proof: "d0d4919832c780fe7852ba753965287e7dd71bb2c0f0c38689d98461a644c4c4",
+        request: "9c8731a014c0cc523f2d228e9c358a6dd00aa7e12a9ffc3dc2266daf2a1cac95",
+        mask: "b3547bba999a5a10abf7437ea118469cfc69f4830a64f03b100002c77732675771e16bee0b7e659f",
+        long_key_mask: "cb85d96c55a01406c556333a8b13d56224f6f5e03408d571e49e08d1e95fe75a21cd8f6da957999c",
+    },
+    Model {
+        hash: Hash::Sha384,
+        salt: "d8c955c34b7b4bce2b1243a5230400f6f5ad08e8d302509de440eb3a0cd550c4a2eba61ec7cec9c44aba8adad15a9a4b",
+        key: "ac39ca54ea9e09d1f215352fa96aee3d6c7c7a2008d3d41e714d219f16d116f169407eb4341dab8be942e81dc44e7055",
+        cipher: "35bf3b9d4b6bc8b7ed15048273cbfd4e602d51ea910fa5da05b70d03f6565f7a",
+        proof: "dd6e921929aaec4e5302ba2c32a3699e09c3dd94ce62a4e7a4066a52f2de4fd33ef4264c549b31e52621fabbc3ed4ebd",
+        request: "9acb3e2b1d7e95d913a3e910c3e37253392a03e1fa58612b2a55afca07203b7762132a48e131a9b65361f64ac95a93be",
+        mask: "82d3e3c58c11dfbc2a5e7cc57573ce4b95dab21fcc162ed244ed572281d23a427ab2d148c1a1c929",
+        long_key_mask: "dcccc968deb569aac13d8027cd3831fe613118ee15e3a9fa67ffb7547be6d36bd537067eea861663",
+    },
+];
+
+fn ephemeral() -> [u8; 32] {
+    hex("c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433")
+        .try_into()
+        .unwrap()
+}
+
 #[test]
 fn the_salt_session_key_and_mask_match_the_specification() {
-    let ephemeral: [u8; 32] =
-        hex("c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433")
-            .try_into()
-            .unwrap();
-    let (share, salt) = salt(&ephemeral, &tpm_point()).unwrap();
+    for model in &MODELS {
+        let hash = model.hash;
+        let (share, salt) = salt(hash, &ephemeral(), &tpm_point()).unwrap();
+        assert_eq!(
+            share[..32],
+            hex("dad0b65394221cf9b051e1feca5787d098dfe637fc90b9ef945d0c3772581180")[..]
+        );
+        assert_eq!(salt, hex(model.salt));
+        let key = session_key(hash, &salt, &[3; NONCE], &[4; NONCE]);
+        assert_eq!(key, hex(model.key));
+        assert_eq!(
+            kdfa(hash, &[7; 32], b"XOR", &[1; 16], &[2; 16], 40),
+            hex(model.mask)
+        );
+        assert_eq!(
+            kdfa(hash, &[7; 200], b"XOR", &[1; 16], &[2; 16], 40),
+            hex(model.long_key_mask)
+        );
+        let session = Session {
+            handle: 0x0300_0000,
+            hash,
+            key,
+            nonce: vec![3; NONCE],
+        };
+        answers_are_checked_and_decrypted(&session, model);
+        requests_carry_the_hmac(&session, model);
+        assert_eq!(salt_of_point_off_the_curve(hash), None);
+    }
     assert_eq!(
-        share[..32],
-        hex("dad0b65394221cf9b051e1feca5787d098dfe637fc90b9ef945d0c3772581180")[..]
+        policy_auth_value(0x0300_0000),
+        hex("80010000000e0000016b03000000")
     );
-    assert_eq!(
-        salt.to_vec(),
-        hex("2589bb2dd3472dd50d6a9fba9e61e5b7dd9870a61f4ce3bf4d4a56fbbb6e1224")
-    );
-    let key = session_key(&salt, &[3; NONCE], &[4; NONCE]);
-    assert_eq!(
-        key.to_vec(),
-        hex("e437a7e7cbc0a6b9be7df7be63143030bbeb954ff21bef955a340542419b757a")
-    );
-    let cipher = hex("3cad411c90ab319682c9a6ee13399e5274599def1b3e57bb9a1646780e41d6bb");
-    let session = Session {
-        handle: 0x0300_0000,
-        key,
-        nonce: vec![3; NONCE],
-    };
-    let proof = hex("d0d4919832c780fe7852ba753965287e7dd71bb2c0f0c38689d98461a644c4c4");
+}
+
+fn answers_are_checked_and_decrypted(session: &Session, model: &Model) {
+    let cipher = hex(model.cipher);
+    let proof = hex(model.proof);
+    let size = u8::try_from(proof.len()).unwrap();
     let answer = |cipher: &[u8], attributes: u8| {
         let body = [
             &[0, 0, 0, 34, 0, 32][..],
             cipher,
             &[0, 16],
             &[5; NONCE],
-            &[attributes, 0, 32],
+            &[attributes, 0, size],
             &proof,
         ]
         .concat();
@@ -242,92 +416,121 @@ fn the_salt_session_key_and_mask_match_the_specification() {
         bytes[..2].copy_from_slice(&SESSIONS.to_be_bytes());
         bytes
     };
-    let ours: [u8; NONCE] = core::array::from_fn(|_| 6);
+    let ours = [6; NONCE];
     assert_eq!(
-        unsealed(&answer(&cipher, ENCRYPT), &session, &ours),
+        unsealed(&answer(&cipher, ENCRYPT), session, &ours),
         Ok(vec![9; 32])
     );
     assert_eq!(
-        unsealed(&answer(&cipher, 0), &session, &ours),
+        unsealed(&answer(&cipher, 0), session, &ours),
         Err(MALFORMED)
     );
     let mut short = answer(&cipher, ENCRYPT);
     short.pop();
     let len = u32::try_from(short.len()).unwrap().to_be_bytes();
     short[2..6].copy_from_slice(&len);
-    let last = short.len() - 32;
-    short[last] = 0x1f;
-    assert_eq!(unsealed(&short, &session, &ours), Err(MALFORMED));
+    let last = short.len() - proof.len();
+    short[last] = size - 1;
+    assert_eq!(unsealed(&short, session, &ours), Err(MALFORMED));
     let mut trailing = answer(&cipher, ENCRYPT);
     trailing.push(0);
     let len = u32::try_from(trailing.len()).unwrap().to_be_bytes();
     trailing[2..6].copy_from_slice(&len);
-    assert_eq!(unsealed(&trailing, &session, &ours), Err(MALFORMED));
+    assert_eq!(unsealed(&trailing, session, &ours), Err(MALFORMED));
     let mut untagged = answer(&cipher, ENCRYPT);
     untagged[..2].copy_from_slice(&NO_SESSIONS.to_be_bytes());
-    assert_eq!(unsealed(&untagged, &session, &ours), Err(MALFORMED));
+    assert_eq!(unsealed(&untagged, session, &ours), Err(MALFORMED));
     let mut flipped = cipher.clone();
     flipped[0] ^= 1;
     assert_eq!(
-        unsealed(&answer(&flipped, ENCRYPT), &session, &ours),
+        unsealed(&answer(&flipped, ENCRYPT), session, &ours),
         Err(MALFORMED)
-    );
-    let name = [&[0, 0x0b][..], &[8; DIGEST]].concat().try_into().unwrap();
-    assert_eq!(
-        unseal(0x8000_0001, &name, &session, &ours),
-        hex(&[
-            "80020000004b0000015e8000000100000039030000000010",
-            &"06".repeat(NONCE),
-            "400020",
-            "9c8731a014c0cc523f2d228e9c358a6dd00aa7e12a9ffc3dc2266daf2a1cac95",
-        ]
-        .concat())
-    );
-    assert_eq!(
-        policy_auth_value(0x0300_0000),
-        hex("80010000000e0000016b03000000")
-    );
-    assert_eq!(salt_of_point_off_the_curve(&ephemeral), None);
-    assert_eq!(
-        kdfa(&[7; 32], b"XOR", &[1; 16], &[2; 16], 40),
-        hex("b3547bba999a5a10abf7437ea118469cfc69f4830a64f03b100002c77732675771e16bee0b7e659f")
     );
 }
 
-fn salt_of_point_off_the_curve(ephemeral: &[u8; 32]) -> Option<([u8; 64], [u8; DIGEST])> {
+fn requests_carry_the_hmac(session: &Session, model: &Model) {
+    let size = session.hash.size();
+    let name = [&session.hash.id().to_be_bytes()[..], &vec![8; size]].concat();
+    let auth = 4 + 2 + NONCE + 1 + 2 + size;
+    let total = 10 + 4 + 4 + auth;
+    assert_eq!(
+        unseal(0x8000_0001, &name, session, &[6; NONCE]),
+        hex(&[
+            &format!("8002{total:08x}0000015e80000001{auth:08x}030000000010"),
+            &"06".repeat(NONCE),
+            &format!("40{size:04x}"),
+            model.request,
+        ]
+        .concat())
+    );
+}
+
+fn salt_of_point_off_the_curve(hash: Hash) -> Option<([u8; 64], Vec<u8>)> {
     let mut point = tpm_point();
     point[63] ^= 1;
-    salt(ephemeral, &point)
+    salt(hash, &ephemeral(), &point)
 }
 
 #[test]
 fn the_session_is_salted_and_encrypts_with_xor() {
     let ours: [u8; NONCE] = core::array::from_fn(|_| 1);
-    let command = session(0x8000_0001, &ours, &tpm_point());
+    let command = session(0x8000_0001, &ours, &tpm_point(), Hash::Sha256);
     assert_eq!(expected_len(&command), Some(command.len()));
     assert_eq!(&command[10..18], &hex("8000000140000007")[..]);
     assert!(command.ends_with(&[&hex(SHARED_Y)[..], &hex("01000a000b000b")].concat()));
+    let strong = session(0x8000_0001, &ours, &tpm_point(), Hash::Sha384);
+    assert!(strong.ends_with(&[&hex(SHARED_Y)[..], &hex("01000a000c000c")].concat()));
     let answer = response(0, &[3, 0, 0, 0, 0, 2, 7, 8]);
     let (handle, nonce) = started(&answer).unwrap();
     assert_eq!((handle, nonce), (0x0300_0000, &[7, 8][..]));
 }
 
 #[test]
-fn sealed_objects_carry_the_pinned_name() {
+fn sealed_blobs_carry_their_profile_and_the_pinned_name() {
     let object = [0, 2, 1, 2, 0, 1, 3];
-    let name = [9; NAME];
-    let pinned = pin(&object, &name);
-    let own = [
-        &[0, 0x0b][..],
-        &hex("084fed08b978af4d7d196a7446a86b58009e636b611db16211b65a9aadff29c5"),
-    ]
-    .concat();
-    assert_eq!(
-        unpin(&pinned),
-        Some((&object[..], own.try_into().unwrap(), &name[..]))
+    let old_own = hex("000b084fed08b978af4d7d196a7446a86b58009e636b611db16211b65a9aadff29c5");
+    let strong_own = hex(
+        "000c8a6c69af6fb6247635f837958446fb8f10e39bd5fbc244f7e635176339a3be614f6394247f01dbe1126c178c7bd48cb5",
     );
-    assert_eq!(unpin(&object), None);
-    assert_eq!(unpin(&pinned[..pinned.len() - 1]), None);
-    assert_eq!(unpin(&[&object[..], &[0, 1, 5]].concat()), None);
-    assert_eq!(unpin(&[&pinned[..], &[0]].concat()), None);
+    for (profile, own) in [(OLD, old_own), (STRONG, strong_own)] {
+        let name = [&own[..2], &vec![9; profile.hash.size()]].concat();
+        let blob = pin(profile, &object, &name);
+        assert_eq!(
+            unpin(&blob),
+            Some(Sealed {
+                profile,
+                object: &object,
+                name: own,
+                pinned: &name,
+            })
+        );
+        assert_eq!(unpin(&blob[..blob.len() - 1]), None);
+        assert_eq!(unpin(&[&blob[..], &[0]].concat()), None);
+        assert_eq!(unpin(&blob[4..]), None);
+    }
+    let pinned_before = [&object[..], &[0, 34, 0, 0x0b], &[9; 32]].concat();
+    assert_eq!(unpin(&pinned_before), None);
+    let mismatched = pin(STRONG, &object, &[&[0, 0x0b][..], &[9; 48]].concat());
+    assert_eq!(unpin(&mismatched), None);
+    let short_name = pin(STRONG, &object, &[&[0, 0x0c][..], &[9; 32]].concat());
+    assert_eq!(unpin(&short_name), None);
+    let odd_key = pin(
+        Profile {
+            hash: Hash::Sha384,
+            aes: 192,
+        },
+        &object,
+        &[&[0, 0x0c][..], &[9; 48]].concat(),
+    );
+    assert_eq!(unpin(&odd_key), None);
+    let unknown = [&[0, 0x0d, 1, 0][..], &object, &[0, 0]].concat();
+    assert_eq!(unpin(&unknown), None);
+}
+
+#[test]
+fn hashes_name_their_digests() {
+    assert_eq!((Hash::Sha256.size(), Hash::Sha256.label()), (32, "sha256"));
+    assert_eq!((Hash::Sha384.size(), Hash::Sha384.label()), (48, "sha384"));
+    assert_eq!(Hash::Sha384.digest(b"abc"), adkos_crypto::sha384(b"abc"));
+    assert_eq!(Hash::from_id(0x0004), None);
 }

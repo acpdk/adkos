@@ -854,10 +854,11 @@ fn reads_usb_storage_behind_a_hub(esp: &Path) -> Result {
 
 fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
-        return skip("swtpm is not installed", true);
+        return skip("swtpm or swtpm_setup is not installed", true);
     }
     let mut session = Machine::new(esp.to_path_buf()).crb_tpm().boot()?;
     let (code, _) = sets_up_the_disk(&mut session)?;
+    session.sees("adkos: process 18 says users sealed bank=sha256 aes=256")?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     session.sees("adkos: process 9 says shell ready")?;
     session.type_serial("set /user/ana/notes top secret\rset --keep /user/ana/token sync\r")?;
@@ -917,13 +918,14 @@ fn shown_code(session: &mut Session, prefix: &str, len: usize) -> Result<String>
 
 fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     if !qemu::has_tpm() {
-        return skip("swtpm is not installed", true);
+        return skip("swtpm or swtpm_setup is not installed", true);
     }
     let machine = Machine::new(esp.to_path_buf()).tpm();
     let disk = machine.disk();
     let mut session = machine.boot()?;
     session.sees("adkos-boot: signing key measured into pcr 12")?;
     let (_, code) = sets_up_the_disk(&mut session)?;
+    session.sees("adkos: process 18 says users sealed bank=sha384 aes=256")?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     session.sees("adkos: process 9 says shell ready")?;
     session.type_serial("set /user/ana/notes top secret\r")?;

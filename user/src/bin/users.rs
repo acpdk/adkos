@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use adkos_proto::account::Request;
+use adkos_tpm::{Hash, Profile};
 use adkos_user::{
     MAX_MESSAGE, Registers, Text, account, clock, close, entropy, file, protocol, sleep, volume,
     write,
@@ -228,20 +229,23 @@ impl Tpm {
         adkos_tpm::handle(&self.call(command)?).map_err(|_| "refused")
     }
 
-    fn primary(&mut self) -> Result<adkos_tpm::Primary, Failure> {
-        let answer = self.call(&adkos_tpm::primary())?;
+    fn primary(&mut self, profile: Profile) -> Result<adkos_tpm::Primary, Failure> {
+        let answer = self.call(&adkos_tpm::primary(profile))?;
         let handle = adkos_tpm::handle(&answer).map_err(|_| "refused")?;
-        adkos_tpm::primary_key(&answer).map_err(|_| {
+        adkos_tpm::primary_key(&answer, profile).map_err(|_| {
             let _ = self.call(&adkos_tpm::flush(handle));
             "bad tpm key"
         })
     }
 
-    fn release(&mut self, sealed: &[u8]) -> Result<[u8; SECRET], Failure> {
-        let (object, name, pinned) = adkos_tpm::unpin(sealed).ok_or("corrupt seal")?;
-        let primary = self.primary()?;
-        let secret = if pinned == primary.name {
-            self.release_object(&primary, object, &name)
+    /// Releases a sealed blob with the profile it records, never one the TPM
+    /// offers now, so a device answering for the TPM cannot move it to a
+    /// weaker bank or key.
+    fn release(&mut self, blob: &[u8]) -> Result<[u8; SECRET], Failure> {
+        let sealed = adkos_tpm::unpin(blob).ok_or("corrupt seal")?;
+        let primary = self.primary(sealed.profile)?;
+        let secret = if sealed.pinned == primary.name {
+            self.release_object(&primary, &sealed)
         } else {
             Err("tpm key changed")
         };
@@ -252,33 +256,77 @@ impl Tpm {
     fn release_object(
         &mut self,
         primary: &adkos_tpm::Primary,
-        object: &[u8],
-        name: &[u8; adkos_tpm::NAME],
+        sealed: &adkos_tpm::Sealed,
     ) -> Result<[u8; SECRET], Failure> {
-        let load = adkos_tpm::load(primary.handle, object).ok_or("corrupt seal")?;
+        let load = adkos_tpm::load(primary.handle, sealed.object).ok_or("corrupt seal")?;
         let item = self.handle(&load)?;
-        let secret = self.unseal(primary, item, name);
+        let secret = self.unseal(primary, item, sealed);
         let _ = self.call(&adkos_tpm::flush(item));
         secret
     }
 
+    /// Seals `secret` to PCRs 12 and 15 in the bank [`Self::bank`] picks,
+    /// under a primary with AES-256 when the TPM has it, and tells the
+    /// console which.
     fn seal(&mut self, secret: &[u8; SECRET]) -> Result<Vec<u8>, Failure> {
-        let values =
-            adkos_tpm::pcr_values(&self.call(&adkos_tpm::read_pcrs())?).map_err(|_| "pcr read")?;
-        if values[1] != [0; SECRET] {
+        let (hash, values) = self.bank()?;
+        if values[1].iter().any(|&byte| byte != 0) {
             return Err("pcr 15 in use");
         }
-        let primary = self.primary()?;
-        let policy = adkos_tpm::policy(&values[0]);
-        let created = self.call(&adkos_tpm::create(primary.handle, secret, &policy));
+        let profile = self.profile(hash)?;
+        let primary = self.primary(profile)?;
+        let policy = adkos_tpm::policy(hash, &values[0]);
+        let created = self.call(&adkos_tpm::create(primary.handle, secret, &policy, hash));
         let _ = self.call(&adkos_tpm::flush(primary.handle));
         let created = created?;
         let object = adkos_tpm::sealed(&created).map_err(|_| "seal")?;
-        Ok(adkos_tpm::pin(object, &primary.name))
+        let mut line = Text::<64>::new();
+        let _ = write!(
+            line,
+            "users sealed bank={} aes={}",
+            hash.label(),
+            profile.aes
+        );
+        report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
+        Ok(adkos_tpm::pin(profile, object, &primary.name))
     }
 
+    fn banks(&mut self) -> Result<Vec<Hash>, Failure> {
+        adkos_tpm::banks(&self.call(&adkos_tpm::pcr_banks())?).map_err(|_| "pcr banks")
+    }
+
+    fn pcrs(&mut self, hash: Hash) -> Result<[Vec<u8>; 2], Failure> {
+        adkos_tpm::pcr_values(&self.call(&adkos_tpm::read_pcrs(hash))?, hash)
+            .map_err(|_| "pcr read")
+    }
+
+    /// The SHA-384 bank when the TPM has it and the loader's measurement
+    /// reached it, otherwise the SHA-256 bank, with PCRs 12 and 15 there.
+    fn bank(&mut self) -> Result<(Hash, [Vec<u8>; 2]), Failure> {
+        if self.banks()?.contains(&Hash::Sha384) {
+            let values = self.pcrs(Hash::Sha384)?;
+            if values[0].iter().any(|&byte| byte != 0) {
+                return Ok((Hash::Sha384, values));
+            }
+        }
+        Ok((Hash::Sha256, self.pcrs(Hash::Sha256)?))
+    }
+
+    /// AES-256 for the primary when the TPM accepts it, otherwise AES-128:
+    /// the secret it wraps is one factor of every slot, never the only one.
+    fn profile(&mut self, hash: Hash) -> Result<Profile, Failure> {
+        let strong = Profile { hash, aes: 256 };
+        match adkos_tpm::done(&self.call(&adkos_tpm::test_parms(strong))?) {
+            Ok(()) => Ok(strong),
+            Err(_) => Ok(Profile { hash, aes: 128 }),
+        }
+    }
+
+    /// Extends PCR 15 in every bank that holds it, then checks that `sealed`
+    /// no longer opens.
     fn cap(&mut self, sealed: &[u8]) -> Result<(), Failure> {
-        let answer = self.call(&adkos_tpm::extend(&adkos_crypto::sha256(RELEASED)))?;
+        let banks = self.banks()?;
+        let answer = self.call(&adkos_tpm::extend(&banks, RELEASED))?;
         adkos_tpm::done(&answer).map_err(|_| "extend")?;
         match self.release(sealed) {
             Err("locked") => Ok(()),
@@ -293,12 +341,13 @@ impl Tpm {
         &mut self,
         primary: &adkos_tpm::Primary,
         object: u32,
-        name: &[u8; adkos_tpm::NAME],
+        sealed: &adkos_tpm::Sealed,
     ) -> Result<[u8; SECRET], Failure> {
+        let hash = sealed.profile.hash;
         let nonce = Self::fresh::<{ adkos_tpm::NONCE }>()?;
         let fresh = Self::fresh::<{ adkos_tpm::NONCE }>()?;
-        let (share, salt) = Self::share(&primary.point)?;
-        let started = self.call(&adkos_tpm::session(primary.handle, &nonce, &share))?;
+        let (share, salt) = Self::share(hash, &primary.point)?;
+        let started = self.call(&adkos_tpm::session(primary.handle, &nonce, &share, hash))?;
         let handle = adkos_tpm::handle(&started).map_err(|_| "refused")?;
         let Ok((_, theirs)) = adkos_tpm::started(&started) else {
             let _ = self.call(&adkos_tpm::flush(handle));
@@ -306,15 +355,16 @@ impl Tpm {
         };
         let session = adkos_tpm::Session {
             handle,
-            key: adkos_tpm::session_key(&salt, theirs, &nonce),
+            hash,
+            key: adkos_tpm::session_key(hash, &salt, theirs, &nonce),
             nonce: Vec::from(theirs),
         };
         let answer = self
-            .call(&adkos_tpm::policy_pcr(handle))
+            .call(&adkos_tpm::policy_pcr(handle, hash))
             .and_then(|answer| adkos_tpm::done(&answer).map_err(|_| "policy"))
             .and_then(|()| self.call(&adkos_tpm::policy_auth_value(handle)))
             .and_then(|answer| adkos_tpm::done(&answer).map_err(|_| "policy"))
-            .and_then(|()| self.call(&adkos_tpm::unseal(object, name, &session, &fresh)));
+            .and_then(|()| self.call(&adkos_tpm::unseal(object, &sealed.name, &session, &fresh)));
         let secret =
             answer.and_then(
                 |answer| match adkos_tpm::unsealed(&answer, &session, &fresh) {
@@ -339,9 +389,9 @@ impl Tpm {
     /// An ephemeral ECDH share and its salt, drawing again in the rare case
     /// that the random secret is not below the group order; a point off the
     /// curve fails every draw.
-    fn share(point: &[u8; 64]) -> Result<([u8; 64], [u8; adkos_tpm::DIGEST]), Failure> {
+    fn share(hash: Hash, point: &[u8; 64]) -> Result<([u8; 64], Vec<u8>), Failure> {
         for _ in 0..4 {
-            if let Some(share) = adkos_tpm::salt(&Self::fresh::<32>()?, point) {
+            if let Some(share) = adkos_tpm::salt(hash, &Self::fresh::<32>()?, point) {
                 return Ok(share);
             }
         }

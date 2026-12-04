@@ -2,12 +2,15 @@
 //! measured boot. The secret is released through a policy session salted with
 //! an ECDH share against the storage primary key, so it crosses the bus
 //! encrypted, and the primary is checked against the name pinned when sealing.
+//! A sealed blob records its [`Profile`], the hash and AES key size chosen
+//! when sealing, and is always released with it.
 
 #![no_std]
 #![forbid(unsafe_code)]
 
 extern crate alloc;
 
+use alloc::vec;
 use alloc::vec::Vec;
 
 const NO_SESSIONS: u16 = 0x8001;
@@ -17,6 +20,7 @@ const OWNER: u32 = 0x4000_0001;
 const NOBODY: u32 = 0x4000_0007;
 const PASSWORD: u32 = 0x4000_0009;
 const SHA256: u16 = 0x000b;
+const SHA384: u16 = 0x000c;
 const NULL: u16 = 0x0010;
 const ECC: u16 = 0x0023;
 const KEYED_HASH: u16 = 0x0008;
@@ -32,11 +36,16 @@ const CLEAR: u16 = 0;
 const POLICY_PCR: u32 = 0x17f;
 const POLICY_AUTH_VALUE: u32 = 0x16b;
 const UNSEAL: u32 = 0x15e;
+const GET_CAPABILITY: u32 = 0x17a;
+const TEST_PARMS: u32 = 0x18a;
+const CAP_PCRS: u32 = 5;
+/// The bytes of a primary's template before its parameters: type, name
+/// algorithm, attributes and an empty policy.
+const TEMPLATE_HEAD: usize = 10;
 pub const PCR: u32 = 15;
 pub const MEASURED: u32 = 12;
 pub const INITIALIZE: u32 = 0x100;
 pub const MALFORMED: u32 = u32::MAX;
-pub const DIGEST: usize = 32;
 /// The NV index of the boot counter that sealed volumes record as their epoch.
 pub const COUNTER: u32 = 0x0180_ad00;
 /// The answer to reading a counter that was defined but never incremented.
@@ -49,13 +58,71 @@ const AUTH_READ: u32 = 1 << 18;
 const NO_DA: u32 = 1 << 25;
 const WRITTEN: u32 = 1 << 29;
 const COUNTER_ATTRIBUTES: u32 = AUTH_WRITE | NV_COUNTER | AUTH_READ | NO_DA;
-/// A name: the name algorithm and the digest of the public area.
-pub const NAME: usize = 2 + DIGEST;
 pub const NONCE: usize = 16;
-/// The size of an auth area with a session handle, a nonce, the attributes and
-/// an HMAC.
-const ENCRYPTED_AUTH: u32 = 4 + (2 + 16) + 1 + (2 + 32);
-const _: () = assert!(NONCE == 16 && DIGEST == 32);
+
+/// A hash the TPM uses for a PCR bank, a policy, a session and names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hash {
+    Sha256,
+    Sha384,
+}
+
+impl Hash {
+    const fn id(self) -> u16 {
+        match self {
+            Self::Sha256 => SHA256,
+            Self::Sha384 => SHA384,
+        }
+    }
+
+    const fn from_id(id: u16) -> Option<Self> {
+        match id {
+            SHA256 => Some(Self::Sha256),
+            SHA384 => Some(Self::Sha384),
+            _ => None,
+        }
+    }
+
+    /// The size of a digest, in bytes.
+    #[must_use]
+    pub const fn size(self) -> usize {
+        match self {
+            Self::Sha256 => 32,
+            Self::Sha384 => 48,
+        }
+    }
+
+    const fn block(self) -> usize {
+        match self {
+            Self::Sha256 => 64,
+            Self::Sha384 => 128,
+        }
+    }
+
+    #[must_use]
+    pub fn digest(self, data: &[u8]) -> Vec<u8> {
+        match self {
+            Self::Sha256 => adkos_crypto::sha256(data).to_vec(),
+            Self::Sha384 => adkos_crypto::sha384(data).to_vec(),
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Sha256 => "sha256",
+            Self::Sha384 => "sha384",
+        }
+    }
+}
+
+/// How a secret is sealed: the hash of its PCR bank, policy, session and
+/// names, and the AES key size, 128 or 256 bits, of the primary that wraps it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Profile {
+    pub hash: Hash,
+    pub aes: u16,
+}
 
 #[derive(Debug)]
 struct Command(Vec<u8>);
@@ -92,9 +159,16 @@ impl Command {
         self.u32(9).u32(session).u16(0).u8(0).u16(0)
     }
 
+    /// An auth area with the session handle, a nonce, the attributes and an
+    /// HMAC.
     fn encrypted(self, session: &Session, nonce: &[u8; NONCE], cp_hash: &[u8]) -> Self {
-        let proof = hmac(&session.key, &[cp_hash, nonce, &session.nonce, &[ENCRYPT]]);
-        self.u32(ENCRYPTED_AUTH)
+        let proof = hmac(
+            session.hash,
+            &session.key,
+            &[cp_hash, nonce, &session.nonce, &[ENCRYPT]],
+        );
+        let size = 4 + (2 + NONCE) + 1 + (2 + proof.len());
+        self.u32(u32::try_from(size).unwrap_or(0))
             .u32(session.handle)
             .sized(nonce)
             .u8(ENCRYPT)
@@ -108,32 +182,35 @@ impl Command {
     }
 }
 
-fn selection() -> [u8; 10] {
+fn selection(hash: Hash) -> [u8; 10] {
     let mut bitmap = [0; 3];
     for pcr in [MEASURED, PCR] {
         bitmap[pcr as usize / 8] |= 1 << (pcr % 8);
     }
     let mut bytes = [0; 10];
     bytes[..4].copy_from_slice(&1u32.to_be_bytes());
-    bytes[4..6].copy_from_slice(&SHA256.to_be_bytes());
+    bytes[4..6].copy_from_slice(&hash.id().to_be_bytes());
     bytes[6] = 3;
     bytes[7..].copy_from_slice(&bitmap);
     bytes
 }
 
+/// The policy digest of `PolicyPCR` on PCR 12 at `measured` and PCR 15 at
+/// its reset value in the `hash` bank, then `PolicyAuthValue`.
 #[must_use]
-pub fn policy(measured: &[u8; DIGEST]) -> [u8; DIGEST] {
-    let values = adkos_crypto::sha256(&[&measured[..], &[0; DIGEST]].concat());
-    let pcrs = adkos_crypto::sha256(
+pub fn policy(hash: Hash, measured: &[u8]) -> Vec<u8> {
+    let zeros = vec![0; hash.size()];
+    let values = hash.digest(&[measured, &zeros].concat());
+    let pcrs = hash.digest(
         &[
-            &[0; DIGEST][..],
+            &zeros[..],
             &POLICY_PCR.to_be_bytes(),
-            &selection(),
+            &selection(hash),
             &values,
         ]
         .concat(),
     );
-    adkos_crypto::sha256(&[&pcrs[..], &POLICY_AUTH_VALUE.to_be_bytes()].concat())
+    hash.digest(&[&pcrs[..], &POLICY_AUTH_VALUE.to_be_bytes()].concat())
 }
 
 #[must_use]
@@ -146,14 +223,14 @@ pub fn random(count: u16) -> Vec<u8> {
     Command::new(false, 0x17b).u16(count).finish()
 }
 
-fn template() -> Vec<u8> {
+fn template(profile: Profile) -> Vec<u8> {
     Command(Vec::new())
         .u16(ECC)
-        .u16(SHA256)
+        .u16(profile.hash.id())
         .u32(STORAGE)
         .u16(0)
         .u16(AES)
-        .u16(128)
+        .u16(profile.aes)
         .u16(CFB)
         .u16(NULL)
         .u16(P256)
@@ -161,9 +238,29 @@ fn template() -> Vec<u8> {
         .0
 }
 
+/// Asks whether the TPM can create the storage primary of `profile`, with
+/// its AES key size.
 #[must_use]
-pub fn primary() -> Vec<u8> {
-    let public = Command(template()).u16(0).u16(0).0;
+pub fn test_parms(profile: Profile) -> Vec<u8> {
+    Command::new(false, TEST_PARMS)
+        .u16(ECC)
+        .bytes(&template(profile)[TEMPLATE_HEAD..])
+        .finish()
+}
+
+/// Asks for the allocated PCR banks.
+#[must_use]
+pub fn pcr_banks() -> Vec<u8> {
+    Command::new(false, GET_CAPABILITY)
+        .u32(CAP_PCRS)
+        .u32(0)
+        .u32(1)
+        .finish()
+}
+
+#[must_use]
+pub fn primary(profile: Profile) -> Vec<u8> {
+    let public = Command(template(profile)).u16(0).u16(0).0;
     Command::new(true, 0x131)
         .u32(OWNER)
         .authorized(PASSWORD)
@@ -174,12 +271,13 @@ pub fn primary() -> Vec<u8> {
         .finish()
 }
 
+/// Seals `secret` under `parent` with `policy`, named with `hash`.
 #[must_use]
-pub fn create(parent: u32, secret: &[u8], policy: &[u8; DIGEST]) -> Vec<u8> {
+pub fn create(parent: u32, secret: &[u8], policy: &[u8], hash: Hash) -> Vec<u8> {
     let sensitive = Command(Vec::new()).u16(0).sized(secret).0;
     let public = Command(Vec::new())
         .u16(KEYED_HASH)
-        .u16(SHA256)
+        .u16(hash.id())
         .u32(SEALED)
         .sized(policy)
         .u16(NULL)
@@ -209,10 +307,10 @@ pub fn load(parent: u32, sealed: &[u8]) -> Option<Vec<u8>> {
     })
 }
 
-/// A policy session salted to `key` with the ECDH share `share`, whose
-/// responses can be encrypted with the session key.
+/// A policy session on `hash` salted to `key` with the ECDH share `share`,
+/// whose responses can be encrypted with the session key.
 #[must_use]
-pub fn session(key: u32, nonce: &[u8; NONCE], share: &[u8; 64]) -> Vec<u8> {
+pub fn session(key: u32, nonce: &[u8; NONCE], share: &[u8; 64], hash: Hash) -> Vec<u8> {
     let point = Command(Vec::new())
         .sized(&share[..32])
         .sized(&share[32..])
@@ -224,17 +322,17 @@ pub fn session(key: u32, nonce: &[u8; NONCE], share: &[u8; 64]) -> Vec<u8> {
         .sized(&point)
         .u8(POLICY)
         .u16(XOR)
-        .u16(SHA256)
-        .u16(SHA256)
+        .u16(hash.id())
+        .u16(hash.id())
         .finish()
 }
 
 #[must_use]
-pub fn policy_pcr(session: u32) -> Vec<u8> {
+pub fn policy_pcr(session: u32, hash: Hash) -> Vec<u8> {
     Command::new(false, POLICY_PCR)
         .u32(session)
         .u16(0)
-        .bytes(&selection())
+        .bytes(&selection(hash))
         .finish()
 }
 
@@ -245,39 +343,47 @@ pub fn policy_auth_value(session: u32) -> Vec<u8> {
     Command::new(false, POLICY_AUTH_VALUE).u32(session).finish()
 }
 
-/// A started session: its handle, key and the TPM's latest nonce.
+/// A started session: its handle, hash, key and the TPM's latest nonce.
 #[derive(Debug)]
 pub struct Session {
     pub handle: u32,
-    pub key: [u8; DIGEST],
+    pub hash: Hash,
+    pub key: Vec<u8>,
     pub nonce: Vec<u8>,
 }
 
 /// Unseals `item`, named `name`, through `session`, asking for the answer
 /// encrypted, with an HMAC that covers the request to encrypt.
 #[must_use]
-pub fn unseal(item: u32, name: &[u8; NAME], session: &Session, nonce: &[u8; NONCE]) -> Vec<u8> {
-    let cp_hash = adkos_crypto::sha256(&[&UNSEAL.to_be_bytes()[..], name].concat());
+pub fn unseal(item: u32, name: &[u8], session: &Session, nonce: &[u8; NONCE]) -> Vec<u8> {
+    let cp_hash = session
+        .hash
+        .digest(&[&UNSEAL.to_be_bytes()[..], name].concat());
     Command::new(true, UNSEAL)
         .u32(item)
         .encrypted(session, nonce, &cp_hash)
         .finish()
 }
 
+/// Extends PCR 15 in each of `banks` with the digest of `event`.
 #[must_use]
-pub fn extend(digest: &[u8; DIGEST]) -> Vec<u8> {
-    Command::new(true, 0x182)
-        .u32(PCR)
-        .authorized(PASSWORD)
-        .u32(1)
-        .u16(SHA256)
-        .bytes(digest)
+pub fn extend(banks: &[Hash], event: &[u8]) -> Vec<u8> {
+    let count = u32::try_from(banks.len()).unwrap_or(0);
+    banks
+        .iter()
+        .fold(
+            Command::new(true, 0x182)
+                .u32(PCR)
+                .authorized(PASSWORD)
+                .u32(count),
+            |command, hash| command.u16(hash.id()).bytes(&hash.digest(event)),
+        )
         .finish()
 }
 
 #[must_use]
-pub fn read_pcrs() -> Vec<u8> {
-    Command::new(false, 0x17e).bytes(&selection()).finish()
+pub fn read_pcrs(hash: Hash) -> Vec<u8> {
+    Command::new(false, 0x17e).bytes(&selection(hash)).finish()
 }
 
 #[must_use]
@@ -342,14 +448,23 @@ impl<'a> Reader<'a> {
         Some(taken)
     }
 
+    fn u8(&mut self) -> Option<u8> {
+        self.take(1).map(|bytes| bytes[0])
+    }
+
+    fn u16(&mut self) -> Option<u16> {
+        let bytes = self.take(2)?;
+        Some(u16::from_be_bytes([bytes[0], bytes[1]]))
+    }
+
     fn u32(&mut self) -> Option<u32> {
         let bytes = self.take(4)?;
         Some(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
 
     fn sized(&mut self) -> Option<&'a [u8]> {
-        let len = self.take(2)?;
-        self.take(usize::from(u16::from_be_bytes([len[0], len[1]])))
+        let len = self.u16()?;
+        self.take(usize::from(len))
     }
 }
 
@@ -390,6 +505,32 @@ pub fn random_bytes(response: &[u8]) -> Result<&[u8], u32> {
     body(response)?.sized().ok_or(MALFORMED)
 }
 
+/// The allocated banks, among SHA-256 and SHA-384, that hold both PCRs of
+/// the policy.
+pub fn banks(response: &[u8]) -> Result<Vec<Hash>, u32> {
+    let mut reader = body(response)?;
+    reader.u8().ok_or(MALFORMED)?;
+    if reader.u32() != Some(CAP_PCRS) {
+        return Err(MALFORMED);
+    }
+    let count = reader.u32().ok_or(MALFORMED)?;
+    let mut banks = Vec::new();
+    for _ in 0..count {
+        let id = reader.u16().ok_or(MALFORMED)?;
+        let size = reader.u8().ok_or(MALFORMED)?;
+        let select = reader.take(usize::from(size)).ok_or(MALFORMED)?;
+        let holds = |pcr: u32| {
+            select
+                .get(pcr as usize / 8)
+                .is_some_and(|byte| byte & 1 << (pcr % 8) != 0)
+        };
+        if let Some(hash) = Hash::from_id(id).filter(|_| holds(MEASURED) && holds(PCR)) {
+            banks.push(hash);
+        }
+    }
+    Ok(banks)
+}
+
 pub fn sealed(response: &[u8]) -> Result<&[u8], u32> {
     let mut reader = body(response)?;
     reader.u32().ok_or(MALFORMED)?;
@@ -399,20 +540,21 @@ pub fn sealed(response: &[u8]) -> Result<&[u8], u32> {
     Ok(&start[..private + public + 4])
 }
 
-pub fn pcr_values(response: &[u8]) -> Result<[[u8; DIGEST]; 2], u32> {
+/// The values of PCRs 12 and 15 in the `hash` bank.
+pub fn pcr_values(response: &[u8], hash: Hash) -> Result<[Vec<u8>; 2], u32> {
     let mut reader = body(response)?;
     reader.u32().ok_or(MALFORMED)?;
-    if reader.take(selection().len()) != Some(&selection()[..]) || reader.u32() != Some(2) {
+    if reader.take(selection(hash).len()) != Some(&selection(hash)[..]) || reader.u32() != Some(2) {
         return Err(MALFORMED);
     }
-    let mut values = [[0; DIGEST]; 2];
-    for value in &mut values {
-        *value = reader
+    let mut value = || {
+        reader
             .sized()
-            .and_then(|bytes| bytes.try_into().ok())
-            .ok_or(MALFORMED)?;
-    }
-    Ok(values)
+            .filter(|bytes| bytes.len() == hash.size())
+            .map(Vec::from)
+            .ok_or(MALFORMED)
+    };
+    Ok([value()?, value()?])
 }
 
 /// The unsealed data, once the response HMAC proves it came encrypted from the
@@ -433,18 +575,20 @@ pub fn unsealed(response: &[u8], session: &Session, nonce: &[u8; NONCE]) -> Resu
     if !fields.0.is_empty() || !reader.0.is_empty() || attributes[0] & ENCRYPT == 0 {
         return Err(MALFORMED);
     }
-    let rp_hash = adkos_crypto::sha256(
-        &[&0u32.to_be_bytes()[..], &UNSEAL.to_be_bytes(), parameters].concat(),
-    );
-    let expected = hmac(&session.key, &[&rp_hash, fresh, nonce, attributes]);
+    let hash = session.hash;
+    let rp_hash =
+        hash.digest(&[&0u32.to_be_bytes()[..], &UNSEAL.to_be_bytes(), parameters].concat());
+    let expected = hmac(hash, &session.key, &[&rp_hash, fresh, nonce, attributes]);
     let differences = expected
         .iter()
         .zip(proof)
-        .fold(u8::from(proof.len() != DIGEST), |any, (a, b)| any | (a ^ b));
+        .fold(u8::from(proof.len() != expected.len()), |any, (a, b)| {
+            any | (a ^ b)
+        });
     if differences != 0 {
         return Err(MALFORMED);
     }
-    let mask = kdfa(&session.key, b"XOR", fresh, nonce, data.len());
+    let mask = kdfa(hash, &session.key, b"XOR", fresh, nonce, data.len());
     Ok(data
         .iter()
         .zip(mask)
@@ -456,16 +600,17 @@ pub fn unsealed(response: &[u8], session: &Session, nonce: &[u8; NONCE]) -> Resu
 #[derive(Debug, PartialEq, Eq)]
 pub struct Primary {
     pub handle: u32,
-    pub name: [u8; NAME],
+    pub name: Vec<u8>,
     pub point: [u8; 64],
 }
 
-pub fn primary_key(response: &[u8]) -> Result<Primary, u32> {
+/// The primary created from the template of `profile`.
+pub fn primary_key(response: &[u8], profile: Profile) -> Result<Primary, u32> {
     let mut reader = body(response)?;
     let handle = reader.u32().ok_or(MALFORMED)?;
     reader.u32().ok_or(MALFORMED)?;
     let area = reader.sized().ok_or(MALFORMED)?;
-    let mut unique = Reader(area.strip_prefix(&template()[..]).ok_or(MALFORMED)?);
+    let mut unique = Reader(area.strip_prefix(&template(profile)[..]).ok_or(MALFORMED)?);
     let mut point = [0; 64];
     for half in point.chunks_exact_mut(32) {
         let coordinate = unique.sized().filter(|x| x.len() <= 32).ok_or(MALFORMED)?;
@@ -474,22 +619,22 @@ pub fn primary_key(response: &[u8]) -> Result<Primary, u32> {
     if !unique.0.is_empty() {
         return Err(MALFORMED);
     }
-    let name = name(area);
     Ok(Primary {
         handle,
-        name,
+        name: name(profile.hash, area),
         point,
     })
 }
 
 /// The ECDH share to send and the salt it carries, from an ephemeral secret
-/// and the primary's point (TPM 2.0 part 1, annex C.6.1). `None` when the
-/// secret is out of range or the point is not on the curve.
+/// and the point of a primary named with `hash` (`KDFe`, TPM 2.0 part 1,
+/// annex C.6.1). `None` when the secret is out of range or the point is not
+/// on the curve.
 #[must_use]
-pub fn salt(ephemeral: &[u8; 32], point: &[u8; 64]) -> Option<([u8; 64], [u8; DIGEST])> {
+pub fn salt(hash: Hash, ephemeral: &[u8; 32], point: &[u8; 64]) -> Option<([u8; 64], Vec<u8>)> {
     let share = adkos_crypto::p256_public(ephemeral)?;
     let shared = adkos_crypto::p256_shared(ephemeral, point)?;
-    let salt = adkos_crypto::sha256(
+    let salt = hash.digest(
         &[
             &1u32.to_be_bytes()[..],
             &shared,
@@ -510,63 +655,86 @@ pub fn started(response: &[u8]) -> Result<(u32, &[u8]), u32> {
 }
 
 #[must_use]
-pub fn session_key(salt: &[u8; DIGEST], tpm: &[u8], caller: &[u8; NONCE]) -> [u8; DIGEST] {
-    let mut key = [0; DIGEST];
-    key.copy_from_slice(&kdfa(salt, b"ATH", tpm, caller, DIGEST));
-    key
+pub fn session_key(hash: Hash, salt: &[u8], tpm: &[u8], caller: &[u8; NONCE]) -> Vec<u8> {
+    kdfa(hash, salt, b"ATH", tpm, caller, hash.size())
 }
 
-/// The sealed object with the primary's name after it, checked on release.
+/// The sealed blob: the profile, the sealed object and the name of its
+/// primary, checked on release.
 #[must_use]
-pub fn pin(object: &[u8], name: &[u8; NAME]) -> Vec<u8> {
-    Command(Vec::from(object)).sized(name).0
+pub fn pin(profile: Profile, object: &[u8], name: &[u8]) -> Vec<u8> {
+    Command(Vec::new())
+        .u16(profile.hash.id())
+        .u16(profile.aes)
+        .bytes(object)
+        .sized(name)
+        .0
 }
 
-/// The sealed object, its own name and the pinned name of its primary.
+/// A sealed blob read back: its profile, the sealed object with its own
+/// name, and the pinned name of its primary.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Sealed<'a> {
+    pub profile: Profile,
+    pub object: &'a [u8],
+    pub name: Vec<u8>,
+    pub pinned: &'a [u8],
+}
+
 #[must_use]
-pub fn unpin(blob: &[u8]) -> Option<(&[u8], [u8; NAME], &[u8])> {
+pub fn unpin(blob: &[u8]) -> Option<Sealed<'_>> {
     let mut reader = Reader(blob);
+    let hash = Hash::from_id(reader.u16()?)?;
+    let aes = reader.u16().filter(|bits| matches!(bits, 128 | 256))?;
+    let start = reader.0;
     reader.sized()?;
     let public = reader.sized()?;
-    let object = &blob[..blob.len() - reader.0.len()];
-    let pinned = reader.sized().filter(|name| name.len() == NAME)?;
-    let name = name(public);
-    reader.0.is_empty().then_some((object, name, pinned))
+    let object = &start[..start.len() - reader.0.len()];
+    let pinned = reader.sized().filter(|pinned| {
+        pinned.len() == 2 + hash.size() && pinned[..2] == hash.id().to_be_bytes()
+    })?;
+    reader.0.is_empty().then(|| Sealed {
+        profile: Profile { hash, aes },
+        object,
+        name: name(hash, public),
+        pinned,
+    })
 }
 
-/// The name of an object: the name algorithm and the digest of its public area.
-fn name(public: &[u8]) -> [u8; NAME] {
-    let mut name = [0; NAME];
-    name[..2].copy_from_slice(&SHA256.to_be_bytes());
-    name[2..].copy_from_slice(&adkos_crypto::sha256(public));
-    name
+/// The name of an object: its name algorithm and the digest of its public
+/// area.
+fn name(hash: Hash, public: &[u8]) -> Vec<u8> {
+    [&hash.id().to_be_bytes()[..], &hash.digest(public)].concat()
 }
 
-fn hmac(key: &[u8], parts: &[&[u8]]) -> [u8; DIGEST] {
-    let mut padded = [0; 64];
-    if key.len() > padded.len() {
-        padded[..DIGEST].copy_from_slice(&adkos_crypto::sha256(key));
+fn hmac(hash: Hash, key: &[u8], parts: &[&[u8]]) -> Vec<u8> {
+    let mut padded = if key.len() > hash.block() {
+        hash.digest(key)
     } else {
-        padded[..key.len()].copy_from_slice(key);
-    }
-    let mut inner = adkos_crypto::Sha256::new();
-    inner.update(&padded.map(|byte| byte ^ 0x36));
-    for part in parts {
-        inner.update(part);
-    }
-    let mut outer = adkos_crypto::Sha256::new();
-    outer.update(&padded.map(|byte| byte ^ 0x5c));
-    outer.update(&inner.finish());
-    outer.finish()
+        Vec::from(key)
+    };
+    padded.resize(hash.block(), 0);
+    let masked = |mask: u8| padded.iter().map(|byte| byte ^ mask).collect::<Vec<_>>();
+    let inner = hash.digest(&[&masked(0x36)[..], &parts.concat()].concat());
+    hash.digest(&[masked(0x5c), inner].concat())
 }
 
-/// `KDFa` with HMAC-SHA-256 (TPM 2.0 part 1, 11.4.10.2), `len` bytes long.
-fn kdfa(key: &[u8], label: &[u8], context_u: &[u8], context_v: &[u8], len: usize) -> Vec<u8> {
+/// `KDFa` with the HMAC of `hash` (TPM 2.0 part 1, 11.4.10.2), `len` bytes
+/// long.
+fn kdfa(
+    hash: Hash,
+    key: &[u8],
+    label: &[u8],
+    context_u: &[u8],
+    context_v: &[u8],
+    len: usize,
+) -> Vec<u8> {
     let bits = u32::try_from(len * 8).unwrap_or(u32::MAX).to_be_bytes();
-    let mut stream = Vec::with_capacity(len + DIGEST);
+    let mut stream = Vec::with_capacity(len + hash.size());
     let mut counter = 1u32;
     while stream.len() < len {
         stream.extend_from_slice(&hmac(
+            hash,
             key,
             &[
                 &counter.to_be_bytes(),
