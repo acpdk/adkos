@@ -8,24 +8,32 @@ cache) lives in `.github/actions/setup`.
 | Workflow  | When                                     | Runs                   | Approximate time   |
 |-----------|------------------------------------------|------------------------|--------------------|
 | `ci-fast` | every pull request to `main` and the merge queue | `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |
-| `ci-full` | every pull request, the merge queue, every merge to `main` and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners | ~15 min |
+| `ci-full` | every pull request (boot scenarios only), the merge queue and every night at 02:47 UTC | the stages of `cargo xtask ci-full` as parallel jobs, Miri over six runners | ~5 min on a pull request, ~25 min in the queue |
 | `nightly` | every night at 03:17 UTC                 | `cargo xtask nightly`  | ~2 h 40 min        |
 
 `ci-fast` and `ci-full` are the required checks for merging into `main`.
 Pull requests enter `main` through GitHub's merge queue, which runs both
 again on the pull request applied on top of the latest `main` and of the
 pull requests ahead of it in the queue. There `ci-fast` skips the public API
-check, already done on the pull request, and `ci-full` runs every job and
-proves every crate, even for a Markdown-only change.
+check, already done on the pull request, and `ci-full` runs every job but
+`checks`, which repeats `ci-fast`, and proves every crate, even for a
+Markdown-only change.
 
-On pull requests, `ci-full` leaves lint and host tests to `ci-fast`, skips
-every heavy job when the pull request changes only Markdown files (`*.md`),
-and proves a crate with Kani only when something it builds from changed
-(`cargo xtask verify <crate> --since <rev>`); the merge queue, merges, the
-nightly run and manual runs prove every crate. Kani checks a crate's
-harnesses at once, one per core, on a runner with 16 GB, so each harness keeps
-its unwinding bound as low as its loops need: a bound of 40 on the ring's
-harnesses once took about 10 GB for one of them and the runner went down.
+On pull requests, `ci-full` runs only the boot scenarios, and none when the
+pull request changes only Markdown files (`*.md`); lint and host tests are
+`ci-fast`'s. Coverage, Miri, Loom, timing, fuzzing and Kani run once, in the
+merge queue, on the exact tree that lands on `main`, so a merge gets no
+second run. Every job of a run takes a runner from the account's shared pool,
+and a full `ci-full` takes about 25 of them, so running it on every push of
+every pull request left jobs waiting longer than they ran. The nightly
+schedule runs `ci-full` on `main` and saves the caches that every other run
+reads; `ci-fast` reads the cache of `ci-full`'s `checks` job, which runs the
+same command and runs only on the schedule and by hand.
+
+Kani checks a crate's harnesses at once, one per core, on a runner with
+16 GB, so each harness keeps its unwinding bound as low as its loops need: a
+bound of 40 on the ring's harnesses once took about 10 GB for one of them and
+the runner went down.
 
 `nightly` fuzzes each target for ten minutes, runs the host unit tests under
 ThreadSanitizer and AddressSanitizer and the boot scenarios with the kernel
