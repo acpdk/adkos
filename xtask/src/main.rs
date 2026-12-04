@@ -368,9 +368,8 @@ const MIRI_PACKAGES: [&str; 15] = [
 /// The fast job, then each of `MIRI_SLOW`.
 const MIRI_JOBS: usize = 1 + MIRI_SLOW.len();
 
-/// Slower tests (minutes each under Miri, even at the reduced sizes their
-/// tests pick with `cfg(miri)`), each job its own process so they run side by
-/// side. A job that names a test filter is paired with one that skips it, so
+/// Slower tests (minutes each under Miri, even where tests shrink their sizes
+/// with `cfg(miri)`), each job its own process so they run side by side. A job that names a test filter is paired with one that skips it, so
 /// no test is lost.
 const MIRI_SLOW: [&[&str]; 11] = [
     &["--package", "adkos-crypto"],
