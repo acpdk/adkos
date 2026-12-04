@@ -30,7 +30,7 @@ commands:
   idl        generate libs/proto from the protocols in idl/; `idl --check`
              only fails if the generated code is out of date
   lint       check formatting and run clippy for every target
-  size       fail if the kernel's lines or the unsafe sites exceed their budget
+  size       fail if the kernel's lines or a crate's unsafe sites exceed their budget
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>` proves
              one crate, and `--since <rev>` skips it when nothing it builds
              from changed since <rev>

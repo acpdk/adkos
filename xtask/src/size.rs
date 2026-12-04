@@ -1,14 +1,17 @@
-//! The size budget: the kernel's lines and the workspace's `unsafe` sites
-//! may not grow past the limits below. A pull request that needs more raises
-//! the limit here and says why.
+//! The size budget: the kernel's lines and each crate's `unsafe` sites may
+//! not grow past the limits below. A pull request that needs more raises the
+//! limit here and says why.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
 use crate::Result;
 
 const KERNEL_LINES: usize = 9_410;
-const UNSAFE_SITES: usize = 257;
+/// Every crate not listed here has no `unsafe` at all.
+const UNSAFE_BUDGET: [(&str, usize); 4] =
+    [("boot", 40), ("core", 172), ("libs/heap", 15), ("user", 30)];
 
 const KERNEL_CRATES: [&str; 2] = ["core/src", "kernel/src"];
 const SOURCE_ROOTS: [&str; 6] = ["boot", "core", "kernel", "libs", "user", "fuzz"];
@@ -24,17 +27,54 @@ pub fn check(workspace: &Path) -> Result {
             }
         }
     }
-    let mut sites = 0;
-    for root in SOURCE_ROOTS {
-        for file in rust_files(&workspace.join(root))? {
-            sites += unsafe_sites(&fs::read_to_string(&file)?);
-        }
+    println!("size: kernel {kernel}/{KERNEL_LINES} lines");
+    let mut within = kernel <= KERNEL_LINES;
+    for (crate_path, sites) in unsafe_sites_by_crate(workspace)? {
+        let budget = unsafe_budget(&crate_path);
+        println!("size: {crate_path} unsafe {sites}/{budget} sites");
+        within &= sites <= budget;
     }
-    println!("size: kernel {kernel}/{KERNEL_LINES} lines, unsafe {sites}/{UNSAFE_SITES} sites");
-    if kernel > KERNEL_LINES || sites > UNSAFE_SITES {
+    if !within {
         return Err("size budget exceeded: shrink the change or raise the limit in xtask/src/size.rs and say why in the pull request".into());
     }
     Ok(())
+}
+
+/// The crates with at least one `unsafe` site, and how many each has.
+fn unsafe_sites_by_crate(workspace: &Path) -> Result<BTreeMap<String, usize>> {
+    let mut sites = BTreeMap::new();
+    for root in SOURCE_ROOTS {
+        for file in rust_files(&workspace.join(root))? {
+            let count = unsafe_sites(&fs::read_to_string(&file)?);
+            if count > 0 {
+                *sites
+                    .entry(crate_of(file.strip_prefix(workspace)?))
+                    .or_default() += count;
+            }
+        }
+    }
+    Ok(sites)
+}
+
+/// `libs/<name>` for a library, otherwise the top directory (`core`, `user`, ...).
+fn crate_of(path: &Path) -> String {
+    let parts: Vec<_> = path
+        .iter()
+        .take(2)
+        .map(|part| part.to_string_lossy())
+        .collect();
+    match parts.as_slice() {
+        [libs, name] if libs == "libs" => format!("libs/{name}"),
+        [top, ..] => top.to_string(),
+        [] => String::new(),
+    }
+}
+
+fn unsafe_budget(crate_path: &str) -> usize {
+    UNSAFE_BUDGET
+        .iter()
+        .find(|(listed, _)| *listed == crate_path)
+        .map_or(0, |(_, budget)| *budget)
 }
 
 fn rust_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
@@ -155,6 +195,21 @@ mod tests {
             unsafe_sites("    read: unsafe extern \"efiapi\" fn(*mut u8) -> Status,\n"),
             0
         );
+    }
+
+    #[test]
+    fn crates_are_the_library_or_the_top_directory() {
+        assert_eq!(crate_of(Path::new("libs/heap/src/lib.rs")), "libs/heap");
+        assert_eq!(crate_of(Path::new("core/src/arch/mod.rs")), "core");
+        assert_eq!(crate_of(Path::new("user/src/bin/net.rs")), "user");
+        assert_eq!(crate_of(Path::new("boot/src/main.rs")), "boot");
+        assert_eq!(crate_of(Path::new("kernel/src/lib.rs")), "kernel");
+        assert_eq!(crate_of(Path::new("fuzz/fuzz_targets/ipc.rs")), "fuzz");
+    }
+
+    #[test]
+    fn crates_not_listed_have_no_unsafe_budget() {
+        assert_eq!(unsafe_budget("libs/wire"), 0);
     }
 
     #[test]

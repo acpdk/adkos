@@ -55,7 +55,7 @@ what works and where they fall short.
 - **Solidity before features.** No stage of the [roadmap](roadmap.md#roadmap) after the first starts while the base has a critical fragility. Every shortcut or fixed limit is recorded in [Known debt](debt.md#known-debt); critical entries are closed before new features are added, and the rest carry the reason and the stage that removes them. Work counts as done only with tests, boot scenarios and the audit; otherwise it is started.
 - **Maximum result with minimum code, well organized.** Every part must earn its place; one general mechanism beats many special cases.
 - **Small, maintainable and scalable code.** The code stays as small as it can while staying clear:
-  - *Size budget.* The kernel's lines (`core` and `kernel`, without tests, proofs or comments) and the `unsafe` sites in `boot`, `core`, `kernel`, `libs`, `user` and `fuzz` have a limit checked by `cargo xtask size` in `ci-fast`. A pull request that needs more raises the limit in `xtask/src/size.rs` and says why.
+  - *Size budget.* The kernel's lines (`core` and `kernel`, without tests, proofs or comments) and the `unsafe` sites of each crate in `boot`, `core`, `kernel`, `libs`, `user` and `fuzz` have a limit checked by `cargo xtask size` in `ci-fast`; a crate not listed there may have no `unsafe` at all. A pull request that needs more raises the limit in `xtask/src/size.rs` and says why.
   - *Out of the kernel.* Whatever can run outside the kernel does, as a capsule, never in the core.
   - *Few dependencies,* pinned in `Cargo.lock` and audited by `cargo xtask deny`; each new one needs a stated reason.
   - *Scale by composition.* New features come as capsules and IDL protocols, not as code added to the base.
@@ -206,7 +206,7 @@ not stop to wait for him.
 
 | Tool | Runs in | Covers | Does not cover |
 |------|---------|--------|----------------|
-| `cargo xtask size` | `ci-fast` | the kernel's lines and the `unsafe` sites stay within their budget | whether the code is clear or needed |
+| `cargo xtask size` | `ci-fast` | the kernel's lines and each crate's `unsafe` sites stay within their budget | whether the code is clear or needed |
 | Clippy, rustfmt | `ci-fast` | lints on the whole workspace; every `unsafe` block carries a `// SAFETY:` comment | whether that comment is true |
 | Host unit tests | `ci-fast` | the pure logic of the kernel, libraries and services, with a seeded fuzzer of 200,000 system calls | anything that needs the hardware |
 | `cargo deny` | `ci-fast` | licenses, advisories, duplicate versions and crate sources | the crates' own code |
