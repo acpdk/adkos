@@ -62,9 +62,10 @@ fn welch(times: &[(bool, u64)]) -> f64 {
     (fixed.0 - random.0) / (fixed.1 / fixed.2 + random.1 / random.2).sqrt()
 }
 
-/// A fixed key with bits as mixed as a random one's. With an all-zero key, the copies that start
-/// HMAC and sealing write zeros over zeros, which some runner CPUs complete faster whatever the code
-/// does, and both checks failed on those runners while plain SHA-512 of zeros passed.
+/// A fixed key with bits as mixed as a random one's. With an all-zero key, HMAC and sealing stood out
+/// on some CI runners while SHA-512 of zeros did not. The likely cause, not confirmed, is that their
+/// key copies write zeros over zeroed buffers, which some CPUs may complete faster. A branch or table
+/// lookup on the key still shows against this key, but a shortcut taken only on zero bytes would not.
 fn scattered<const N: usize>() -> [u8; N] {
     Random(0x9e37_79b9_7f4a_7c15).bytes()
 }
