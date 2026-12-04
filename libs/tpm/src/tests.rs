@@ -337,20 +337,20 @@ const MODELS: [Model; 2] = [
     Model {
         hash: Hash::Sha256,
         salt: "2589bb2dd3472dd50d6a9fba9e61e5b7dd9870a61f4ce3bf4d4a56fbbb6e1224",
-        key: "e437a7e7cbc0a6b9be7df7be63143030bbeb954ff21bef955a340542419b757a",
-        cipher: "3cad411c90ab319682c9a6ee13399e5274599def1b3e57bb9a1646780e41d6bb",
-        proof: "d0d4919832c780fe7852ba753965287e7dd71bb2c0f0c38689d98461a644c4c4",
-        request: "9c8731a014c0cc523f2d228e9c358a6dd00aa7e12a9ffc3dc2266daf2a1cac95",
+        key: "9dc7c59a2a62774368a9681e9f429fcdf3659531d2b6a894a497ed225894f0d6",
+        cipher: "227df84c732b9ba39a40e3669c8da0cb3575c81af65c48a47a858bdc48b68dd3",
+        proof: "2d290abe31f5a73226c10dc0265cd4fefcc603fd6e8c18c3a81b4c2fe7241d64",
+        request: "a7b6c9462c85e4b9d9fa683514cccaa5a7697ab0cdc7da3103b8c9739158fa0d",
         mask: "b3547bba999a5a10abf7437ea118469cfc69f4830a64f03b100002c77732675771e16bee0b7e659f",
         long_key_mask: "cb85d96c55a01406c556333a8b13d56224f6f5e03408d571e49e08d1e95fe75a21cd8f6da957999c",
     },
     Model {
         hash: Hash::Sha384,
         salt: "d8c955c34b7b4bce2b1243a5230400f6f5ad08e8d302509de440eb3a0cd550c4a2eba61ec7cec9c44aba8adad15a9a4b",
-        key: "ac39ca54ea9e09d1f215352fa96aee3d6c7c7a2008d3d41e714d219f16d116f169407eb4341dab8be942e81dc44e7055",
-        cipher: "35bf3b9d4b6bc8b7ed15048273cbfd4e602d51ea910fa5da05b70d03f6565f7a",
-        proof: "dd6e921929aaec4e5302ba2c32a3699e09c3dd94ce62a4e7a4066a52f2de4fd33ef4264c549b31e52621fabbc3ed4ebd",
-        request: "9acb3e2b1d7e95d913a3e910c3e37253392a03e1fa58612b2a55afca07203b7762132a48e131a9b65361f64ac95a93be",
+        key: "d92f3a537fa48d1ac8aa2e2a67722d5eedfa182b741d41929c4bdaa1e702df3f153671c0b07f3c506afe1bd1f45dd792",
+        cipher: "e5db948de5e5b4b780139154a8e84809766d12d91542fc29b7175f4e04165f7c",
+        proof: "9e53cd43f20a7cb322335f2fba1436fed2f7ab8e43fb30d35313d3ee83acd4994f8c530bba98dca2a6b68f290827ab7c",
+        request: "b10c841354af41ef6b2dcf863d07dcc3f09337153a2f21a6515c4f68a74e4844997ddeb0bfdd9a9430de1ac1d12b821f",
         mask: "82d3e3c58c11dfbc2a5e7cc57573ce4b95dab21fcc162ed244ed572281d23a427ab2d148c1a1c929",
         long_key_mask: "dcccc968deb569aac13d8027cd3831fe613118ee15e3a9fa67ffb7547be6d36bd537067eea861663",
     },
@@ -372,7 +372,8 @@ fn the_salt_session_key_and_mask_match_the_specification() {
             hex("dad0b65394221cf9b051e1feca5787d098dfe637fc90b9ef945d0c3772581180")[..]
         );
         assert_eq!(salt, hex(model.salt));
-        let key = session_key(hash, &salt, &[3; NONCE], &[4; NONCE]);
+        let size = hash.size();
+        let key = session_key(hash, &salt, &vec![3; size], &vec![4; size]);
         assert_eq!(key, hex(model.key));
         assert_eq!(
             kdfa(hash, &[7; 32], b"XOR", &[1; 16], &[2; 16], 40),
@@ -386,7 +387,7 @@ fn the_salt_session_key_and_mask_match_the_specification() {
             handle: 0x0300_0000,
             hash,
             key,
-            nonce: vec![3; NONCE],
+            nonce: vec![3; size],
         };
         answers_are_checked_and_decrypted(&session, model);
         requests_carry_the_hmac(&session, model);
@@ -402,12 +403,13 @@ fn answers_are_checked_and_decrypted(session: &Session, model: &Model) {
     let cipher = hex(model.cipher);
     let proof = hex(model.proof);
     let size = u8::try_from(proof.len()).unwrap();
+    let nonce = session.hash.size();
     let answer = |cipher: &[u8], attributes: u8| {
         let body = [
             &[0, 0, 0, 34, 0, 32][..],
             cipher,
-            &[0, 16],
-            &[5; NONCE],
+            &u16::try_from(nonce).unwrap().to_be_bytes(),
+            &vec![5; nonce],
             &[attributes, 0, size],
             &proof,
         ]
@@ -416,7 +418,7 @@ fn answers_are_checked_and_decrypted(session: &Session, model: &Model) {
         bytes[..2].copy_from_slice(&SESSIONS.to_be_bytes());
         bytes
     };
-    let ours = [6; NONCE];
+    let ours = vec![6; nonce];
     assert_eq!(
         unsealed(&answer(&cipher, ENCRYPT), session, &ours),
         Ok(vec![9; 32])
@@ -451,13 +453,13 @@ fn answers_are_checked_and_decrypted(session: &Session, model: &Model) {
 fn requests_carry_the_hmac(session: &Session, model: &Model) {
     let size = session.hash.size();
     let name = [&session.hash.id().to_be_bytes()[..], &vec![8; size]].concat();
-    let auth = 4 + 2 + NONCE + 1 + 2 + size;
+    let auth = 4 + 2 + size + 1 + 2 + size;
     let total = 10 + 4 + 4 + auth;
     assert_eq!(
-        unseal(0x8000_0001, &name, session, &[6; NONCE]),
+        unseal(0x8000_0001, &name, session, &vec![6; size]),
         hex(&[
-            &format!("8002{total:08x}0000015e80000001{auth:08x}030000000010"),
-            &"06".repeat(NONCE),
+            &format!("8002{total:08x}0000015e80000001{auth:08x}03000000{size:04x}"),
+            &"06".repeat(size),
             &format!("40{size:04x}"),
             model.request,
         ]
@@ -473,7 +475,7 @@ fn salt_of_point_off_the_curve(hash: Hash) -> Option<([u8; 64], Vec<u8>)> {
 
 #[test]
 fn the_session_is_salted_and_encrypts_with_xor() {
-    let ours: [u8; NONCE] = core::array::from_fn(|_| 1);
+    let ours = [1; 32];
     let command = session(0x8000_0001, &ours, &tpm_point(), Hash::Sha256);
     assert_eq!(expected_len(&command), Some(command.len()));
     assert_eq!(&command[10..18], &hex("8000000140000007")[..]);

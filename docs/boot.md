@@ -769,7 +769,8 @@ help either: the primary it names has another name than the one pinned, and
 the TPM checks the sealed object's policy digest and its parent's key. Only
 the first seal follows the TPM's answers, and a device on the bus at that
 moment already sees the new secret in clear (below). PCR 15 is capped in
-every bank among SHA-256 and SHA-384 that holds it. The boot counter's NV
+every bank among SHA-256 and SHA-384 that holds PCRs 12 and 15. The
+session's nonces are as long as its hash's digest. The boot counter's NV
 index keeps its SHA-256 name: it guards no secret, and changing it would
 refuse counters already defined.
 

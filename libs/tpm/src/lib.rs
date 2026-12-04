@@ -58,7 +58,9 @@ const AUTH_READ: u32 = 1 << 18;
 const NO_DA: u32 = 1 << 25;
 const WRITTEN: u32 = 1 << 29;
 const COUNTER_ATTRIBUTES: u32 = AUTH_WRITE | NV_COUNTER | AUTH_READ | NO_DA;
-pub const NONCE: usize = 16;
+/// Room for a session nonce: the largest digest. A session's nonces are as
+/// long as its hash's digest.
+pub const NONCE: usize = 48;
 
 /// A hash the TPM uses for a PCR bank, a policy, a session and names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,13 +163,13 @@ impl Command {
 
     /// An auth area with the session handle, a nonce, the attributes and an
     /// HMAC.
-    fn encrypted(self, session: &Session, nonce: &[u8; NONCE], cp_hash: &[u8]) -> Self {
+    fn encrypted(self, session: &Session, nonce: &[u8], cp_hash: &[u8]) -> Self {
         let proof = hmac(
             session.hash,
             &session.key,
             &[cp_hash, nonce, &session.nonce, &[ENCRYPT]],
         );
-        let size = 4 + (2 + NONCE) + 1 + (2 + proof.len());
+        let size = 4 + (2 + nonce.len()) + 1 + (2 + proof.len());
         self.u32(u32::try_from(size).unwrap_or(0))
             .u32(session.handle)
             .sized(nonce)
@@ -310,7 +312,7 @@ pub fn load(parent: u32, sealed: &[u8]) -> Option<Vec<u8>> {
 /// A policy session on `hash` salted to `key` with the ECDH share `share`,
 /// whose responses can be encrypted with the session key.
 #[must_use]
-pub fn session(key: u32, nonce: &[u8; NONCE], share: &[u8; 64], hash: Hash) -> Vec<u8> {
+pub fn session(key: u32, nonce: &[u8], share: &[u8; 64], hash: Hash) -> Vec<u8> {
     let point = Command(Vec::new())
         .sized(&share[..32])
         .sized(&share[32..])
@@ -355,7 +357,7 @@ pub struct Session {
 /// Unseals `item`, named `name`, through `session`, asking for the answer
 /// encrypted, with an HMAC that covers the request to encrypt.
 #[must_use]
-pub fn unseal(item: u32, name: &[u8], session: &Session, nonce: &[u8; NONCE]) -> Vec<u8> {
+pub fn unseal(item: u32, name: &[u8], session: &Session, nonce: &[u8]) -> Vec<u8> {
     let cp_hash = session
         .hash
         .digest(&[&UNSEAL.to_be_bytes()[..], name].concat());
@@ -560,7 +562,7 @@ pub fn pcr_values(response: &[u8], hash: Hash) -> Result<[Vec<u8>; 2], u32> {
 /// The unsealed data, once the response HMAC proves it came encrypted from the
 /// TPM, decrypted with the session key: the TPM masks it with a `KDFa` stream
 /// over its new nonce and the caller's.
-pub fn unsealed(response: &[u8], session: &Session, nonce: &[u8; NONCE]) -> Result<Vec<u8>, u32> {
+pub fn unsealed(response: &[u8], session: &Session, nonce: &[u8]) -> Result<Vec<u8>, u32> {
     let mut reader = body(response)?;
     if response[..2] != SESSIONS.to_be_bytes() {
         return Err(MALFORMED);
@@ -655,7 +657,7 @@ pub fn started(response: &[u8]) -> Result<(u32, &[u8]), u32> {
 }
 
 #[must_use]
-pub fn session_key(hash: Hash, salt: &[u8], tpm: &[u8], caller: &[u8; NONCE]) -> Vec<u8> {
+pub fn session_key(hash: Hash, salt: &[u8], tpm: &[u8], caller: &[u8]) -> Vec<u8> {
     kdfa(hash, salt, b"ATH", tpm, caller, hash.size())
 }
 

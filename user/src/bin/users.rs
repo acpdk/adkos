@@ -344,10 +344,10 @@ impl Tpm {
         sealed: &adkos_tpm::Sealed,
     ) -> Result<[u8; SECRET], Failure> {
         let hash = sealed.profile.hash;
-        let nonce = Self::fresh::<{ adkos_tpm::NONCE }>()?;
-        let fresh = Self::fresh::<{ adkos_tpm::NONCE }>()?;
+        let nonce = &Self::fresh::<{ adkos_tpm::NONCE }>()?[..hash.size()];
+        let fresh = &Self::fresh::<{ adkos_tpm::NONCE }>()?[..hash.size()];
         let (share, salt) = Self::share(hash, &primary.point)?;
-        let started = self.call(&adkos_tpm::session(primary.handle, &nonce, &share, hash))?;
+        let started = self.call(&adkos_tpm::session(primary.handle, nonce, &share, hash))?;
         let handle = adkos_tpm::handle(&started).map_err(|_| "refused")?;
         let Ok((_, theirs)) = adkos_tpm::started(&started) else {
             let _ = self.call(&adkos_tpm::flush(handle));
@@ -356,7 +356,7 @@ impl Tpm {
         let session = adkos_tpm::Session {
             handle,
             hash,
-            key: adkos_tpm::session_key(hash, &salt, theirs, &nonce),
+            key: adkos_tpm::session_key(hash, &salt, theirs, nonce),
             nonce: Vec::from(theirs),
         };
         let answer = self
@@ -364,10 +364,10 @@ impl Tpm {
             .and_then(|answer| adkos_tpm::done(&answer).map_err(|_| "policy"))
             .and_then(|()| self.call(&adkos_tpm::policy_auth_value(handle)))
             .and_then(|answer| adkos_tpm::done(&answer).map_err(|_| "policy"))
-            .and_then(|()| self.call(&adkos_tpm::unseal(object, &sealed.name, &session, &fresh)));
+            .and_then(|()| self.call(&adkos_tpm::unseal(object, &sealed.name, &session, fresh)));
         let secret =
             answer.and_then(
-                |answer| match adkos_tpm::unsealed(&answer, &session, &fresh) {
+                |answer| match adkos_tpm::unsealed(&answer, &session, fresh) {
                     Ok(secret) => secret.try_into().map_err(|_| "corrupt seal"),
                     Err(adkos_tpm::MALFORMED) => Err("tampered"),
                     Err(code) if adkos_tpm::policy_failed(code) => Err("locked"),
