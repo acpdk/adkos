@@ -217,6 +217,11 @@ pub(super) fn detect() {
     RETURNS.store(returns, Ordering::Relaxed);
 }
 
+/// Whether user code can still steer the kernel's returns.
+pub fn returns_open() -> bool {
+    RETURNS.load(Ordering::Relaxed) == 2
+}
+
 /// Makes LFENCE dispatch serializing and says whether the CPU kept the bit.
 /// Without it a mispredicted check could skip the entry barrier, so a CPU
 /// that keeps the bit clear gets no entry IBPB.

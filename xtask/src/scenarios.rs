@@ -394,7 +394,9 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     let mut session = machine.boot()?;
     loads_kernel(&mut session, rdrand, huge_pages)?;
     session.expect(protections)?;
-    isolates_on_meltdown(&session.expect("adkos: speculation ibrs=")?, meltdown)?;
+    let speculation = session.expect("adkos: speculation ibrs=")?;
+    isolates_on_meltdown(&speculation, meltdown)?;
+    let returns_open = speculation.contains(" returns=open");
     session.expect("adkos: hello from the kernel")?;
     if let Some(warning) = session.saw("doesn't support requested feature") {
         return skip(warning, false);
@@ -457,7 +459,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
         2
     };
     starts_drivers(&mut session, iommu, disk, legacy)?;
-    uses_the_console(&mut session)?;
+    uses_the_console(&mut session, returns_open)?;
     uses_the_network(&mut session)?;
     stays_idle(&mut session)?;
     session.sees("adkos: idle")?;
@@ -505,7 +507,7 @@ fn starts_drivers(session: &mut Session, iommu: bool, disk: &str, legacy: usize)
     Ok(())
 }
 
-fn uses_the_console(session: &mut Session) -> Result {
+fn uses_the_console(session: &mut Session, returns_open: bool) -> Result {
     let shown = session.sees("adkos: process 7 says display ok ")?;
     let field = |name: &str| {
         shown
@@ -585,12 +587,26 @@ fn uses_the_console(session: &mut Session) -> Result {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
     shows(session, &display, &lines)?;
-    runs_programs(session)
+    runs_programs(session, returns_open)
 }
 
-fn runs_programs(session: &mut Session) -> Result {
+/// Where the CPU reports `returns=open` (`-cpu max` under KVM on an AMD Zen 3
+/// or 4 host that hides `SBPB` and `IBPB_BRTYPE`), `/bin/hello` must be
+/// refused like an unsigned program.
+fn runs_programs(session: &mut Session, returns_open: bool) -> Result {
+    if returns_open {
+        session.sees("adkos: loaded programs refused: returns open")?;
+    }
     session.type_serial("run hello\rrun fault 1\rrun net\rrun fault x\rrun /bin/hello\rrun /bin/bad\rrun /bin/none\r")?;
-    for line in [
+    let signed = if returns_open {
+        [
+            "adkos: audit process 9 loaded an unsigned program",
+            "process 9 says error: AccessDenied",
+        ]
+    } else {
+        ["says hello from user mode", "process 9 says exited code=0"]
+    };
+    let before = [
         "process 9 says > run hello",
         "process 100 says hello from user mode",
         "process 9 says exited code=0",
@@ -601,14 +617,15 @@ fn runs_programs(session: &mut Session) -> Result {
         "process 9 says > run fault x",
         "process 9 says error: BadArguments",
         "process 9 says > run /bin/hello",
-        "says hello from user mode",
-        "process 9 says exited code=0",
+    ];
+    let after = [
         "process 9 says > run /bin/bad",
         "adkos: audit process 9 loaded an unsigned program",
         "process 9 says error: AccessDenied",
         "process 9 says > run /bin/none",
         "process 9 says error: NotFound",
-    ] {
+    ];
+    for line in before.into_iter().chain(signed).chain(after) {
         session.expect(line)?;
     }
     session.type_serial("run hello memory 1\r")?;

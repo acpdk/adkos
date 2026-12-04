@@ -284,7 +284,7 @@ pub struct System {
     memories: Vec<Option<Memory>>,
     freed: Vec<u64>,
     programs: &'static [u8],
-    program_keys: Option<adkos_keys::List<'static>>,
+    pub(crate) program_keys: Option<adkos_keys::List<'static>>,
     launched: BTreeMap<u32, Launched>,
     exits: Vec<Option<Exit>>,
     doomed: BTreeSet<u32>,

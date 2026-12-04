@@ -115,6 +115,10 @@ pub struct Hardware {
     pub timer_hz: u32,
     pub timer_input_hz: u32,
     pub tpm: Option<(u64, bool)>,
+    /// User code can still steer the kernel's returns (SRSO without the
+    /// microcode fix, or with it hidden by a hypervisor), so only the
+    /// programs of the initrd may run.
+    pub returns_open: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -178,11 +182,17 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
                 Ok(count) => writeln!(platform, "adkos: user mode ok processes={count} aslr=yes")?,
                 Err(error) => writeln!(platform, "adkos: user mode check failed: {error:?}")?,
             }
+            if hardware.returns_open {
+                writeln!(platform, "adkos: loaded programs refused: returns open")?;
+            }
+            let program_keys = adkos_keys::List::parse(boot.program_keys)
+                .map(|(keys, _)| keys)
+                .filter(|_| !hardware.returns_open);
             match start_drivers(
                 platform,
                 boot.initrd,
                 boot.display,
-                adkos_keys::List::parse(boot.program_keys).map(|(keys, _)| keys),
+                program_keys,
                 hardware.tpm,
                 boot.base_slot,
             ) {
@@ -1172,6 +1182,7 @@ mod tests {
         timer_hz: 4,
         timer_input_hz: 1000,
         tpm: None,
+        returns_open: false,
     };
 
     fn initrd() -> &'static [u8] {
@@ -1254,6 +1265,31 @@ mod tests {
         boot(&mut routed, "").unwrap();
         assert_eq!(routed.legacy, [(1, INPUT), (4, INPUT)]);
         assert!(routed.console.contains(" interrupts=2\n"));
+    }
+
+    #[test]
+    fn loaded_programs_are_refused_while_returns_are_open() {
+        let empty_list = keep([adkos_keys::DOMAIN, &[1, 0, 0, 0, 0, 0]].concat());
+        for returns_open in [false, true] {
+            let mut platform = FakePlatform::new();
+            let boot = Boot {
+                memory: &MEMORY,
+                command_line: "",
+                initrd: initrd(),
+                program_keys: empty_list,
+                base_slot: 0,
+                display: None,
+                hardware: Some(Hardware {
+                    returns_open,
+                    ..HARDWARE
+                }),
+            };
+            start(&mut platform, boot).unwrap();
+            let refused = "adkos: loaded programs refused: returns open\n";
+            assert_eq!(platform.console.contains(refused), returns_open);
+            assert!(platform.console.contains("adkos: drivers started"));
+            assert_eq!(platform.system.program_keys.is_none(), returns_open);
+        }
     }
 
     #[test]

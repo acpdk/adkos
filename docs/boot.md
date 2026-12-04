@@ -169,14 +169,16 @@ at most 1 MiB of ELF plus the 3373-byte signature). The kernel copies the
 bytes into its own memory first, then checks the signature over
 `adkos-program-1`, a zero byte and the SHA-512 of the ELF, so the program
 that runs is the one that was checked and a boot signature can never pass as
-a program signature. A bad signature, or a kernel built without a key,
-answers `AccessDenied` and writes `adkos: audit process N loaded an unsigned
-program`.
+a program signature. A bad signature, a kernel built without a key, or a CPU that reports
+`returns=open` (see [User mode](#user-mode)), whose program keys the kernel
+drops at boot, answers `AccessDenied` and writes `adkos: audit process N
+loaded an unsigned program`.
 
 `cargo xtask` builds each QEMU scratch disk as adkfs with `/bin/hello`, its
 signature, and `/bin/bad`, a copy with one flipped byte that reuses hello's
-signature. The scenarios run both: the first prints its greeting and exits,
-the second is refused and audited.
+signature. The scenarios run both: the first prints its greeting and exits, or is
+refused like the second on a CPU that reports `returns=open` (`-cpu max`
+under KVM on such a host), and the second is refused and audited.
 
 Not covered yet: per-user keys, and a TPM counter for the list version.
 
@@ -366,7 +368,9 @@ kernel stack of the next thread on every switch.
   prints them (`adkos: speculation ibrs=... bhi=... ibpb=... verw=...
   entry-ibpb=... kpti=... returns=...`, where `returns` says
   whether user code can steer the kernel's returns: `unaffected`, `ibpb`
-  when entry IBPB clears them, or `open`); what is still missing is listed in Known debt.
+  when entry IBPB clears them, or `open`); with `open` the kernel refuses
+  every loaded program (`adkos: loaded programs refused: returns open`), so
+  only the programs of the initrd run; what is still missing is listed in Known debt.
   Against Meltdown, Intel CPUs without `RDCL_NO` get page table isolation
   (`kpti=on`): each process has a second root with the same lower half and
   an upper half that maps only the `.user_entry` pages, and the entry stubs

@@ -7,7 +7,8 @@ the shell lends it something, and the person lends that by naming it in
 `run <program> [number] with <path>`.
 
 Launching is one call, `spawn` (from the boot archive) or `load` (a signed
-image), with `Options`: text arguments, handles moved into the child and a
+image; refused on a CPU that reports `returns=open`, see
+[boot](boot.md)), with `Options`: text arguments, handles moved into the child and a
 `Quota` of memory pages, handles, queued messages and programs lent out of the
 caller's own (`0` lends a quarter of what is left). The child gets the moved
 handles at `0..n` and its parent channel at `n`; `main` receives a `Start`

@@ -412,6 +412,7 @@ fn discover(
         timer_hz: TIMER_HZ,
         timer_input_hz: timer.input_hz,
         tpm,
+        returns_open: arch::returns_open(),
     })
 }
 
