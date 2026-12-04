@@ -2,8 +2,8 @@
 //! mode lands on it (`rsp0` of the task state points at its header), and
 //! `enter_from_user!` moves the frame to the kernel stack of the running
 //! thread; `return_to_user!` moves it back before `iretq`. Only these
-//! pages, the stubs and the descriptor tables need to stay mapped while user
-//! code runs.
+//! pages, the stubs, the descriptor tables and the mitigation flags that
+//! `exit_barrier!` reads need to stay mapped while user code runs.
 
 use core::mem::offset_of;
 
@@ -30,6 +30,7 @@ struct Block {
     header: Header,
 }
 
+#[unsafe(link_section = ".bss.user_entry")]
 static mut BLOCKS: [Block; MAX_CPUS] = [const {
     Block {
         stack: [0; STACK_SIZE],

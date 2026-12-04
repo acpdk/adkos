@@ -72,7 +72,7 @@ global_asm!(
     "jmp 3f",
     ".endif",
     ".endm",
-    ".section .text",
+    ".section .text.user_entry, \"ax\"",
     ".p2align 4",
     ".global adkos_exception_stubs",
     "adkos_exception_stubs:",
@@ -112,7 +112,7 @@ global_asm!(
 );
 
 global_asm!(
-    ".section .text",
+    ".section .text.user_entry, \"ax\"",
     ".global adkos_timer_stub",
     "adkos_timer_stub:",
     super::trampoline::enter_from_user!("8"),
@@ -208,6 +208,7 @@ extern "sysv64" fn device(vector: u32) {
     }
 }
 
+#[unsafe(link_section = ".bss.user_entry")]
 static mut TABLE: [[u64; 2]; 256] = [[0; 2]; 256];
 
 const fn gate(handler: u64, stack: u8, kind: u64) -> [u64; 2] {
