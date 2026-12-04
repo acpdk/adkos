@@ -8,6 +8,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
+use adkos_console::{Editor, MAX_LINE};
 use adkos_proto::file::Request as FileRequest;
 use adkos_wire::{self as wire, Bytes, Text, status};
 
@@ -30,8 +31,8 @@ const FILES: u64 = 4;
 const NET: u64 = 5;
 const USERS: u64 = 6;
 const SCREEN: u64 = 7;
-const LINE: usize = 80;
-const BACKSPACE: u8 = 0x08;
+const LINE: usize = MAX_LINE;
+const PROMPT: &[u8] = b"\x1b[33m> \x1b[0m";
 const LARGEST: usize = 1 << 20;
 const PATIENCE: u32 = 5000;
 const PAGES_PER_MIB: u64 = 256;
@@ -567,7 +568,7 @@ fn user(
         };
         writeln!(console, "confirm: {verb} user {}? type yes", request.name)?;
         let mut line = [0; LINE];
-        if read_line(&mut line).map(|len| &line[..len]) != Some(b"yes") {
+        if read_line(&mut line, true).map(|len| &line[..len]) != Some(b"yes") {
             return writeln!(console, "cancelled");
         }
     }
@@ -645,8 +646,8 @@ fn open_disk(console: &mut Console) -> fmt::Result {
 }
 
 /// A line typed by the person, trimmed; an empty one when it is not text.
-fn ask_line(line: &mut [u8; LINE]) -> Result<&str, fmt::Error> {
-    let len = read_line(line).ok_or(fmt::Error)?;
+fn ask_line(line: &mut [u8; LINE], shown: bool) -> Result<&str, fmt::Error> {
+    let len = read_line(line, shown).ok_or(fmt::Error)?;
     Ok(core::str::from_utf8(&line[..len])
         .unwrap_or_default()
         .trim())
@@ -660,13 +661,13 @@ fn set_up_disk(console: &mut Console) -> fmt::Result {
         "new disk: type the first user's name, or nothing for a server"
     )?;
     let mut name = [0; LINE];
-    let name = ask_line(&mut name)?;
+    let name = ask_line(&mut name, true)?;
     let mut password = [0; LINE];
     let password = if name.is_empty() {
         ""
     } else {
         writeln!(console, "password for {name}, which also opens the disk:")?;
-        ask_line(&mut password)?
+        ask_line(&mut password, false)?
     };
     let request = accounts::Request::Setup(
         accounts::SetupRequest::default()
@@ -694,7 +695,7 @@ fn set_up_disk(console: &mut Console) -> fmt::Result {
 fn start_disk(console: &mut Console) -> fmt::Result {
     writeln!(console, "disk locked: type its password or recovery code")?;
     let mut line = [0; LINE];
-    let secret = ask_line(&mut line)?;
+    let secret = ask_line(&mut line, false)?;
     let request =
         accounts::Request::Start(accounts::StartRequest::default().with_secret(Text(secret)));
     let (mut reply, mut slot) = ([0; MAX_MESSAGE], 0);
@@ -779,25 +780,29 @@ fn main(_: u64) -> u64 {
         return 1;
     }
     let mut reply = [0; MAX_MESSAGE];
+    let mut editor = Editor::new();
     let mut line = [0; LINE];
     loop {
-        let Some(len) = read_line(&mut line) else {
+        console.screen = console.screen && screen::text(SCREEN, PROMPT).is_ok();
+        if edit(&mut editor, console.screen).is_none() {
             return 2;
-        };
+        }
+        let len = editor.line().len();
+        line[..len].copy_from_slice(editor.line());
+        editor.finish(true);
         let text = core::str::from_utf8(&line[..len]).unwrap_or_default();
         if text.trim().is_empty() {
             continue;
         }
-        let echoed = match account(text).and_then(Result::ok) {
-            Some(request) if request.secret().is_some() => writeln!(
-                console,
+        let shown = match account(text).and_then(Result::ok) {
+            Some(request) if request.secret().is_some() => log(format_args!(
                 "> do /user/{} {} ***",
                 request.name,
                 request.secret().unwrap_or_default()
-            ),
-            _ => writeln!(console, "> {text}"),
+            )),
+            _ => log(format_args!("> {text}")),
         };
-        if echoed
+        if shown
             .and_then(|()| execute(text, &mut reply, &mut console))
             .is_err()
         {
@@ -806,17 +811,40 @@ fn main(_: u64) -> u64 {
     }
 }
 
-fn read_line(line: &mut [u8; LINE]) -> Option<usize> {
-    let mut len = 0;
+/// Writes `line` to the console log alone: the screen already shows it.
+fn log(line: fmt::Arguments<'_>) -> fmt::Result {
+    let mut text = Line::<{ 2 * LINE }>::new();
+    text.write_fmt(line)?;
+    write(CONSOLE, text.as_bytes())
+        .map(drop)
+        .map_err(|_| fmt::Error)
+}
+
+/// Waits for a line typed into `editor`, echoed on the screen when `shown`.
+/// A hidden line only moves the screen to the next row when it ends.
+fn edit(editor: &mut Editor, shown: bool) -> Option<()> {
+    let mut echo = Vec::new();
     loop {
-        match input::receive(INPUT).ok()? {
-            b'\n' => return Some(len),
-            BACKSPACE => len = len.saturating_sub(1),
-            key if len < LINE && (key.is_ascii_graphic() || key == b' ') => {
-                line[len] = key;
-                len += 1;
-            }
-            _ => {}
+        let key = input::receive(INPUT).ok()?;
+        echo.clear();
+        let done = editor.key(key, &mut |bytes| echo.extend_from_slice(bytes));
+        if shown {
+            let _ = screen::text(SCREEN, &echo);
+        } else if done {
+            let _ = screen::text(SCREEN, b"\n");
+        }
+        if done {
+            return Some(());
         }
     }
+}
+
+/// Reads a line into `line`, echoed on the screen when `shown`, with no
+/// history.
+fn read_line(line: &mut [u8; LINE], shown: bool) -> Option<usize> {
+    let mut editor = Editor::new();
+    edit(&mut editor, shown)?;
+    let typed = editor.line();
+    line[..typed.len()].copy_from_slice(typed);
+    Some(typed.len())
 }

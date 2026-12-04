@@ -123,3 +123,74 @@ fn values_past_the_limit_are_dropped_not_merged() {
     assert_eq!(cells.text(), ["b   "]);
     assert_eq!(cells.rows[0][0].color, DEFAULT);
 }
+
+/// Types `keys` into `editor` and draws its echo on a grid after `> `.
+fn type_keys(editor: &mut super::Editor, keys: &[u8], columns: usize) -> (Cells, bool) {
+    let mut grid = Grid::new(columns, 3);
+    let mut cells = Cells::new(columns, 3);
+    grid.write(b"> ", &mut cells);
+    let mut done = false;
+    for &key in keys {
+        let mut echo = Vec::new();
+        done = editor.key(key, &mut |bytes| echo.extend_from_slice(bytes));
+        grid.write(&echo, &mut cells);
+    }
+    (cells, done)
+}
+
+#[test]
+fn the_editor_inserts_deletes_and_moves() {
+    let mut editor = super::Editor::new();
+    let keys = b"lz\x08s /pro\x1b[D\x1b[D\x1b[Dx\x1b[3~\x1b[F\x08c\x1b[Hl\x7f\x1bO";
+    let (cells, done) = type_keys(&mut editor, keys, 8);
+    assert!(!done);
+    assert_eq!(editor.line(), b"ls /xrc");
+    assert_eq!(cells.text(), ["> ls /xr", "c       ", "        "]);
+    assert_eq!(cells.cursor, Some((2, 0)));
+}
+
+#[test]
+fn enter_ends_the_line_past_its_end() {
+    let mut editor = super::Editor::new();
+    let (cells, done) = type_keys(&mut editor, b"abc\x1b[D\x1b[D\r", 8);
+    assert!(done);
+    assert_eq!(editor.line(), b"abc");
+    assert_eq!(cells.text(), ["> abc   ", "        ", "        "]);
+    assert_eq!(cells.cursor, Some((0, 1)));
+}
+
+#[test]
+fn arrows_recall_the_history() {
+    let mut editor = super::Editor::new();
+    for line in [&b"first\n"[..], b"second\n", b"second\n", b"\n"] {
+        type_keys(&mut editor, line, 20);
+        editor.finish(true);
+    }
+    type_keys(&mut editor, b"hidden\n", 20);
+    editor.finish(false);
+    let (cells, _) = type_keys(&mut editor, b"\x1b[A\x1b[A\x1b[A\x1b[B", 20);
+    assert_eq!(editor.line(), b"second");
+    assert_eq!(cells.text()[0], "> second            ");
+    editor.finish(false);
+    let (cells, _) = type_keys(&mut editor, b"\x1b[A\x1b[A\x1b[B\x1b[B", 20);
+    assert_eq!(editor.line(), b"");
+    assert_eq!(cells.text()[0], ">                   ");
+    assert_eq!(cells.cursor, Some((2, 0)));
+}
+
+#[test]
+fn the_editor_keeps_a_bounded_line_and_history() {
+    let mut editor = super::Editor::new();
+    for number in 0..super::HISTORY + 5 {
+        let line = std::format!("line {number}\n");
+        type_keys(&mut editor, line.as_bytes(), 40);
+        editor.finish(true);
+    }
+    let up = b"\x1b[A".repeat(super::HISTORY + 3);
+    type_keys(&mut editor, &up, 40);
+    assert_eq!(editor.line(), b"line 5");
+    editor.finish(false);
+    let long = std::vec![b'x'; super::MAX_LINE + 10];
+    type_keys(&mut editor, &long, 40);
+    assert_eq!(editor.line().len(), super::MAX_LINE);
+}

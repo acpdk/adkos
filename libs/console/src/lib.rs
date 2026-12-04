@@ -19,6 +19,10 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod editor;
+
+pub use editor::{Editor, HISTORY, MAX_LINE};
+
 pub const GLYPH: usize = 8;
 pub const MAX_COLUMNS: usize = 160;
 pub const MAX_ROWS: usize = 64;

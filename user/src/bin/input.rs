@@ -24,6 +24,17 @@ const ROWS: [(u8, &[u8], &[u8]); 5] = [
 ];
 const ENTER: u8 = 0x1c;
 const SHIFTS: [u8; 2] = [0x2a, 0x36];
+const EXTENDED: u8 = 0xe0;
+const EDITING: [(u8, &[u8]); 8] = [
+    (ENTER, b"\n"),
+    (0x48, b"\x1b[A"),
+    (0x50, b"\x1b[B"),
+    (0x4d, b"\x1b[C"),
+    (0x4b, b"\x1b[D"),
+    (0x47, b"\x1b[H"),
+    (0x4f, b"\x1b[F"),
+    (0x53, b"\x1b[3~"),
+];
 const PAUSE: u64 = 10;
 const LINES: [u64; 2] = [3, 4];
 const COMMAND: u64 = 4;
@@ -69,17 +80,33 @@ fn waiting() -> bool {
     !ready(KEYBOARD, STATUS) && !ready(SERIAL, LINE_STATUS)
 }
 
-fn translate(scancode: u8, shifted: bool) -> Option<u8> {
+/// The keyboard's state between scancodes: shift held, and an extended
+/// prefix waiting for its code.
+#[derive(Default)]
+struct Keyboard {
+    shifted: bool,
+    extended: bool,
+}
+
+/// The bytes a key sends, as a serial terminal would send them: the arrows,
+/// home, end and delete of the extended scancodes as VT sequences.
+fn translate(scancode: u8, shifted: bool, extended: bool) -> Option<&'static [u8]> {
+    if extended {
+        return EDITING
+            .iter()
+            .find(|&&(code, _)| code == scancode)
+            .map(|&(_, bytes)| bytes);
+    }
     if scancode == ENTER {
-        return Some(b'\n');
+        return Some(b"\n");
     }
     ROWS.iter().find_map(|&(first, plain, shift)| {
         let index = usize::from(scancode.checked_sub(first)?);
-        if shifted { shift } else { plain }.get(index).copied()
+        if shifted { shift } else { plain }.get(index..=index)
     })
 }
 
-fn keyboard(shifted: &mut bool) -> Option<u8> {
+fn keyboard(state: &mut Keyboard) -> Option<&'static [u8]> {
     let status = port_in(KEYBOARD, STATUS).ok()?;
     if status & READY == 0 {
         return None;
@@ -88,14 +115,20 @@ fn keyboard(shifted: &mut bool) -> Option<u8> {
     if status & AUXILIARY != 0 {
         return None;
     }
-    if SHIFTS.contains(&(scancode & !RELEASED)) {
-        *shifted = scancode & RELEASED == 0;
+    if scancode == EXTENDED {
+        state.extended = true;
         return None;
     }
-    if scancode & RELEASED != 0 {
+    let extended = core::mem::take(&mut state.extended);
+    let released = scancode & RELEASED != 0;
+    if !extended && SHIFTS.contains(&(scancode & !RELEASED)) {
+        state.shifted = !released;
         return None;
     }
-    translate(scancode, *shifted)
+    if released {
+        return None;
+    }
+    translate(scancode, state.shifted, extended)
 }
 
 fn serial() -> Option<u8> {
@@ -115,10 +148,13 @@ fn main(argument: u64) -> u64 {
     if count > 0 && enable_keyboard_interrupt().is_none() {
         return 2;
     }
-    let mut shifted = false;
+    let mut state = Keyboard::default();
     loop {
+        let typed = keyboard(&mut state).unwrap_or_default();
+        let received = serial();
+        let keys = typed.iter().copied().chain(received);
         let mut idle = true;
-        for key in [keyboard(&mut shifted), serial()].into_iter().flatten() {
+        for key in keys {
             idle = false;
             if input::send(OUTPUT, key).is_err() {
                 return 1;
