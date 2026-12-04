@@ -1,6 +1,7 @@
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 #![expect(
     clippy::cast_possible_truncation,
     reason = "xHCI fields are 32 bits wide and every value cast here is bounded by the ring, slot and port limits"

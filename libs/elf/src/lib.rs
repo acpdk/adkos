@@ -55,7 +55,7 @@ pub struct Segment<'a> {
 impl Segment<'_> {
     #[must_use]
     pub const fn end(&self) -> u64 {
-        self.address + self.memory_size
+        self.address.saturating_add(self.memory_size)
     }
 
     const fn contains(&self, address: u64) -> bool {
@@ -79,10 +79,10 @@ pub struct Executable<'a> {
 impl<'a> Executable<'a> {
     pub fn parse(data: &'a [u8], machine: Machine) -> Result<Self, Error> {
         let header = data.get(..HEADER_SIZE).ok_or(Error::Truncated)?;
-        if header[..4] != MAGIC {
+        if header.get(..4) != Some(&MAGIC[..]) {
             return Err(Error::NotElf);
         }
-        if header[4] != CLASS_64 || header[5] != LITTLE_ENDIAN || header[6] != CURRENT_VERSION {
+        if header.get(4..7) != Some(&[CLASS_64, LITTLE_ENDIAN, CURRENT_VERSION][..]) {
             return Err(Error::Unsupported);
         }
         let kind = u16_at(header, 16)?;
@@ -221,7 +221,7 @@ impl<'a> Executable<'a> {
                 return Err(Error::SegmentsOverlap);
             }
             entry_in_code |= segment.executable && segment.contains(self.entry);
-            loadable += 1;
+            loadable = loadable.saturating_add(1);
         }
         match (loadable, entry_in_code) {
             (0, _) => Err(Error::NoLoadableSegment),
@@ -273,7 +273,9 @@ impl<'a> Executable<'a> {
 }
 
 fn bytes_at<const N: usize>(data: &[u8], offset: usize) -> Result<[u8; N], Error> {
-    data.get(offset..offset + N)
+    offset
+        .checked_add(N)
+        .and_then(|end| data.get(offset..end))
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or(Error::Truncated)
 }

@@ -1,4 +1,5 @@
 #![no_std]
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 extern crate alloc;
 

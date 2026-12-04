@@ -1,6 +1,7 @@
 #![no_std]
 #![no_main]
 #![cfg_attr(kasan, feature(sanitize))]
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 #![expect(
     clippy::cast_possible_truncation,
     reason = "adkos only targets 64-bit CPUs"

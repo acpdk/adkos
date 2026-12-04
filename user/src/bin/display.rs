@@ -1,6 +1,7 @@
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use adkos_console::{GLYPH, Grid, Screen, lit};
 use adkos_user::screen::{Request, SINCE, TextRequest};

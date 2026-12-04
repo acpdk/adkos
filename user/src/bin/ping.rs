@@ -1,6 +1,7 @@
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use adkos_proto::echo::{self, LendRequest, PingRequest, PingResponse, Request};
 use adkos_user::{Error, Ring, Shared, duplicate, protocol, rights, write};
