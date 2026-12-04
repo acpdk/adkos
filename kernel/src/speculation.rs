@@ -37,6 +37,8 @@ const SPEC_CTRL_BHI_DIS_S: u64 = 1 << 10;
 pub struct CpuReport {
     pub intel: bool,
     pub leaf_1_eax: u32,
+    /// The AMD microcode patch level, read only on bare metal.
+    pub microcode: u32,
     pub leaf_7_edx: u32,
     pub leaf_7_2_edx: u32,
     pub extended_8_ebx: u32,
@@ -138,7 +140,8 @@ impl Mitigations {
             branch_history: branch_history(report),
             predictor_barrier,
             clear_buffers: report.leaf_7_edx & MD_CLEAR != 0
-                || report.extended_21_eax & VERW_CLEAR != 0,
+                || report.extended_21_eax & VERW_CLEAR != 0
+                || verw_clears_with_microcode(report),
             serialize_lfence,
         }
     }
@@ -187,6 +190,37 @@ fn branch_restriction(report: CpuReport, barrier: PredictorBarrier) -> BranchRes
     } else {
         BranchRestriction::Missing
     }
+}
+
+/// AMD Zen 3 and 4 (family 0x19) never report `VERW_CLEAR`: their VERW
+/// clears buffers against TSA once the microcode reaches the patch level AMD
+/// lists for each CPUID signature (family, model and stepping).
+const TSA_MICROCODE: [(u32, u32); 16] = [
+    (0x00a0_0f11, 0x0a00_11d7),
+    (0x00a0_0f12, 0x0a00_123b),
+    (0x00a0_0f82, 0x0a00_820d),
+    (0x00a1_0f11, 0x0a10_114c),
+    (0x00a1_0f12, 0x0a10_124c),
+    (0x00a1_0f81, 0x0a10_8109),
+    (0x00a2_0f10, 0x0a20_102e),
+    (0x00a2_0f12, 0x0a20_1211),
+    (0x00a4_0f41, 0x0a40_4108),
+    (0x00a5_0f00, 0x0a50_0012),
+    (0x00a6_0f12, 0x0a60_120a),
+    (0x00a7_0f41, 0x0a70_4108),
+    (0x00a7_0f52, 0x0a70_5208),
+    (0x00a7_0f80, 0x0a70_8008),
+    (0x00a7_0fc0, 0x0a70_c008),
+    (0x00aa_0f02, 0x0aa0_0216),
+];
+/// The bits of CPUID leaf 1 EAX that give family, model and stepping.
+const SIGNATURE: u32 = 0x0fff_0fff;
+
+fn verw_clears_with_microcode(report: CpuReport) -> bool {
+    let signature = report.leaf_1_eax & SIGNATURE;
+    TSA_MICROCODE
+        .iter()
+        .any(|&(listed, patch)| listed == signature && report.microcode >= patch)
 }
 
 /// `value` if it is below `bound`, which may be at most `1 << 63`. A
@@ -488,6 +522,37 @@ mod tests {
             ..CpuReport::default()
         });
         assert_eq!(mitigations.predictor_barrier, PredictorBarrier::Missing);
+    }
+
+    #[test]
+    fn zen_3_and_4_clear_buffers_once_their_microcode_is_current() {
+        let milan = |microcode| {
+            Mitigations::for_cpu(CpuReport {
+                leaf_1_eax: 0x00a0_0f11,
+                microcode,
+                ..CpuReport::default()
+            })
+            .clear_buffers
+        };
+        assert!(!milan(0));
+        assert!(!milan(0x0a00_11d6));
+        assert!(milan(0x0a00_11d7));
+        assert!(
+            !Mitigations::for_cpu(CpuReport {
+                leaf_1_eax: 0x00a0_0f10,
+                microcode: u32::MAX,
+                ..CpuReport::default()
+            })
+            .clear_buffers
+        );
+        assert!(
+            !Mitigations::for_cpu(CpuReport {
+                leaf_1_eax: ZEN_5,
+                microcode: u32::MAX,
+                ..CpuReport::default()
+            })
+            .clear_buffers
+        );
     }
 
     #[test]
