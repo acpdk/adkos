@@ -139,7 +139,10 @@ fn either_broken_half_rejects_the_signature() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "SLH-DSA verification hashes too much for Miri's time limit")]
+#[cfg_attr(
+    miri,
+    ignore = "SLH-DSA verification hashes too much for Miri's time limit"
+)]
 fn slhdsa_matches_the_nist_vector() {
     let seed: &[u8; slhdsa::SEED] = include_bytes!("vectors/slhdsa_seed.bin");
     let public: &[u8; slhdsa::PUBLIC_KEY] = include_bytes!("vectors/slhdsa_public.bin");
