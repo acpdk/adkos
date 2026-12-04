@@ -37,7 +37,7 @@ or changed, and a level's calls keep working while the level is supported.
 ## On-disk and signed formats
 
 Every format carries its own number in its magic or domain string,
-independent of the release: `adkfs` format 5, the journal format 2,
+independent of the release: `adkfs` format 5 and its sealed variant, format 6, the journal format 2,
 `adkos-keys-1`, `adkos-boot-2`, `adkos-slot-1`, `adkos-program-1`. A format is
 named by that number alone. A change that an older reader would misread takes
 a new number; a reader accepts the current and the previous format and does

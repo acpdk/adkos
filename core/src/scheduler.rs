@@ -261,7 +261,7 @@ fn schedule(after: After) {
         None if matches!(after, After::Exit | After::Block(..)) => home,
         None => return,
     };
-    // SAFETY: interrupts are disabled, `current` is running here and `next` was taken off the queue, so no other CPU uses either.
+    // SAFETY: interrupts are disabled, `current` is running here and `next` was taken off the queue, so no other CPU uses either, and `next` keeps the kernel stack top its `enter_user` saved, or zero.
     unsafe {
         (*cpu).previous = current;
         (*cpu).after = if current == home { After::Keep } else { after };

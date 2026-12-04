@@ -12,10 +12,10 @@ code.
 - **Every week on `main`**, as a scheduled task. It attacks what changed
   since the previous run, then one of the
   [areas](#areas-for-the-weekly-rotation) in turn, so every area is attacked
-  at least once every nine weeks.
+  at least once every ten weeks.
 - **On every pull request that touches `core`, `kernel`, `boot`, the user
   runtime or services (`user`), or a library that parses untrusted input or
-  guards a secret** (`abi`, `ring`, `wire`, `proto`, `serve`, `fs`, `elf`,
+  guards a secret** (`abi`, `ring`, `wire`, `proto`, `serve`, `fs`, `gpt`, `elf`,
   `initrd`, `acpi`, `net`, `hid`, `shell`, `crypto`, `sign`, `keys`, `tpm`,
   `vault`), as part of the pull request audit. There it attacks the diff and
   everything the diff can reach.
@@ -119,5 +119,9 @@ can go elsewhere. If nothing broke, say so; that is a valid result.
    powerbox and the trusted confirmation (`users`, the shell).
 8. Network: the packet parsers, TCP state and the socket service
    (`libs/net`).
-9. Parsers of boot and device input: ELF, initrd, ACPI tables, USB HID
-   reports (`libs/elf`, `libs/initrd`, `libs/acpi`, `libs/hid`).
+9. Parsers of boot and device input: ELF, initrd, ACPI and GPT tables, USB HID
+   reports (`libs/elf`, `libs/initrd`, `libs/acpi`, `libs/hid`, `libs/gpt`).
+10. CPU mitigations: the choice per CPU, the work on every entry, exit and
+    address space switch, Spectre v1 masking and SMT siblings kept offline
+    (`kernel/src/speculation.rs`, `kernel/src/cores.rs`,
+    `core/src/arch/x86_64/speculation.rs` and `entry.rs`).

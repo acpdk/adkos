@@ -66,9 +66,13 @@ global_asm!(
     "push 0",
     ".endif",
     "push \\vector",
+    ".if \\vector == 8",
+    "jmp 20f",
+    ".else",
     "jmp 3f",
+    ".endif",
     ".endm",
-    ".section .text",
+    ".section .text.user_entry, \"ax\"",
     ".p2align 4",
     ".global adkos_exception_stubs",
     "adkos_exception_stubs:",
@@ -95,6 +99,8 @@ global_asm!(
     "exception_stub 30, 1",
     "exception_stub 31, 0",
     "3:",
+    super::trampoline::enter_from_user!("24"),
+    "20:",
     super::speculation::entry_barrier!("24"),
     "mov rdi, rsp",
     "and rsp, -16",
@@ -106,9 +112,10 @@ global_asm!(
 );
 
 global_asm!(
-    ".section .text",
+    ".section .text.user_entry, \"ax\"",
     ".global adkos_timer_stub",
     "adkos_timer_stub:",
+    super::trampoline::enter_from_user!("8"),
     super::speculation::entry_barrier!("8"),
     "push rax", "push rcx", "push rdx", "push rsi", "push rdi",
     "push r8", "push r9", "push r10", "push r11",
@@ -119,8 +126,7 @@ global_asm!(
     "call {tick}",
     "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rax",
-    super::speculation::exit_barrier!(),
-    "iretq",
+    super::trampoline::return_to_user!(),
     ".macro device_stub vector",
     ".p2align 4",
     "push rax",
@@ -134,6 +140,7 @@ global_asm!(
     "device_stub \\vector",
     ".endr",
     "4:",
+    super::trampoline::enter_from_user!("16"),
     super::speculation::entry_barrier!("16"),
     "push rcx", "push rdx", "push rsi", "push rdi",
     "push r8", "push r9", "push r10", "push r11",
@@ -144,8 +151,7 @@ global_asm!(
     "call {device}",
     "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rax",
-    super::speculation::exit_barrier!(),
-    "iretq",
+    super::trampoline::return_to_user!(),
     ".global adkos_spurious_stub",
     "adkos_spurious_stub:",
     super::speculation::exit_barrier!(),
@@ -202,6 +208,7 @@ extern "sysv64" fn device(vector: u32) {
     }
 }
 
+#[unsafe(link_section = ".bss.user_entry")]
 static mut TABLE: [[u64; 2]; 256] = [[0; 2]; 256];
 
 const fn gate(handler: u64, stack: u8, kind: u64) -> [u64; 2] {

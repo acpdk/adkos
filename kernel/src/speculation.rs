@@ -57,12 +57,19 @@ impl CpuReport {
     /// family when the base is 0xF.
     #[must_use]
     pub fn family(&self) -> u32 {
-        let base = (self.leaf_1_eax >> 8) & 0xf;
-        if base == 0xf {
-            base + ((self.leaf_1_eax >> 20) & 0xff)
-        } else {
-            base
-        }
+        family(self.leaf_1_eax)
+    }
+}
+
+/// The display family of CPUID leaf 1 EAX: the base family, plus the
+/// extended family when the base is 0xF.
+#[must_use]
+pub fn family(leaf_1_eax: u32) -> u32 {
+    let base = (leaf_1_eax >> 8) & 0xf;
+    if base == 0xf {
+        base + ((leaf_1_eax >> 20) & 0xff)
+    } else {
+        base
     }
 }
 

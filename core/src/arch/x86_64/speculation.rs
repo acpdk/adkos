@@ -7,7 +7,7 @@ use adkos_kernel::speculation::{
 };
 
 use super::gdt::KERNEL_DATA;
-use super::{EFER, read_msr, write_msr};
+use super::{AMD_VENDOR, EFER, INTEL_VENDOR, read_msr, write_msr};
 
 const SPEC_CTRL: u32 = 0x48;
 const PRED_CMD: u32 = 0x49;
@@ -17,10 +17,6 @@ const EFER_AUTOMATIC_IBRS: u64 = 1 << 21;
 const EXTENDED: u32 = 0x8000_0000;
 const DE_CFG: u32 = 0xc001_1029;
 const DE_CFG_LFENCE_SERIALIZE: u64 = 1 << 1;
-/// "Genu", the first four bytes of the vendor string in EBX of leaf 0.
-const INTEL_VENDOR: u32 = 0x756e_6547;
-/// "Auth", the first four bytes of the AMD vendor string.
-const AMD_VENDOR: u32 = 0x6874_7541;
 /// Leaf 1, ECX: set when running under a hypervisor.
 const HYPERVISOR: u32 = 1 << 31;
 /// AMD Zen 3 and 4, whose microcode is checked against TSA.
@@ -119,6 +115,7 @@ pub(super) use entry_barrier;
 /// branch history injection: five rounds of five taken branches between
 /// calls 64 bytes apart, ended by the LFENCE of `entry_barrier!`. It
 /// clobbers `rax` and `rcx`.
+#[unsafe(link_section = ".data.user_entry")]
 pub(super) static ENTRY_WORK: AtomicU8 = AtomicU8::new(0);
 
 global_asm!(
@@ -147,13 +144,17 @@ global_asm!(
     "ret",
 );
 
-/// `IA32_SPEC_CTRL` while the kernel runs and while user code runs.
+/// `IA32_SPEC_CTRL` while the kernel runs.
 pub(super) static KERNEL_SPEC_CTRL: AtomicU64 = AtomicU64::new(0);
+/// `IA32_SPEC_CTRL` while user code runs.
+#[unsafe(link_section = ".data.user_entry")]
 pub(super) static USER_SPEC_CTRL: AtomicU64 = AtomicU64::new(0);
 
 /// Read by `exit_barrier!`.
+#[unsafe(link_section = ".data.user_entry")]
 pub(super) static CLEAR_BUFFERS: AtomicBool = AtomicBool::new(false);
 /// The VERW operand: any valid, writable data selector.
+#[unsafe(link_section = ".data.user_entry")]
 pub(super) static DATA_SELECTOR: u16 = KERNEL_DATA;
 
 static BRANCH_RESTRICTION: AtomicU8 = AtomicU8::new(0);

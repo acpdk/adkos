@@ -195,8 +195,13 @@ out of the shell's own (16 and 32), returned when the program ends; a program
 that opens a channel of its own can lend at most what it holds. `do /net/tcp/<host>:<port> send <text>` sends a line to a TCP
 peer, by address or by name, and prints its answer. `get /net/dns/<name>`
 resolves a name through the DNS server the DHCP lease names, and `set /net/dns
-<address>:<port>` replaces that server. Under `/user`,
-`do /user/<name> create|unlock <password>` and `do /user/<name> lock` manage
-an encrypted user, and `set`/`get /user/<name>/<file>` write and read that
-user's sealed files (see [boot.md](boot.md#encrypted-users-and-the-tpm)). The
-other verbs and branches arrive as the services behind them exist.
+<address>:<port>` replaces that server.
+Under `/user`, `do /user/<name>` with `create <password>`, `unlock
+<password>`, `lock`, `password <old> <new>`, `recover <key> <new>` or `remove`
+manages an encrypted user, and `set` or `keep`, `get` and `rm` on
+`/user/<name>/<file>` write (in the "only while unlocked" or "after first
+unlock" class), read and erase that user's sealed files (see
+[boot.md](boot.md#encrypted-users-and-the-tpm)). `run <program> [number] with
+<path>` is the powerbox: the program can reach that one file and no other
+([boot.md](boot.md#sessions-the-powerbox-and-confirmations)). The other verbs
+and branches arrive as the services behind them exist.

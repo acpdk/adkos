@@ -30,8 +30,9 @@ Pieces that make this safe and fast:
   can only touch the buffers it was granted. Without an IOMMU (some boards),
   drivers still run isolated, but DMA isolation is weaker and the system says so.
   With one, a device handed to a driver that cannot be isolated keeps bus mastering off.
-- **Shared-memory queues**: drivers and clients talk through lock-free
-  submission and completion rings in shared memory, with batching. The kernel
+- **Shared-memory queues**: drivers and clients talk through submission
+  and completion rings in shared memory, with batching; nobody waits on a ring
+  (producers take a try-lock word and fail instead of waiting, see Known debt). The kernel
   is only involved to send notifications, not to copy data. This is the same
   pattern as virtio and io_uring, and it keeps throughput close to an in-kernel
   driver.
@@ -40,8 +41,11 @@ Pieces that make this safe and fast:
 - **Supervisor**: a user-space service starts every driver and service, watches
   them (crash, timeout, watchdog heartbeat, memory limit) and restarts them with
   backoff. A component that keeps failing is disabled and reported instead of
-  looping.
-- **State recovery**: on restart the supervisor resets the device (PCIe function
+  looping (planned). Today the kernel does a simpler job: when a driver or
+  service is killed, it turns off its device's bus mastering, drops its DMA
+  mappings and restarts it up to three times with the same handles, with no
+  timeout, heartbeat or backoff ([boot](boot.md#pci-and-disks)).
+- **State recovery** (planned): on restart the supervisor resets the device (PCIe function
   level reset, USB port reset), revokes the old handles and DMA mappings, and
   starts a clean driver. The class layer re-submits requests that were in flight
   (block reads and writes are idempotent; network packets may be retransmitted
@@ -79,7 +83,7 @@ system pauses the system until it restarts, instead of crashing it.
 - The loader is designed for A/B system images with automatic rollback: it boots the image marked good, tries a new one a limited number of times, and falls back when it does not confirm a healthy boot. Images are verified by signature before they run. (started: slots are GPT partitions whose attribute bits keep priority, tries and success, `files` confirms the slot it booted from, and the security floor rises only with a confirmed slot; see [boot](boot.md#base-slots-ab).) The full update design, for the base and for packages, is in [updates](updates.md).
 - Secure Boot, a chain of trust from firmware to every component, signed transactional updates and automatic recovery build on the signed, measured boot already in place.
 - `x86_64` first; then `aarch64`, first on QEMU `virt` and then on one board with a public reference manual (TI AM62x or NXP i.MX), and `riscv64`, after the four stages of the roadmap (roadmap item 25).
-- Architecture-specific code lives only under `core/arch/<arch>`.
+- In the kernel, architecture-specific code is meant to live only under `core/src/arch/<arch>`; today the KASAN, IOMMU and PCI code in `core`, `kernel/src/speculation.rs`, the loader and the user runtime's system call are also `x86_64`-only.
 
 ## Real hardware first
 
@@ -111,7 +115,7 @@ parts (processors, memory, buses, storage, displays, input, network, USB) and
 talks to each one through a class interface. Four layers, each depending only
 on the one below:
 
-1. **Architecture layer** (`core/arch/<arch>`): the only place with
+1. **Architecture layer** (`core/src/arch/<arch>`): the only place with
    CPU-specific code. It exposes one trait set for every architecture: CPU
    bring-up and per-CPU state, page tables, interrupt controller, timers,
    atomics and barriers, context switch, user entry and exit. Adding an
@@ -269,7 +273,7 @@ The system discovers what the machine has at boot and adapts to it:
   are drivers to measure them.
 
 Kernel concurrency rules: lock ordering enforced by types where possible, per-CPU
-data instead of shared data, lock-free rings on hot paths, and zero-copy between
+data instead of shared data, non-blocking rings on hot paths, and zero-copy between
 queues, drivers and user memory.
 
 ## Performance path
@@ -333,9 +337,11 @@ based IPC) are rejected, because they weaken isolation.
 The same base serves clusters, HPC and large models, building on
 [Using all available hardware](#using-all-available-hardware):
 
-1. **Lazy TLB invalidation**: no live process unmaps user pages yet, so there
-   is no cross-core shootdown. When unmapping arrives (heap return, zero-copy
-   messages), cores drop stale translations at their next switch, as LATR does,
+1. **Lazy TLB invalidation**: a process has one thread today, so when it
+   unmaps a page (freed heap, an expired mapping) its own CPU drops the
+   translation and any other CPU reloads the root before running that space;
+   no shootdown is needed. When processes run threads on several cores at once,
+   cores drop stale translations at their next switch, as LATR does,
    instead of an IPI to every core; with PCID only cores that ran the address
    space take part, and a freed frame is reused only after all of them have.
 2. **NUMA**: memory per node and node-aware scheduling with per-core kernel

@@ -31,6 +31,11 @@ programs, without changing the kernel.
 - **Verified where it matters.** The pieces that guard isolation (handle rights,
   rings, parsers) are checked with Kani proofs, fuzzing, Miri, Loom,
   sanitizers and mutation testing.
+- **Post-quantum only.** Every secret, signature and key exchange must stay
+  safe against a quantum computer: classical public-key cryptography may
+  appear only combined with a post-quantum scheme, and symmetric keys are 256
+  bits. Where hardware such as the TPM forces less, it is never the only
+  guard, and the gaps are listed as known debt.
 - **Solidity before features.** Every shortcut and fixed limit is recorded as
   known debt; critical entries are closed before new features are added, and
   the rest carry the stage of the roadmap that removes them.
@@ -112,7 +117,7 @@ adkos was built in public pull requests, each one ending with an audit:
 3. **Going public** (#70 to #79): the quality tools and CI tiers, this README
    and an open repository. The git history starts at #70; earlier work is in
    the [closed pull requests](https://github.com/adkosdev/adkos/pulls?q=is%3Apr+is%3Aclosed).
-4. **Hardening and the base** (#76 onwards): the known debt paid phase by
+4. **Hardening and the base** (#76 onwards, overlapping the end of step 3): the known debt paid phase by
    phase (quotas lent as capabilities, queued system calls, rings and lanes,
    large pages, IOMMU and KASLR), then the IDL that every system protocol is
    moving to.

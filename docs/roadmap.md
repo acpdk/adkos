@@ -17,11 +17,11 @@ after the four stages.
 - **Kernel core**: physical and virtual memory, frame allocator, 1 GiB pages for the physical window and 2 MiB pages for large heap allocations (with 2 MiB and 4 KiB pages as the fallback), exceptions, ACPI discovery, local APIC timer, SMP start-up, kernel heap, preemptive SMP scheduler, I/O APIC routing, MSI and MSI-X.
 - **Objects and user mode**: handles with audited rights that can be narrowed and given an expiry, revoked with their objects released and the mappings made through them closed when it passes, even while queued in a message, channels that move handles, blocking waits, system calls through a per-process submission and completion queue, quotas of pages, handles, messages and programs lent by the parent, memory pressure handles that wake a process or its parent as memory tightens, read-only file snapshots shared between readers through `map` in `files`, lanes (two shared-memory rings per client) for block and socket traffic, shared memory with reference-counted frames and multi-producer rings, user mode, position-independent ELF programs from the initrd with ASLR.
 - **Drivers in user space**: supervisor that restarts crashed drivers and stops their DMA while they are down; Intel VT-d with one DMA domain per driver across several remapping units, with endpoint and bridge scopes and requester IDs aliased by conventional PCI bridges, queued invalidation and interrupt remapping that checks each interrupt's source; AMD-Vi with one DMA domain per driver from the IVRS device ranges and one interrupt table per device; PCI enumeration; display, PS/2 and serial input, virtio block and net, NVMe, AHCI with MSI, xHCI with USB 2 hubs, a USB keyboard and bulk-only mass storage probing.
-- **Storage and network**: `adkfs` format 5 with a write-ahead journal, 64-bit block numbers, names up to 255 bytes, directories indexed by a hash trie, atomic `rename` (`mv`), replacing writes of any size spread over several transactions and swapped in atomically, a cache of 64 pages of 4 KiB, each filled with one disk request, and crash-safe removal of large files, and the `files` service, which programs can also write at an offset; Ethernet, ARP, IPv4, ICMP, UDP, DHCP, TCP, DNS and a socket service open to any program, with outgoing connections.
+- **Storage and network**: `adkfs` format 5 with a write-ahead journal, 64-bit block numbers, names up to 255 bytes, directories indexed by a hash trie, atomic `rename` (`mv`), replacing writes of any size spread over several transactions and swapped in atomically, a cache of 64 pages of 4 KiB, each filled with one disk request, and crash-safe removal of large files; sealed volumes (format 6), where every block is checked against a tree of keyed tags, for every encrypted volume; and the `files` service, which programs can also write at an offset; Ethernet, ARP, IPv4, ICMP, UDP, DHCP, TCP, DNS and a socket service open to any program, with outgoing connections.
 - **Verification**: Kani proofs for rings, parsers, handles and shared memory release, an exhaustive test of channel collection, fuzzing of system calls (with unreachable channels freed) and of the services guided by the IDL, property tests of `adkfs` with power loss, public API checks, Miri on the host tests of the kernel, the user runtime and the shared libraries including the cryptography at reduced sizes, a 96 % line coverage floor and mutation testing.
 - **Protocols**: the IDL in `idl/`, its stable wire format ([wire.md](wire.md)) with a 4080-byte body as an invariant, the runtime `libs/wire` and the generated `libs/proto`, used by most system protocols.
 - **Libraries**: a user library for writing programs.
-- **Security**: hybrid Ed25519 + ML-DSA-65 image signatures verified at boot, key rotation and revocation, measured boot, KASLR for the kernel image, physical window, heap, stacks and register pages, TPM through the FIFO and CRB interfaces, encrypted users bound to the TPM, disk encryption, password attempt limits, sessions, powerbox and trusted confirmation.
+- **Security**: hybrid Ed25519 + ML-DSA-65 image signatures verified at boot, key rotation and revocation, measured boot, KASLR for the kernel image, physical window, heap, stacks and register pages, TPM through the FIFO and CRB interfaces, with secrets unsealed through a salted, encrypted and authenticated session bound to the storage primary, encrypted users bound to the TPM, disk encryption, password attempt limits, a recovery key, protection classes, sessions, powerbox and trusted confirmation.
 
 ## Stage 1: real technical debt
 
@@ -63,6 +63,18 @@ The debt that puts the pillars at risk is closed before anything else is built.
    and given to one driver, ACS enabled where the ports offer it, ATS left off,
    and the frames of a domain that could not be cleared kept out of use; and
    device interrupts only through interrupt remapping.
+   (started: per CPU, enhanced IBRS, AMD automatic IBRS or IBRS set on each
+   entry; `BHI_DIS_S` or a software clear of branch history; IBPB on each
+   address space switch, and on each entry where Retbleed or SRSO need it;
+   VERW against MDS and TSA, with an AMD microcode check; system call numbers
+   and handle indices masked against Spectre v1; SMT siblings kept offline;
+   bus mastering only for a claimed device
+   inside a DMA domain; ATS never enabled; frames of a domain that could not
+   be cleared kept out of use; devices that may reach each other without the
+   IOMMU grouped, with DMA for only one of them; interrupt remapping when
+   every unit supports it. Pending: the transient execution, IOMMU limits and
+   interrupt remapping rows of Known debt, and a constant-time check in CI for every
+   primitive.)
 
 **Exit**: items 1 to 4 done; every entry in Known debt carries its class,
 reason and stage; no critical entry is open; `ci-fast` and `ci-full` pass and the nightly run is
