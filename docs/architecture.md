@@ -82,7 +82,7 @@ system pauses the system until it restarts, instead of crashing it.
 - Our own UEFI loader, written in Rust.
 - The loader is designed for A/B system images with automatic rollback: it boots the image marked good, tries a new one a limited number of times, and falls back when it does not confirm a healthy boot. Images are verified by signature before they run. (started: slots are GPT partitions whose attribute bits keep priority, tries and success, `files` confirms the slot it booted from, and the security floor rises only with a confirmed slot; see [boot](boot.md#base-slots-ab).) The full update design, for the base and for packages, is in [updates](updates.md).
 - Secure Boot, a chain of trust from firmware to every component, signed transactional updates and automatic recovery build on the signed, measured boot already in place.
-- `x86_64` first; then `aarch64`, first on QEMU `virt` and then on one board with a public reference manual (TI AM62x or NXP i.MX), and `riscv64`, after the four stages of the roadmap (roadmap item 25).
+- `x86_64` first; then `aarch64`, first on QEMU `virt` and then on one board with a public reference manual (TI AM62x or NXP i.MX), and `riscv64`, after the four stages of the roadmap (roadmap item 26).
 - In the kernel, architecture-specific code is meant to live only under `core/src/arch/<arch>`; today the KASAN, IOMMU and PCI code in `core`, `kernel/src/speculation.rs`, the loader and the user runtime's system call are also `x86_64`-only.
 
 ## Real hardware first
@@ -194,7 +194,7 @@ machines with an IOMMU, only through IDL device classes with quotas and
 restarts, signed, in the transparency log and rolled out in waves, and
 installed explicitly by the device owner
 ([capsules](capsules.md#drivers-as-capsules)). The order of this work is in
-the [roadmap](roadmap.md#roadmap), from item 14 in stage 3.
+the [roadmap](roadmap.md#roadmap), from item 15 in stage 3.
 
 ## Servers and virtual machines
 
@@ -323,7 +323,7 @@ after, and the simple path stays as the reference it must match.
 9. **Performance per watt for servers and AI**: a tickless kernel; deep idle
    states through `MWAIT` and ACPI `_CST`, and frequency that follows load
    through HWP or ACPI CPPC; work gathered on few CPUs so the rest sleep (roadmap
-   item 20); memory from the node near the CPU that uses it, from the ACPI SRAT;
+   item 21); memory from the node near the CPU that uses it, from the ACPI SRAT;
    NVMe and network queues per CPU that switch between interrupts and polling
    with load (step 7); isolated CPUs, with no interrupts or system work, for
    loads that need steady latency; and memory pinned for DMA straight to
@@ -359,4 +359,4 @@ The same base serves clusters, HPC and large models, building on
    maintenance cost.
 
 Items 1 to 4 build on the SMP base and go with the throughput work of stage 3
-(roadmap item 16); items 5 to 7 come on top of the base (roadmap item 22).
+(roadmap item 17); items 5 to 7 come on top of the base (roadmap item 23).

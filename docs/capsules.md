@@ -4,8 +4,8 @@ How everything above the base is built, started and confined: apps, desktops,
 services and drivers. This is a design: nothing here is built yet beyond what
 the [roadmap](roadmap.md#done) lists as done (handles with rights, quotas lent by
 the parent, the powerbox, the trusted confirmation, isolated drivers that
-restart). It covers the profile of roadmap item 10, the manifest and lifecycle
-of item 23, the compositor of item 24 and the device manager of item 14.
+restart). It covers the profile of roadmap item 10, the manifest of item
+14, the lifecycle of item 24, the compositor of item 25 and the device manager of item 15.
 
 adkos is a sealed base: one signed A/B image ([updates](updates.md)). Above it
 there are only **capsules**, and one signed **profile** decides which capsules
@@ -208,13 +208,13 @@ Nitpicker and Qubes the trusted screen that no program can imitate.
 
 These steps order only the capsule work. Step 1 and the profile belong to item
 10, in stage 2 of the [roadmap](roadmap.md#roadmap); the device manager is
-item 14, in stage 3; the rest comes on top of the base.
+item 15, in stage 3; the rest comes on top of the base.
 
 1. Manifest and profile schemas in `idl/`, and the owner key role that signs
    profiles (item 10).
 2. The session applies a profile's routes and quotas to test capsules.
 3. The `launch` protocol, with the shell as the first launcher.
-4. The compositor with surfaces and focus (item 24), and the kiosk boot
+4. The compositor with surfaces and focus (item 25), and the kiosk boot
    scenario in CI.
 5. A first driver shipped as a separate signed capsule, through the device
    manager.
