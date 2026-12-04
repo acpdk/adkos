@@ -182,9 +182,9 @@ ones.
 | `let <name> = <line>` | keep a value: text, a number with its unit, a record or a list of records |
 | `if <a> <op> <b> { } else { }` | the comparisons of `where` |
 | `for <name> in <pipeline> { }` | once per record of a list; the only loop |
-| `fn <name> <param>... { }` | a group of lines; it may call only functions defined before it |
+| `fn <name> <param>... { }` | a group of lines; it may call only functions defined before it, and its name is not a verb, filter, keyword or alias |
 | `try { } else { }` | the only way to go on after a failed line |
-| `exit <code>` | end with this code |
+| `exit <code>` | end with this code; `try` does not catch it |
 
 `$name` reads a value and `$name.field` one field of a record.
 
@@ -202,26 +202,33 @@ if $free < 100M {
 }
 ```
 
-- **Every script ends.** There is no `while`, no recursion and no `eval`, so
-  the number of steps is bounded by the text and the lists it reads. A loop
-  that must run forever is a service, not a script. A step budget and the
-  sizes of text and lists come from the process quota.
-- **A script is a program.** `run --cap /vol/data backup.ash /file/logs 7`
-  starts a new shell process holding only those handles, which runs the file.
-  A path not reached through them fails and is written to `/cap/audit`. A
-  script file needs a signature (`backup.ash.sig`) exactly like a program.
+- **Every script ends.** There is no `while`, no recursion and no `eval`, and
+  `watch` is refused, since its stream never ends. The number of steps is
+  bounded by the text and the lists it reads. A loop that must run forever is
+  a service, not a script. The process quota bounds the memory a script holds.
+- **A script is a program.** `run --cap /file/logs --cap /sys/mem --cap
+  /svc/cache clean.ash /file/logs 7` starts a new shell process holding only
+  those handles, which runs the file. An argument that names a path grants
+  nothing; only `--cap` does. A path not reached through a handle fails and is
+  written to `/cap/audit`.
+- **Signed.** A script runs only with a signature (`clean.ash.sig`) by the
+  device owner key that signs the [profile](capsules.md#profiles), not by a
+  program key, under its own domain string so that a script signature never
+  passes for a program's. The new shell checks it before it reads a line.
 - **Unattended.** A script never waits for a person: a destructive line
   without `--force` fails instead of asking, and it has no powerbox. `run
   --dry` passes `--dry` to every destructive line.
-- **Exit codes.** A failed line outside `try` stops the script with a non-zero
-  code and that line's error; the caller sees `exited code=N`, as for a
-  program.
+- **Exit codes.** A failed line outside `try` stops the script with code 1 and
+  that line's error; the caller sees `exited code=N`, as for a program.
 - **Logged.** Each run writes its start, end, code and stopping error to
-  `/sys/log` under the script's name; `do /sys/log add <text>` adds a line.
+  `/sys/log` under the script's name. The script may add its own lines with
+  `do /sys/log add <text>`, the one handle it gets without `--cap`.
 - **Scheduled.** A scheduled script is an object under `/svc`, declared in the
-  signed profile or created with `new /svc/backup script=backup.ash every=1d
-  at=03:00 cap=/vol/data`. It has fixed handles, a time limit and the fields
-  `last`, `code` and `next`. Two runs of one task never overlap, and a run
+  signed profile or created with `new /svc/clean script=clean.ash every=1d
+  at=03:00 cap=/file/logs`. Its handles are fixed when it is created: the
+  person confirms them on the trusted path, as for `run --cap`. It has a time
+  limit and the fields `last`, `code` and `next`. A run still going when the
+  next is due makes that next run skip, with a line in `/sys/log`, and a run
   missed while the machine was off happens once at boot.
 
 ## Examples

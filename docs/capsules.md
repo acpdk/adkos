@@ -55,6 +55,8 @@ system above the base, the same format on a server, a laptop and a kiosk.
 since services started at boot are not bounded yet). A profile may also bind
   memory to a NUMA node and grant isolated cores, which are capabilities like
   any other ([performance path](architecture.md#performance-path)).
+- **Tasks**: scheduled [scripts](shell.md#scripts), each with its handles,
+  period and time limit.
 - **Publishers**: the keys accepted for third-party capsules beyond the
   system's sources.
 - **Policy**: powerbox (open, a fixed list or none), updates (update channel and
