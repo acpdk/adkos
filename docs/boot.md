@@ -775,6 +775,24 @@ session is such a layer, against probes on the bus, and not what keeps the
 disk safe. That guarantee is to come from a disk key that needs both the TPM
 and a factor from the user.
 
+Volume key slots (`libs/vault`, `volume`, not yet used by `files`): a header
+lists up to eight slots, each wrapping the same 512-bit volume key under one
+factor, so factors can be added or removed without encrypting the volume
+again. A slot is a kind, a version, a length and its payload; the kinds are a
+PIN with the TPM secret, a PIN on a machine without a TPM and the recovery
+code (which works without the TPM), and two reserved for later, a network key
+combined with the TPM secret and an escrow to an organization's key. No kind
+opens with the TPM alone, PINs need eight characters with letters and digits,
+and each factor goes through Argon2id outside the TPM, so a TPM whose attempt
+limit is bypassed still leaves an offline search. Kinds fix their algorithms
+in code and the caller gives the Argon2id cost, so the header names no
+parameter an attacker could weaken, and an HMAC-SHA512 under a key derived
+from the volume key covers the whole header: a changed, added or removed slot
+opens nothing. An older header of the same volume still verifies, so removing
+a slot does not revoke a factor from someone who kept a copy of that header;
+only a new volume key does. Slots of an unknown kind or version are skipped,
+so a later kind, such as one for a post-quantum TPM, needs no new format.
+
 `files` asks `users` for the volume key before mounting, with one call of the
 `volume` protocol of `idl/volume.adl` (`none`, `new` or `open`, then
 `advance` after an `open` with a TPM, below):
