@@ -526,10 +526,15 @@ impl Screen {
         (depth == 255 && pixels.len() == width * height * 3).then_some(Self { width, pixels })
     }
 
-    pub fn lit(&self, x: usize, y: usize) -> bool {
-        self.pixels
-            .get((y * self.width + x) * 3..(y * self.width + x + 1) * 3)
-            .is_some_and(|pixel| pixel.iter().any(|&channel| channel > 0x80))
+    /// The color of pixel `x`, `y` as `0xRRGGBB`, if the screen has it.
+    pub fn rgb(&self, x: usize, y: usize) -> Option<u32> {
+        let start = (y * self.width + x) * 3;
+        let pixel = self.pixels.get(start..start + 3)?;
+        Some(
+            pixel
+                .iter()
+                .fold(0, |rgb, &channel| rgb << 8 | u32::from(channel)),
+        )
     }
 }
 

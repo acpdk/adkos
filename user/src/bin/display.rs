@@ -3,7 +3,8 @@
 #![forbid(unsafe_code)]
 
 use adkos_console::{
-    BACKGROUND, CURSOR, Cell, Grid, HEIGHT, MAX_COLUMNS, MAX_ROWS, PALETTE, Screen, WIDTH, lit,
+    BACKGROUND, CURSOR, Cell, Grid, HEIGHT, LEVELS, MARGIN, MAX_COLUMNS, MAX_ROWS, PALETTE, Screen,
+    WIDTH, coverage, mix,
 };
 use adkos_user::screen::{Request, SINCE, TextRequest};
 use adkos_user::{Framebuffer, MAX_MESSAGE, display, protocol, write};
@@ -28,37 +29,53 @@ fn color(framebuffer: &Framebuffer, x: usize) -> u32 {
     pixel(framebuffer, BARS[x * BARS.len() / framebuffer.width])
 }
 
+/// The grid drawn on a framebuffer: cells `scale` times the glyph size,
+/// inside a margin of [`MARGIN`] times `scale` pixels.
 struct Cells<'a> {
     framebuffer: &'a mut Framebuffer,
     scale: usize,
+    rows: usize,
+}
+
+impl Cells<'_> {
+    fn margin(&self) -> usize {
+        MARGIN * self.scale
+    }
 }
 
 impl Screen for Cells<'_> {
     fn draw(&mut self, column: usize, row: usize, cell: Cell, cursor: bool) {
-        let ink = PALETTE[usize::from(cell.color) % PALETTE.len()];
-        let (ink, paper) = if cursor {
-            (BACKGROUND, CURSOR)
-        } else {
-            (ink, BACKGROUND)
-        };
-        let (ink, paper) = (pixel(self.framebuffer, ink), pixel(self.framebuffer, paper));
+        let ink = PALETTE[usize::from(cell.ink) % PALETTE.len()];
+        let paper = cell.paper.map_or(BACKGROUND, |paper| {
+            PALETTE[usize::from(paper) % PALETTE.len()]
+        });
+        let mut shades = [0; LEVELS as usize + 1];
+        for (level, shade) in (0..=LEVELS).zip(&mut shades) {
+            *shade = pixel(self.framebuffer, mix(paper, ink, level));
+        }
+        let bar = pixel(self.framebuffer, CURSOR);
         let (width, height) = (WIDTH * self.scale, HEIGHT * self.scale);
+        let left = self.margin() + column * width;
+        let top = self.margin() + row * height;
         for y in 0..height {
             for x in 0..width {
-                let color = if lit(cell.byte, self.scale, x, y) {
-                    ink
+                let shade = shades[usize::from(coverage(cell.glyph, self.scale, x, y))];
+                let color = if cursor && x < 2 * self.scale {
+                    bar
                 } else {
-                    paper
+                    shade
                 };
-                self.framebuffer
-                    .set(column * width + x, row * height + y, color);
+                self.framebuffer.set(left + x, top + y, color);
             }
         }
     }
 
     fn scroll(&mut self) {
         let paper = pixel(self.framebuffer, BACKGROUND);
-        self.framebuffer.scroll(HEIGHT * self.scale, paper);
+        let height = HEIGHT * self.scale;
+        let top = self.margin();
+        self.framebuffer
+            .scroll(top..top + self.rows * height, height, paper);
     }
 }
 
@@ -80,10 +97,12 @@ fn main(_: u64) -> u64 {
         return 2;
     }
     let scale = scale(&framebuffer);
+    let inside = |size: usize| size.saturating_sub(2 * MARGIN * scale);
     let mut grid = Grid::new(
-        framebuffer.width / (WIDTH * scale),
-        framebuffer.height / (HEIGHT * scale),
+        inside(framebuffer.width) / (WIDTH * scale),
+        inside(framebuffer.height) / (HEIGHT * scale),
     );
+    let (_, rows) = grid.size();
     let paper = pixel(&framebuffer, BACKGROUND);
     for y in 0..framebuffer.height {
         for x in 0..framebuffer.width {
@@ -95,6 +114,7 @@ fn main(_: u64) -> u64 {
         &mut Cells {
             framebuffer: &mut framebuffer,
             scale,
+            rows,
         },
     );
     let mut line = [0; 96];
@@ -117,6 +137,7 @@ fn main(_: u64) -> u64 {
             let mut cells = Cells {
                 framebuffer: &mut framebuffer,
                 scale,
+                rows,
             };
             grid.write(data.0, &mut cells);
         }
@@ -126,7 +147,8 @@ fn main(_: u64) -> u64 {
 /// 2 when the glyphs drawn at their size would make a grid larger than
 /// [`MAX_COLUMNS`] by [`MAX_ROWS`] cells, 1 otherwise.
 fn scale(framebuffer: &Framebuffer) -> usize {
-    let large = framebuffer.width > WIDTH * MAX_COLUMNS || framebuffer.height > HEIGHT * MAX_ROWS;
+    let large = framebuffer.width > WIDTH * MAX_COLUMNS + 2 * MARGIN
+        || framebuffer.height > HEIGHT * MAX_ROWS + 2 * MARGIN;
     if large { 2 } else { 1 }
 }
 
@@ -152,6 +174,8 @@ fn report(framebuffer: &Framebuffer, grid: &Grid, scale: usize, line: &mut [u8])
     decimal(rows, &mut push);
     push(b" scale=");
     decimal(scale, &mut push);
+    push(b" margin=");
+    decimal(MARGIN * scale, &mut push);
     len
 }
 

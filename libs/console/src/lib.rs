@@ -1,8 +1,9 @@
-//! A text terminal: a grid of colored cells, written with bytes and a small
-//! subset of the VT (ANSI) escape sequences, the same that a serial terminal
-//! understands.
+//! A text terminal: a grid of colored cells, written with UTF-8 text and a
+//! small subset of the VT (ANSI) escape sequences, the same that a serial
+//! terminal understands.
 //!
-//! - Text: printable ASCII; other bytes are drawn as `?`.
+//! - Text: UTF-8; a character the font lacks, or a broken sequence, is drawn
+//!   as `?`.
 //! - `\n` starts the next row, `\r` goes back to the first column and
 //!   backspace (8) moves the cursor one cell left without erasing.
 //! - `ESC [ n C` and `ESC [ n D` move the cursor `n` cells right and left
@@ -11,8 +12,10 @@
 //!   line longer than a row.
 //! - `ESC [ K` erases from the cursor to the end of the row, `ESC [ 2 J`
 //!   clears the screen and `ESC [ H` moves the cursor to the top left.
-//! - `ESC [ ... m` picks the color of the text that follows: 0 and 39 the
-//!   default, 30 to 37 and 90 to 97 the sixteen colors of [`PALETTE`].
+//! - `ESC [ ... m` picks the colors of the text that follows: 30 to 37 and
+//!   90 to 97 the ink, 40 to 47 and 100 to 107 the paper behind it, from the
+//!   sixteen colors of [`PALETTE`]; 39 and 49 return to the default ink and
+//!   paper, and 0 to both.
 //!
 //! Other sequences, private ones such as `ESC [ ? 25 h` among them, are read
 //! and ignored.
@@ -25,19 +28,24 @@ mod font;
 pub use editor::{Editor, HISTORY, MAX_LINE};
 
 /// The width of a glyph in pixels.
-pub const WIDTH: usize = 12;
+pub const WIDTH: usize = 10;
 /// The height of a glyph in pixels.
-pub const HEIGHT: usize = 24;
+pub const HEIGHT: usize = 22;
+/// The levels of coverage of a glyph's pixel, from 0 (paper) to `LEVELS`
+/// (ink).
+pub const LEVELS: u8 = 15;
+/// The empty space around the grid, in pixels at scale 1.
+pub const MARGIN: usize = 24;
 pub const MAX_COLUMNS: usize = 160;
 pub const MAX_ROWS: usize = 64;
 
 /// The color behind the text, as `0xRRGGBB`.
 pub const BACKGROUND: u32 = 0x0010_151d;
-/// The color of the cursor, a block that shows the text in [`BACKGROUND`].
-pub const CURSOR: u32 = 0x00e0_a548;
-/// The text colors, as `0xRRGGBB`: entries 0 to 7 are chosen by the codes 30
-/// to 37 (black, red, green, yellow, blue, magenta, cyan and white) and
-/// entries 8 to 15 by the bright codes 90 to 97.
+/// The color of the cursor, a bar at the left of its cell.
+pub const CURSOR: u32 = 0x004d_b6a2;
+/// The colors, as `0xRRGGBB`: entries 0 to 7 are chosen by the codes 30 to
+/// 37 and 40 to 47 (black, red, green, yellow, blue, magenta, cyan and
+/// white) and entries 8 to 15 by the bright codes 90 to 97 and 100 to 107.
 pub const PALETTE: [u32; 16] = [
     0x000b_0f15,
     0x00ee_7a70,
@@ -48,12 +56,12 @@ pub const PALETTE: [u32; 16] = [
     0x004d_b6a2,
     0x0093_a0b2,
     0x005e_6a7c,
-    0x00ee_7a70,
-    0x00a3_c267,
-    0x00e0_a548,
-    0x0072_a9da,
-    0x00cf_86c0,
-    0x004d_b6a2,
+    0x003a_1b19,
+    0x0016_322e,
+    0x0033_270f,
+    0x0017_1e28,
+    0x0026_3040,
+    0x0013_4a42,
     0x00e6_ebf0,
 ];
 /// The entry of [`PALETTE`] for text with no color chosen.
@@ -62,38 +70,57 @@ pub const DEFAULT: u8 = 15;
 const BACKSPACE: u8 = 0x08;
 const ESCAPE: u8 = 0x1b;
 const MAX_VALUES: usize = 4;
+const NO_PAPER: u8 = u8::MAX;
 
-/// The rows of the glyph of `byte` in the font of `font.rs`; `?` for a byte
-/// that is not printable ASCII.
+/// The glyph that draws `character`: its place in the font, or that of `?`
+/// when the font lacks it.
 #[must_use]
-pub fn glyph(byte: u8) -> [u16; HEIGHT] {
-    let index = if (b' '..=b'~').contains(&byte) {
-        byte
-    } else {
-        b'?'
-    };
-    font::GLYPHS[usize::from(index - b' ')]
+pub fn glyph(character: char) -> u8 {
+    let found = font::GLYPHS.binary_search_by_key(&character, |&(drawn, _)| drawn);
+    let fallback = || font::GLYPHS.binary_search_by_key(&'?', |&(drawn, _)| drawn);
+    let index = found.or_else(|_| fallback()).unwrap_or_default();
+    u8::try_from(index).unwrap_or_default()
 }
 
-/// Whether pixel `x`, `y` of the glyph of `byte`, drawn `scale` times as
-/// large, is set.
+/// How much pixel `x`, `y` of `glyph`, drawn `scale` times as large, is
+/// covered: 0 for none, up to [`LEVELS`] for all of it.
 #[must_use]
-pub fn lit(byte: u8, scale: usize, x: usize, y: usize) -> bool {
-    glyph(byte)[y / scale % HEIGHT] >> (x / scale % WIDTH) & 1 == 1
+pub fn coverage(glyph: u8, scale: usize, x: usize, y: usize) -> u8 {
+    let (_, bytes) = font::GLYPHS[usize::from(glyph) % font::GLYPHS.len()];
+    let pixel = y / scale % HEIGHT * WIDTH + x / scale % WIDTH;
+    bytes[pixel / 2] >> (pixel % 2 * 4) & LEVELS
 }
 
-/// One character on the grid and the entry of [`PALETTE`] it is drawn in.
+/// The color, as `0xRRGGBB`, of a pixel `coverage` parts in [`LEVELS`]
+/// covered by `ink` over `paper`.
+#[must_use]
+pub fn mix(paper: u32, ink: u32, coverage: u8) -> u32 {
+    let covered = coverage.min(LEVELS);
+    let (covered, bare) = (u32::from(covered), u32::from(LEVELS - covered));
+    [16, 8, 0].iter().fold(0, |color, shift| {
+        let (paper, ink) = (paper >> shift & 0xff, ink >> shift & 0xff);
+        let channel = (paper * bare + ink * covered) / u32::from(LEVELS);
+        color | channel << shift
+    })
+}
+
+/// One character on the grid: its glyph, the entry of [`PALETTE`] it is
+/// drawn in, and the entry behind it, if any.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cell {
-    pub byte: u8,
-    pub color: u8,
+    pub glyph: u8,
+    pub ink: u8,
+    pub paper: Option<u8>,
 }
 
 impl Cell {
-    const BLANK: Self = Self {
-        byte: b' ',
-        color: DEFAULT,
-    };
+    fn blank() -> Self {
+        Self {
+            glyph: glyph(' '),
+            ink: DEFAULT,
+            paper: None,
+        }
+    }
 }
 
 /// Where a [`Grid`] draws.
@@ -147,12 +174,22 @@ enum State {
 pub struct Grid {
     columns: usize,
     rows: usize,
-    bytes: [u8; MAX_COLUMNS * MAX_ROWS],
-    colors: [u8; MAX_COLUMNS * MAX_ROWS],
+    glyphs: [u8; MAX_COLUMNS * MAX_ROWS],
+    inks: [u8; MAX_COLUMNS * MAX_ROWS],
+    papers: [u8; MAX_COLUMNS * MAX_ROWS],
     column: usize,
     row: usize,
-    color: u8,
+    ink: u8,
+    paper: Option<u8>,
     state: State,
+    character: Utf8,
+}
+
+/// A UTF-8 character read so far: its bits and how many bytes it still needs.
+#[derive(Clone, Copy, Debug, Default)]
+struct Utf8 {
+    bits: u32,
+    needed: u8,
 }
 
 impl Grid {
@@ -161,12 +198,15 @@ impl Grid {
         Self {
             columns: columns.clamp(1, MAX_COLUMNS),
             rows: rows.clamp(1, MAX_ROWS),
-            bytes: [b' '; MAX_COLUMNS * MAX_ROWS],
-            colors: [DEFAULT; MAX_COLUMNS * MAX_ROWS],
+            glyphs: [glyph(' '); MAX_COLUMNS * MAX_ROWS],
+            inks: [DEFAULT; MAX_COLUMNS * MAX_ROWS],
+            papers: [NO_PAPER; MAX_COLUMNS * MAX_ROWS],
             column: 0,
             row: 0,
-            color: DEFAULT,
+            ink: DEFAULT,
+            paper: None,
             state: State::Text,
+            character: Utf8::default(),
         }
     }
 
@@ -177,14 +217,16 @@ impl Grid {
 
     fn at(&self, index: usize) -> Cell {
         Cell {
-            byte: self.bytes[index],
-            color: self.colors[index],
+            glyph: self.glyphs[index],
+            ink: self.inks[index],
+            paper: Some(self.papers[index]).filter(|&paper| paper != NO_PAPER),
         }
     }
 
     fn set(&mut self, index: usize, cell: Cell) {
-        self.bytes[index] = cell.byte;
-        self.colors[index] = cell.color;
+        self.glyphs[index] = cell.glyph;
+        self.inks[index] = cell.ink;
+        self.papers[index] = cell.paper.unwrap_or(NO_PAPER);
     }
 
     /// Writes `bytes` at the cursor and draws what changed on `screen`.
@@ -207,12 +249,49 @@ impl Grid {
     }
 
     fn text(&mut self, byte: u8, screen: &mut impl Screen) {
+        if byte >= 0x80 {
+            return self.utf8(byte, screen);
+        }
+        if self.character.needed > 0 {
+            self.character.needed = 0;
+            self.put('?', screen);
+        }
         match byte {
             b'\n' => self.newline(screen),
             b'\r' => self.column = 0,
             BACKSPACE => self.left(1),
             ESCAPE => self.state = State::Escape,
-            _ => self.put(byte, screen),
+            _ => self.put(char::from(byte), screen),
+        }
+    }
+
+    fn utf8(&mut self, byte: u8, screen: &mut impl Screen) {
+        let Utf8 { bits, needed } = self.character;
+        self.character = match (needed, byte) {
+            (0, 0xc2..=0xdf) => Utf8 {
+                bits: u32::from(byte & 0x1f),
+                needed: 1,
+            },
+            (0, 0xe0..=0xef) => Utf8 {
+                bits: u32::from(byte & 0x0f),
+                needed: 2,
+            },
+            (0, 0xf0..=0xf4) => Utf8 {
+                bits: u32::from(byte & 0x07),
+                needed: 3,
+            },
+            (1.., 0x80..=0xbf) => Utf8 {
+                bits: bits << 6 | u32::from(byte & 0x3f),
+                needed: needed - 1,
+            },
+            _ => {
+                self.character = Utf8::default();
+                return self.put('?', screen);
+            }
+        };
+        if self.character.needed == 0 {
+            let character = char::from_u32(self.character.bits).unwrap_or('?');
+            self.put(character, screen);
         }
     }
 
@@ -243,21 +322,27 @@ impl Grid {
     }
 
     fn style(&mut self, code: u16) {
-        self.color = match code {
-            0 | 39 => DEFAULT,
-            30..=37 => u8::try_from(code - 30).unwrap_or(DEFAULT),
-            90..=97 => u8::try_from(code - 90 + 8).unwrap_or(DEFAULT),
-            _ => self.color,
-        };
+        let color = |first: u16| u8::try_from(code - first).ok();
+        match code {
+            0 => (self.ink, self.paper) = (DEFAULT, None),
+            39 => self.ink = DEFAULT,
+            49 => self.paper = None,
+            30..=37 => self.ink = color(30).unwrap_or(DEFAULT),
+            90..=97 => self.ink = color(82).unwrap_or(DEFAULT),
+            40..=47 => self.paper = color(40),
+            100..=107 => self.paper = color(92),
+            _ => {}
+        }
     }
 
-    fn put(&mut self, byte: u8, screen: &mut impl Screen) {
+    fn put(&mut self, character: char, screen: &mut impl Screen) {
         if self.column == self.columns {
             self.newline(screen);
         }
         let cell = Cell {
-            byte,
-            color: self.color,
+            glyph: glyph(character),
+            ink: self.ink,
+            paper: self.paper,
         };
         self.set(self.row * self.columns + self.column, cell);
         screen.draw(self.column, self.row, cell, false);
@@ -285,8 +370,8 @@ impl Grid {
 
     fn erase_row(&mut self, screen: &mut impl Screen) {
         for column in self.column..self.columns {
-            self.set(self.row * self.columns + column, Cell::BLANK);
-            screen.draw(column, self.row, Cell::BLANK, false);
+            self.set(self.row * self.columns + column, Cell::blank());
+            screen.draw(column, self.row, Cell::blank(), false);
         }
     }
 
@@ -312,10 +397,12 @@ impl Grid {
             return;
         }
         let (all, last) = (self.columns * self.rows, self.columns * (self.rows - 1));
-        self.bytes.copy_within(self.columns..all, 0);
-        self.colors.copy_within(self.columns..all, 0);
-        self.bytes[last..all].fill(b' ');
-        self.colors[last..all].fill(DEFAULT);
+        self.glyphs.copy_within(self.columns..all, 0);
+        self.inks.copy_within(self.columns..all, 0);
+        self.papers.copy_within(self.columns..all, 0);
+        self.glyphs[last..all].fill(glyph(' '));
+        self.inks[last..all].fill(DEFAULT);
+        self.papers[last..all].fill(NO_PAPER);
         screen.scroll();
     }
 }

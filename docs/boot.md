@@ -502,22 +502,31 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
 - **Text on screen.** After its self-test, `display` paints the framebuffer
   in the terminal's background color and becomes the text terminal: it
   receives text over a one-way channel (the `screen` protocol,
-  `idl/screen.adl`) and draws it with the 12x24 adkos terminal font
-  (`libs/console`; 85x32 cells at 1024x768, scaled 2x when the screen would
-  hold more than 160x64), wrapping long lines and scrolling. The text may carry
-  the small set of VT escape sequences that `libs/console` documents: colors,
-  cursor moves along the line, erasing the rest of a row and clearing the
-  screen. The cursor is a block in the accent color. The colors are those of
-  the project's site: text `#E6EBF0` on `#10151D`, amber `#E0A548`, red
-  `#EE7A70`. Scrolling moves the pixels up one text row in a single copy and
-  paints the last row, instead of redrawing glyphs. The shell sends every
+  `idl/screen.adl`) and draws it with the adkos terminal font
+  (`libs/console`: 10x22 pixels from IBM Plex Mono, with 16 levels of
+  antialiasing), inside a margin of 24 pixels (97x32 cells at 1024x768, and
+  everything scaled 2x when the screen would hold more than 160x64 cells),
+  wrapping long lines and scrolling. The text is UTF-8 and may carry the
+  small set of VT escape sequences that `libs/console` documents: ink and
+  paper colors, cursor moves along the line, erasing the rest of a row and
+  clearing the screen. A character the font lacks is drawn as `?`.
+  Scrolling moves the pixels of the text area up one row in a single copy
+  and paints the last row, instead of redrawing glyphs.
+
+  The look is the terminal's only theme, dark and drawn from the project's
+  site, with square shapes and no rounded corners: text `#E6EBF0` on
+  `#10151D`, the cursor a thin teal bar (`#4DB6A2`), amber `#E0A548` for
+  the prompt and red `#EE7A70` for errors. The sixteen colors are listed
+  in `adkos_console::PALETTE`; the dark entries 9 to 14 are meant as
+  paper, the background of a highlighted block. The shell sends every
   line it prints to the screen as well as to the serial port. It echoes
   what is typed as it is typed, with the line editor of `libs/console`:
   backspace, delete, the arrows to move and to go through the last 32 lines,
   home and end. Secrets typed at a prompt are not echoed and not kept.
 
 The boot scenarios take a QEMU screen dump after the shell session and compare
-every pixel of the lines it printed that are still on screen with the font.
+every pixel of the lines it printed that are still on screen with the font:
+a pixel the font covers must differ from the background, and the others not.
 
 **Legacy interrupts.** The kernel keeps the MADT's I/O APICs and its ISA
 overrides (the line's global interrupt and its polarity and trigger). It
