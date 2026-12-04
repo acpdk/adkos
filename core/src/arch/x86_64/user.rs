@@ -190,19 +190,59 @@ impl AddressSpace {
         }
     }
 
-    /// Copies the top-level entries that cover `address..end` from the root to
-    /// the user root, after one was added or before a removed one's table is
-    /// freed.
-    fn mirror(&self, address: u64, end: u64) {
-        if self.user_root == 0 || end <= address {
-            return;
-        }
-        let slots = (address >> 39) as usize..=((end - 1) >> 39) as usize;
-        // SAFETY: both roots belong to this space and are mapped through the physical window; user addresses select lower-half slots.
+    /// The entries of the root and of the user root below the kernel half;
+    /// the second is empty without page table isolation.
+    fn lower_halves(&mut self) -> (&mut [u64], &mut [u64]) {
+        let user = if self.user_root == 0 {
+            0
+        } else {
+            LOWER_HALF_ENTRIES
+        };
+        // SAFETY: both roots are distinct frames of this space, borrowed through `self` and mapped through the physical window; a missing user root is read as an empty slice.
         unsafe {
-            let (user, root) = (&mut *table(self.user_root), &*table(self.root));
-            user[slots.clone()].copy_from_slice(&root[slots]);
+            (
+                core::slice::from_raw_parts_mut(table(self.root).cast(), LOWER_HALF_ENTRIES),
+                core::slice::from_raw_parts_mut(table(self.user_root).cast(), user),
+            )
         }
+    }
+
+    /// Copies the top-level entry that covers `address` from the root to the
+    /// user root. `grow`, the only walk that adds tables, calls it after each
+    /// walk, and `prune`, the only one that removes them, after each removal
+    /// and before the table is freed.
+    fn mirror(&mut self, address: u64) {
+        let slot = (address >> 39) as usize;
+        let (root, user) = self.lower_halves();
+        if let (Some(&entry), Some(copy)) = (root.get(slot), user.get_mut(slot)) {
+            *copy = entry;
+        }
+    }
+
+    /// The top-level entries in use below the kernel half, or `None` if the
+    /// user root differs from the root there.
+    pub fn top_entries(&mut self) -> Option<usize> {
+        let (root, user) = self.lower_halves();
+        (user.is_empty() || user == root).then(|| root.iter().filter(|&&entry| entry != 0).count())
+    }
+
+    /// The entry at `depth` that maps `address`, creating the tables above it
+    /// and copying the top-level entry to the user root.
+    fn grow(
+        &mut self,
+        address: u64,
+        depth: u32,
+        mut allocate: impl FnMut() -> Option<u64>,
+    ) -> Option<*mut u64> {
+        let mut allocated = 0;
+        let entry = table_entry(self.root, address, depth, true, || {
+            let table = allocate()?;
+            allocated += 1;
+            Some(table)
+        });
+        self.allocated += allocated;
+        self.mirror(address);
+        entry
     }
 
     /// Frames this space holds: page tables and the pages it owns.
@@ -224,22 +264,13 @@ impl AddressSpace {
         if address >= USER_END || !address.is_multiple_of(PAGE) {
             return None;
         }
-        let mut allocated = 0;
-        let mut counted = || {
-            let frame = allocate()?;
-            allocated += 1;
-            Some(frame)
-        };
-        let entry = leaf(self.root, address, true, &mut counted);
-        self.mirror(address, address + PAGE);
-        let frame = entry.and_then(|entry| {
-            // SAFETY: `leaf` returns a valid entry of this space's page tables.
-            (unsafe { *entry } & PRESENT == 0)
-                .then(&mut counted)
-                .flatten()
-        });
-        self.allocated += allocated;
-        let (entry, frame) = (entry?, frame?);
+        let entry = self.grow(address, 0, &mut allocate)?;
+        // SAFETY: `grow` returns a valid entry of this space's page tables.
+        if unsafe { *entry } & PRESENT != 0 {
+            return None;
+        }
+        let frame = allocate()?;
+        self.allocated += 1;
         let writable = if writable { WRITABLE } else { 0 };
         let flags = writable | if executable { 0 } else { NO_EXECUTE };
         // SAFETY: the frame is fresh and owned by this space, mapped through the physical window.
@@ -256,7 +287,7 @@ impl AddressSpace {
         &mut self,
         address: u64,
         physical: u64,
-        mut allocate: impl FnMut() -> Option<u64>,
+        allocate: impl FnMut() -> Option<u64>,
     ) -> bool {
         let fits = address
             .checked_add(LARGE)
@@ -266,15 +297,7 @@ impl AddressSpace {
         if !fits || !self.free(address, address + LARGE) {
             return false;
         }
-        let mut allocated = 0;
-        let entry = table_entry(self.root, address, 1, true, || {
-            let table = allocate()?;
-            allocated += 1;
-            Some(table)
-        });
-        self.allocated += allocated;
-        self.mirror(address, address + LARGE);
-        let Some(entry) = entry else {
+        let Some(entry) = self.grow(address, 1, allocate) else {
             return false;
         };
         // SAFETY: `entry` belongs to this space's page tables; the frames were handed to this space and are cleared through the physical window before the entry makes them reachable.
@@ -479,7 +502,7 @@ impl AddressSpace {
                 return;
             };
             // SAFETY: the entry belongs to the loaded space; a table it points to is mapped through the physical window, and an empty one is unlinked and its cached walks dropped by `invlpg` before its frame is freed.
-            unsafe {
+            let child = unsafe {
                 if *entry == 0 {
                     continue;
                 }
@@ -491,11 +514,10 @@ impl AddressSpace {
                 let child = *entry & ADDRESS;
                 *entry = NOT_PRESENT;
                 core::arch::asm!("invlpg [{}]", in(reg) address, options(nostack, preserves_flags));
-                if depth == 3 {
-                    self.mirror(address, address + 1);
-                }
-                free(child);
-            }
+                child
+            };
+            self.mirror(address);
+            free(child);
             self.allocated -= 1;
         }
     }
@@ -516,19 +538,10 @@ impl AddressSpace {
             return false;
         };
         let pages = (address..end).step_by(PAGE as usize);
-        let free = self.free(address, end);
-        let mut allocated = 0;
-        let tables = free
-            && pages.clone().all(|page| {
-                leaf(self.root, page, true, || {
-                    let table = allocate()?;
-                    allocated += 1;
-                    Some(table)
-                })
-                .is_some()
-            });
-        self.allocated += allocated;
-        self.mirror(address, end);
+        let tables = self.free(address, end)
+            && pages
+                .clone()
+                .all(|page| self.grow(page, 0, &mut allocate).is_some());
         if !tables {
             return false;
         }

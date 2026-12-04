@@ -424,6 +424,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     loads_kernel(&mut session, rdrand, huge_pages)?;
     session.expect(protections)?;
     isolates_on_meltdown(&session.expect("adkos: speculation ibrs=")?, meltdown)?;
+    session.expect("adkos: page table check ok")?;
     session.expect("adkos: hello from the kernel")?;
     if let Some(warning) = session.saw("doesn't support requested feature") {
         return skip(warning, false);
@@ -492,6 +493,7 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     session.sees("adkos: idle")?;
     session.reject("panic")?;
     session.reject("exception")?;
+    session.reject("user root differs")?;
     let available_mib =
         available_kib(&report).ok_or_else(|| format!("unreadable report {report:?}"))? / 1024;
     let installed = u64::from(memory_mib);

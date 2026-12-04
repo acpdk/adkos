@@ -510,6 +510,12 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         );
         halt()
     }
+    let checked = if user::check_page_tables() {
+        "ok"
+    } else {
+        "failed"
+    };
+    let _ = writeln!(machine, "adkos: page table check {checked}");
     let hardware = discover(&mut machine, memory, info.acpi_rsdp, framebuffer);
     let _ = adkos_kernel::start(
         &mut machine,

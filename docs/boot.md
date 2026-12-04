@@ -374,10 +374,17 @@ kernel stack of the next thread on every switch.
   (`kpti=on`): each process has a second root with the same lower half and
   an upper half that maps only the `.user_entry` pages, and the entry stubs
   switch to the full root on entry from user mode and back before
-  returning; the lower half is copied to the second root whenever a
-  top-level entry changes. Without PCID every switch flushes the TLB. The
-  scenario `isolates_kernel_page_tables_on_intel` boots a QEMU CPU with an
-  Intel vendor and no `IA32_ARCH_CAPABILITIES` to run it. Against
+  returning. The one walk that adds page tables to a process and the one
+  that removes them copy the top-level entry they touched to the second
+  root, before a removed table is freed. At boot, `adkos: page table check
+  ok` says that a process space mapped a page at each end of one top-level
+  entry (512 GiB), unmapped them in turn, kept the entry until the second
+  was gone, kept both roots equal below the kernel half and gave every frame
+  back; each process that ends with the roots different there prints
+  `user root differs from its root`, which the scenarios reject. Without
+  PCID every switch flushes the TLB. The scenario
+  `isolates_kernel_page_tables_on_intel` boots a QEMU CPU with an Intel
+  vendor and no `IA32_ARCH_CAPABILITIES` to run it. Against
   Spectre v1, call numbers and handle indices from user mode are masked to
   their bound without a branch before they select code or a table entry.
   Against L1TF, every page table entry that maps nothing is all zeros, so it
