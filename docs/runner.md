@@ -22,7 +22,10 @@ On pull requests, `ci-full` leaves lint and host tests to `ci-fast`, skips
 every heavy job when the pull request changes only Markdown files (`*.md`),
 and proves a crate with Kani only when something it builds from changed
 (`cargo xtask verify <crate> --since <rev>`); the merge queue, merges, the
-nightly run and manual runs prove every crate.
+nightly run and manual runs prove every crate. Kani checks a crate's
+harnesses at once, one per core, on a runner with 16 GB, so each harness keeps
+its unwinding bound as low as its loops need: a bound of 40 on the ring's
+harnesses once took about 10 GB for one of them and the runner went down.
 
 `nightly` fuzzes each target for ten minutes, runs the host unit tests under
 ThreadSanitizer and AddressSanitizer and the boot scenarios with the kernel
