@@ -23,6 +23,7 @@ struct User {
     free_kib: Option<u64>,
     unmapped: Vec<(u64, u64)>,
     freed_heap: Vec<(u64, u64)>,
+    held: u64,
 }
 
 impl UserAccess for User {
@@ -59,6 +60,7 @@ impl UserAccess for User {
     }
 
     fn map_heap(&mut self, pages: u64) -> Option<u64> {
+        self.held += if pages == 7 { 0 } else { pages };
         (pages != 7).then_some(0x9000_0000)
     }
 
@@ -101,12 +103,19 @@ impl UserAccess for User {
 
     fn unmap_heap(&mut self, address: u64, pages: u64) -> bool {
         self.freed_heap.push((address, pages));
+        self.held = self
+            .held
+            .saturating_sub(if self.refuse { 0 } else { pages });
         !self.refuse
     }
 
     fn unmap_shared(&mut self, address: u64, pages: u64) -> bool {
         self.unmapped.push((address, pages));
         !self.refuse
+    }
+
+    fn held(&mut self) -> u64 {
+        self.held
     }
 
     fn start(&mut self, id: u32, image: Image, argument: u64) -> bool {
@@ -983,8 +992,15 @@ fn a_parent_grants_its_child_a_budget_out_of_its_own() {
         Error::NoMemory.code()
     );
     let child = FIRST_LAUNCHED;
+    let room = 60 - tables_for(60);
     assert_eq!(
-        call(&mut system, &mut user, child, call::ALLOCATE, [60, 0, 0, 0]),
+        call(
+            &mut system,
+            &mut user,
+            child,
+            call::ALLOCATE,
+            [room, 0, 0, 0]
+        ),
         0x9000_0000
     );
     assert_eq!(
@@ -1004,7 +1020,7 @@ fn launched_programs_spend_a_share_of_free_memory() {
     spawn(&mut system, &mut user, launcher, (0x2000, 5));
     let budget = (1 << 20) / 4 / LAUNCH_SHARE;
     let child = FIRST_LAUNCHED;
-    for _ in 0..budget / MAX_ALLOCATION_PAGES {
+    for _ in 1..budget / MAX_ALLOCATION_PAGES {
         assert_eq!(
             call(
                 &mut system,
@@ -1016,8 +1032,19 @@ fn launched_programs_spend_a_share_of_free_memory() {
             0x9000_0000
         );
     }
+    let last = MAX_ALLOCATION_PAGES - tables_for(MAX_ALLOCATION_PAGES);
     assert_eq!(
-        call(&mut system, &mut user, child, call::ALLOCATE, [1, 0, 0, 0]),
+        call(
+            &mut system,
+            &mut user,
+            child,
+            call::ALLOCATE,
+            [last, 0, 0, 0]
+        ),
+        0x9000_0000
+    );
+    assert_eq!(
+        call(&mut system, &mut user, child, call::ALLOCATE, [2, 0, 0, 0]),
         Error::NoMemory.code()
     );
     assert_eq!(
@@ -2328,7 +2355,7 @@ fn pressure_rises_with_the_budget_used_and_falls_with_free_memory() {
 #[test]
 fn a_parent_and_its_child_are_woken_when_the_child_nears_its_budget() {
     let (mut system, mut user, launcher) = launcher();
-    let (process, _) = split(launch(&mut system, &mut user, launcher, (0x2000, 5), 100));
+    let (process, _) = split(launch(&mut system, &mut user, launcher, (0x2000, 5), 101));
     let child = FIRST_LAUNCHED;
     let own = call(
         &mut system,
@@ -2999,4 +3026,42 @@ fn shared_memory_left_by_an_ended_child_stays_charged_to_its_parent() {
     call(&mut system, &mut user, A, call::CLOSE, [handle, 0, 0, 0]);
     assert_eq!(system.processes[&A].used, 0);
     assert_eq!(system.processes[&A].lent, 0);
+}
+
+#[test]
+fn frames_the_kernel_holds_for_a_process_are_charged_to_it() {
+    let (mut system, mut user) = system();
+    if let Some(process) = system.processes.get_mut(&A) {
+        process.budget = 100;
+    }
+    assert!(!system.admit(A, 101));
+    assert!(system.admit(A, 40));
+    assert_eq!(system.processes[&A].used, 40);
+    user.held = 40 + 3;
+    let allocate = |system: &mut System, user: &mut User, pages| {
+        call(system, user, A, call::ALLOCATE, [pages, 0, 0, 0])
+    };
+    assert_eq!(allocate(&mut system, &mut user, 10), 0x9000_0000);
+    assert_eq!(system.processes[&A].used, 53);
+    let room = 100 - 53 - tables_for(41);
+    assert_eq!(
+        allocate(&mut system, &mut user, room + 1),
+        Error::NoMemory.code()
+    );
+    assert_eq!(allocate(&mut system, &mut user, room), 0x9000_0000);
+    assert_eq!(system.processes[&A].used, 53 + room);
+    assert_eq!(
+        call(
+            &mut system,
+            &mut user,
+            A,
+            call::FREE,
+            [0x9000_0000, 10, 0, 0]
+        ),
+        0
+    );
+    assert_eq!(system.processes[&A].used, 43 + room);
+    system.supervise(A, None, 1);
+    system.restart(A, true);
+    assert_eq!(system.processes[&A].used, 0);
 }

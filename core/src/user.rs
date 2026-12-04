@@ -181,6 +181,10 @@ impl UserAccess for Access<'_> {
         self.space.unmap_shared(address, pages)
     }
 
+    fn held(&mut self) -> u64 {
+        self.space.held()
+    }
+
     fn entropy(&mut self) -> u64 {
         arch::random()
     }
@@ -298,7 +302,8 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
                 .map(stack + page * PAGE, true, false, crate::allocate_frame)
                 .is_some()
         });
-    if let (true, Some(executable)) = (loaded, executable) {
+    let admitted = loaded && SYSTEM.lock().admit(id, space.held());
+    if let (true, Some(executable)) = (admitted, executable) {
         let roots = space.roots();
         let mut session = Session {
             id,

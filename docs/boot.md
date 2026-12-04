@@ -397,6 +397,11 @@ kernel stack of the next thread on every switch.
 - **Heap.** `allocate` maps 1 to 1024 fresh pages (4 MiB), cleared, writable
   and never executable, at a random address, and counts them, together with
   shared memory and DMA pages, against the process's memory budget. The
+  budget also pays for the frames the kernel maps for the process on its
+  own: its image, its stack and every page table. They are charged before
+  the process first runs, which it does not if they do not fit, and after
+  each call; a call that maps memory needs room for the page tables it can
+  add, one per 2 MiB, 1 GiB and 512 GiB it spans plus three. The
   kernel splits the memory free at boot, less its 8 MiB reserve, between
   the services it starts by weight, so their budgets never add up to more
   than was free: 8 for the shell, which lends from it to the programs it

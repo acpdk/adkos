@@ -38,7 +38,8 @@ The debt that puts the pillars at risk is closed before anything else is built.
    records, page tables, program images and stacks, and IOMMU tables charged
    to a budget; file mapping copies charged to the reader.
    (started: the services started at boot split the memory free at boot,
-   less the reserve, so their budgets add up to at most what was free.)
+   less the reserve, so their budgets add up to at most what was free; page
+   tables, program images and stacks are charged to their process.)
 3. Flush in `block` and its drivers, and the `adkfs` journal ordered by it, so
    that a power loss with the disk's write cache on cannot corrupt a volume;
    the property tests then let writes land in any order between flushes;
