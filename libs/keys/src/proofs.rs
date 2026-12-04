@@ -1,4 +1,4 @@
-use super::{ENTRY, FINGERPRINT, HEADER, List};
+use super::{DOMAIN, ENTRY, FINGERPRINT, List};
 
 const LONGEST: usize = 96;
 
@@ -11,6 +11,9 @@ fn key_lists_from_disk_never_overrun() {
         assert!(used <= len);
         assert_eq!(list.entries.len() % ENTRY, 0);
         assert_eq!(list.revoked.len() % FINGERPRINT, 0);
-        assert_eq!(used, HEADER + 2 + list.entries.len() + list.revoked.len());
+        assert_eq!(
+            used,
+            DOMAIN.len() + 4 + 2 + list.entries.len() + list.revoked.len()
+        );
     }
 }

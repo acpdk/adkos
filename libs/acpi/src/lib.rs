@@ -1,5 +1,6 @@
 #![no_std]
 #![forbid(unsafe_code)]
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 const HEADER: usize = 36;
 const RSDP_V1: usize = 20;

@@ -6,6 +6,11 @@
 //! Timing needs an optimised build and a quiet machine, so these tests are ignored by default and
 //! run by `cargo xtask timing`.
 
+#![allow(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "a statistical test harness on vectors it sizes itself"
+)]
 #![expect(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,

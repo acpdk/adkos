@@ -501,12 +501,18 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   shift) and sends each key to the shell as a `key` event of
   the `input` protocol (`idl/input.adl`).
 
-- **Text on screen.** After its self-test, `display` clears the framebuffer
-  and becomes the text console: it receives lines over a one-way channel (the
-  `screen` protocol, `idl/screen.adl`) and draws them with an 8x8 font (`libs/console`, scaled 2x from
-  1024 pixels wide), wrapping long lines and scrolling. Scrolling moves the pixels up one text
-  row in a single copy and clears the last row, instead of redrawing glyphs. The shell sends every line it prints to the screen
-  as well as to the serial port.
+- **Text on screen.** After its self-test, `display` paints the framebuffer
+  in the terminal's background color and becomes the text terminal: it
+  receives text over a one-way channel (the `screen` protocol,
+  `idl/screen.adl`) and draws it with an 8x8 font (`libs/console`, scaled 2x
+  from 1024 pixels wide), wrapping long lines and scrolling. The text may carry
+  the small set of VT escape sequences that `libs/console` documents: colors,
+  cursor moves along the line, erasing the rest of a row and clearing the
+  screen. The cursor is a block in the accent color. The colors are those of
+  the project's site: text `#E6EBF0` on `#10151D`, amber `#E0A548`, red
+  `#EE7A70`. Scrolling moves the pixels up one text row in a single copy and
+  paints the last row, instead of redrawing glyphs. The shell sends every
+  line it prints to the screen as well as to the serial port.
 
 The boot scenarios take a QEMU screen dump after the shell session and compare
 every pixel of the twelve lines it printed with the font.
@@ -873,7 +879,7 @@ While `files` waits for its answer, `users` serves the shell, which asks
 
 - `new`: the shell prints `new disk: type the first user's name, or nothing
   for a server`. On a personal machine the person types a name and a
-  password; the password is the disk secret (one secret, as FileVault does)
+  password, twice; the password is the disk secret (one secret, as FileVault does)
   and must pass `volume::strong_pin` (eight characters with letters and
   digits), and `setup` creates that first account with it, as `do
   /user/<name> create` does, so the shell prints the account's recovery key
@@ -930,14 +936,16 @@ The shell talks to `users` over the `account` protocol of `idl/account.adl`,
 whose failures are a typed code that the shell prints as a short reason
 (`wrong password`, `locked`, `not found`), while `users` keeps the detailed
 one to itself:
-`do /user/<name> create <password>`, `do /user/<name> unlock <password>`,
-`do /user/<name> lock`, `do /user/<name> password <old> <new>`,
-`do /user/<name> recover <key> <new>`, `do /user/<name> remove`,
+`do /user/<name> create`, `unlock`, `lock`, `password`, `recover` and `remove`,
 `set /user/<name>/<file> <text>` (class "only while unlocked": unreadable
 after `lock`), `set --keep /user/<name>/<file> <text>` (class "after first unlock":
 readable until the user is removed or the system restarts) and
-`get /user/<name>/<file>`. The shell echoes those lines with the password or
-recovery key replaced by `***`. Creating a user prints its recovery key once;
+`get /user/<name>/<file>`. Secrets never go on the command line: after
+`unlock`, `password` or `recover` the shell asks for the password, the old
+one or the recovery key, and every new password is asked for twice and
+refused when the two differ. Nothing typed at these prompts is echoed, and a
+`do` on a user is echoed only up to its action, so a password typed after it,
+or in its place, by mistake is not shown. Creating a user prints its recovery key once;
 `recover` uses it to set a new password. Every boot scenario expects `users ok tpm=no`; the
 `keeps_users_encrypted_with_a_tpm` scenario (skipped without swtpm and
 `swtpm_setup`, except in
