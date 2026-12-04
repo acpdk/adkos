@@ -5,6 +5,12 @@ GitHub-hosted runners (`ubuntu-latest`). The shared setup (Rust, the cargo
 cache with `Swatinem/rust-cache`, cargo tools, QEMU/OVMF with KVM, Kani in a
 cache) lives in `.github/actions/setup`.
 
+Some runners give their VM no IBRS or IBPB, so a KVM guest there cannot be
+kept from reading its kernel and adkos stops before its first program. On
+those runners `xtask` makes the guest report QEMU's emulator signature, which
+the kernel trusts as it trusts any hypervisor, so the scenarios still run;
+the mitigations themselves are exercised only on runners that have them.
+
 | Workflow  | When                                     | Runs                   | Approximate time   |
 |-----------|------------------------------------------|------------------------|--------------------|
 | `ci-fast` | every pull request to `main` and the merge queue | `cargo xtask ci-fast`, then `cargo xtask semver` against the base branch | a few minutes |

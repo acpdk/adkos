@@ -28,8 +28,11 @@ const SRSO_USER_KERNEL_NO: u32 = 1 << 30;
 /// Retbleed, Zen 3 to 5 to SRSO, as Linux lists them.
 const RETBLEED_FAMILIES: RangeInclusive<u32> = 0x15..=0x18;
 const SRSO_FAMILIES: RangeInclusive<u32> = 0x19..=0x1a;
+/// AMD Zen 3 and 4, open to TSA.
+pub const TSA_FAMILY: u32 = 0x19;
 /// `IA32_ARCH_CAPABILITIES`.
 const RDCL_NO: u64 = 1;
+const MDS_NO: u64 = 1 << 5;
 const IBRS_ALL: u64 = 1 << 1;
 const BHI_NO: u64 = 1 << 20;
 /// `IA32_SPEC_CTRL`.
@@ -49,6 +52,8 @@ pub struct CpuReport {
     pub extended_8_ebx: u32,
     pub extended_21_eax: u32,
     pub capabilities: u64,
+    /// The hypervisor is QEMU's emulator (TCG), which does not speculate.
+    pub emulated: bool,
 }
 
 impl CpuReport {
@@ -109,8 +114,8 @@ pub struct Mitigations {
     pub branch_restriction: BranchRestriction,
     pub branch_history: BranchHistory,
     pub predictor_barrier: PredictorBarrier,
-    /// VERW clears CPU buffers before every return to user mode.
-    pub clear_buffers: bool,
+    /// Whether VERW clears CPU buffers before every return to user mode.
+    pub buffers: Buffers,
     /// The entry barrier's LFENCE stops speculation only once `DE_CFG` makes
     /// it dispatch serializing, which AMD before Zen 3 leaves to software.
     pub serialize_lfence: bool,
@@ -132,6 +137,40 @@ pub enum ReturnPredictions {
     ClearedOnEntry,
     /// No IBPB, or an IBPB that the microcode does not extend to return
     /// predictions; IBPB still runs on entry in case the CPU hides it.
+    Open,
+}
+
+/// What user code could use to read kernel memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exposure {
+    /// Spectre v2: neither IBRS nor IBPB on every entry.
+    IndirectBranches,
+    /// Retbleed or SRSO: no IBPB on entry that clears return predictions.
+    Returns,
+    /// MDS or TSA: no VERW that clears CPU buffers on the way out.
+    Buffers,
+}
+
+impl Exposure {
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::IndirectBranches => "its indirect branches",
+            Self::Returns => "its returns",
+            Self::Buffers => "CPU buffers",
+        }
+    }
+}
+
+/// Whether CPU buffers can carry kernel data back to user mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Buffers {
+    /// VERW clears them before every return to user mode.
+    Cleared,
+    /// The CPU has no VERW that clears them, and needs none.
+    Unaffected,
+    /// The CPU needs VERW but its microcode gives none: Intel without
+    /// `MDS_NO` (MDS), AMD Zen 3 and 4 (TSA).
     Open,
 }
 
@@ -170,9 +209,7 @@ impl Mitigations {
             branch_restriction,
             branch_history: branch_history(report),
             predictor_barrier,
-            clear_buffers: report.leaf_7_edx & MD_CLEAR != 0
-                || report.extended_21_eax & VERW_CLEAR != 0
-                || verw_clears_with_microcode(report),
+            buffers: buffers(report),
             serialize_lfence,
             isolate_page_tables: report.intel
                 && !(report.has_capabilities() && report.capabilities & RDCL_NO != 0),
@@ -185,6 +222,24 @@ impl Mitigations {
             } else {
                 ReturnPredictions::Open
             },
+        }
+    }
+
+    /// What user code could still use to read the kernel, given whether IBPB
+    /// runs on every entry from user mode: `None` when nothing is left open.
+    /// The kernel then runs no user code at all, unless the CPU is emulated.
+    #[must_use]
+    pub fn left_open(&self, entry_ibpb: bool) -> Option<Exposure> {
+        if self.branch_restriction == BranchRestriction::Missing && !entry_ibpb {
+            return Some(Exposure::IndirectBranches);
+        }
+        if self.buffers == Buffers::Open {
+            return Some(Exposure::Buffers);
+        }
+        match self.return_predictions {
+            ReturnPredictions::Unaffected => None,
+            ReturnPredictions::ClearedOnEntry if entry_ibpb => None,
+            ReturnPredictions::ClearedOnEntry | ReturnPredictions::Open => Some(Exposure::Returns),
         }
     }
 
@@ -269,6 +324,24 @@ fn ibpb_clears_returns(report: CpuReport) -> bool {
         || verw_clears_with_microcode(report)
 }
 
+fn buffers(report: CpuReport) -> Buffers {
+    let clears = report.leaf_7_edx & MD_CLEAR != 0
+        || report.extended_21_eax & VERW_CLEAR != 0
+        || verw_clears_with_microcode(report);
+    let leaks = if report.intel {
+        !(report.has_capabilities() && report.capabilities & MDS_NO != 0)
+    } else {
+        report.family() == TSA_FAMILY
+    };
+    if clears {
+        Buffers::Cleared
+    } else if leaks {
+        Buffers::Open
+    } else {
+        Buffers::Unaffected
+    }
+}
+
 fn verw_clears_with_microcode(report: CpuReport) -> bool {
     let signature = report.leaf_1_eax & SIGNATURE;
     TSA_MICROCODE
@@ -334,13 +407,37 @@ mod tests {
                 branch_restriction: BranchRestriction::Missing,
                 branch_history: BranchHistory::Unaffected,
                 predictor_barrier: PredictorBarrier::Missing,
-                clear_buffers: false,
+                buffers: Buffers::Unaffected,
                 serialize_lfence: false,
                 isolate_page_tables: false,
                 return_predictions: ReturnPredictions::Unaffected,
             }
         );
         assert_eq!(mitigations.spec_ctrl(), 0);
+    }
+
+    #[test]
+    fn user_code_runs_only_when_nothing_is_left_open() {
+        let nothing = Mitigations::for_cpu(CpuReport::default());
+        assert_eq!(nothing.left_open(false), Some(Exposure::IndirectBranches));
+        let intel = Mitigations::for_cpu(CpuReport {
+            leaf_7_edx: IBRS_IBPB,
+            ..CpuReport::default()
+        });
+        assert_eq!(intel.left_open(false), None);
+        let zen_2 = amd(ZEN_2, 0);
+        assert_eq!(zen_2.left_open(true), None);
+        assert_eq!(zen_2.left_open(false), Some(Exposure::IndirectBranches));
+        let old_intel = Mitigations::for_cpu(CpuReport {
+            intel: true,
+            leaf_7_edx: IBRS_IBPB,
+            ..CpuReport::default()
+        });
+        assert_eq!(old_intel.left_open(false), Some(Exposure::Buffers));
+        assert_eq!(amd(ZEN_4, SBPB).left_open(true), Some(Exposure::Buffers));
+        assert_eq!(amd(ZEN_4, 0).left_open(true), Some(Exposure::Buffers));
+        let updated = amd(ZEN_4, SBPB | VERW_CLEAR);
+        assert_eq!(updated.left_open(true), None);
     }
 
     #[test]
@@ -355,7 +452,7 @@ mod tests {
         assert_eq!(mitigations.branch_restriction, BranchRestriction::Enhanced);
         assert_eq!(mitigations.branch_history, BranchHistory::Disabled);
         assert_eq!(mitigations.predictor_barrier, PredictorBarrier::OnSwitch);
-        assert!(mitigations.clear_buffers);
+        assert_eq!(mitigations.buffers, Buffers::Cleared);
         assert_eq!(
             mitigations.spec_ctrl(),
             SPEC_CTRL_IBRS | SPEC_CTRL_BHI_DIS_S
@@ -370,7 +467,7 @@ mod tests {
         });
         assert_eq!(mitigations.branch_restriction, BranchRestriction::OnEntry);
         assert_eq!(mitigations.predictor_barrier, PredictorBarrier::OnSwitch);
-        assert!(mitigations.clear_buffers);
+        assert_eq!(mitigations.buffers, Buffers::Cleared);
         assert_eq!(mitigations.spec_ctrl(), SPEC_CTRL_IBRS);
         assert_eq!(mitigations.user_spec_ctrl(), 0);
     }
@@ -479,7 +576,7 @@ mod tests {
         });
         assert_eq!(mitigations.branch_restriction, BranchRestriction::Automatic);
         assert_eq!(mitigations.predictor_barrier, PredictorBarrier::OnSwitch);
-        assert!(!mitigations.clear_buffers);
+        assert_ne!(mitigations.buffers, Buffers::Cleared);
         assert_eq!(mitigations.spec_ctrl(), 0);
     }
 
@@ -640,27 +737,24 @@ mod tests {
                 microcode,
                 ..CpuReport::default()
             })
-            .clear_buffers
+            .buffers
+                == Buffers::Cleared
         };
         assert!(!milan(0));
         assert!(!milan(0x0a00_11d6));
         assert!(milan(0x0a00_11d7));
-        assert!(
-            !Mitigations::for_cpu(CpuReport {
-                leaf_1_eax: 0x00a0_0f10,
-                microcode: u32::MAX,
-                ..CpuReport::default()
-            })
-            .clear_buffers
-        );
-        assert!(
-            !Mitigations::for_cpu(CpuReport {
-                leaf_1_eax: ZEN_5,
-                microcode: u32::MAX,
-                ..CpuReport::default()
-            })
-            .clear_buffers
-        );
+        let unlisted = Mitigations::for_cpu(CpuReport {
+            leaf_1_eax: 0x00a0_0f10,
+            microcode: u32::MAX,
+            ..CpuReport::default()
+        });
+        assert_eq!(unlisted.buffers, Buffers::Open);
+        let zen_5 = Mitigations::for_cpu(CpuReport {
+            leaf_1_eax: ZEN_5,
+            microcode: u32::MAX,
+            ..CpuReport::default()
+        });
+        assert_eq!(zen_5.buffers, Buffers::Unaffected);
     }
 
     #[test]
@@ -670,6 +764,6 @@ mod tests {
             extended_21_eax: AUTOMATIC_IBRS | VERW_CLEAR,
             ..CpuReport::default()
         });
-        assert!(mitigations.clear_buffers);
+        assert_eq!(mitigations.buffers, Buffers::Cleared);
     }
 }

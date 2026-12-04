@@ -493,6 +493,14 @@ extern "sysv64" fn start(boot_info: *const BootInfo) -> ! {
         let _ = write!(machine, " {name}={state}");
     }
     let _ = writeln!(machine);
+    if let Some(exposure) = arch::speculation_left_open() {
+        let _ = writeln!(
+            machine,
+            "adkos: stopped: programs could read the kernel through {} on this CPU; it needs newer microcode or a hypervisor that exposes its branch controls",
+            exposure.name()
+        );
+        halt()
+    }
     let hardware = discover(&mut machine, memory, info.acpi_rsdp, framebuffer);
     let _ = adkos_kernel::start(
         &mut machine,
