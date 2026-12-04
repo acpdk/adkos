@@ -3,6 +3,8 @@
 
 extern crate alloc;
 
+pub mod volume;
+
 use alloc::vec::Vec;
 
 use adkos_crypto::{Cost, TAG, argon2id, derive, open, seal};

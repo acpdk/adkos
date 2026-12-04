@@ -84,15 +84,22 @@ pub fn seal(key: &[u8; 64], nonce: &[u8; 16], data: &mut [u8]) -> [u8; TAG] {
     tag
 }
 
+/// Whether `computed` and `stored` are the same tag, in time that does not
+/// depend on where they differ.
+#[must_use]
+pub fn tags_match(computed: &[u8], stored: &[u8; TAG]) -> bool {
+    let differs = computed
+        .iter()
+        .zip(stored)
+        .fold(0, |differs, (a, b)| differs | (a ^ b));
+    computed.len() == TAG && differs == 0
+}
+
 #[must_use]
 pub fn open(key: &[u8; 64], nonce: &[u8; 16], data: &mut [u8], tag: &[u8; TAG]) -> bool {
     let (cipher, mac) = keys(key);
     let expected = hmac(&mac, &[nonce, data]);
-    let differs = expected[..TAG]
-        .iter()
-        .zip(tag)
-        .fold(0, |differs, (a, b)| differs | (a ^ b));
-    if differs != 0 {
+    if !tags_match(&expected[..TAG], tag) {
         return false;
     }
     counter(&cipher, nonce, data);
