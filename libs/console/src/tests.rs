@@ -194,3 +194,10 @@ fn the_editor_keeps_a_bounded_line_and_history() {
     type_keys(&mut editor, &long, 40);
     assert_eq!(editor.line().len(), super::MAX_LINE);
 }
+
+#[test]
+fn other_sequences_are_ignored_whole() {
+    let mut editor = super::Editor::new();
+    type_keys(&mut editor, b"ab\x1b[1;5Cc\x1bOD\x1b[12~d\x1b[B", 20);
+    assert_eq!(editor.line(), b"abdc");
+}

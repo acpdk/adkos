@@ -4,7 +4,8 @@
 //! Keys arrive as bytes, as a serial terminal sends them: printable ASCII,
 //! `\n` or `\r` for enter, 8 or 127 for backspace, and the VT sequences of
 //! the arrows (`ESC [ A` to `ESC [ D`), home (`ESC [ H`), end (`ESC [ F`) and
-//! delete (`ESC [ 3 ~`). Other keys and sequences are ignored. The echo uses
+//! delete (`ESC [ 3 ~`); `ESC O` starts the same sequences. Other keys and
+//! sequences, `ESC [ 1 ; 5 C` among them, are ignored whole. The echo uses
 //! only the sequences that [`Grid`](crate::Grid) reads.
 
 /// The longest line an [`Editor`] holds; longer input is dropped.
@@ -15,8 +16,13 @@ pub const HISTORY: usize = 32;
 const BACKSPACE: u8 = 0x08;
 const DELETE: u8 = 0x7f;
 const ESCAPE: u8 = 0x1b;
+/// The number of a sequence with more than one digit or parameter, which no
+/// key the editor reads sends.
+const OTHER: u8 = 0xff;
+const BLANKS: [u8; MAX_LINE] = [b' '; MAX_LINE];
 
-/// Where the editor is inside a VT sequence.
+/// Where the editor is inside a VT sequence: `Sequence` carries its one
+/// digit, 0 for none or [`OTHER`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Keys {
     Text,
@@ -106,8 +112,9 @@ impl Editor {
                 return true;
             }
             (Keys::Text, ESCAPE) => self.keys = Keys::Escape,
-            (Keys::Escape, b'[') => self.keys = Keys::Sequence(0),
-            (Keys::Sequence(_), b'0'..=b'9') => self.keys = Keys::Sequence(key),
+            (Keys::Escape, b'[' | b'O') => self.keys = Keys::Sequence(0),
+            (Keys::Sequence(0), b'0'..=b'9') => self.keys = Keys::Sequence(key),
+            (Keys::Sequence(_), b' '..=b'?') => self.keys = Keys::Sequence(OTHER),
             (Keys::Sequence(number), _) => self.sequence(number, key),
             (Keys::Text, BACKSPACE | DELETE) if cursor > 0 => {
                 self.cursor -= 1;
@@ -134,7 +141,7 @@ impl Editor {
     fn sequence(&mut self, number: u8, key: u8) {
         match (number, key) {
             (0, b'A') => self.recall(self.back + 1),
-            (0, b'B') => self.recall(self.back.saturating_sub(1)),
+            (0, b'B') if self.back > 0 => self.recall(self.back - 1),
             (0, b'C') => self.cursor = (self.cursor + 1).min(self.len),
             (0, b'D') => self.cursor = self.cursor.saturating_sub(1),
             (0, b'H') | (b'1', b'~') => self.cursor = 0,
@@ -180,11 +187,9 @@ impl Editor {
     /// leaves the cursor at its new place.
     fn show(&self, cursor: usize, len: usize, echo: &mut impl FnMut(&[u8])) {
         move_cursor(echo, cursor, b'D');
-        echo(&self.text[..self.len]);
+        echo(self.line());
         let blank = len.saturating_sub(self.len);
-        for _ in 0..blank {
-            echo(b" ");
-        }
+        echo(&BLANKS[..blank]);
         move_cursor(echo, self.len + blank - self.cursor, b'D');
     }
 }
