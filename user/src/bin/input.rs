@@ -1,6 +1,7 @@
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use adkos_user::{FOREVER, clock, input, port_in, port_out, sleep, wait_any};
 

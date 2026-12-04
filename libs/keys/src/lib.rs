@@ -8,7 +8,6 @@ pub const BOOT: u8 = 1;
 pub const PROGRAMS: u8 = 2;
 pub const FINGERPRINT: usize = 64;
 const ENTRY: usize = 1 + PUBLIC_KEY;
-const HEADER: usize = DOMAIN.len() + 4;
 
 pub type Key = [u8; PUBLIC_KEY];
 pub type RootKey = [u8; ROOT_PUBLIC_KEY];
@@ -28,8 +27,8 @@ impl<'a> List<'a> {
         let (&count, rest) = rest.split_first()?;
         let (entries, rest) = rest.split_at_checked(usize::from(count) * ENTRY)?;
         let (&count, rest) = rest.split_first()?;
-        let (revoked, _) = rest.split_at_checked(usize::from(count) * FINGERPRINT)?;
-        let len = HEADER + 2 + entries.len() + revoked.len();
+        let (revoked, signature) = rest.split_at_checked(usize::from(count) * FINGERPRINT)?;
+        let len = bytes.len().checked_sub(signature.len())?;
         let list = Self {
             version: u32::from_le_bytes(*version),
             entries,
@@ -49,8 +48,9 @@ impl<'a> List<'a> {
     pub fn keys(&self, purpose: u8) -> impl Iterator<Item = &'a Key> + '_ {
         self.entries
             .chunks_exact(ENTRY)
-            .filter(move |entry| entry[0] & purpose != 0)
-            .filter_map(|entry| <&Key>::try_from(&entry[1..]).ok())
+            .filter_map(<[u8]>::split_first)
+            .filter(move |(flags, _)| *flags & purpose != 0)
+            .filter_map(|(_, key)| <&Key>::try_from(key).ok())
             .filter(|key| !self.revokes(key))
     }
 
@@ -78,25 +78,26 @@ pub fn encode(
 ) -> Option<usize> {
     let count = u8::try_from(keys.len()).ok()?;
     let gone = u8::try_from(revoked.len()).ok()?;
-    let len = HEADER + 2 + keys.len() * ENTRY + revoked.len() * FINGERPRINT;
-    let out = out.get_mut(..len)?;
-    let mut at = 0;
+    let capacity = out.len();
+    let mut rest = out;
     let mut put = |bytes: &[u8]| {
-        out[at..at + bytes.len()].copy_from_slice(bytes);
-        at += bytes.len();
+        let (head, tail) = core::mem::take(&mut rest).split_at_mut_checked(bytes.len())?;
+        head.copy_from_slice(bytes);
+        rest = tail;
+        Some(())
     };
-    put(DOMAIN);
-    put(&version.to_le_bytes());
-    put(&[count]);
+    put(DOMAIN)?;
+    put(&version.to_le_bytes())?;
+    put(&[count])?;
     for (purpose, key) in keys {
-        put(&[*purpose]);
-        put(&key[..]);
+        put(&[*purpose])?;
+        put(&key[..])?;
     }
-    put(&[gone]);
+    put(&[gone])?;
     for key in revoked {
-        put(&adkos_sign::sha512(&key[..]));
+        put(&adkos_sign::sha512(&key[..]))?;
     }
-    Some(len)
+    capacity.checked_sub(rest.len())
 }
 
 /// An anti-rollback record that the firmware refused to raise.

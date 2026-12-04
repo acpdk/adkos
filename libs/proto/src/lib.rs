@@ -2,6 +2,7 @@
 //! The system protocols, generated from their IDL. See `docs/wire.md`.
 #![no_std]
 #![forbid(unsafe_code)]
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 pub mod account;
 pub mod audio;

@@ -21,6 +21,7 @@
 //! and ignored.
 #![no_std]
 #![forbid(unsafe_code)]
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 mod editor;
 mod font;

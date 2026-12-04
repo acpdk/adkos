@@ -1,6 +1,7 @@
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 extern crate alloc;
 
@@ -168,28 +169,35 @@ fn run(launched: &Launch<'_>, reply: &mut [u8; MAX_MESSAGE], console: &mut Conso
             Ok(_) => {}
             Err(error) => break Err(error),
         }
-        let Ok((len, handle)) = receive(child.channel, reply) else {
+        let Ok((len, moved)) = receive(child.channel, reply) else {
             sleep(1);
             continue;
         };
-        if let Some(handle) = handle {
-            let _ = close(handle);
+        let request = wire::Header::decode(&reply[..len])
+            .ok()
+            .filter(|(header, _)| header.kind == wire::Kind::Request);
+        let carried = moved
+            .filter(|_| matches!(request, Some((header, _)) if header.protocol == file::PROTOCOL));
+        if let Some(moved) = moved.filter(|_| carried.is_none()) {
+            let _ = close(moved);
         }
-        if let Ok((header, body)) = wire::Header::decode(&reply[..len])
-            && header.kind == wire::Kind::Request
-        {
+        if let Some((header, body)) = request {
             let body = Vec::from(body);
             let (session, levels) = match header.protocol {
                 file::PROTOCOL => (&mut files, (file::SINCE, file::SINCE)),
                 socket::PROTOCOL => (&mut sockets, (socket::SINCE, socket::SINCE)),
                 _ => continue,
             };
-            let Ok(Some(level)) = protocol::accept(child.channel, session, &header, &body, levels)
-            else {
+            let accepted = protocol::accept(child.channel, session, &header, &body, levels);
+            let Ok(Some(level)) = accepted else {
+                if let Some(moved) = carried {
+                    let _ = close(moved);
+                }
                 continue;
             };
             if header.protocol == file::PROTOCOL {
-                granted(child.channel, launched.grant, &header, (&body, level));
+                let message = (&body[..], level, carried);
+                granted(child.channel, launched.grant, &header, message);
             } else {
                 lend(child.channel, launched.grant, &header, (&body, level));
             }
@@ -209,9 +217,16 @@ fn run(launched: &Launch<'_>, reply: &mut [u8; MAX_MESSAGE], console: &mut Conso
 
 /// Answers a child's file request on the file its launch lent it, if any:
 /// `/user/<name>/<item>` through the users service, `/file<path>` through files.
-fn granted(child: u64, grant: Option<&str>, header: &wire::Header, (body, level): (&[u8], u32)) {
+/// A handle the child moved goes on to files with `map`, or is closed.
+fn granted(
+    child: u64,
+    grant: Option<&str>,
+    header: &wire::Header,
+    (body, level, moved): (&[u8], u32, Option<u64>),
+) {
     let mut reply = [0; MAX_MESSAGE];
-    let request = FileRequest::decode(header, body, &[], level);
+    let request = FileRequest::decode(header, body, moved.as_slice(), level);
+    let maps = matches!(request, Ok(FileRequest::Map(_)));
     let forwarded = match (grant, request) {
         (Some(grant), Ok(request)) if file::path(&request).is_empty() => {
             if let Some(rest) = grant.strip_prefix("/user/") {
@@ -226,6 +241,9 @@ fn granted(child: u64, grant: Option<&str>, header: &wire::Header, (body, level)
         (_, Err(_)) => Err(status::BAD_MESSAGE),
         _ => Err(file::Failure::Denied.value()),
     };
+    if let Some(moved) = moved.filter(|_| !maps || forwarded.is_err()) {
+        let _ = close(moved);
+    }
     if let Err(code) = forwarded
         && header.transaction != 0
     {
@@ -318,7 +336,7 @@ fn forward(
         FileRequest::Get(get) => FileRequest::Get(get.with_path(path)),
         FileRequest::Set(set) => FileRequest::Set(set.with_path(path)),
         FileRequest::Write(write) => FileRequest::Write(write.with_path(path)),
-        FileRequest::Map(_) => FileRequest::Map(file::MapRequest::default().with_path(path)),
+        FileRequest::Map(map) => FileRequest::Map(map.with_path(path)),
         _ => return Err(file::Failure::Denied.value()),
     };
     let (answer, body, handle) = protocol::call(

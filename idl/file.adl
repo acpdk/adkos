@@ -43,7 +43,9 @@ protocol file = 5 @since(0) {
     @8 rename(path: string<MAX_PATH>, to: string<MAX_PATH>) -> () ! Failure;
     /// Writes at `offset`, which may be at most the size of the file.
     @9 write(path: string<MAX_PATH>, offset: u64, data: bytes<MAX_DATA>) -> () ! Failure;
-    /// A read-only shared-memory copy of the file, and its size. Writes made
-    /// after the call do not change the copy.
-    @10 map(path: string<MAX_PATH>) -> (size: u64, copy: handle) ! Failure;
+    /// Copies the file into `into`, shared memory the caller made, and so
+    /// pays for, and lends with the write right, as far as it fits, and
+    /// returns the file's size. Writes made after the call do not change the
+    /// copy.
+    @10 map(path: string<MAX_PATH>, into: handle) -> (size: u64) ! Failure;
 }

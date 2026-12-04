@@ -1,5 +1,10 @@
 #![no_std]
 #![forbid(unsafe_code)]
+#![allow(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "cryptographic code on fixed-size blocks and limbs reads as its specification; known-answer tests, fuzzing and debug overflow checks guard it"
+)]
 #![expect(
     clippy::cast_possible_truncation,
     reason = "the algorithms split 32- and 64-bit words into bytes and index tables with them"

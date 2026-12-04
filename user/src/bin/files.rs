@@ -1,6 +1,7 @@
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 extern crate alloc;
 
@@ -8,12 +9,11 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use adkos_crypto::Xts;
-use adkos_fs::{BLOCK, Device, Error, Fs, Kind, MAX_BLOCKS, SEAL_KEY};
+use adkos_fs::{BLOCK, Device, Error, Fs, MAX_BLOCKS, SEAL_KEY};
 use adkos_proto::file::{self, Request};
 use adkos_serve::file::{self as serve, Reply};
 use adkos_user::{
-    FOREVER, MAX_MESSAGE, MAX_SHARED_PAGES, Shared, Text, block, close, duplicate, protocol,
-    rights, volume, wait_any, write,
+    FOREVER, MAX_MESSAGE, Text, block, close, fill, protocol, volume, wait_any, write,
 };
 use adkos_wire::{self as wire, Bytes, status};
 
@@ -24,7 +24,6 @@ const SHELL: u64 = 1;
 const FIRST_DISK: u64 = 2;
 const MAX_DISKS: u64 = 4;
 const SCRATCH: &[u8] = b"adkos-scratch";
-const BODY: usize = MAX_MESSAGE - 12;
 const CRYPT: &[u8] = b"adkos-crypt2\0";
 const OLD_CRYPT: &[u8] = b"adkos-crypt\0";
 /// Sectors at the start of an encrypted disk for the magic, the header's
@@ -439,67 +438,12 @@ fn mount_first(disks: u64, token: u64, users: u64) -> Result<Option<Fs<Volume>>,
     Ok(None)
 }
 
-/// Read-only copies of files handed out by `MAP`, shared by every reader until a change.
-#[derive(Default)]
-struct Copies(Vec<(u32, u64)>);
+/// Shared memory readers lend with `map`, which files writes through its handle.
+struct Lent;
 
-const COPIES: usize = 8;
-const PAGE: u64 = 4096;
-
-impl serve::Copies<Volume> for Copies {
-    fn hand_out(&mut self, fs: &mut Fs<Volume>, path: &str) -> Result<(u64, u64), Error> {
-        let (inode, kind, size) = fs.lookup(path)?;
-        if kind == Kind::Directory {
-            return Err(Error::IsDirectory);
-        }
-        let held = if let Some(&(_, handle)) = self.0.iter().find(|copy| copy.0 == inode) {
-            handle
-        } else {
-            let handle = Self::copy(fs, inode, size)?;
-            if self.0.len() == COPIES {
-                let (_, oldest) = self.0.remove(0);
-                let _ = close(oldest);
-            }
-            self.0.push((inode, handle));
-            handle
-        };
-        let read_only = rights::READ | rights::MAP | rights::DUPLICATE | rights::TRANSFER;
-        let handle = duplicate(held, read_only).map_err(|_| Error::Full)?;
-        Ok((handle, size))
-    }
-
-    fn forget(&mut self) {
-        for (_, handle) in self.0.drain(..) {
-            let _ = close(handle);
-        }
-    }
-}
-
-impl Copies {
-    fn copy(fs: &mut Fs<Volume>, inode: u32, size: u64) -> Result<u64, Error> {
-        let pages = size.div_ceil(PAGE).max(1);
-        if pages > MAX_SHARED_PAGES {
-            return Err(Error::TooLarge);
-        }
-        let (handle, shared) = Shared::create(pages).map_err(|_| Error::Full)?;
-        let mut chunk = [0; BODY];
-        let mut offset = 0;
-        while offset < size {
-            let read = match fs.read(inode, offset, &mut chunk) {
-                Ok(0) | Err(_) => {
-                    let _ = close(handle);
-                    return Err(Error::Device);
-                }
-                Ok(read) => read,
-            };
-            let at = usize::try_from(offset).unwrap_or(usize::MAX);
-            if shared.write_bytes(at, &chunk[..read]) != read {
-                let _ = close(handle);
-                return Err(Error::TooLarge);
-            }
-            offset += read as u64;
-        }
-        Ok(handle)
+impl serve::LentMemory for Lent {
+    fn write(&mut self, into: u64, offset: u64, bytes: &[u8]) -> bool {
+        fill(into, offset, bytes).is_ok()
     }
 }
 
@@ -507,7 +451,6 @@ fn serve(mut fs: Fs<Volume>, clients: [u64; 2]) -> u64 {
     let mut request = [0; MAX_MESSAGE];
     let mut data = [0; file::MAX_DATA];
     let mut listed = Vec::new();
-    let mut copies = Copies::default();
     let mut sessions = [protocol::Session::default(); 2];
     loop {
         let Some(ready) = wait_any(&clients, FOREVER)
@@ -517,53 +460,56 @@ fn serve(mut fs: Fs<Volume>, clients: [u64; 2]) -> u64 {
             return 0;
         };
         let client = clients[ready];
-        let Ok((header, body, handle)) = protocol::wait_message(client, &mut request) else {
+        let Ok((header, body, moved)) = protocol::wait_message(client, &mut request) else {
             return 0;
         };
-        if let Some(handle) = handle {
-            let _ = close(handle);
+        let owner = client == clients[1];
+        let session = &mut sessions[ready];
+        let sent = reply_to(
+            &mut fs,
+            (client, owner, session),
+            (&header, body, moved),
+            (&mut data, &mut listed),
+        );
+        if let Some(moved) = moved {
+            let _ = close(moved);
         }
-        if header.kind != wire::Kind::Request {
-            continue;
-        }
-        let levels = (file::SINCE, file::SINCE);
-        let level = match protocol::accept(client, &mut sessions[ready], &header, body, levels) {
-            Ok(Some(level)) => level,
-            Ok(None) => continue,
-            Err(_) => return 0,
-        };
-        let sent = match Request::decode(&header, body, &[], level) {
-            Ok(request) => {
-                let owner = client == clients[1];
-                let reply = serve::answer(
-                    &mut fs,
-                    &mut copies,
-                    owner,
-                    &request,
-                    &mut data,
-                    &mut listed,
-                );
-                if header.transaction == 0 {
-                    // One-way: nothing goes back, not even the handle it would lend.
-                    if let Reply::Map(_, copy) = reply {
-                        let _ = close(copy);
-                    }
-                    continue;
-                }
-                send(client, &header, reply)
-            }
-            Err(_) if header.transaction == 0 => continue,
-            Err(wire::Error::Method) => {
-                protocol::answer::<u32>(client, &header, Err(status::UNKNOWN_METHOD), file::SINCE)
-            }
-            Err(_) => {
-                protocol::answer::<u32>(client, &header, Err(status::BAD_MESSAGE), file::SINCE)
-            }
-        };
         if sent.is_err() {
             return 0;
         }
     }
+}
+
+/// Answers one message from `client`, which is the users service when
+/// `owner`; an error means the channel failed.
+fn reply_to(
+    fs: &mut Fs<Volume>,
+    (client, owner, session): (u64, bool, &mut protocol::Session),
+    (header, body, moved): (&wire::Header, &[u8], Option<u64>),
+    (data, listed): (&mut [u8; file::MAX_DATA], &mut Vec<serve::Listed>),
+) -> Result<(), ()> {
+    if header.kind != wire::Kind::Request {
+        return Ok(());
+    }
+    let levels = (file::SINCE, file::SINCE);
+    let Some(level) = protocol::accept(client, session, header, body, levels).map_err(drop)? else {
+        return Ok(());
+    };
+    let sent = match Request::decode(header, body, moved.as_slice(), level) {
+        Ok(request) => {
+            let reply = serve::answer(fs, &mut Lent, owner, &request, data, listed);
+            if header.transaction == 0 {
+                return Ok(());
+            }
+            send(client, header, reply)
+        }
+        Err(_) if header.transaction == 0 => return Ok(()),
+        Err(wire::Error::Method) => {
+            protocol::answer::<u32>(client, header, Err(status::UNKNOWN_METHOD), file::SINCE)
+        }
+        Err(_) => protocol::answer::<u32>(client, header, Err(status::BAD_MESSAGE), file::SINCE),
+    };
+    sent.map(drop).map_err(drop)
 }
 
 fn send(client: u64, header: &wire::Header, reply: Reply<'_>) -> Result<u64, adkos_user::Error> {
@@ -590,15 +536,9 @@ fn send(client: u64, header: &wire::Header, reply: Reply<'_>) -> Result<u64, adk
             let response = file::GetResponse::default().with_data(Bytes(data));
             protocol::answer(client, header, Ok(&response), level)
         }
-        Reply::Map(size, copy) => {
-            let response = file::MapResponse::default()
-                .with_size(size)
-                .with_copy(wire::Handle(copy));
-            let sent = protocol::answer(client, header, Ok(&response), level);
-            if sent.is_err() {
-                let _ = close(copy);
-            }
-            sent
+        Reply::Map(size) => {
+            let response = file::MapResponse::default().with_size(size);
+            protocol::answer(client, header, Ok(&response), level)
         }
         Reply::Failed(failure) => {
             protocol::answer::<u32>(client, header, Err(failure.value()), level)
