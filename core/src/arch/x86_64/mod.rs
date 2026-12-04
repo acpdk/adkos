@@ -34,6 +34,10 @@ const USER: u64 = 1 << 2;
 const UNCACHED: u64 = 0b11 << 3;
 const NO_EXECUTE: u64 = 1 << 63;
 const EFER: u32 = 0xc000_0080;
+/// The first four bytes of the CPU vendor string, in EBX of CPUID leaf 0:
+/// "Genu" and "Auth".
+const INTEL_VENDOR: u32 = 0x756e_6547;
+const AMD_VENDOR: u32 = 0x6874_7541;
 const NO_EXECUTE_ENABLE: u64 = 1 << 11;
 const INTERRUPT_FLAG: u64 = 1 << 9;
 

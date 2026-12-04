@@ -7,7 +7,7 @@ use adkos_kernel::speculation::{
 };
 
 use super::gdt::KERNEL_DATA;
-use super::{EFER, read_msr, write_msr};
+use super::{AMD_VENDOR, EFER, INTEL_VENDOR, read_msr, write_msr};
 
 const SPEC_CTRL: u32 = 0x48;
 const PRED_CMD: u32 = 0x49;
@@ -17,10 +17,6 @@ const EFER_AUTOMATIC_IBRS: u64 = 1 << 21;
 const EXTENDED: u32 = 0x8000_0000;
 const DE_CFG: u32 = 0xc001_1029;
 const DE_CFG_LFENCE_SERIALIZE: u64 = 1 << 1;
-/// "Genu", the first four bytes of the vendor string in EBX of leaf 0.
-const INTEL_VENDOR: u32 = 0x756e_6547;
-/// "Auth", the first four bytes of the AMD vendor string.
-const AMD_VENDOR: u32 = 0x6874_7541;
 /// Leaf 1, ECX: set when running under a hypervisor.
 const HYPERVISOR: u32 = 1 << 31;
 /// AMD Zen 3 and 4, whose microcode is checked against TSA.

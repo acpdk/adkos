@@ -18,6 +18,17 @@ pub fn one_thread_per_core(boot: u32, processors: &[u32], smt_bits: u32) -> Vec<
         .collect()
 }
 
+/// The thread bits of a CPU without a topology leaf, from the legacy CPUID
+/// fields: `logical_ids` APIC IDs per package (leaf 1) shared by `core_ids`
+/// cores, each rounded up to a power of two as the APIC ID layout is. Without
+/// a core count every ID of a package counts as one core's thread, so only
+/// one processor per package starts.
+#[must_use]
+pub fn legacy_smt_bits(logical_ids: u32, core_ids: Option<u32>) -> u32 {
+    let bits = |count: u32| count.max(1).next_power_of_two().trailing_zeros();
+    bits(logical_ids).saturating_sub(core_ids.map_or(0, bits))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -43,6 +54,23 @@ mod tests {
             one_thread_per_core(0, &[0, 1, 2, 3, 8, 10, 12, 14], 1),
             [2, 8, 10, 12, 14]
         );
+    }
+
+    #[test]
+    fn legacy_fields_give_the_threads_of_one_core() {
+        assert_eq!(legacy_smt_bits(16, Some(8)), 1);
+        assert_eq!(legacy_smt_bits(8, Some(8)), 0);
+        assert_eq!(legacy_smt_bits(4, Some(1)), 2);
+        assert_eq!(legacy_smt_bits(6, Some(2)), 2);
+        assert_eq!(legacy_smt_bits(12, Some(8)), 1);
+        assert_eq!(legacy_smt_bits(2, Some(4)), 0);
+        assert_eq!(legacy_smt_bits(0, Some(0)), 0);
+    }
+
+    #[test]
+    fn without_a_core_count_one_processor_per_package_starts() {
+        assert_eq!(legacy_smt_bits(16, None), 4);
+        assert_eq!(legacy_smt_bits(2, None), 1);
     }
 
     #[test]
