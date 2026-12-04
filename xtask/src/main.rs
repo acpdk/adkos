@@ -269,7 +269,7 @@ fn prove(crate_path: &str) -> Result {
     ]);
     run(&mut kani).map_err(|error| {
         format!(
-            "{error}\nverify needs Kani: cargo install --locked kani-verifier && cargo kani setup"
+            "{error}\nif a tool is missing, verify needs Kani: cargo install --locked kani-verifier && cargo kani setup"
         )
         .into()
     })
@@ -364,7 +364,7 @@ fn deny() -> Result {
     // fuzz/ and loom/ are workspaces of their own; this same deny.toml applies.
     for manifest in ["fuzz/Cargo.toml", "loom/Cargo.toml"] {
         run(build::cargo().args(["deny", "--manifest-path", manifest, "check"])).map_err(
-            |error| format!("{error}\ndeny needs cargo-deny: cargo install --locked cargo-deny"),
+            |error| format!("{error}\nif a tool is missing, deny needs cargo-deny: cargo install --locked cargo-deny"),
         )?;
     }
     Ok(())
@@ -375,7 +375,7 @@ fn unused_dependencies() -> Result {
     let mut machete = Command::new("cargo-machete");
     machete.current_dir(build::workspace());
     run(&mut machete).map_err(|error| {
-        format!("{error}\nunused needs cargo-machete: cargo install --locked cargo-machete").into()
+        format!("{error}\nif a tool is missing, unused needs cargo-machete: cargo install --locked cargo-machete").into()
     })
 }
 
@@ -434,7 +434,7 @@ fn sanitize() -> Result {
             );
         run(&mut test).map_err(|error| {
             format!(
-                "{error}\nsanitize needs: rustup toolchain install {toolchain} --component rust-src"
+                "{error}\nif a tool is missing, sanitize needs: rustup toolchain install {toolchain} --component rust-src"
             )
         })?;
     }
@@ -568,7 +568,7 @@ fn miri(shard: Option<Shard>) -> Result {
     build.args(["miri", "test", "--no-run"]).args(packages);
     if let Err(error) = run(&mut build) {
         return Err(format!(
-            "{error}\nmiri needs: rustup toolchain install {toolchain} --component miri"
+            "{error}\nif a tool is missing, miri needs: rustup toolchain install {toolchain} --component miri"
         )
         .into());
     }
@@ -615,7 +615,7 @@ fn coverage() -> Result {
         .arg(COVERAGE_FLOOR)
         .args(packages))
     .map_err(|error| {
-        format!("{error}\ncoverage needs cargo-llvm-cov: cargo install --locked cargo-llvm-cov")
+        format!("{error}\nif a tool is missing, coverage needs cargo-llvm-cov: cargo install --locked cargo-llvm-cov")
             .into()
     })
 }
@@ -660,7 +660,7 @@ fn fuzz(seconds: u32) -> Result {
         fuzz.args(["fuzz", "run", "--target", &host, target, "--"])
             .arg(format!("-max_total_time={seconds}"));
         run(&mut fuzz).map_err(|error| {
-            format!("{error}\nfuzz needs: cargo install --locked cargo-fuzz && rustup toolchain install {toolchain}")
+            format!("{error}\nif a tool is missing, fuzz needs: cargo install --locked cargo-fuzz && rustup toolchain install {toolchain}")
         })?;
     }
     Ok(())
@@ -698,7 +698,7 @@ fn semver(options: &[String]) -> Result {
     }
     run(&mut check).map_err(|error| {
         format!(
-            "{error}\nsemver needs cargo-semver-checks: cargo install --locked cargo-semver-checks"
+            "{error}\nif a tool is missing, semver needs cargo-semver-checks: cargo install --locked cargo-semver-checks"
         )
         .into()
     })
@@ -714,7 +714,7 @@ fn long_properties() -> Result {
 /// Which files are mutated is set in `.cargo/mutants.toml`.
 fn mutants() -> Result {
     run(build::cargo().arg("mutants")).map_err(|error| {
-        format!("{error}\nmutants needs cargo-mutants: cargo install --locked cargo-mutants").into()
+        format!("{error}\nif a tool is missing, mutants needs cargo-mutants: cargo install --locked cargo-mutants").into()
     })
 }
 
