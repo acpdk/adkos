@@ -25,9 +25,11 @@ Follow the rules in [docs/FOUNDATIONS.md](docs/FOUNDATIONS.md):
   `// SAFETY:`.
 - `unsafe` only in the fenced crates and always with a `// SAFETY:` comment.
 - Tests for every change.
-- No new fixed limit or shortcut without an entry in
-  [Known debt](docs/debt.md#known-debt) that gives the reason.
-- Nothing that will have to be removed later.
+- No new fixed limit, shortcut or temporary code without an entry in
+  [Known debt](docs/debt.md#known-debt) that gives the reason and the stage
+  that removes it.
+- Post-quantum cryptography only: classical public-key algorithms never
+  protect anything alone, keys are 256 bits and new hashes at least 384.
 
 Pull requests are squash-merged, so the title becomes the commit message.
 Say in the description if you used an LLM; it is expected here, not a problem.

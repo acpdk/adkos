@@ -102,7 +102,7 @@ code: finding out where LLM-written code falls short is part of the point.
 
 ## How it got here
 
-adkos was built in public pull requests, each one ending with an audit:
+adkos was built in public pull requests, each one ending with a review:
 
 1. **Phases 1 to 27** ([#1](https://github.com/adkosdev/adkos/pull/1) to
    [#39](https://github.com/adkosdev/adkos/pull/39)): our own UEFI loader,

@@ -52,7 +52,7 @@ what works and where they fall short.
 
 ## Principles
 
-- **Solidity before features.** No stage of the [roadmap](roadmap.md#roadmap) after the first starts while the base has a critical fragility. Every shortcut or fixed limit is recorded in [Known debt](debt.md#known-debt); critical entries are closed before new features are added, and the rest carry the reason and the stage that removes them. Work counts as done only with tests, boot scenarios and the audit; otherwise it is started.
+- **Solidity before features.** No stage of the [roadmap](roadmap.md#roadmap) after the first starts while the base has a critical fragility. Every shortcut or fixed limit is recorded in [Known debt](debt.md#known-debt); critical entries are closed before new features are added, and the rest carry the reason and the stage that removes them. Work counts as done only with tests, boot scenarios and the review; otherwise it is started.
 - **Maximum result with minimum code, well organized.** Every part must earn its place; one general mechanism beats many special cases.
 - **Small, maintainable and scalable code.** The code stays as small as it can while staying clear:
   - *Size budget.* The kernel's lines (`core` and `kernel`, without tests, proofs or comments) and the `unsafe` sites in `boot`, `core`, `kernel`, `libs`, `user` and `fuzz` have a limit checked by `cargo xtask size` in `ci-fast`. A pull request that needs more raises the limit in `xtask/src/size.rs` and says why.
@@ -177,8 +177,8 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
   finite-field Diffie-Hellman) that protects something alone, any key under
   256 bits that guards secrecy or integrity and any new hash under 384 bits,
   unless external hardware fixes it and another factor covers it.
-- Changes to the trusted core, the services or a parser of untrusted input
-  also get a security review that tries to break isolation, capabilities,
+- Changes to the trusted core, the services, a parser of untrusted input or
+  code that guards a secret also get a security review that tries to break isolation, capabilities,
   quotas, parsers and the chain of trust. A finding counts only with a
   reproducer that fails, which stays as a regression test once it is fixed.
 - A pull request merges only when `ci-fast` and `ci-full` pass and its review
