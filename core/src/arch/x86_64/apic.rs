@@ -233,6 +233,11 @@ pub fn send(destination: u32, command: u32) {
     }
 }
 
+/// The physical address of this CPU's local APIC registers.
+pub fn base() -> u64 {
+    read_msr(APIC_BASE) & BASE_ADDRESS
+}
+
 fn enable(physical_offset: u64) -> Result<&'static str, &'static str> {
     let base = read_msr(APIC_BASE);
     if base & X2APIC_ENABLE != 0 || __cpuid(1).ecx & X2APIC_SUPPORTED != 0 {

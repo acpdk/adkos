@@ -203,6 +203,16 @@ impl Platform for Machine {
         Some((allowed.is_ok(), blocked.is_ok()))
     }
 
+    fn kernel_registers(&mut self) -> Vec<(u64, u64)> {
+        let mut ranges = Vec::from([(arch::local_apic(), PAGE), CHIPSET]);
+        if let Some(topology) = *ROUTING.lock() {
+            let io_apics = topology.controllers.iter().flatten();
+            ranges.extend(io_apics.map(|apic| (apic.address, PAGE)));
+        }
+        ranges.extend(iommu::registers());
+        ranges
+    }
+
     fn interrupt(
         &mut self,
         table: u64,
@@ -239,6 +249,10 @@ fn clock() -> u64 {
 
 const TIMER_HZ: u32 = 100;
 const PAGE: u64 = 4096;
+/// The top of the 32-bit space, which x86 chipsets keep for their own
+/// registers: I/O APICs, HPET, TPM, local APICs and interrupt messages, and
+/// the firmware's flash.
+const CHIPSET: (u64, u64) = (0xfec0_0000, 0x140_0000);
 const REGISTERS_START: u64 = 0xffff_f000_0000_0000;
 const REGISTERS_ROOM: u64 = 1 << 43;
 const REGISTERS_SIZE: u64 = 256 * PAGE;

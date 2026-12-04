@@ -103,6 +103,8 @@ pub trait Platform: Write {
     fn isolate(&mut self, pci: &process::Pci) -> bool;
     fn allows_dma(&mut self, pci: &process::Pci) -> bool;
     fn probe_isolation(&mut self, pci: &process::Pci) -> Option<(bool, bool)>;
+    /// The physical ranges of the registers the kernel itself drives.
+    fn kernel_registers(&mut self) -> Vec<(u64, u64)>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,6 +182,7 @@ pub fn start(platform: &mut impl Platform, boot: Boot<'_>) -> fmt::Result {
             }
             match start_drivers(
                 platform,
+                boot.memory,
                 boot.initrd,
                 boot.display,
                 adkos_keys::List::parse(boot.program_keys).map(|(keys, _)| keys),
@@ -494,6 +497,7 @@ fn claim(
 
 fn start_drivers(
     platform: &mut impl Platform,
+    memory: &[MemoryRegion],
     initrd: &'static [u8],
     display: Option<process::Display>,
     program_keys: Option<adkos_keys::List<'static>>,
@@ -502,7 +506,8 @@ fn start_drivers(
 ) -> Result<String, UserCheckError> {
     use process::{Object, Rights};
     let functions = pci::enumerate(platform);
-    let (hardware, blocks, net) = hardware(platform, &functions);
+    let claims = &mut claims(platform, memory, display, tpm);
+    let (hardware, blocks, net) = hardware(platform, &functions, claims);
     let mut drivers = Vec::from([
         (INPUT, "input"),
         (SHELL, "shell"),
@@ -636,9 +641,47 @@ fn users(system: &mut process::System, tpm: Option<(u64, bool)>) -> process::Obj
     storage
 }
 
+/// What device registers must stay clear of: the memory map, the kernel's
+/// registers, the TPM and the boot framebuffer.
+fn claims(
+    platform: &mut impl Platform,
+    memory: &[MemoryRegion],
+    display: Option<process::Display>,
+    tpm: Option<(u64, bool)>,
+) -> pci::Claims {
+    let mut reserved = platform.kernel_registers();
+    reserved.extend(tpm.map(|(base, _)| (base, TPM_SIZE)));
+    reserved.extend(display.map(|shown| (shown.base, shown.size)));
+    pci::Claims::new(memory, reserved)
+}
+
+/// Claims a memory BAR for a driver and turns its decoding on, or leaves its
+/// decoding and bus mastering off when the BAR reaches memory or registers
+/// that are not its own.
+fn claim_registers(
+    platform: &mut impl Platform,
+    claims: &mut pci::Claims,
+    pci: &process::Pci,
+    bar: u8,
+) -> Option<process::Object> {
+    let (base, size) = pci::size_memory(platform, pci, bar)?;
+    if claims.take(base, size) {
+        pci::decode_memory(platform, pci);
+        return Some(process::Object::Registers { base, size });
+    }
+    pci::allow_dma(platform, pci, false);
+    let _ = writeln!(
+        platform,
+        "adkos: registers refused for {:02x}:{:02x}.{}",
+        pci.bus, pci.device, pci.function
+    );
+    None
+}
+
 fn hardware(
     platform: &mut impl Platform,
     functions: &[process::Pci],
+    claims: &mut pci::Claims,
 ) -> (Vec<Driven>, usize, bool) {
     use process::Object;
     let mut ports_taken = Vec::new();
@@ -656,10 +699,7 @@ fn hardware(
         let found = functions
             .iter()
             .filter(|pci| pci.class == class)
-            .filter_map(|pci| {
-                let (base, size) = pci::claim_memory(platform, pci, bar)?;
-                Some((Object::Registers { base, size }, *pci))
-            })
+            .filter_map(|pci| Some((claim_registers(platform, claims, pci, bar)?, *pci)))
             .take(MAX_BLOCKS - disks.len())
             .collect::<Vec<_>>();
         disks.extend(found);
@@ -677,9 +717,9 @@ fn hardware(
     let usb = functions
         .iter()
         .filter(|pci| pci.class == pci::USB_CLASS)
-        .find_map(|pci| Some((pci::claim_memory(platform, pci, XHCI_BAR)?, *pci)));
-    if let Some(((base, size), pci)) = usb {
-        hardware.push((USB, Object::Registers { base, size }, pci));
+        .find_map(|pci| Some((claim_registers(platform, claims, pci, XHCI_BAR)?, *pci)));
+    if let Some((registers, pci)) = usb {
+        hardware.push((USB, registers, pci));
     }
     (hardware, blocks, net)
 }
@@ -1174,6 +1214,10 @@ mod tests {
             None
         }
 
+        fn kernel_registers(&mut self) -> Vec<(u64, u64)> {
+            Vec::new()
+        }
+
         fn interrupt(&mut self, table: u64, _: &process::Pci, owner: u32) -> Option<u8> {
             self.tables.push((table, owner));
             (owner != 0).then_some(48)
@@ -1494,7 +1538,7 @@ mod tests {
     }
 
     #[test]
-    fn memory_registers_are_sized_and_enabled() {
+    fn memory_registers_are_sized_then_enabled() {
         let pci = process::Pci {
             bus: 0,
             device: 4,
@@ -1514,22 +1558,59 @@ mod tests {
             platform.masks.insert(at(offset), mask);
         }
         assert_eq!(
-            pci::claim_memory(&mut platform, &pci, NVME_BAR),
+            pci::size_memory(&mut platform, &pci, NVME_BAR),
             Some((0x1_febd_0000, 0x4000))
         );
+        assert_eq!(platform.config[&at(0x04)], 0);
+        pci::decode_memory(&mut platform, &pci);
         assert_eq!(platform.config[&at(0x04)], 0x0000_0002);
         assert_eq!(platform.config[&at(0x10)], 0xfebd_0004);
         platform.config.insert(at(0x10), 0xc001);
-        assert_eq!(pci::claim_memory(&mut platform, &pci, NVME_BAR), None);
+        assert_eq!(pci::size_memory(&mut platform, &pci, NVME_BAR), None);
         platform.config.insert(at(0x10), 0);
-        assert_eq!(pci::claim_memory(&mut platform, &pci, NVME_BAR), None);
+        assert_eq!(pci::size_memory(&mut platform, &pci, NVME_BAR), None);
         platform.config.insert(at(0x24), 0xfebd_5000);
         platform.masks.insert(at(0x24), 0xffff_f000);
         assert_eq!(
-            pci::claim_memory(&mut platform, &pci, AHCI_BAR),
+            pci::size_memory(&mut platform, &pci, AHCI_BAR),
             Some((0xfebd_5000, 0x1000))
         );
-        assert_eq!(pci::claim_memory(&mut platform, &pci, 0x28), None);
+        assert_eq!(pci::size_memory(&mut platform, &pci, 0x28), None);
+    }
+
+    #[test]
+    fn a_bar_over_memory_leaves_its_device_off_and_the_next_one_is_claimed() {
+        let xhci = |device| process::Pci {
+            bus: 0,
+            device,
+            function: 0,
+            vendor: 0x1b36,
+            id: 0x000d,
+            class: pci::USB_CLASS,
+        };
+        let functions = [xhci(2), xhci(3)];
+        let mut platform = FakePlatform::new();
+        for (device, base) in [(2_u32, 0x10_0000), (3, 0xfebd_0000)] {
+            platform.config.insert(0x8000_0004 | device << 11, 0x0006);
+            platform.config.insert(0x8000_0010 | device << 11, base);
+            platform
+                .masks
+                .insert(0x8000_0010 | device << 11, 0xffff_c000);
+        }
+        let memory = [MemoryRegion {
+            start: 0,
+            pages: 0x200,
+            kind: adkos_bootinfo::MemoryKind::Usable,
+        }];
+        let claims = &mut pci::Claims::new(&memory, Vec::new());
+        let (driven, _, _) = hardware(&mut platform, &functions, claims);
+        let registers = process::Object::Registers {
+            base: 0xfebd_0000,
+            size: 0x4000,
+        };
+        assert_eq!(driven, [(USB, registers, xhci(3))]);
+        assert_eq!(platform.config[&0x8000_1004], 0);
+        assert_eq!(platform.config[&0x8000_1804], 0x0006);
     }
 
     #[test]

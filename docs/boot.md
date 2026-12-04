@@ -620,6 +620,17 @@ multi-function devices) and lists each function under `/dev` as
   power of two, or over ports already claimed for another device is refused:
   its I/O decoding stays off and the device gets no driver. The same holds
   for the virtio network device.
+- **Device registers.** A memory BAR (NVMe, AHCI, xHCI) is handed to a
+  driver only if it starts on a page, ends below 2^52 (page table entries
+  ignore the bits above, so a higher address would alias RAM), and its pages
+  reach no region of the firmware's memory map (reserved regions included,
+  such as the PCIe configuration window or the firmware's flash), none of the
+  kernel's own registers (local APIC, I/O APICs, every IOMMU unit the
+  firmware lists, TPM, the chipset range from `0xfec00000` to 4 GiB), not
+  the boot framebuffer and no BAR already claimed. The device's decoding is
+  off while it is sized and is turned on only once its BAR is claimed.
+  Otherwise its decoding and bus mastering stay off, the kernel prints
+  `registers refused` with its address, and the device gets no driver.
 - **Bus mastering.** A claimed device gets bus mastering, and so DMA, only
   once an IOMMU has isolated it and interrupts are remapped; a machine
   without an IOMMU gives no driver DMA. Otherwise the kernel turns its bus
