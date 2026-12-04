@@ -95,10 +95,10 @@ or public documentation, such as Apple Silicon, and boards below the
 minimums, such as the Raspberry Pi 4 and 5 (no SMMU and no TPM), are outside
 the base for now.
 
-Today the base still runs below two of the minimums: on a machine without an
-IOMMU drivers get DMA, a critical entry of [Known debt](debt.md#known-debt),
-and on a machine without a TPM the disk opens with its password alone, an
-entry whose future is studied after stage 1.
+On a machine without an IOMMU the base runs, but no driver gets DMA, so its
+disks, network and USB do not work. Below the TPM minimum it still runs: the
+disk opens with its password alone, an entry of
+[Known debt](debt.md#known-debt) whose future is studied after stage 1.
 
 ## Lessons from history
 
