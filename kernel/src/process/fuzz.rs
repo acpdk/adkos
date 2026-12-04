@@ -68,6 +68,9 @@ impl UserAccess for Machine {
     fn unmap_shared(&mut self, _: u64, _: u64) -> bool {
         true
     }
+    fn held(&mut self) -> u64 {
+        0
+    }
     fn map_heap(&mut self, _: u64) -> Option<u64> {
         Some(0x9000_0000)
     }
