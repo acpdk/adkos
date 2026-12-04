@@ -362,7 +362,10 @@ fn large_directories_find_long_names() {
     }
     let mut fs = Fs::mount(&mut disk).unwrap();
     let listed = names(&mut fs, "/dir");
-    assert_eq!(listed.len(), count / 2);
+    let mut distinct: Vec<&str> = listed.iter().map(|(name, _, _)| name.as_str()).collect();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!((listed.len(), distinct.len()), (count / 2, count / 2));
     for index in 0..count {
         let found = fs.lookup(&std::format!("/dir/{}", name(index)));
         assert_eq!(found.is_ok(), index % 2 == 1, "{index}");
@@ -955,4 +958,191 @@ fn a_commit_refused_by_a_damaged_tree_leaves_no_trace_in_reads() {
     assert!(fs.write_at(file, 0, &[8; BLOCK]).is_err());
     let mut data = [0; BLOCK];
     assert!(fs.read(file, 0, &mut data).is_err() || data != [8; BLOCK]);
+}
+
+fn directory_with(names: &[String]) -> (Disk, u32) {
+    let mut disk = disk(scaled(4096, 1024));
+    let blocks = disk.blocks.len() as u64;
+    let mut fs = Fs::format(&mut disk, blocks).unwrap();
+    let directory = fs.create("/dir", Kind::Directory).unwrap();
+    for name in names {
+        fs.create(&std::format!("/dir/{name}"), Kind::File).unwrap();
+    }
+    (disk, directory)
+}
+
+fn listed_names(disk: Disk) -> Result<Vec<String>, Error> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut disk = disk;
+        let mut fs = Fs::mount(&mut disk).unwrap();
+        let (directory, _, _) = fs.lookup("/dir").unwrap();
+        let mut found = Vec::new();
+        let listed = fs.list(directory, |entry| found.push(String::from(entry.name)));
+        found.sort();
+        sender.send(listed.map(|()| found)).unwrap();
+    });
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("listing finishes")
+}
+
+#[test]
+fn a_directory_claiming_a_huge_size_lists_quickly() {
+    let names = [String::from("a"), String::from("b")];
+    let (mut disk, directory) = directory_with(&names);
+    let fs = Fs::mount(&mut disk).unwrap();
+    let block = usize::try_from(fs.inode_block(directory)).unwrap();
+    let size = (directory % super::INODES_PER_BLOCK) as usize * super::INODE + 8;
+    fs.device.blocks[block][size..size + 8].copy_from_slice(&MAX_FILE.to_le_bytes());
+    assert_eq!(listed_names(disk), Ok(names.to_vec()));
+}
+
+#[test]
+fn a_directory_mapping_a_block_twice_is_corrupt() {
+    let names: Vec<String> = (0..8)
+        .map(|at| std::format!("{at}{}", "n".repeat(200)))
+        .collect();
+    let (mut disk, directory) = directory_with(&names);
+    let mut fs = Fs::mount(&mut disk).unwrap();
+    let mut node = fs.load(directory).unwrap();
+    assert_eq!(node.extents[1].len, 0);
+    node.extents[1] = node.extents[0];
+    fs.transaction(|fs| fs.store(directory, &mut node)).unwrap();
+    assert_eq!(listed_names(disk), Err(Error::Corrupt));
+}
+
+/// An inner node whose 16 children are the blocks from `first` on.
+fn inner(first: u32) -> [u8; BLOCK] {
+    let mut node = [0; BLOCK];
+    node[0] = super::INNER;
+    for (slot, child) in (first..first + 16).enumerate() {
+        node[4 + 4 * slot..][..4].copy_from_slice(&child.to_le_bytes());
+    }
+    node
+}
+
+/// A directory whose trie fills four levels, 69,905 nodes, each block mapped by
+/// its own extent, as on a fragmented disk, so its extents need 2,913 chain blocks.
+#[test]
+#[cfg_attr(miri, ignore = "seventy thousand nodes take hours under Miri")]
+fn a_directory_of_many_extents_lists_in_linear_time() {
+    let inner_nodes = 1 + 16 + 256 + 4096;
+    let nodes = inner_nodes + 65536;
+    let chains = (nodes - super::INLINE).div_ceil(super::PER_CHAIN);
+    let mut disk = disk(nodes + chains + 4096);
+    let blocks = disk.blocks.len() as u64;
+    let mut fs = Fs::format(&mut disk, blocks).unwrap();
+    let directory = fs.create("/dir", Kind::Directory).unwrap();
+    let base = fs.data_start() + 1024;
+    let extent = |index: usize| super::Extent {
+        logical: index as u64,
+        start: base + index as u64,
+        len: 1,
+    };
+    for index in 0..nodes {
+        fs.device.blocks[usize::try_from(base).unwrap() + index] = if index < inner_nodes {
+            inner(u32::try_from(16 * index + 1).unwrap())
+        } else {
+            super::leaf(&[])
+        };
+    }
+    let mut node = fs.load(directory).unwrap();
+    node.size = (nodes * BLOCK) as u64;
+    node.extents = core::array::from_fn(extent);
+    let mut chain = 0_u64;
+    for (at, run) in (super::INLINE..nodes)
+        .collect::<Vec<_>>()
+        .chunks(super::PER_CHAIN)
+        .enumerate()
+    {
+        let mut data = [0; BLOCK];
+        data[..8].copy_from_slice(&chain.to_le_bytes());
+        super::set_count(&mut data, run.len());
+        for (slot, &index) in run.iter().enumerate() {
+            extent(index).write(&mut data[super::CHAIN_HEADER + slot * super::EXTENT..]);
+        }
+        chain = base + (nodes + at) as u64;
+        fs.device.blocks[usize::try_from(chain).unwrap()] = data;
+    }
+    node.chain = chain;
+    fs.transaction(|fs| fs.store(directory, &mut node)).unwrap();
+    assert_eq!(listed_names(disk), Ok(Vec::new()));
+}
+
+/// A disk that reads zeros past the blocks it stores, up to `.1`, as a thin disk does.
+struct Thin(Disk, u64);
+
+impl Device for &mut Thin {
+    fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool {
+        let stored = (&mut self.0).read(block, data);
+        if !stored && block < self.1 {
+            data.fill(0);
+        }
+        block < self.1
+    }
+
+    fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
+        (&mut self.0).write(block, data)
+    }
+
+    fn flush(&mut self) -> bool {
+        true
+    }
+}
+
+/// A volume of 2^28 blocks (2^20 under Miri) whose root maps its blocks through one chain block
+/// that names itself as the next, stored up to that block.
+fn looping_chain() -> Thin {
+    let claimed = scaled(1 << 28, 1 << 20) as u64;
+    let journal = super::DESCRIPTORS + super::MIN_TRANSACTION;
+    let inodes = super::JOURNAL_START + journal + claimed.div_ceil(super::BITS);
+    let chain = inodes + 1;
+    let mut disk = disk(usize::try_from(chain).unwrap() + 1);
+    disk.blocks.fill([0; BLOCK]);
+    let first = &mut disk.blocks[0];
+    first[..8].copy_from_slice(&super::MAGIC);
+    first[8..16].copy_from_slice(&claimed.to_le_bytes());
+    first[16..20].copy_from_slice(&super::INODES_PER_BLOCK.to_le_bytes());
+    first[20..28].copy_from_slice(&journal.to_le_bytes());
+    let root = &mut disk.blocks[usize::try_from(inodes).unwrap()];
+    root[0] = Kind::Directory as u8;
+    root[8..16].copy_from_slice(&(BLOCK as u64).to_le_bytes());
+    root[16..24].copy_from_slice(&chain.to_le_bytes());
+    let mut looped = [0; BLOCK];
+    looped[..8].copy_from_slice(&chain.to_le_bytes());
+    super::set_count(&mut looped, 1);
+    let extent = super::Extent {
+        logical: 1,
+        start: chain,
+        len: 1,
+    };
+    extent.write(&mut looped[super::CHAIN_HEADER..]);
+    disk.blocks[usize::try_from(chain).unwrap()] = looped;
+    Thin(disk, claimed)
+}
+
+#[test]
+fn a_volume_claiming_more_blocks_than_its_disk_is_corrupt() {
+    let Thin(mut disk, _) = looping_chain();
+    assert!(matches!(Fs::mount(&mut disk), Err(Error::Corrupt)));
+}
+
+#[test]
+fn a_chain_that_loops_is_corrupt_at_once() {
+    for operation in ["find", "list"] {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut disk = looping_chain();
+            let mut fs = Fs::mount(&mut disk).unwrap();
+            let result = if operation == "find" {
+                fs.lookup("/x").map(|_| ())
+            } else {
+                fs.list(super::ROOT, |_| ())
+            };
+            sender.send(result).unwrap();
+        });
+        let result = receiver.recv_timeout(std::time::Duration::from_secs(10));
+        assert_eq!(result, Ok(Err(Error::Corrupt)), "{operation}");
+    }
 }
