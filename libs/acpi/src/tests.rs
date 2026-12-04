@@ -518,3 +518,45 @@ fn a_table_may_be_just_a_header_but_not_less() {
     memory.0.insert(FADT, stub);
     assert_eq!(tpm(&memory, RSDP), Err(Error::Truncated(FADT)));
 }
+
+#[test]
+fn chipset_ports_cover_whole_power_management_blocks() {
+    let mut body = std::vec![0; 244 - HEADER];
+    let mut set = |offset: usize, value: &[u8]| {
+        body[offset - HEADER..][..value.len()].copy_from_slice(value);
+    };
+    set(56, &0x1800_u32.to_le_bytes());
+    set(64, &0x1804_u32.to_le_bytes());
+    set(68, &0x18ff_u32.to_le_bytes());
+    set(160, &[1, 32, 0, 3, 0x80, 0x18, 0, 0, 0, 0, 0, 0]);
+    set(72, &0x1_0000_u32.to_le_bytes());
+    set(76, &0x1808_u32.to_le_bytes());
+    set(80, &0x1820_u32.to_le_bytes());
+    set(84, &0xfff0_u32.to_le_bytes());
+    set(88, &[4, 2, 1, 4, 32, 32]);
+    let ports = chipset_ports(&with_fadt(sdt(*b"FACP", &body)), RSDP).unwrap();
+    assert_eq!(ports[0], (0x1800, 0x80), "PM1a events and the TCO block");
+    assert_eq!(
+        ports[1],
+        (0x1880, 0x80),
+        "PM1b events listed only in extended form"
+    );
+    assert_eq!(ports[2], (0x1800, 0x80));
+    assert_eq!(
+        ports[3],
+        (0x1880, 0x100),
+        "PM1b control across a block boundary"
+    );
+    assert_eq!(ports[4], (0, 0), "a port past 0xffff");
+    assert_eq!(ports[5], (0x1800, 0x80), "the PM timer");
+    assert_eq!(ports[6], (0x1800, 0x80), "GPE0");
+    assert_eq!(
+        ports[7],
+        (0xff80, 0x80),
+        "GPE1 at the top of the port space"
+    );
+    assert_eq!(
+        chipset_ports(&machine(2, standard_madt()), RSDP),
+        Ok([(0, 0); 8])
+    );
+}

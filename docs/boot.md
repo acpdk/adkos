@@ -22,7 +22,8 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
 6. `core` disables interrupts, switches to its own stack, checks the
    `BootInfo` magic and version, loads its GDT, TSS and IDT, unmaps the lower
    half, turns bus mastering off on PCI endpoints (see "DMA at the handover"
-   below) and reads the ACPI MADT (CPUs, I/O APICs) and FADT (PM timer). Without
+   below) and reads the ACPI MADT (CPUs, I/O APICs) and FADT (PM timer and
+   power management ports). Without
    usable ACPI it assumes one CPU. It masks the legacy PIC, switches the local
    APIC to x2APIC mode when the CPU has it (xAPIC through `IA32_APIC_BASE`
    otherwise), calibrates its timer against the ACPI PM timer or, failing that,
@@ -636,7 +637,11 @@ multi-function devices) and lists each function under `/dev` as
   console. Ports accept 1, 2 and 4 byte accesses, aligned and inside the range.
   A BAR below port `0x1000`, where the chipset's own ports live (PCI
   configuration among them), past the last port, with a size that is not a
-  power of two, or over ports already claimed for another device is refused:
+  power of two, or over ports already claimed for another device, the power
+  management, timer and event blocks the FADT lists (in their extended form
+  when it is given, each rounded out to 128
+  ports, which also covers Intel's TCO watchdog) or the I/O BAR of a function
+  no driver takes is refused:
   its I/O decoding stays off and the device gets no driver. The same holds
   for the virtio network device.
 - **Device registers.** A memory BAR (NVMe, AHCI, xHCI) is handed to a
@@ -646,7 +651,11 @@ multi-function devices) and lists each function under `/dev` as
   such as the PCIe configuration window or the firmware's flash), none of the
   kernel's own registers (local APIC, I/O APICs, every IOMMU unit the
   firmware lists, TPM, the chipset range from `0xfec00000` to 4 GiB), not
-  the boot framebuffer and no BAR already claimed. The device's decoding is
+  the boot framebuffer, no BAR already claimed and no BAR of a function no
+  driver takes. Before any claim the kernel sizes every BAR of each such
+  endpoint, those past a gap in a device's functions included, with its
+  decoding off and restores it; bridges, host bridges and IOMMU functions
+  are not sized. The device's decoding is
   off while it is sized and is turned on only once its BAR is claimed.
   Otherwise its decoding and bus mastering stay off, the kernel prints
   `registers refused` with its address, and the device gets no driver.

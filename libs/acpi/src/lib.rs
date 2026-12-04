@@ -13,6 +13,25 @@ pub const MAX_IO_APICS: usize = 4;
 pub const ISA_LINES: usize = 16;
 const ENABLED: u32 = 1;
 const PM_TIMER_BLOCK: usize = 76;
+/// The FADT's fixed hardware port blocks and the offsets of their lengths: the first and second
+/// power management event blocks, the first and second control blocks, the second power
+/// management control block, the PM timer and the two general purpose event blocks.
+const PORT_BLOCKS: [(usize, usize); 8] = [
+    (56, 88),
+    (60, 88),
+    (64, 89),
+    (68, 89),
+    (72, 90),
+    (76, 91),
+    (80, 92),
+    (84, 93),
+];
+/// Chipsets group their power management ports in blocks of this many; on Intel the block that
+/// holds the first event block also holds the TCO watchdog.
+const PORT_BLOCK_ALIGN: u64 = 0x80;
+/// The extended (generic address) forms of the same blocks, which take precedence, start here.
+const EXTENDED_PORT_BLOCKS: usize = 148;
+const ADDRESS_SIZE: usize = 12;
 const FADT_FLAGS: usize = 112;
 const EXTENDED_PM_TIMER: usize = 208;
 const TIMER_32_BITS: u32 = 1 << 8;
@@ -355,6 +374,30 @@ pub fn pm_timer(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<PmTime
     Ok(find(memory, rsdp, *b"FACP")?.and_then(|(fadt, _)| parse_fadt(fadt)))
 }
 
+/// The I/O ports of the chipset's power management, timer and general purpose event blocks the
+/// FADT lists, each as a base and a count rounded out to whole 128-port blocks; `(0, 0)` for a
+/// block the table does not list.
+pub fn chipset_ports(memory: &impl PhysicalMemory, rsdp: u64) -> Result<[(u16, u16); 8], Error> {
+    Ok(find(memory, rsdp, *b"FACP")?.map_or([(0, 0); 8], |(fadt, _)| parse_ports(fadt)))
+}
+
+fn parse_ports(fadt: &[u8]) -> [(u16, u16); 8] {
+    core::array::from_fn(|index| {
+        let (legacy, length) = PORT_BLOCKS[index];
+        let base = io_port(fadt, EXTENDED_PORT_BLOCKS + ADDRESS_SIZE * index, legacy);
+        let length = u64::from(fadt.get(length).copied().unwrap_or(0));
+        if base == 0 || length == 0 || base > u64::from(u16::MAX) {
+            return (0, 0);
+        }
+        let start = base & !(PORT_BLOCK_ALIGN - 1);
+        let end = (base + length)
+            .next_multiple_of(PORT_BLOCK_ALIGN)
+            .min(0x1_0000);
+        let count = u16::try_from(end - start).unwrap_or(u16::MAX);
+        (u16::try_from(start).unwrap_or(0), count)
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tpm {
     pub base: u64,
@@ -399,19 +442,23 @@ fn parse_fadt(fadt: &[u8]) -> Option<PmTimer> {
     if flags & HARDWARE_REDUCED != 0 {
         return None;
     }
-    let port = fadt
-        .get(EXTENDED_PM_TIMER..EXTENDED_PM_TIMER + 12)
-        .filter(|gas| gas[0] == SYSTEM_IO)
-        .map(|gas| u64_at(gas, 4))
-        .filter(|&port| port != 0)
-        .unwrap_or_else(|| u64::from(u32_at(fadt, PM_TIMER_BLOCK)));
-    u16::try_from(port)
+    u16::try_from(io_port(fadt, EXTENDED_PM_TIMER, PM_TIMER_BLOCK))
         .ok()
         .filter(|&port| port != 0)
         .map(|port| PmTimer {
             port,
             wide: flags & TIMER_32_BITS != 0,
         })
+}
+
+/// The I/O port of a FADT block: its extended form at `extended` if that is a nonzero I/O
+/// address, otherwise its legacy form at `legacy`.
+fn io_port(fadt: &[u8], extended: usize, legacy: usize) -> u64 {
+    fadt.get(extended..extended + ADDRESS_SIZE)
+        .filter(|gas| gas[0] == SYSTEM_IO)
+        .map(|gas| u64_at(gas, 4))
+        .filter(|&port| port != 0)
+        .unwrap_or_else(|| u64::from(u32_at(fadt, legacy)))
 }
 
 fn root_tables(
