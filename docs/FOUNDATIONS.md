@@ -158,49 +158,33 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 - Fuzzing, Kani proofs, Miri, property tests, an exhaustive test of channel collection, a 96 % line coverage floor, mutation testing and the other tools in [What each tool covers](#what-each-tool-covers), run in the CI tiers of the README. The plan for deeper proofs is roadmap item 13.
 - Benchmarks for syscall latency, context switch and I/O, tracked over time, are planned as step 1 of the [performance path](architecture.md#performance-path).
 - Every pull request is small, has one goal and brings its own documentation.
-  Before it merges, it is audited in the same pull request, and the pull
-  request summarizes what the audit found. A fresh agent does the audit,
-  seeing only the code and not the author's reasoning, so it does not confirm
-  the author's mistakes. The audit looks for bugs, design flaws and bad
-  practices and fixes them; checks that a person can follow the code (clear
-  names, short functions, a simple structure, no needless tricks); looks for
-  ways to make the code smaller, and for performance and security improvements, and applies them;
-  asks of every change whether it will have to be removed later (then it is
-  not added, unless it is recorded in Known debt with the reason and the stage
-  that removes it) and whether it makes building on the base easier or harder
-  (an interface that is hard to use, or a missing document or example, is
-  fixed before the merge);
-  and removes every comment except documentation (`///` and `//!`) and the
-  `// SAFETY:` comments that `unsafe` code really needs, kept short. It applies only what is viable and adds value
-  to the project, and does not repeat passes in a loop. Debt the pull request
-  adds (a shortcut, a fixed limit or a missing test) is fixed in it or
-  recorded in [Known debt](debt.md#known-debt) with the reason, and the pull request
-  does not merge without that entry; debt already recorded in code it touches
-  is fixed on the way when that is cheap.
-  The audit rejects any classical public-key algorithm (RSA, elliptic curves,
+  Before it merges it is reviewed in the same pull request, which says what
+  the review found. The review looks for bugs, design flaws and bad practices
+  and fixes them; checks that a person can follow the code (clear names, short
+  functions, a simple structure, no needless tricks); looks for ways to make
+  the code smaller, faster or safer; asks of every change whether it will have
+  to be removed later (then it is not added, unless it is recorded in Known
+  debt with the reason and the stage that removes it) and whether it makes
+  building on the base easier or harder (an interface that is hard to use, or
+  a missing document or example, is fixed before the merge); and keeps only
+  documentation comments (`///` and `//!`) and the short `// SAFETY:` comments
+  that `unsafe` code needs. Debt the pull request adds (a shortcut, a fixed
+  limit or a missing test) is fixed in it or recorded in
+  [Known debt](debt.md#known-debt) with the reason, and the pull request does
+  not merge without that entry; debt already recorded in code it touches is
+  fixed on the way when that is cheap.
+  The review rejects any classical public-key algorithm (RSA, elliptic curves,
   finite-field Diffie-Hellman) that protects something alone, any key under
   256 bits that guards secrecy or integrity and any new hash under 384 bits,
   unless external hardware fixes it and another factor covers it.
-- An attacker review runs every week on `main` and on every pull request that touches the trusted core, the services or a parser of untrusted input: a fresh agent that sees only the code tries to break isolation, capabilities, quotas, parsers and the chain of trust, and a finding counts only with a reproducer that fails ([attacker review](attacker.md)).
+- Changes to the trusted core, the services or a parser of untrusted input
+  also get a security review that tries to break isolation, capabilities,
+  quotas, parsers and the chain of trust. A finding counts only with a
+  reproducer that fails, which stays as a regression test once it is fixed.
+- A pull request merges only when `ci-fast` and `ci-full` pass and its review
+  is clean.
 - Every stage of the [roadmap](roadmap.md#roadmap) ends with a full review of the known debt and the
   documentation; pull requests in between do not sweep the whole list.
-
-### How the work is done
-
-An AI working through agents writes the code, tests and documents; Ivan
-supervises. The work moves in small steps, he is kept informed, and it does
-not stop to wait for him.
-
-- At most three or four threads of work run in parallel, each in its own area
-  (kernel, CI, documentation, services). A branch takes in `main` before it
-  merges.
-- A pull request is squash-merged once `ci-fast` and `ci-full` pass and its
-  audit is clean. Ivan approves the merge when the work starts; he is asked
-  again only when it changes the principles, an on-disk or wire format, or a
-  design decision that cannot be undone.
-- Technical decisions inside the principles are taken by the thread and
-  summarized for Ivan. No shortcut that changes a principle is taken to move
-  faster.
 
 ### What each tool covers
 

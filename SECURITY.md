@@ -17,7 +17,8 @@ command, a boot scenario or a test case) and what an attacker gains.
 ## What to expect
 
 This is a personal project, so there is no fixed response time. Reports are
-read, answered and fixed in the open once a fix is merged, with credit unless
+read and answered in the private advisory. An exploitable issue stays private
+until its fix is merged; then the advisory is published, with credit unless
 you prefer otherwise.
 
 ## Scope
