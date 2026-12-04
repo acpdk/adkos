@@ -37,7 +37,7 @@ commands:
              only fails if the generated code is out of date
   lint       check formatting, run clippy and build the documentation of
              every target, with warnings as errors
-  size       fail if the kernel's lines or the unsafe sites exceed their budget
+  size       fail if the kernel's lines or a crate's unsafe sites exceed their budget
   verify     prove the Kani harnesses (needs cargo-kani); `verify <crate>` proves
              one crate
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
