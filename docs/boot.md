@@ -497,12 +497,18 @@ reaches the hardware it was given and a bug in it cannot touch the kernel.
   shift) and sends each key to the shell as a `key` event of
   the `input` protocol (`idl/input.adl`).
 
-- **Text on screen.** After its self-test, `display` clears the framebuffer
-  and becomes the text console: it receives lines over a one-way channel (the
-  `screen` protocol, `idl/screen.adl`) and draws them with an 8x8 font (`libs/console`, scaled 2x from
-  1024 pixels wide), wrapping long lines and scrolling. Scrolling moves the pixels up one text
-  row in a single copy and clears the last row, instead of redrawing glyphs. The shell sends every line it prints to the screen
-  as well as to the serial port.
+- **Text on screen.** After its self-test, `display` paints the framebuffer
+  in the terminal's background color and becomes the text terminal: it
+  receives text over a one-way channel (the `screen` protocol,
+  `idl/screen.adl`) and draws it with an 8x8 font (`libs/console`, scaled 2x
+  from 1024 pixels wide), wrapping long lines and scrolling. The text may carry
+  the small set of VT escape sequences that `libs/console` documents: colors,
+  cursor moves along the line, erasing the rest of a row and clearing the
+  screen. The cursor is a block in the accent color. The colors are those of
+  the project's site: text `#E6EBF0` on `#10151D`, amber `#E0A548`, red
+  `#EE7A70`. Scrolling moves the pixels up one text row in a single copy and
+  paints the last row, instead of redrawing glyphs. The shell sends every
+  line it prints to the screen as well as to the serial port.
 
 The boot scenarios take a QEMU screen dump after the shell session and compare
 every pixel of the twelve lines it printed with the font.

@@ -2,7 +2,7 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
-use adkos_console::{GLYPH, Grid, Screen, lit};
+use adkos_console::{BACKGROUND, CURSOR, Cell, GLYPH, Grid, PALETTE, Screen, lit};
 use adkos_user::screen::{Request, SINCE, TextRequest};
 use adkos_user::{Framebuffer, MAX_MESSAGE, display, protocol, write};
 
@@ -11,17 +11,20 @@ adkos_user::entry!(main);
 const SCREEN: u64 = 0;
 const CONSOLE: u64 = 1;
 const TEXT: u64 = 2;
-const FOREGROUND: u32 = 0x00e0_e0e0;
 const LARGE: usize = 1024;
 const BARS: [u32; 4] = [0x00c0_3030, 0x0030_c030, 0x0030_30c0, 0x00e0_e0e0];
 
-fn color(framebuffer: &Framebuffer, x: usize) -> u32 {
-    let rgb = BARS[x * BARS.len() / framebuffer.width];
+/// `rgb`, a `0xRRGGBB` color, as a pixel of `framebuffer`.
+fn pixel(framebuffer: &Framebuffer, rgb: u32) -> u32 {
     if framebuffer.format == display::RGB {
         rgb >> 16 & 0xff | rgb & 0xff00 | (rgb & 0xff) << 16
     } else {
         rgb
     }
+}
+
+fn color(framebuffer: &Framebuffer, x: usize) -> u32 {
+    pixel(framebuffer, BARS[x * BARS.len() / framebuffer.width])
 }
 
 struct Cells<'a> {
@@ -30,23 +33,31 @@ struct Cells<'a> {
 }
 
 impl Screen for Cells<'_> {
-    fn draw(&mut self, column: usize, row: usize, byte: u8) {
-        let cell = GLYPH * self.scale;
-        for y in 0..cell {
-            for x in 0..cell {
-                let color = if lit(byte, self.scale, x, y) {
-                    FOREGROUND
+    fn draw(&mut self, column: usize, row: usize, cell: Cell, cursor: bool) {
+        let ink = PALETTE[usize::from(cell.color) % PALETTE.len()];
+        let (ink, paper) = if cursor {
+            (BACKGROUND, CURSOR)
+        } else {
+            (ink, BACKGROUND)
+        };
+        let (ink, paper) = (pixel(self.framebuffer, ink), pixel(self.framebuffer, paper));
+        let size = GLYPH * self.scale;
+        for y in 0..size {
+            for x in 0..size {
+                let color = if lit(cell.byte, self.scale, x, y) {
+                    ink
                 } else {
-                    0
+                    paper
                 };
                 self.framebuffer
-                    .set(column * cell + x, row * cell + y, color);
+                    .set(column * size + x, row * size + y, color);
             }
         }
     }
 
     fn scroll(&mut self) {
-        self.framebuffer.scroll(GLYPH * self.scale);
+        let paper = pixel(self.framebuffer, BACKGROUND);
+        self.framebuffer.scroll(GLYPH * self.scale, paper);
     }
 }
 
@@ -70,11 +81,19 @@ fn main(_: u64) -> u64 {
     let scale = if framebuffer.width >= LARGE { 2 } else { 1 };
     let cell = GLYPH * scale;
     let mut grid = Grid::new(framebuffer.width / cell, framebuffer.height / cell);
+    let paper = pixel(&framebuffer, BACKGROUND);
     for y in 0..framebuffer.height {
         for x in 0..framebuffer.width {
-            framebuffer.set(x, y, 0);
+            framebuffer.set(x, y, paper);
         }
     }
+    grid.write(
+        b"",
+        &mut Cells {
+            framebuffer: &mut framebuffer,
+            scale,
+        },
+    );
     let mut line = [0; 96];
     let len = report(&framebuffer, &grid, scale, &mut line);
     if write(CONSOLE, &line[..len]).is_err() {

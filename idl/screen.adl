@@ -1,9 +1,11 @@
-/// Text for the screen: the shell sends every line it prints, and `display`
-/// draws it in a grid of cells. The channel runs one way, so `text` gets no
+/// Text for the screen: the shell sends what it prints, and `display` draws
+/// it in a grid of colored cells, as a terminal. The channel runs one way, so `text` gets no
 /// answer and nobody sends `hello`.
 protocol screen = 3 @since(0) {
     const MAX_TEXT = 1024;
 
-    /// Bytes to draw at the cursor; a newline starts the next row.
+    /// Bytes to draw at the cursor; a newline starts the next row. The bytes
+    /// may carry the VT escape sequences that `libs/console` lists (colors,
+    /// cursor moves, erasing), and the screen ignores any others.
     @0 text(data: bytes<MAX_TEXT>);
 }
