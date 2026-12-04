@@ -27,6 +27,17 @@ const USER_END: u64 = 1 << 47;
 const CALLS: u64 = call::FREE + 1;
 pub const UNBOUNDED: u64 = u64::MAX;
 
+/// Page table frames that mapping a run of `pages` can add: at each of the
+/// three levels below the root, one per range a table covers, plus one.
+const fn tables_for(pages: u64) -> u64 {
+    let span = crate::LARGE_FRAMES as u64;
+    if pages == 0 {
+        0
+    } else {
+        pages.div_ceil(span) + pages.div_ceil(span * span) + pages.div_ceil(span * span * span) + 3
+    }
+}
+
 /// The pressure a process feels with `used` of its `budget` pages taken and `free` pages left in the system.
 #[must_use]
 pub fn pressure_level(used: u64, budget: u64, free: u64) -> u64 {
@@ -151,6 +162,8 @@ pub trait UserAccess {
     fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64>;
     fn unmap_shared(&mut self, address: u64, pages: u64) -> bool;
     fn unmap_heap(&mut self, address: u64, pages: u64) -> bool;
+    /// Frames the caller's address space holds, page tables included.
+    fn held(&mut self) -> u64;
     fn start(&mut self, id: u32, image: Image, argument: u64) -> bool;
 }
 
@@ -193,6 +206,8 @@ struct Process {
     used: u64,
     lent: u64,
     budget: u64,
+    owned: u64,
+    overhead: u64,
     messages: u64,
     programs: u64,
     serial: u64,
@@ -295,6 +310,8 @@ impl System {
                 used: 0,
                 lent: 0,
                 budget: quota.pages,
+                owned: 0,
+                overhead: 0,
                 messages: quota.messages,
                 programs: quota.programs,
                 serial: self.serial,
@@ -387,6 +404,7 @@ impl System {
             .filter(|supervision| killed && supervision.left > 0)?;
         let process = self.processes.get_mut(&id)?;
         process.used = process.lent;
+        (process.owned, process.overhead) = (0, 0);
         process.heap.clear();
         self.doomed.remove(&id);
         let mut mapped = core::mem::take(&mut process.mapped);
@@ -609,6 +627,8 @@ impl System {
             },
             _ => Err(Error::BadCall),
         };
+        let held = call.user.held();
+        self.admit(id, held);
         Outcome::Return(result.unwrap_or_else(Error::code))
     }
 
@@ -793,7 +813,7 @@ impl System {
         }
         let pages = if len > MAX_MESSAGE as u64 {
             let pages = len.div_ceil(PAGE_BYTES);
-            self.charge(call, pages)?;
+            self.charge(call, pages, 0)?;
             pages
         } else {
             0
@@ -1017,11 +1037,14 @@ impl System {
             .and_then(|process| process.handles.entry(handle))
             .map_or(FOREVER, |(_, _, until)| until);
         match object {
-            Object::Display(display) => call
-                .user
-                .map_device(display.base, display.size)
-                .ok_or(Error::NoMemory),
+            Object::Display(display) => {
+                self.charge(call, 0, display.size.div_ceil(PAGE_BYTES))?;
+                call.user
+                    .map_device(display.base, display.size)
+                    .ok_or(Error::NoMemory)
+            }
             Object::Registers { base, size } => {
+                self.charge(call, 0, size.div_ceil(PAGE_BYTES))?;
                 let address = call.user.map_registers(base, size).ok_or(Error::NoMemory)?;
                 if call.user.write(physical, &size.to_le_bytes()) {
                     Ok(address)
@@ -1030,16 +1053,14 @@ impl System {
                 }
             }
             Object::Dma if (1..=MAX_DMA_PAGES).contains(&pages) => {
-                self.charge(call, pages)?;
-                let (address, frames) =
-                    call.user
-                        .map_memory(pages, self.device(call.id))
-                        .map_err(|kept| {
-                            if !kept {
-                                self.refund(call.id, pages);
-                            }
-                            Error::NoMemory
-                        })?;
+                self.charge(call, pages, pages)?;
+                let mapped = call.user.map_memory(pages, self.device(call.id));
+                if mapped.is_ok() || mapped == Err(true) {
+                    self.own(call.id, pages);
+                } else {
+                    self.refund(call.id, pages);
+                }
+                let (address, frames) = mapped.map_err(|_| Error::NoMemory)?;
                 if call.user.write(physical, &frames.to_le_bytes()) {
                     Ok(address)
                 } else {
@@ -1072,6 +1093,12 @@ impl System {
         if !call.user.write(pages, &count.to_le_bytes()) {
             return Err(Error::BadAddress);
         }
+        self.charge(call, 0, count)?;
+        let memory = self
+            .memories
+            .get(id)
+            .and_then(Option::as_ref)
+            .ok_or(Error::BadHandle)?;
         let address = call
             .user
             .map_shared(&memory.frames, rights.contains(Rights::WRITE))
@@ -1144,7 +1171,7 @@ impl System {
         if process.handles.spare() == 0 {
             return Err(Error::NoMemory);
         }
-        self.charge(call, pages)?;
+        self.charge(call, pages, 0)?;
         let Some(frames) = call.user.share(pages) else {
             self.refund(call.id, pages);
             return Err(Error::NoMemory);
@@ -1172,11 +1199,12 @@ impl System {
         if !(1..=MAX_ALLOCATION_PAGES).contains(&pages) {
             return Err(Error::BadAddress);
         }
-        self.charge(call, pages)?;
+        self.charge(call, pages, pages)?;
         let Some(address) = call.user.map_heap(pages) else {
             self.refund(call.id, pages);
             return Err(Error::NoMemory);
         };
+        self.own(call.id, pages);
         if let Some(process) = self.processes.get_mut(&call.id) {
             process.heap.insert(address, address + pages * PAGE_BYTES);
         }
@@ -1218,15 +1246,27 @@ impl System {
         if end < stop {
             process.heap.insert(end, stop);
         }
+        process.owned = process.owned.saturating_sub(pages);
         self.refund(call.id, pages);
         Ok(0)
     }
 
-    fn charge(&mut self, call: &mut Call<'_, impl UserAccess>, pages: u64) -> Result<(), Error> {
+    /// Charges `pages` to the caller, if its budget also has room for the
+    /// page tables that mapping `mapped` pages can add.
+    fn charge(
+        &mut self,
+        call: &mut Call<'_, impl UserAccess>,
+        pages: u64,
+        mapped: u64,
+    ) -> Result<(), Error> {
+        let held = call.user.held();
+        self.admit(call.id, held);
         let free = call.user.stats().free_kib / 4;
         let process = self.processes.get_mut(&call.id).ok_or(Error::BadHandle)?;
         let used = process.used.saturating_add(pages);
-        if used > process.budget || free.saturating_sub(pages) < RESERVE_PAGES {
+        if used.saturating_add(tables_for(mapped)) > process.budget
+            || free.saturating_sub(pages) < RESERVE_PAGES
+        {
             call.user.audit(format_args!(
                 "process {} exceeded its memory budget",
                 call.id
@@ -1294,6 +1334,27 @@ impl System {
             self.waiting.remove(&id);
             self.wakes.push(id);
         }
+    }
+
+    /// Counts `pages` charged to a process as frames of its address space.
+    fn own(&mut self, id: u32, pages: u64) {
+        if let Some(process) = self.processes.get_mut(&id) {
+            process.owned += pages;
+        }
+    }
+
+    /// Charges a process for the frames of the `held` in its address space
+    /// that it did not ask for (page tables, its image and its stack), and
+    /// tells whether its budget holds them. The kernel calls it before a
+    /// process runs and after each of its calls.
+    pub fn admit(&mut self, id: u32, held: u64) -> bool {
+        let Some(process) = self.processes.get_mut(&id) else {
+            return false;
+        };
+        let overhead = held.saturating_sub(process.owned);
+        process.used = (process.used + overhead).saturating_sub(process.overhead);
+        process.overhead = overhead;
+        process.used <= process.budget
     }
 
     fn refund(&mut self, id: u32, pages: u64) {
