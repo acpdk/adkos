@@ -29,7 +29,8 @@ Pieces that make this safe and fast:
 - **IOMMU**: each driver gets its own DMA domain, so a faulty driver or device
   can only touch the buffers it was granted. Without an IOMMU (some boards),
   drivers still run isolated, but DMA isolation is weaker and the system says so.
-  With one, a device handed to a driver that cannot be isolated keeps bus mastering off.
+  With one, a device handed to a driver keeps bus mastering off when it cannot be
+  isolated or while interrupts are not remapped.
 - **Shared-memory queues**: drivers and clients talk through submission
   and completion rings in shared memory, with batching; nobody waits on a ring
   (producers take a try-lock word and fail instead of waiting, see Known debt). The kernel

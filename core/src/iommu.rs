@@ -142,6 +142,7 @@ struct State {
     lost: Lost,
     bridges: Option<Vec<Bridge>>,
     present: bool,
+    remapping: bool,
     isolated: Vec<u16>,
     /// Table frames each domain's DMA mappings have added, by source.
     tables: Vec<(u16, u64)>,
@@ -152,6 +153,7 @@ static IOMMU: SpinLock<State> = SpinLock::new(State {
     lost: Lost::new(),
     bridges: None,
     present: false,
+    remapping: false,
     isolated: Vec::new(),
     tables: Vec::new(),
 });
@@ -361,7 +363,8 @@ fn start_unit(
 }
 
 pub fn start_remapping(io_apics: impl Iterator<Item = u8>) -> bool {
-    let units = &mut IOMMU.lock().units;
+    let state = &mut *IOMMU.lock();
+    let units = &mut state.units;
     let x2apic = arch::x2apic();
     let mut io_apics = io_apics;
     let listed = io_apics.all(|id| {
@@ -377,11 +380,12 @@ pub fn start_remapping(io_apics: impl Iterator<Item = u8>) -> bool {
     {
         return false;
     }
-    units
+    state.remapping = units
         .iter_mut()
         .fold(true, |started, Remapper { engine, unit, .. }| {
             engine.start_remapping(unit, x2apic).is_ok() && started
-        })
+        });
+    state.remapping
 }
 
 fn remap(
@@ -465,9 +469,11 @@ pub fn mark_present(parsed: bool) {
     }
 }
 
+/// A device behind an IOMMU gets DMA only in a domain of its own and while
+/// interrupts are remapped, since its writes could otherwise inject any interrupt.
 pub fn allows_dma(pci: &Pci) -> bool {
     let state = IOMMU.lock();
-    !state.present || state.isolated.contains(&source(pci))
+    !state.present || (state.remapping && state.isolated.contains(&source(pci)))
 }
 
 fn with_domain<T>(pci: &Pci, action: impl FnOnce(&mut Engine, &mut Unit) -> T) -> Option<T> {
@@ -518,7 +524,10 @@ pub fn probe(
     config: &mut impl FnMut(u8, Option<u32>) -> u32,
 ) -> Option<(Result<(), ProbeFailure>, Result<(), ProbeFailure>)> {
     let bar = u64::from(config(PROBE_BAR, None) & !0xf);
-    if bar == 0 || bar + 0x1000 > adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW || !isolate(pci) {
+    if bar == 0
+        || bar + 0x1000 > adkos_bootinfo::MINIMUM_PHYSICAL_WINDOW
+        || !(isolate(pci) && allows_dma(pci))
+    {
         return None;
     }
     let command = config(0x04, None) & 0xffff;

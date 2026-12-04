@@ -33,7 +33,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 28] = [
+const SCENARIOS: [(&str, Check); 29] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -134,6 +134,16 @@ const SCENARIOS: [(&str, Check); 28] = [
                 .nvme(),
             "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
         )
+    }),
+    ("refuses_dma_without_interrupt_remapping", |esp| {
+        let mut session = Machine::new(esp.to_path_buf())
+            .option("-device", "intel-iommu,intremap=off")
+            .nvme()
+            .boot()?;
+        session.expect("adkos: iommu units=1 active=yes")?;
+        session.expect("adkos: interrupt remapping=no")?;
+        session.expect("adkos: dma refused for ")?;
+        Ok(())
     }),
     ("boots_without_acpi", |esp| {
         boots(

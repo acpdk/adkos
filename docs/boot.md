@@ -594,7 +594,9 @@ multi-function devices) and lists each function under `/dev` as
   freed with the process.
 
 Each driver's DMA is confined to its own IOMMU domain (Intel VT-d or AMD-Vi,
-with interrupt remapping where every unit supports it); the limits are
+with interrupt remapping where every unit supports it). While interrupts are
+not remapped, a driver's device behind an IOMMU gets no DMA and no memory or
+I/O decoding, since its writes could otherwise inject any interrupt; the limits are
 in [Known debt](debt.md#known-debt). Without an IOMMU a driver with a
 DMA handle can make its device reach any memory, so DMA is only given to
 drivers.
