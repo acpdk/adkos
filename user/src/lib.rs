@@ -807,14 +807,18 @@ impl Framebuffer {
         }
     }
 
-    /// Moves the picture up by `rows` pixel rows and paints the rows left
-    /// free at the bottom in `fill`.
-    pub fn scroll(&mut self, rows: usize, fill: u32) {
-        let rows = rows.min(self.height);
-        let kept = (self.height - rows) * self.stride;
+    /// Moves the pixel rows in `area` up by `rows` and paints the rows left
+    /// free at the bottom of `area` in `fill`. Rows outside `area` are kept.
+    pub fn scroll(&mut self, area: core::ops::Range<usize>, rows: usize, fill: u32) {
+        let end = area.end.min(self.height);
+        let start = area.start.min(end);
+        let rows = rows.min(end - start);
+        let kept = (end - start - rows) * self.stride;
+        let to = self.base.wrapping_add(start * self.stride);
+        let from = self.base.wrapping_add((start + rows) * self.stride);
         // SAFETY: the kernel mapped stride * height pixels at `base`; both ranges lie inside it and `copy` allows overlap.
-        unsafe { core::ptr::copy(self.base.wrapping_add(rows * self.stride), self.base, kept) };
-        for y in self.height - rows..self.height {
+        unsafe { core::ptr::copy(from, to, kept) };
+        for y in end - rows..end {
             for x in 0..self.width {
                 self.set(x, y, fill);
             }

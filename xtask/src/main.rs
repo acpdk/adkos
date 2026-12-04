@@ -27,7 +27,8 @@ usage: cargo xtask <command> [--release | --kasan]
 
 commands:
   build      build the loader and the kernel into an EFI system partition
-  run        build and boot adkos in QEMU, serial console on stdio
+  run        build and boot adkos in QEMU: the screen in a window when there
+             is a desktop, the serial console (kernel log) on stdio
   test       run host unit tests and boot scenarios in QEMU
   scenarios  run the boot scenarios in QEMU, without the host unit tests
   kasan      run the boot scenarios with the kernel under KASAN (needs the

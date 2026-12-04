@@ -497,17 +497,31 @@ fn starts_drivers(session: &mut Session, iommu: bool, disk: &str, legacy: usize)
 
 fn uses_the_console(session: &mut Session) -> Result {
     let shown = session.sees("adkos: process 7 says display ok ")?;
-    let scale = shown
-        .split("scale=")
+    let field = |name: &str| {
+        shown
+            .split(name)
+            .nth(1)
+            .and_then(|value| value.split([' ', 'x']).next())
+            .ok_or_else(|| format!("unreadable display line {shown:?}"))
+    };
+    let number = |name: &str| -> Result<usize> {
+        let value = field(name)?;
+        Ok(value
+            .parse()
+            .map_err(|_| format!("unreadable {name}{value}"))?)
+    };
+    let rows = shown
+        .split("text=")
         .nth(1)
-        .and_then(|scale| scale.trim().parse::<usize>().ok())
+        .and_then(|text| text.split(['x', ' ']).nth(1))
+        .and_then(|rows| rows.parse::<usize>().ok())
         .ok_or_else(|| format!("unreadable display line {shown:?}"))?;
-    let width = shown
-        .split("display ok ")
-        .nth(1)
-        .and_then(|mode| mode.split('x').next())
-        .ok_or_else(|| format!("unreadable display line {shown:?}"))?
-        .to_owned();
+    let display = Display {
+        scale: number("scale=")?,
+        margin: number("margin=")?,
+        rows,
+    };
+    let width = field("display ok ")?.to_owned();
     let typed = "ls /proc | where id > 7 | sort id desc | pick id";
     let lines = [
         "shell ready, type help",
@@ -560,7 +574,7 @@ fn uses_the_console(session: &mut Session) -> Result {
     for line in &lines[10..] {
         session.sees(&format!("adkos: process 9 says {line}"))?;
     }
-    shows(session, scale, &lines)?;
+    shows(session, &display, &lines)?;
     runs_programs(session)
 }
 
@@ -800,15 +814,32 @@ fn resolves_and_lends(session: &mut Session) -> Result {
     Ok(())
 }
 
-fn shows(session: &Session, scale: usize, lines: &[&str]) -> Result {
-    let cell = adkos_console::GLYPH * scale;
+/// The grid of the display service, as its first line reports it.
+struct Display {
+    scale: usize,
+    margin: usize,
+    rows: usize,
+}
+
+/// Checks every pixel of `lines` against the font, where the grid shows
+/// them: the newest, above the prompt on the last row, once they no longer
+/// fit. A pixel counts as drawn when it differs from the background.
+fn shows(session: &Session, display: &Display, lines: &[&str]) -> Result {
+    let scale = display.scale;
+    let (width, height) = (adkos_console::WIDTH * scale, adkos_console::HEIGHT * scale);
+    let shown = &lines[(lines.len() + 1).saturating_sub(display.rows)..];
+    let drawn = |screen: &Screen, x: usize, y: usize| {
+        let (x, y) = (display.margin + x, display.margin + y);
+        screen.rgb(x, y) != Some(adkos_console::BACKGROUND)
+    };
     let matches = |screen: &Screen| {
-        lines.iter().enumerate().all(|(row, line)| {
-            line.bytes().enumerate().all(|(column, byte)| {
-                (0..cell).all(|y| {
-                    (0..cell).all(|x| {
-                        screen.lit(column * cell + x, row * cell + y)
-                            == adkos_console::lit(byte, scale, x, y)
+        shown.iter().enumerate().all(|(row, line)| {
+            line.chars().enumerate().all(|(column, character)| {
+                let glyph = adkos_console::glyph(character);
+                (0..height).all(|y| {
+                    (0..width).all(|x| {
+                        drawn(screen, column * width + x, row * height + y)
+                            == (adkos_console::coverage(glyph, scale, x, y) > 0)
                     })
                 })
             })

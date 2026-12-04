@@ -205,7 +205,7 @@ impl Machine {
     }
 
     pub fn interactive(self) -> Result {
-        run(&mut self.command("mon:stdio")?.0)
+        run(&mut self.command("mon:stdio", window())?.0)
     }
 
     pub fn boot(self) -> Result<Session> {
@@ -213,7 +213,7 @@ impl Machine {
             Some((_, banks)) => Some(start_tpm(&self.esp, banks)?),
             None => None,
         };
-        let (mut command, [echo_port, stream_port]) = self.command("stdio")?;
+        let (mut command, [echo_port, stream_port]) = self.command("stdio", "none")?;
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -239,7 +239,7 @@ impl Machine {
         })
     }
 
-    fn command(&self, serial: &str) -> Result<(Command, [u16; 2])> {
+    fn command(&self, serial: &str, display: &str) -> Result<(Command, [u16; 2])> {
         let echo_port = free_port(|port| UdpSocket::bind(("127.0.0.1", port)).is_ok())?;
         let stream_port = free_port(|port| TcpListener::bind(("127.0.0.1", port)).is_ok())?;
         let firmware = Firmware::locate()?;
@@ -262,7 +262,7 @@ impl Machine {
                 "-nodefaults",
                 "-no-reboot",
                 "-display",
-                "none",
+                display,
                 "-serial",
                 serial,
                 "-vga",
@@ -386,6 +386,15 @@ fn accelerator() -> &'static str {
     } else {
         "tcg"
     }
+}
+
+/// The display of an interactive run: a window with the screen when there
+/// is a desktop to open it on, nothing otherwise.
+fn window() -> &'static str {
+    let desktop = cfg!(target_os = "macos")
+        || env::var_os("DISPLAY").is_some()
+        || env::var_os("WAYLAND_DISPLAY").is_some();
+    if desktop { "default" } else { "none" }
 }
 
 fn sibling(path: &Path, suffix: &str) -> PathBuf {
@@ -517,10 +526,15 @@ impl Screen {
         (depth == 255 && pixels.len() == width * height * 3).then_some(Self { width, pixels })
     }
 
-    pub fn lit(&self, x: usize, y: usize) -> bool {
-        self.pixels
-            .get((y * self.width + x) * 3..(y * self.width + x + 1) * 3)
-            .is_some_and(|pixel| pixel.iter().any(|&channel| channel > 0x80))
+    /// The color of pixel `x`, `y` as `0xRRGGBB`, if the screen has it.
+    pub fn rgb(&self, x: usize, y: usize) -> Option<u32> {
+        let start = (y * self.width + x) * 3;
+        let pixel = self.pixels.get(start..start + 3)?;
+        Some(
+            pixel
+                .iter()
+                .fold(0, |rgb, &channel| rgb << 8 | u32::from(channel)),
+        )
     }
 }
 
