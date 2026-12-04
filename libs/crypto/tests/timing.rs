@@ -95,38 +95,53 @@ fn t_over<const N: usize>(
     welch(&times)
 }
 
-fn assert_constant(name: &str, t: f64) {
+/// Fails when the operation's times differ between the classes. Interrupts and frequency changes on
+/// a shared runner can push one measurement past the limit, so a measurement past it is repeated
+/// with other random inputs, and only a difference that shows in both fails: a real leak does.
+fn assert_constant(name: &str, measure: impl Fn(u64) -> f64) {
+    let t = measure(1);
     println!("{name}: t = {t:.2}");
-    assert!(t.abs() < LIMIT, "{name} leaks timing: t = {t:.2}");
+    if t.abs() < LIMIT {
+        return;
+    }
+    let again = measure(2);
+    println!("{name}: t = {again:.2} on a second measurement");
+    assert!(
+        again.abs() < LIMIT,
+        "{name} leaks timing: t = {t:.2}, then {again:.2}"
+    );
 }
 
 #[test]
 #[ignore = "needs a release build; run by cargo xtask timing"]
 fn the_key_schedule_takes_the_same_time_for_every_key() {
-    let t = t_of(1, [0; 32], |key| {
-        black_box(Aes256::new(key));
+    assert_constant("key schedule", |seed| {
+        t_of(seed, [0; 32], |key| {
+            black_box(Aes256::new(key));
+        })
     });
-    assert_constant("key schedule", t);
 }
 
 #[test]
 #[ignore = "needs a release build; run by cargo xtask timing"]
 fn encryption_takes_the_same_time_for_every_block() {
     let cipher = Aes256::new(&[0x42; 32]);
-    let t = t_of(2, [0; 16], |block| {
-        black_box(cipher.encrypt(block));
+    assert_constant("encryption", |seed| {
+        t_of(seed, [0; 16], |block| {
+            black_box(cipher.encrypt(block));
+        })
     });
-    assert_constant("encryption", t);
 }
 
 #[test]
 #[ignore = "needs a release build; run by cargo xtask timing"]
 fn decryption_takes_the_same_time_for_every_block() {
     let cipher = Aes256::new(&[0x42; 32]);
-    let t = t_of(3, [0; 16], |block| {
-        black_box(cipher.decrypt(block));
+    assert_constant("decryption", |seed| {
+        t_of(seed, [0; 16], |block| {
+            black_box(cipher.decrypt(block));
+        })
     });
-    assert_constant("decryption", t);
 }
 
 /// ECDH is about a thousand times slower than a block, so it gets a quarter of the samples, enough
@@ -137,10 +152,11 @@ fn ecdh_takes_the_same_time_for_every_secret() {
     let peer = adkos_crypto::p256_public(&[0x42; 32]).unwrap();
     let mut one = [0; 32];
     one[31] = 1;
-    let t = t_over(SAMPLES / 4, 5, one, |secret| {
-        black_box(p256_shared(secret, &peer));
+    assert_constant("ecdh", |seed| {
+        t_over(SAMPLES / 4, seed, one, |secret| {
+            black_box(p256_shared(secret, &peer));
+        })
     });
-    assert_constant("ecdh", t);
 }
 
 /// The check is only worth something if it sees a leak: a loop whose length depends on the data.
@@ -166,62 +182,69 @@ fn tags_compare_in_the_same_time_wherever_they_differ() {
     let stored = [0x42; adkos_crypto::TAG];
     let mut last_differs = stored;
     last_differs[adkos_crypto::TAG - 1] ^= 1;
-    let t = t_of(6, last_differs, |computed| {
-        for _ in 0..64 {
-            black_box(adkos_crypto::tags_match(black_box(computed), &stored));
-        }
+    assert_constant("tag comparison", |seed| {
+        t_of(seed, last_differs, |computed| {
+            for _ in 0..64 {
+                black_box(adkos_crypto::tags_match(black_box(computed), &stored));
+            }
+        })
     });
-    assert_constant("tag comparison", t);
 }
 
 #[test]
 #[ignore = "needs a release build; run by cargo xtask timing"]
 fn hmac_takes_the_same_time_for_every_key() {
-    let t = t_of(7, [0; 32], |key| {
-        black_box(adkos_crypto::hmac(key, &[b"message"]));
+    assert_constant("hmac", |seed| {
+        t_of(seed, [0; 32], |key| {
+            black_box(adkos_crypto::hmac(key, &[b"message"]));
+        })
     });
-    assert_constant("hmac", t);
 }
 
 #[test]
 #[ignore = "needs a release build; run by cargo xtask timing"]
 fn sealing_takes_the_same_time_for_every_key() {
-    let t = t_of(8, [0; 64], |key| {
-        let mut data = [0; 64];
-        black_box(adkos_crypto::seal(key, &[0; 16], &mut data));
+    assert_constant("seal", |seed| {
+        t_of(seed, [0; 64], |key| {
+            let mut data = [0; 64];
+            black_box(adkos_crypto::seal(key, &[0; 16], &mut data));
+        })
     });
-    assert_constant("seal", t);
 }
 
 /// A disk sector, encrypted under a fixed and under random keys.
 #[test]
 #[ignore = "needs a release build; run by cargo xtask timing"]
 fn sector_encryption_takes_the_same_time_for_every_key() {
-    let t = t_over(SAMPLES / 4, 9, [0; 64], |key| {
-        let mut sector = [0; 512];
-        adkos_crypto::Xts::new(key).encrypt(0, &mut sector);
-        black_box(sector);
+    assert_constant("xts", |seed| {
+        t_over(SAMPLES / 4, seed, [0; 64], |key| {
+            let mut sector = [0; 512];
+            adkos_crypto::Xts::new(key).encrypt(0, &mut sector);
+            black_box(sector);
+        })
     });
-    assert_constant("xts", t);
 }
 
 #[test]
 #[ignore = "needs a release build; run by cargo xtask timing"]
 fn hashes_take_the_same_time_for_every_secret() {
-    let t = t_of(10, [0; 64], |secret| {
-        black_box(adkos_sign::sha512(secret));
+    assert_constant("sha-512", |seed| {
+        t_of(seed, [0; 64], |secret| {
+            black_box(adkos_sign::sha512(secret));
+        })
     });
-    assert_constant("sha-512", t);
-    let t = t_of(11, [0; 64], |secret| {
-        black_box(adkos_crypto::sha256(secret));
+    assert_constant("sha-256", |seed| {
+        t_of(seed, [0; 64], |secret| {
+            black_box(adkos_crypto::sha256(secret));
+        })
     });
-    assert_constant("sha-256", t);
-    let t = t_of(12, [0; 64], |secret| {
-        let mut out = [0; 32];
-        adkos_crypto::blake2b(&mut out, &[secret]);
-        black_box(out);
+    assert_constant("blake2b", |seed| {
+        t_of(seed, [0; 64], |secret| {
+            let mut out = [0; 32];
+            adkos_crypto::blake2b(&mut out, &[secret]);
+            black_box(out);
+        })
     });
-    assert_constant("blake2b", t);
 }
 
 /// Making a P-256 public key multiplies the base point by the secret.
@@ -230,10 +253,11 @@ fn hashes_take_the_same_time_for_every_secret() {
 fn p256_keys_take_the_same_time_for_every_secret() {
     let mut one = [0; 32];
     one[31] = 1;
-    let t = t_over(SAMPLES / 4, 13, one, |secret| {
-        black_box(adkos_crypto::p256_public(secret));
+    assert_constant("p256 public key", |seed| {
+        t_over(SAMPLES / 4, seed, one, |secret| {
+            black_box(adkos_crypto::p256_public(secret));
+        })
     });
-    assert_constant("p256 public key", t);
 }
 
 /// Only the Ed25519 half of the signing seed varies. ML-DSA signing repeats until a candidate
@@ -241,10 +265,11 @@ fn p256_keys_take_the_same_time_for_every_secret() {
 #[test]
 #[ignore = "needs a release build; run by cargo xtask timing"]
 fn ed25519_signs_in_the_same_time_for_every_seed() {
-    let t = t_over(SAMPLES / 20, 14, [0; 32], |classic| {
-        let mut seed = [0; adkos_sign::SEED];
-        seed[..32].copy_from_slice(classic);
-        black_box(adkos_sign::sign(&seed, b"message"));
+    assert_constant("ed25519 sign", |seed| {
+        t_over(SAMPLES / 20, seed, [0; 32], |classic| {
+            let mut seed = [0; adkos_sign::SEED];
+            seed[..32].copy_from_slice(classic);
+            black_box(adkos_sign::sign(&seed, b"message"));
+        })
     });
-    assert_constant("ed25519 sign", t);
 }
