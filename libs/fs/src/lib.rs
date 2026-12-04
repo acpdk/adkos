@@ -7,6 +7,10 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use seal::Seal;
+
+mod seal;
+
 pub const BLOCK: usize = 512;
 pub const MAX_NAME: usize = 255;
 pub const MAX_BLOCKS: u64 = 1 << 48;
@@ -68,6 +72,9 @@ pub trait Device {
 struct Page {
     first: u64,
     blocks: Vec<[u8; BLOCK]>,
+    /// Blocks already checked against the tree of a sealed volume since
+    /// they were read; a write through the cache clears the mark.
+    checked: Vec<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,6 +225,7 @@ pub struct Fs<D> {
     failed: bool,
     sequence: u64,
     recovered: bool,
+    seal: Option<Seal>,
 }
 
 type Result<T> = core::result::Result<T, Error>;
@@ -232,6 +240,26 @@ impl<D: Device> Fs<D> {
     /// The key is kept in the superblock; a random one stops whoever can create names
     /// from choosing them to collide and filling a directory's trie.
     pub fn format_with_key(device: D, blocks: u64, key: [u8; 16]) -> Result<Self> {
+        Self::format_volume(device, blocks, key, None)
+    }
+
+    /// Formats an authenticated volume (format 6) whose blocks are tagged
+    /// under `seal`, a secret key; see the `seal` module.
+    pub fn format_sealed(
+        device: D,
+        blocks: u64,
+        key: [u8; 16],
+        seal: [u8; seal::KEY],
+    ) -> Result<Self> {
+        Self::format_volume(device, blocks, key, Some(seal))
+    }
+
+    fn format_volume(
+        device: D,
+        blocks: u64,
+        key: [u8; 16],
+        seal: Option<[u8; seal::KEY]>,
+    ) -> Result<Self> {
         if blocks > MAX_BLOCKS {
             return Err(Error::TooLarge);
         }
@@ -242,13 +270,21 @@ impl<D: Device> Fs<D> {
         let journal = (blocks / 8).min(DESCRIPTORS + MAX_TRANSACTION as u64);
         let key = [long(&key, 0), long(&key, 8)];
         let mut fs = Self::new(device, blocks, inodes, journal, Some(key));
+        fs.seal = seal.map(|seal| Seal::new(seal, fs.tree_start(), blocks));
         fs.journaling = false;
-        if journal < DESCRIPTORS + MIN_TRANSACTION || fs.data_start() + 1 >= blocks {
+        if journal < DESCRIPTORS + MIN_TRANSACTION
+            || fs.data_start() + 1 >= blocks
+            || !fs.journal_fits_tree()
+        {
             return Err(Error::Full);
         }
         let zero = [0; BLOCK];
-        for block in 1..fs.data_start() {
-            fs.put(block, &zero)?;
+        if fs.sealed() {
+            fs.raw_put(JOURNAL_START, &zero)?;
+        } else {
+            for block in 1..fs.data_start() {
+                fs.put(block, &zero)?;
+            }
         }
         fs.mark(0, fs.data_start(), true)?;
         let mut root = Inode {
@@ -263,21 +299,49 @@ impl<D: Device> Fs<D> {
         first[20..28].copy_from_slice(&journal.to_le_bytes());
         first[KEY..KEY + 8].copy_from_slice(&key[0].to_le_bytes());
         first[KEY + 8..KEY + 16].copy_from_slice(&key[1].to_le_bytes());
-        fs.barrier()?;
-        fs.put(0, &first)?;
-        fs.barrier()?;
+        if fs.sealed() {
+            fs.put(0, &first)?;
+            fs.seal_pending()?;
+            let pending = core::mem::take(&mut fs.pending);
+            for (&at, data) in pending.iter().filter(|&(&at, _)| at != 0) {
+                fs.raw_put(at, data)?;
+            }
+            fs.barrier()?;
+            fs.raw_put(0, &pending[&0])?;
+            fs.barrier()?;
+            fs.sealed_written(&pending);
+        } else {
+            fs.barrier()?;
+            fs.put(0, &first)?;
+            fs.barrier()?;
+        }
         fs.journaling = true;
         Ok(fs)
     }
 
-    pub fn mount(mut device: D) -> Result<Self> {
+    /// Mounts a volume of format 4 or 5; a sealed one needs [`Fs::mount_sealed`].
+    pub fn mount(device: D) -> Result<Self> {
+        Self::mount_volume(device, None)
+    }
+
+    /// Mounts a volume with `seal`, its tag key when it is authenticated;
+    /// volumes of earlier formats mount as they are, unauthenticated, and
+    /// report no [`Fs::epoch`], which a caller that needs a sealed volume
+    /// checks.
+    pub fn mount_sealed(device: D, seal: [u8; seal::KEY]) -> Result<Self> {
+        Self::mount_volume(device, Some(seal))
+    }
+
+    fn mount_volume(mut device: D, seal: Option<[u8; seal::KEY]>) -> Result<Self> {
         let mut first = [0; BLOCK];
         if !device.read(0, &mut first) {
             return Err(Error::Device);
         }
-        let keyed = match first[..8].try_into() {
-            Ok(MAGIC) => true,
-            Ok(PREVIOUS_MAGIC) => false,
+        let (keyed, seal) = match (first[..8].try_into(), seal) {
+            (Ok(seal::SEALED_MAGIC), None) => return Err(Error::Denied),
+            (Ok(seal::SEALED_MAGIC), Some(seal)) => (true, Some(seal)),
+            (Ok(MAGIC), _) => (true, None),
+            (Ok(PREVIOUS_MAGIC), _) => (false, None),
             _ => return Err(Error::Corrupt),
         };
         let blocks = long(&first, 8);
@@ -290,10 +354,30 @@ impl<D: Device> Fs<D> {
         }
         let key = keyed.then(|| [long(&first, KEY), long(&first, KEY + 8)]);
         let mut fs = Self::new(device, blocks, inodes, journal, key);
-        if fs.data_start() >= blocks {
+        fs.seal = seal.map(|seal| Seal::new(seal, fs.tree_start(), blocks));
+        if fs.data_start() >= blocks || !fs.journal_fits_tree() {
             return Err(Error::Corrupt);
         }
-        fs.replay()?;
+        let current = match fs.seal.as_mut() {
+            Some(seal) => {
+                seal.first = first;
+                seal.genuine(&first)
+            }
+            None => true,
+        };
+        fs.replay(current)?;
+        if let Some(seal) = &fs.seal {
+            let first = seal.first;
+            let same = long(&first, 8) == blocks
+                && word(&first, 16) == inodes
+                && long(&first, 20) == journal;
+            if !seal.genuine(&first) || !same {
+                return Err(Error::Corrupt);
+            }
+            // The name key read above may come from a superblock that replay
+            // replaced; take it from the authenticated one.
+            fs.key = Some([long(&first, KEY), long(&first, KEY + 8)]);
+        }
         fs.reap()?;
         Ok(fs)
     }
@@ -315,6 +399,7 @@ impl<D: Device> Fs<D> {
                 .map(|_| Page {
                     first: u64::MAX,
                     blocks: Vec::new(),
+                    checked: Vec::new(),
                 })
                 .collect(),
             cursor: 0,
@@ -323,6 +408,7 @@ impl<D: Device> Fs<D> {
             failed: false,
             sequence: 0,
             recovered: false,
+            seal: None,
         }
     }
 
@@ -343,6 +429,9 @@ impl<D: Device> Fs<D> {
         let result = work(self);
         if result.is_err() {
             self.pending.clear();
+            if let Some(seal) = self.seal.as_mut() {
+                seal.dirty.clear();
+            }
             return result;
         }
         self.commit()?;
@@ -352,6 +441,16 @@ impl<D: Device> Fs<D> {
     fn commit(&mut self) -> Result<()> {
         if self.pending.is_empty() {
             return Ok(());
+        }
+        if let Err(error) = self.seal_pending() {
+            // Nothing reached the device: drop the changes so reads do not
+            // see them.
+            self.pending.clear();
+            if let Some(seal) = self.seal.as_mut() {
+                seal.dirty.clear();
+            }
+            self.failed = true;
+            return Err(error);
         }
         let pending = core::mem::take(&mut self.pending);
         self.sequence = self.sequence.wrapping_add(1);
@@ -387,10 +486,12 @@ impl<D: Device> Fs<D> {
                 return Err(Error::Device);
             }
         }
+        drop(blocks);
+        self.sealed_written(&pending);
         Ok(())
     }
 
-    fn replay(&mut self) -> Result<()> {
+    fn replay(&mut self, current: bool) -> Result<()> {
         let mut descriptor = [0; DESCRIPTOR];
         for (part, slot) in descriptor.chunks_exact_mut(BLOCK).zip(JOURNAL_START..) {
             let part: &mut [u8; BLOCK] = part.try_into().map_err(|_| Error::Corrupt)?;
@@ -408,17 +509,33 @@ impl<D: Device> Fs<D> {
         if checksum(&descriptor, blocks.iter()) != stored {
             return Ok(());
         }
-        for (index, data) in blocks.iter().enumerate() {
-            let target = target(
+        let mut targets = Vec::with_capacity(count);
+        for (index, data) in blocks.into_iter().enumerate() {
+            let at = target(
                 &descriptor,
                 index,
                 JOURNAL_START + self.journal,
                 self.blocks,
             )?;
-            self.raw_put(target, data)?;
+            targets.push((at, data));
+        }
+        if !self.replayable(&targets, current) {
+            return Ok(());
+        }
+        for (at, data) in &targets {
+            self.raw_put(*at, data)?;
         }
         self.barrier()?;
         self.raw_put(JOURNAL_START, &[0; BLOCK])?;
+        for page in &mut self.cache {
+            page.checked.fill(false);
+        }
+        if let Some(seal) = self.seal.as_mut() {
+            seal.forget();
+            if let Some((_, first)) = targets.iter().find(|(at, _)| *at == 0) {
+                seal.first = *first;
+            }
+        }
         self.recovered = true;
         Ok(())
     }
@@ -429,7 +546,7 @@ impl<D: Device> Fs<D> {
 
     /// Bytes one transaction can write with room left for its metadata.
     fn budget(&self) -> usize {
-        self.capacity().saturating_sub(RESERVE).max(1) * BLOCK
+        self.data_room().max(1) * BLOCK
     }
 
     pub fn lookup(&mut self, path: &str) -> Result<(u32, Kind, u64)> {
@@ -1003,7 +1120,7 @@ impl<D: Device> Fs<D> {
         if node.kind != ORPHAN {
             return Err(Error::Corrupt);
         }
-        while self.pending.len() + RESERVE <= self.capacity() {
+        while self.journaled_blocks() + self.reserve() <= self.capacity() {
             let Some((slot, mut extent)) = self.last(&node)? else {
                 let next = node.next;
                 node = Inode::default();
@@ -1152,7 +1269,7 @@ impl<D: Device> Fs<D> {
     }
 
     fn data_start(&self) -> u64 {
-        self.bitmap_start() + self.bitmap_blocks() + u64::from(self.inodes / INODES_PER_BLOCK)
+        self.tree_end()
     }
 
     fn get(&mut self, block: u64, data: &mut [u8; BLOCK]) -> Result<()> {
@@ -1160,6 +1277,31 @@ impl<D: Device> Fs<D> {
             *data = *pending;
             return Ok(());
         }
+        if let (0, Some(seal)) = (block, &self.seal) {
+            *data = seal.first;
+            return Ok(());
+        }
+        let cached = self.raw_get(block, data)?;
+        if !self.covered(block) {
+            return Ok(());
+        }
+        let page = &mut self.cache[line(block)];
+        if cached && page.checked[within(block)] {
+            return Ok(());
+        }
+        self.verify(block, data)?;
+        // Checking may have read tree nodes into the same cache line.
+        let page = &mut self.cache[line(block)];
+        if cached && page.first == block - block % PAGE_BLOCKS as u64 {
+            page.blocks[within(block)] = *data;
+            page.checked[within(block)] = true;
+        }
+        Ok(())
+    }
+
+    /// Reads `block` through the page cache, unchecked; true when the block
+    /// is in the cache.
+    fn raw_get(&mut self, block: u64, data: &mut [u8; BLOCK]) -> Result<bool> {
         if block >= self.blocks {
             return Err(Error::Device);
         }
@@ -1169,10 +1311,12 @@ impl<D: Device> Fs<D> {
             let count = usize::try_from(self.blocks - first)
                 .map_or(PAGE_BLOCKS, |left| left.min(PAGE_BLOCKS));
             slot.blocks.resize(count, [0; BLOCK]);
+            slot.checked.clear();
+            slot.checked.resize(count, false);
             slot.first = u64::MAX;
             if !self.device.read_blocks(first, &mut slot.blocks) {
                 return if self.device.read(block, data) {
-                    Ok(())
+                    Ok(false)
                 } else {
                     Err(Error::Device)
                 };
@@ -1180,17 +1324,21 @@ impl<D: Device> Fs<D> {
             slot.first = first;
         }
         *data = slot.blocks[within(block)];
-        Ok(())
+        Ok(true)
     }
 
     fn put(&mut self, block: u64, data: &[u8; BLOCK]) -> Result<()> {
+        if !self.journaling && self.sealed() {
+            self.pending.insert(block, *data);
+            return Ok(());
+        }
         if !self.journaling {
             return self.raw_put(block, data);
         }
         if block >= self.blocks || (1..self.bitmap_start()).contains(&block) {
             return Err(Error::Corrupt);
         }
-        if !self.pending.contains_key(&block) && self.pending.len() >= self.capacity() {
+        if !self.pending.contains_key(&block) && !self.reserve_path(block) {
             return Err(Error::TooLarge);
         }
         self.pending.insert(block, *data);
@@ -1220,7 +1368,10 @@ impl<D: Device> Fs<D> {
         let slot = &mut self.cache[line(block)];
         if slot.first == block - block % PAGE_BLOCKS as u64 {
             match slot.blocks.get_mut(within(block)) {
-                Some(cached) if written => *cached = *data,
+                Some(cached) if written => {
+                    *cached = *data;
+                    slot.checked[within(block)] = false;
+                }
                 _ => slot.first = u64::MAX,
             }
         }
