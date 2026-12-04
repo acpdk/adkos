@@ -36,6 +36,8 @@ commands:
              one crate
   deny       check dependency advisories, licenses and sources (needs cargo-deny)
   unused     fail if a crate declares a dependency it never uses (needs cargo-machete)
+  vet        fail if an external crate has no audit, trusted publisher or
+             exemption in supply-chain/ (needs cargo-vet and the network)
   miri       run the kernel and library unit tests under Miri (needs the nightly miri component);
              `--shard <n>/<count>` runs only shard n (from 0) of count, for parallel runners
   coverage   fail if host unit tests reach fewer lines than before (needs cargo-llvm-cov)
@@ -49,7 +51,7 @@ commands:
   semver     fail if the public API of the app library or the protocols breaks
              without a new version, against where HEAD left <rev> (default
              origin/main; needs cargo-semver-checks)
-  ci-fast    idl --check, size, lint, deny, unused and host unit tests: minutes, for every pull request
+  ci-fast    idl --check, size, lint, deny, unused, vet and host unit tests: minutes, for every pull request
   ci-full    ci-fast, boot scenarios in debug and release, coverage, miri,
              loom, timing, a short fuzz, then verify: for every merge
   ci         same as ci-full
@@ -109,6 +111,7 @@ fn execute(args: &[String]) -> Result {
         Some("verify") => verify(proved),
         Some("deny") => deny(),
         Some("unused") => unused_dependencies(),
+        Some("vet") => vet(),
         Some("miri") => miri(shard),
         Some("coverage") => coverage(),
         Some("fuzz") => fuzz(60),
@@ -151,6 +154,7 @@ fn ci_fast() -> Result {
     lint()?;
     deny()?;
     unused_dependencies()?;
+    vet()?;
     host_tests()
 }
 
@@ -287,6 +291,24 @@ fn unused_dependencies() -> Result {
     run(&mut machete).map_err(|error| {
         format!("{error}\nif a tool is missing, unused needs cargo-machete: cargo install --locked cargo-machete").into()
     })
+}
+
+/// fuzz/ and loom/ are workspaces of their own, each with its supply-chain/.
+/// The imports from other auditors are fetched again on every run and not
+/// kept in the repository, since they name the auditors' email addresses.
+fn vet() -> Result {
+    for directory in ["", "fuzz", "loom"] {
+        let directory = build::workspace().join(directory);
+        std::fs::write(directory.join("supply-chain/imports.lock"), "")?;
+        let vet = |args: &[&str]| {
+            run(build::cargo().current_dir(&directory).arg("vet").args(args)).map_err(|error| {
+                format!("{error}\nif a tool is missing, vet needs cargo-vet: cargo install --locked cargo-vet")
+            })
+        };
+        vet(&["regenerate", "imports"])?;
+        vet(&["--locked"])?;
+    }
+    Ok(())
 }
 
 /// Loom runs on the stable toolchain, in its own workspace; optimised, since
