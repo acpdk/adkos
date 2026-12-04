@@ -59,14 +59,15 @@ static mut CPUS: [Cpu; MAX_CPUS] = [const {
     }
 }; MAX_CPUS];
 
-pub fn load(cpu: usize) {
-    // SAFETY: `cpu` is below `MAX_CPUS` and each CPU only touches its own entry.
-    let cpu = unsafe { &raw mut CPUS[cpu] };
+pub fn load(index: usize) {
+    // SAFETY: `index` is below `MAX_CPUS` and each CPU only touches its own entry.
+    let cpu = unsafe { &raw mut CPUS[index] };
     // SAFETY: `cpu` points into the static array, so taking a field address is in bounds.
     let fault_stack_top = unsafe { (&raw const (*cpu).fault_stack) }.addr() + FAULT_STACK_SIZE;
     // SAFETY: `cpu` points into the static array, so taking a field address is in bounds.
     let task_state = unsafe { (&raw const (*cpu).task_state) }.addr() as u64;
     let limit = size_of::<TaskState>() as u64 - 1;
+    let entry_stack_top = super::trampoline::top(index);
     let low =
         limit | (task_state & 0xff_ffff) << 16 | 0x89 << 40 | ((task_state >> 24) & 0xff) << 56;
     // SAFETY: only this CPU uses its entry, and the descriptors written here describe static memory that lives forever.
@@ -74,6 +75,7 @@ pub fn load(cpu: usize) {
         let cpu = &mut *cpu;
         cpu.task_state.interrupt_stacks[usize::from(DOUBLE_FAULT_STACK - 1)] =
             fault_stack_top as u64;
+        cpu.task_state.privilege_stacks[0] = entry_stack_top;
         cpu.table[3] = low;
         cpu.table[4] = task_state >> 32;
         let pointer = Pointer {
@@ -101,9 +103,4 @@ pub fn load(cpu: usize) {
             scratch = out(reg) _,
         );
     }
-}
-
-pub fn kernel_stack_slot(cpu: usize) -> *mut u64 {
-    // SAFETY: `cpu` is below `MAX_CPUS`, so the field address is in bounds of the static array.
-    unsafe { (&raw mut CPUS[cpu].task_state.privilege_stacks).cast() }
 }
