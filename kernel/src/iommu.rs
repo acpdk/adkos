@@ -214,6 +214,9 @@ impl Iommu {
         Ok(context)
     }
 
+    /// Points `source`'s context entry at `table`. Its translation type (TT, bits 3:2) stays 00,
+    /// untranslated requests only, so the unit blocks the device's ATS translation requests and the
+    /// requests it marks as already translated.
     fn point(&self, hardware: &mut impl Hardware, context: u64, source: u16, id: u64, table: u64) {
         let slot = 2 * usize::from(source & 0xff);
         let width = u64::from(self.levels - 2);
