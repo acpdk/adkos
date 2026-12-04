@@ -99,23 +99,37 @@ fn bus_master_sets_or_clears_only_its_bit() {
 }
 
 #[test]
-fn claim_io_sizes_the_port_range_and_enables_it() {
+fn size_io_sizes_the_port_range_and_refuses_chipset_ports_odd_sizes_or_wrapping() {
     let pci = function(0, 3, 0);
     let mut platform = config_space(&[
-        (pci, 0x04, 0x0010_0000, 0),
+        (pci, 0x04, 0x0010_0001, 0),
         (pci, 0x10, 0xc041, 0xffff_ffe1),
     ]);
-    assert_eq!(pci::claim_io(&mut platform, &pci), Some((0xc040, 0x20)));
+    assert_eq!(pci::size_io(&mut platform, &pci), Some((0xc040, 0x20)));
     assert_eq!(platform.config[&at(&pci, 0x10)], 0xc041);
+    assert_eq!(platform.config[&at(&pci, 0x04)], 0);
+    pci::decode_io(&mut platform, &pci);
     assert_eq!(platform.config[&at(&pci, 0x04)], 0x0000_0001);
+    for (bar, mask, claimed) in [
+        (0x1001, 0xffff_ffe1, (0x1000, 0x20)),
+        (0xffe1, 0xffff_ffe1, (0xffe0, 0x20)),
+    ] {
+        let mut platform = config_space(&[(pci, 0x04, 0, 0), (pci, 0x10, bar, mask)]);
+        assert_eq!(pci::size_io(&mut platform, &pci), Some(claimed), "{bar:#x}");
+    }
     for (bar, mask) in [
         (0xfebd_0000, 0xffff_f000),
         (0x1_0001, 0xffff_ffe1),
         (0xc001, 0x0000_0001),
+        (0x0cf9, 0xffff_fff9),
+        (0x0fe1, 0xffff_ffe1),
+        (0xfff1, 0xffff_ffe1),
+        (0xc001, 0xffff_ffa1),
     ] {
-        let mut platform = config_space(&[(pci, 0x04, 0, 0), (pci, 0x10, bar, mask)]);
-        assert_eq!(pci::claim_io(&mut platform, &pci), None, "{bar:#x}");
-        assert_eq!(platform.config[&at(&pci, 0x04)], 0);
+        let mut platform = config_space(&[(pci, 0x04, 1, 0), (pci, 0x10, bar, mask)]);
+        assert_eq!(pci::size_io(&mut platform, &pci), None, "{bar:#x}");
+        let decoding = u32::from(bar & 1 == 0);
+        assert_eq!(platform.config[&at(&pci, 0x04)], decoding, "{bar:#x}");
     }
 }
 

@@ -457,18 +457,39 @@ fn program(initrd: &'static [u8], name: &'static str) -> Result<&'static [u8], U
         .unwrap_or(Err(UserCheckError::MissingProgram(name)))
 }
 
+/// Claims the ports of up to `limit` virtio devices of one kind and turns
+/// their I/O decoding on. A device whose ports overlap ports already `taken`
+/// loses its decoding and bus mastering instead.
 fn claim(
     platform: &mut impl Platform,
     functions: &[process::Pci],
-    device: u16,
-    limit: usize,
+    (device, limit): (u16, usize),
+    taken: &mut Vec<(u16, u16)>,
 ) -> Vec<((u16, u16), process::Pci)> {
-    functions
+    let overlaps = |(base, count): (u16, u16), &(start, size): &(u16, u16)| {
+        u32::from(base) < u32::from(start) + u32::from(size)
+            && u32::from(start) < u32::from(base) + u32::from(count)
+    };
+    let mut claimed = Vec::new();
+    for pci in functions
         .iter()
         .filter(|pci| (pci.vendor, pci.id) == (VIRTIO, device))
-        .filter_map(|pci| pci::claim_io(platform, pci).map(|ports| (ports, *pci)))
-        .take(limit)
-        .collect()
+    {
+        if claimed.len() == limit {
+            break;
+        }
+        let Some(ports) = pci::size_io(platform, pci) else {
+            continue;
+        };
+        if taken.iter().any(|other| overlaps(ports, other)) {
+            pci::allow_dma(platform, pci, false);
+            continue;
+        }
+        pci::decode_io(platform, pci);
+        taken.push(ports);
+        claimed.push((ports, *pci));
+    }
+    claimed
 }
 
 fn start_drivers(
@@ -620,12 +641,17 @@ fn hardware(
     functions: &[process::Pci],
 ) -> (Vec<Driven>, usize, bool) {
     use process::Object;
+    let mut ports_taken = Vec::new();
     let ports = |(base, count)| Object::Ports { base, count };
-    let mut disks: Vec<(Object, process::Pci)> =
-        claim(platform, functions, VIRTIO_BLOCK, MAX_BLOCKS)
-            .into_iter()
-            .map(|(range, pci)| (ports(range), pci))
-            .collect();
+    let mut disks: Vec<(Object, process::Pci)> = claim(
+        platform,
+        functions,
+        (VIRTIO_BLOCK, MAX_BLOCKS),
+        &mut ports_taken,
+    )
+    .into_iter()
+    .map(|(range, pci)| (ports(range), pci))
+    .collect();
     for (class, bar) in [(NVME_CLASS, NVME_BAR), (AHCI_CLASS, AHCI_BAR)] {
         let found = functions
             .iter()
@@ -644,7 +670,7 @@ fn hardware(
         .map(|((object, pci), id)| (id, object, pci))
         .collect();
     let blocks = hardware.len();
-    let net = claim(platform, functions, VIRTIO_NET, 1)
+    let net = claim(platform, functions, (VIRTIO_NET, 1), &mut ports_taken)
         .pop()
         .map(|(range, pci)| hardware.push((NET, ports(range), pci)))
         .is_some();
@@ -1504,6 +1530,36 @@ mod tests {
             Some((0xfebd_5000, 0x1000))
         );
         assert_eq!(pci::claim_memory(&mut platform, &pci, 0x28), None);
+    }
+
+    #[test]
+    fn a_virtio_device_whose_ports_overlap_a_claimed_one_gets_no_driver() {
+        let device = |device| process::Pci {
+            bus: 0,
+            device,
+            function: 0,
+            vendor: VIRTIO,
+            id: VIRTIO_BLOCK,
+            class: 0,
+        };
+        let functions = [device(2), device(3), device(4)];
+        let mut platform = FakePlatform::new();
+        for (device, base) in [(2_u32, 0xc001), (3, 0xc011), (4, 0xc041)] {
+            platform.config.insert(0x8000_0010 | device << 11, base);
+            platform
+                .masks
+                .insert(0x8000_0010 | device << 11, 0xffff_ffe1);
+            platform.config.insert(0x8000_0004 | device << 11, 0);
+        }
+        let mut taken = Vec::new();
+        let claimed = claim(&mut platform, &functions, (VIRTIO_BLOCK, 4), &mut taken);
+        assert_eq!(
+            claimed,
+            [((0xc000, 0x20), device(2)), ((0xc040, 0x20), device(4))]
+        );
+        for (device, decoding) in [(2, 1), (3, 0), (4, 1)] {
+            assert_eq!(platform.config[&(0x8000_0004 | device << 11)], decoding);
+        }
     }
 
     #[test]
