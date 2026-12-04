@@ -138,7 +138,7 @@ fn kasan_kernel() -> Result<PathBuf> {
         .arg("--target-dir")
         .arg(&target);
     run(&mut command).map_err(|error| {
-        format!("{error}\nkasan needs: rustup toolchain install {toolchain} --component rust-src")
+        format!("{error}\nif a tool is missing, kasan needs: rustup toolchain install {toolchain} --component rust-src")
     })?;
     Ok(target.join(KERNEL.target).join("release").join(KERNEL.file))
 }
