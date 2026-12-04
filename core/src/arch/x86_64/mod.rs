@@ -3,6 +3,7 @@ mod context;
 mod entry;
 mod gdt;
 mod interrupts;
+mod isolation;
 mod port;
 mod serial;
 mod smp;
@@ -25,7 +26,7 @@ pub use serial::Serial;
 pub use smp::{MAX_CPUS, start_processors};
 pub use speculation::report_line as speculation;
 pub use trampoline::set_thread_top as set_kernel_stack;
-pub use user::{AddressSpace, LARGE, PAGE, enter_user, leave_user, set_root};
+pub use user::{AddressSpace, LARGE, PAGE, Roots, enter_user, leave_user, set_root};
 
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 const LOWER_HALF_ENTRIES: usize = 256;
@@ -107,11 +108,14 @@ pub fn protections() -> [(&'static str, bool); 4] {
     ]
 }
 
+/// Gives the kernel root a table for every upper-half entry, so every root
+/// that copies them shares the kernel half, and builds the page table
+/// isolation template when the CPU needs it.
 pub fn share_kernel_half(mut allocate: impl FnMut() -> Option<u64>) -> bool {
     let root = table(KERNEL_ROOT.load(Ordering::Relaxed));
     // SAFETY: the kernel root is mapped through the physical window and is only changed here, before any process exists.
     let entries = unsafe { &mut (&mut *root)[LOWER_HALF_ENTRIES..] };
-    entries
+    let shared = entries
         .iter_mut()
         .filter(|entry| **entry & PRESENT == 0)
         .all(|entry| {
@@ -121,7 +125,8 @@ pub fn share_kernel_half(mut allocate: impl FnMut() -> Option<u64>) -> bool {
                 *entry = child | PRESENT | WRITABLE;
                 true
             })
-        })
+        });
+    shared && isolation::build(allocate)
 }
 
 pub fn hardware_random() -> Option<u64> {

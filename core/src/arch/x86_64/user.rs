@@ -3,7 +3,8 @@ use core::arch::global_asm;
 use core::sync::atomic::Ordering;
 
 use super::gdt::{USER_CODE, USER_DATA};
-use super::trampoline::thread_top_slot;
+use super::isolation;
+use super::trampoline::{set_entry_roots, thread_top_slot};
 use super::{
     ADDRESS, HUGE, KERNEL_ROOT, LOWER_HALF_ENTRIES, NOT_PRESENT, PRESENT, USER, WRITABLE,
     entry as table_entry, leaf, no_execute, root_table, table,
@@ -111,12 +112,25 @@ pub unsafe fn leave_user(saved: u64) -> ! {
     unsafe { adkos_leave_user(saved) }
 }
 
-pub fn set_root(root: u64) {
-    let root = if root == 0 {
-        KERNEL_ROOT.load(Ordering::Relaxed)
-    } else {
-        root
-    };
+/// The page tables of a process: `full` maps the whole kernel half too and
+/// is loaded while the kernel runs; `user`, with the same lower half and only
+/// the entry pages above, while user code runs. `user` is zero without page
+/// table isolation.
+#[derive(Debug, Clone, Copy)]
+pub struct Roots {
+    pub full: u64,
+    pub user: u64,
+}
+
+/// Loads the roots of a process, or the kernel root for `None`.
+pub fn set_root(roots: Option<Roots>) {
+    let roots = roots.unwrap_or(Roots {
+        full: KERNEL_ROOT.load(Ordering::Relaxed),
+        user: 0,
+    });
+    let root = roots.full;
+    let entry_root = if roots.user == 0 { 0 } else { root };
+    set_entry_roots(entry_root, roots.user);
     if root_table() != root {
         // SAFETY: every root shares the kernel half, so the running code stays mapped.
         unsafe { core::arch::asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags)) };
@@ -129,13 +143,29 @@ pub fn set_root(root: u64) {
 #[derive(Debug)]
 pub struct AddressSpace {
     root: u64,
+    /// The root user code runs on, or zero without page table isolation.
+    user_root: u64,
     allocated: u64,
     large: u64,
 }
 
 impl AddressSpace {
-    pub fn new(allocate: impl FnOnce() -> Option<u64>) -> Option<Self> {
+    pub fn new(mut allocate: impl FnMut() -> Option<u64>, free: impl FnOnce(u64)) -> Option<Self> {
         let root = allocate()?;
+        let user_root = if isolation::enabled() {
+            let Some(user_root) = allocate() else {
+                free(root);
+                return None;
+            };
+            // SAFETY: `user_root` is a fresh frame mapped through the physical window.
+            unsafe {
+                *table(user_root) = [0; 512];
+                isolation::share_entry_pages(user_root);
+            }
+            user_root
+        } else {
+            0
+        };
         // SAFETY: `root` is a fresh frame and both tables are mapped through the physical window.
         unsafe {
             let (new, kernel) = (
@@ -147,13 +177,32 @@ impl AddressSpace {
         }
         Some(Self {
             root,
-            allocated: 1,
+            user_root,
+            allocated: if user_root == 0 { 1 } else { 2 },
             large: 0,
         })
     }
 
-    pub const fn root(&self) -> u64 {
-        self.root
+    pub const fn roots(&self) -> Roots {
+        Roots {
+            full: self.root,
+            user: self.user_root,
+        }
+    }
+
+    /// Copies the top-level entries that cover `address..end` from the root to
+    /// the user root, after one was added or before a removed one's table is
+    /// freed.
+    fn mirror(&self, address: u64, end: u64) {
+        if self.user_root == 0 || end <= address {
+            return;
+        }
+        let slots = (address >> 39) as usize..=((end - 1) >> 39) as usize;
+        // SAFETY: both roots belong to this space and are mapped through the physical window; user addresses select lower-half slots.
+        unsafe {
+            let (user, root) = (&mut *table(self.user_root), &*table(self.root));
+            user[slots.clone()].copy_from_slice(&root[slots]);
+        }
     }
 
     pub const fn large_pages(&self) -> u64 {
@@ -177,6 +226,7 @@ impl AddressSpace {
             Some(frame)
         };
         let entry = leaf(self.root, address, true, &mut counted);
+        self.mirror(address, address + PAGE);
         let frame = entry.and_then(|entry| {
             // SAFETY: `leaf` returns a valid entry of this space's page tables.
             (unsafe { *entry } & PRESENT == 0)
@@ -218,6 +268,7 @@ impl AddressSpace {
             Some(table)
         });
         self.allocated += allocated;
+        self.mirror(address, address + LARGE);
         let Some(entry) = entry else {
             return false;
         };
@@ -435,6 +486,9 @@ impl AddressSpace {
                 let child = *entry & ADDRESS;
                 *entry = NOT_PRESENT;
                 core::arch::asm!("invlpg [{}]", in(reg) address, options(nostack, preserves_flags));
+                if depth == 3 {
+                    self.mirror(address, address + 1);
+                }
                 free(child);
             }
             self.allocated -= 1;
@@ -469,6 +523,7 @@ impl AddressSpace {
                 .is_some()
             });
         self.allocated += allocated;
+        self.mirror(address, end);
         if !tables {
             return false;
         }
@@ -489,7 +544,12 @@ impl AddressSpace {
     }
 
     pub fn release(self, mut free: impl FnMut(u64)) -> (u64, u64) {
-        (self.allocated, release(self.root, 3, &mut free))
+        let mut released = release(self.root, 3, &mut free);
+        if self.user_root != 0 {
+            free(self.user_root);
+            released += 1;
+        }
+        (self.allocated, released)
     }
 }
 

@@ -15,6 +15,8 @@ use crate::slots;
 use adkos_gpt::Slot;
 
 const PROTECTED_CPU: &str = "qemu64,+smep,+smap,+umip,+rdrand";
+/// An Intel CPU without `IA32_ARCH_CAPABILITIES`, so open to Meltdown.
+const MELTDOWN_CPU: &str = "qemu64,vendor=GenuineIntel,+smep,+smap";
 const IOMMU: &str = "intel-iommu,intremap=on";
 
 /// QEMU 10 and later translate DMA from emulated devices behind an AMD IOMMU only with `dma-remap=on`; older versions always do and reject the option.
@@ -31,7 +33,7 @@ fn amd_iommu() -> &'static str {
 
 type Check = fn(&Path) -> Result;
 
-const SCENARIOS: [(&str, Check); 27] = [
+const SCENARIOS: [(&str, Check); 28] = [
     ("boots_to_kernel_with_128_mib", |esp| {
         boots(
             Machine::new(esp.to_path_buf()).memory(128),
@@ -84,6 +86,15 @@ const SCENARIOS: [(&str, Check); 27] = [
                 .option("-cpu", PROTECTED_CPU),
             "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
             "adkos: protections nx=on smep=on smap=on umip=on",
+        )
+    }),
+    ("isolates_kernel_page_tables_on_intel", |esp| {
+        boots_with(
+            Machine::new(esp.to_path_buf())
+                .cpus(2)
+                .option("-cpu", MELTDOWN_CPU),
+            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
+            "adkos: protections nx=on smep=on smap=on",
         )
     }),
     ("boots_with_memory_above_4_gib", |esp| {
@@ -345,6 +356,16 @@ fn loads_kernel(session: &mut Session, rdrand: bool, huge_pages: bool) -> Result
     Ok(())
 }
 
+/// A CPU open to Meltdown must run user code with page table isolation.
+fn isolates_on_meltdown(speculation: &str, meltdown: bool) -> Result {
+    if meltdown && !speculation.contains(" kpti=on") {
+        return Err(
+            format!("no page table isolation on a CPU open to Meltdown: {speculation:?}").into(),
+        );
+    }
+    Ok(())
+}
+
 fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     let memory_mib = machine.memory_mib();
     let iommu = machine.uses(IOMMU) || machine.uses(amd_iommu());
@@ -359,10 +380,11 @@ fn boots_with(machine: Machine, hardware: &str, protections: &str) -> Result {
     let rdrand = ["max", "max,+x2apic", PROTECTED_CPU]
         .into_iter()
         .any(|cpu| machine.uses(cpu));
+    let meltdown = machine.uses(MELTDOWN_CPU);
     let mut session = machine.boot()?;
     loads_kernel(&mut session, rdrand, huge_pages)?;
     session.expect(protections)?;
-    session.expect("adkos: speculation ibrs=")?;
+    isolates_on_meltdown(&session.expect("adkos: speculation ibrs=")?, meltdown)?;
     session.expect("adkos: hello from the kernel")?;
     if let Some(warning) = session.saw("doesn't support requested feature") {
         return skip(warning, false);
