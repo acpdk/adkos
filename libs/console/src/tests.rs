@@ -2,19 +2,44 @@ extern crate std;
 
 use std::vec::Vec;
 
-use super::{GLYPH, Grid, Screen, glyph, lit};
+use super::{Cell, DEFAULT, GLYPH, Grid, Screen, glyph, lit};
 
-struct Cells(Vec<Vec<u8>>);
+/// A screen of characters and colors, with the cursor's place.
+struct Cells {
+    rows: Vec<Vec<Cell>>,
+    cursor: Option<(usize, usize)>,
+}
+
+impl Cells {
+    fn new(columns: usize, rows: usize) -> Self {
+        Self {
+            rows: std::vec![std::vec![Cell::BLANK; columns]; rows],
+            cursor: None,
+        }
+    }
+
+    fn text(&self) -> Vec<std::string::String> {
+        self.rows
+            .iter()
+            .map(|row| row.iter().map(|cell| char::from(cell.byte)).collect())
+            .collect()
+    }
+}
 
 impl Screen for Cells {
-    fn draw(&mut self, column: usize, row: usize, byte: u8) {
-        self.0[row][column] = byte;
+    fn draw(&mut self, column: usize, row: usize, cell: Cell, cursor: bool) {
+        self.rows[row][column] = cell;
+        if cursor {
+            self.cursor = Some((column, row));
+        } else if self.cursor == Some((column, row)) {
+            self.cursor = None;
+        }
     }
 
     fn scroll(&mut self) {
-        let blank = std::vec![b' '; self.0[0].len()];
-        self.0.remove(0);
-        self.0.push(blank);
+        let blank = std::vec![Cell::BLANK; self.rows[0].len()];
+        self.rows.remove(0);
+        self.rows.push(blank);
     }
 }
 
@@ -32,11 +57,69 @@ fn glyphs_cover_printable_ascii_and_scale() {
 #[test]
 fn text_wraps_and_scrolls() {
     let mut grid = Grid::new(4, 2);
-    let mut cells = Cells(std::vec![std::vec![b' '; 4]; 2]);
+    let mut cells = Cells::new(4, 2);
     grid.write(b"abcdef\n", &mut cells);
-    assert_eq!(cells.0, [b"ef  ", b"    "]);
+    assert_eq!(cells.text(), ["ef  ", "    "]);
     grid.write(b"gh\nij", &mut cells);
-    assert_eq!(cells.0, [b"gh  ", b"ij  "]);
-    assert_eq!(grid.cells[..8], *b"gh  ij  ");
+    assert_eq!(cells.text(), ["gh  ", "ij  "]);
+    assert_eq!(cells.cursor, Some((2, 1)));
     assert_eq!(Grid::new(0, 1000).size(), (1, super::MAX_ROWS));
+}
+
+#[test]
+fn colors_follow_the_codes_and_reset() {
+    let mut grid = Grid::new(8, 1);
+    let mut cells = Cells::new(8, 1);
+    grid.write(
+        b"\x1b[31ma\x1b[1;93mb\x1b[0mc\x1b[35md\x1b[39me\x1b[38mf",
+        &mut cells,
+    );
+    let colors: Vec<u8> = cells.rows[0][..6].iter().map(|cell| cell.color).collect();
+    assert_eq!(colors, [1, 11, DEFAULT, 5, DEFAULT, DEFAULT]);
+}
+
+#[test]
+fn the_cursor_edits_a_line_across_rows() {
+    let mut grid = Grid::new(4, 3);
+    let mut cells = Cells::new(4, 3);
+    grid.write(b"> abcde", &mut cells);
+    assert_eq!(cells.cursor, Some((3, 1)));
+    grid.write(b"\x1b[3DX\x08\x08\x1b[K", &mut cells);
+    assert_eq!(cells.text(), ["> a ", "Xde ", "    "]);
+    assert_eq!(cells.cursor, Some((3, 0)));
+    grid.write(b"\x08\x08\x08\x08\x1b[9C", &mut cells);
+    assert_eq!(cells.cursor, Some((1, 2)));
+    grid.write(b"\x1b[99C", &mut cells);
+    assert_eq!(cells.cursor, Some((3, 2)));
+}
+
+#[test]
+fn clear_blanks_every_cell_and_keeps_the_cursor_home() {
+    let mut grid = Grid::new(3, 2);
+    let mut cells = Cells::new(3, 2);
+    grid.write(b"abc\nde\x1b[2J\x1b[H", &mut cells);
+    assert_eq!(cells.text(), ["   ", "   "]);
+    assert_eq!(cells.cursor, Some((0, 0)));
+    assert!((0..6).all(|index| grid.at(index) == Cell::BLANK));
+}
+
+#[test]
+fn unknown_and_broken_sequences_draw_nothing() {
+    let mut grid = Grid::new(6, 1);
+    let mut cells = Cells::new(6, 1);
+    grid.write(
+        b"\x1bXa\x1b[?25hb\x1b[99999999999999mc\x1b[1;2;3;4;5;6md",
+        &mut cells,
+    );
+    assert_eq!(cells.text(), ["abcd  "]);
+    assert_eq!(grid.color, DEFAULT);
+}
+
+#[test]
+fn values_past_the_limit_are_dropped_not_merged() {
+    let mut grid = Grid::new(4, 1);
+    let mut cells = Cells::new(4, 1);
+    grid.write(b"\x1b[1;1;1;3;2ma\rb", &mut cells);
+    assert_eq!(cells.text(), ["b   "]);
+    assert_eq!(cells.rows[0][0].color, DEFAULT);
 }
