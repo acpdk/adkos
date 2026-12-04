@@ -852,7 +852,10 @@ While `files` waits for its answer, `users` serves the shell, which asks
   lives in the TPM, and the accounts, whose keys are bound to the old TPM's
   secret, stay unavailable (`users unavailable reason=tpm key changed`).
 - `failed`: the disk could not be set up or opened (a refused volume, a TPM
-  error); the shell goes on without it.
+  error); the shell goes on without it. When `files` refuses a volume that
+  `users` opened before the boot counter moves (out of step, or not
+  sealed), it sends `none` in place of `advance`, which `users` refuses, so
+  neither waits for the other.
 
 Recovery codes and a server's secret are 32 random bytes shown as eight
 groups of eight lowercase hex digits, each followed by a check digit (Luhn

@@ -223,6 +223,16 @@ fn check_epoch(users: u64, fs: &mut Fs<Volume>, counter: u64) -> Option<()> {
     if counter == 0 {
         return Some(());
     }
+    let Some(next) = record_epoch(fs, counter) else {
+        release_users(users, counter);
+        return None;
+    };
+    (advance(users)? == next).then_some(())
+}
+
+/// The next epoch, once the volume records it, or `None` when the volume is
+/// out of step with the boot counter or cannot record it.
+fn record_epoch(fs: &mut Fs<Volume>, counter: u64) -> Option<u64> {
     let next = counter.checked_add(1)?;
     let recorded = fs.epoch()?;
     if recorded != counter && recorded != next {
@@ -235,7 +245,16 @@ fn check_epoch(users: u64, fs: &mut Fs<Volume>, counter: u64) -> Option<()> {
     if recorded == counter {
         fs.set_epoch(next).ok()?;
     }
-    (advance(users)? == next).then_some(())
+    Some(next)
+}
+
+/// Ends the wait of `users` for `advance` after an opened volume is refused
+/// before the boot counter moves: `users` refuses any other request there
+/// and leaves the disk closed, so the shell does not wait for it forever.
+fn release_users(users: u64, counter: u64) {
+    if counter != 0 {
+        tell_none(users);
+    }
 }
 
 fn no_failure(_: u32) -> Option<()> {
@@ -279,8 +298,8 @@ fn open(users: u64, mut disk: Disk, fresh: bool, sectors: u64) -> Option<Fs<Volu
     let request = if fresh {
         volume::Request::New(volume::NewRequest::default())
     } else {
-        disk.read_blocks(0, &mut stored).then_some(())?;
-        let header = stored_header(&stored).unwrap_or_default();
+        let read = disk.read_blocks(0, &mut stored);
+        let header = stored_header(&stored).filter(|_| read).unwrap_or_default();
         volume::Request::Open(volume::OpenRequest::default().with_header(Bytes(header)))
     };
     let (key, header, epoch) = ask(users, &request)?;
@@ -298,7 +317,10 @@ fn open(users: u64, mut disk: Disk, fresh: bool, sectors: u64) -> Option<Fs<Volu
                 b"files refused an encrypted volume that is not sealed",
             );
         }
-        let mut fs = mounted.ok()?;
+        let Ok(mut fs) = mounted else {
+            release_users(users, epoch);
+            return None;
+        };
         check_epoch(users, &mut fs, epoch)?;
         return Some(fs);
     }
