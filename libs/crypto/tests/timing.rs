@@ -62,6 +62,13 @@ fn welch(times: &[(bool, u64)]) -> f64 {
     (fixed.0 - random.0) / (fixed.1 / fixed.2 + random.1 / random.2).sqrt()
 }
 
+/// A fixed key with bits as mixed as a random one's. With an all-zero key, the copies that start
+/// HMAC and sealing write zeros over zeros, which some runner CPUs complete faster whatever the code
+/// does, and both checks failed on those runners while plain SHA-512 of zeros passed.
+fn scattered<const N: usize>() -> [u8; N] {
+    Random(0x9e37_79b9_7f4a_7c15).bytes()
+}
+
 /// Times `operation` on the fixed input and on random ones, interleaved at random.
 fn t_of<const N: usize>(seed: u64, fixed: [u8; N], operation: impl Fn(&[u8; N])) -> f64 {
     t_over(SAMPLES, seed, fixed, operation)
@@ -195,7 +202,7 @@ fn tags_compare_in_the_same_time_wherever_they_differ() {
 #[ignore = "needs a release build; run by cargo xtask timing"]
 fn hmac_takes_the_same_time_for_every_key() {
     assert_constant("hmac", |seed| {
-        t_of(seed, [0; 32], |key| {
+        t_of(seed, scattered::<32>(), |key| {
             black_box(adkos_crypto::hmac(key, &[b"message"]));
         })
     });
@@ -205,7 +212,7 @@ fn hmac_takes_the_same_time_for_every_key() {
 #[ignore = "needs a release build; run by cargo xtask timing"]
 fn sealing_takes_the_same_time_for_every_key() {
     assert_constant("seal", |seed| {
-        t_of(seed, [0; 64], |key| {
+        t_of(seed, scattered::<64>(), |key| {
             let mut data = [0; 64];
             black_box(adkos_crypto::seal(key, &[0; 16], &mut data));
         })
