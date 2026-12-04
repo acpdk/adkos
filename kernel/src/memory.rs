@@ -6,6 +6,8 @@ pub const FRAME_SIZE: usize = 4096;
 /// Frames in one large page (2 MiB on `x86_64`).
 pub const LARGE_FRAMES: usize = 512;
 const _: () = assert!(FRAME_SIZE as u64 == PAGE_SIZE);
+/// Never handed out: firmware and the processor start code live here, and
+/// every page table entry that maps nothing points at frame 0 (L1TF).
 const LOW_MEMORY: u64 = 1 << 20;
 const BITS: u64 = u64::BITS as u64;
 const LARGE_WORDS: usize = LARGE_FRAMES / u64::BITS as usize;

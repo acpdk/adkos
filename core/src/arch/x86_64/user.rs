@@ -4,8 +4,8 @@ use core::sync::atomic::Ordering;
 
 use super::gdt::{USER_CODE, USER_DATA, kernel_stack_slot};
 use super::{
-    ADDRESS, HUGE, KERNEL_ROOT, LOWER_HALF_ENTRIES, PRESENT, USER, WRITABLE, entry as table_entry,
-    leaf, no_execute, root_table, table,
+    ADDRESS, HUGE, KERNEL_ROOT, LOWER_HALF_ENTRIES, NOT_PRESENT, PRESENT, USER, WRITABLE,
+    entry as table_entry, leaf, no_execute, root_table, table,
 };
 
 pub const PAGE: u64 = 4096;
@@ -384,7 +384,7 @@ impl AddressSpace {
                 // SAFETY: the entry belongs to the loaded space and maps heap frames this space owns: the caller passes only heap pages, and `heap_steps` checked they are mapped and not borrowed; `invlpg` drops the only stale translation, on this CPU, and every other CPU reloads its root before running this space.
                 unsafe {
                     let first = *entry & ADDRESS;
-                    *entry = 0;
+                    *entry = NOT_PRESENT;
                     core::arch::asm!("invlpg [{}]", in(reg) cursor, options(nostack, preserves_flags));
                     (0..frames).for_each(|frame| free(first + frame * PAGE));
                 }
@@ -435,7 +435,7 @@ impl AddressSpace {
                     return;
                 }
                 let child = *entry & ADDRESS;
-                *entry = 0;
+                *entry = NOT_PRESENT;
                 core::arch::asm!("invlpg [{}]", in(reg) address, options(nostack, preserves_flags));
                 free(child);
             }
