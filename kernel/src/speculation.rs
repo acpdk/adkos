@@ -18,6 +18,10 @@ const AMD_IBRS: u32 = 1 << 14;
 const LFENCE_ALWAYS_SERIALIZING: u32 = 1 << 2;
 const VERW_CLEAR: u32 = 1 << 5;
 const AUTOMATIC_IBRS: u32 = 1 << 8;
+/// IBPB clears return predictions too (`IBPB_BRTYPE`, or `SBPB` that comes
+/// with it), which AMD added to Zen 3 and 4 by microcode against SRSO.
+const SBPB: u32 = 1 << 27;
+const IBPB_BRTYPE: u32 = 1 << 28;
 const SRSO_NO: u32 = 1 << 29;
 const SRSO_USER_KERNEL_NO: u32 = 1 << 30;
 /// AMD families 0x15 to 0x17 (up to Zen 2) and Hygon Dhyana are open to
@@ -115,6 +119,20 @@ pub struct Mitigations {
     /// (Meltdown): Intel without `RDCL_NO`. A few old Atoms that are not
     /// affected get it too.
     pub isolate_page_tables: bool,
+    /// Whether user code can still steer the kernel's returns.
+    pub return_predictions: ReturnPredictions,
+}
+
+/// Whether return predictions trained in user mode can steer the kernel's
+/// returns (Retbleed, SRSO).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReturnPredictions {
+    Unaffected,
+    /// IBPB on every entry from user mode clears them.
+    ClearedOnEntry,
+    /// No IBPB, or an IBPB that the microcode does not extend to return
+    /// predictions; IBPB still runs on entry in case the CPU hides it.
+    Open,
 }
 
 /// Where IBPB runs.
@@ -158,6 +176,15 @@ impl Mitigations {
             serialize_lfence,
             isolate_page_tables: report.intel
                 && !(report.has_capabilities() && report.capabilities & RDCL_NO != 0),
+            return_predictions: if !return_predictions_leak {
+                ReturnPredictions::Unaffected
+            } else if predictor_barrier == PredictorBarrier::OnSwitchAndEntry
+                && ibpb_clears_returns(report)
+            {
+                ReturnPredictions::ClearedOnEntry
+            } else {
+                ReturnPredictions::Open
+            },
         }
     }
 
@@ -231,6 +258,17 @@ const TSA_MICROCODE: [(u32, u32); 16] = [
 /// The bits of CPUID leaf 1 EAX that give family, model and stepping.
 const SIGNATURE: u32 = 0x0fff_0fff;
 
+/// IBPB clears return predictions on the Retbleed families and on Zen 5;
+/// Zen 3 and 4 need microcode that says so in CPUID or, on bare metal, a
+/// patch level at least that of AMD's TSA fix, which came after the SRSO one.
+fn ibpb_clears_returns(report: CpuReport) -> bool {
+    let family = report.family();
+    RETBLEED_FAMILIES.contains(&family)
+        || family == 0x1a
+        || report.extended_21_eax & (SBPB | IBPB_BRTYPE) != 0
+        || verw_clears_with_microcode(report)
+}
+
 fn verw_clears_with_microcode(report: CpuReport) -> bool {
     let signature = report.leaf_1_eax & SIGNATURE;
     TSA_MICROCODE
@@ -299,6 +337,7 @@ mod tests {
                 clear_buffers: false,
                 serialize_lfence: false,
                 isolate_page_tables: false,
+                return_predictions: ReturnPredictions::Unaffected,
             }
         );
         assert_eq!(mitigations.spec_ctrl(), 0);
@@ -509,6 +548,42 @@ mod tests {
         assert_eq!(
             amd(ZEN_5, AUTOMATIC_IBRS).predictor_barrier,
             PredictorBarrier::OnSwitchAndEntry
+        );
+    }
+
+    #[test]
+    fn zen_3_and_4_need_microcode_for_ibpb_to_clear_returns() {
+        let returns = |extended_21_eax, microcode| {
+            Mitigations::for_cpu(CpuReport {
+                leaf_1_eax: ZEN_4,
+                microcode,
+                extended_8_ebx: AMD_IBPB,
+                extended_21_eax,
+                ..CpuReport::default()
+            })
+            .return_predictions
+        };
+        assert_eq!(returns(0, 0), ReturnPredictions::Open);
+        assert_eq!(returns(IBPB_BRTYPE, 0), ReturnPredictions::ClearedOnEntry);
+        assert_eq!(returns(SBPB, 0), ReturnPredictions::ClearedOnEntry);
+        assert_eq!(returns(0, 0x0a10_114c), ReturnPredictions::ClearedOnEntry);
+        assert_eq!(returns(0, 0x0a10_114b), ReturnPredictions::Open);
+        assert_eq!(returns(SRSO_NO, 0), ReturnPredictions::Unaffected);
+        assert_eq!(
+            Mitigations::for_cpu(CpuReport {
+                leaf_1_eax: ZEN_2,
+                ..CpuReport::default()
+            })
+            .return_predictions,
+            ReturnPredictions::Open
+        );
+        assert_eq!(
+            amd(ZEN_2, 0).return_predictions,
+            ReturnPredictions::ClearedOnEntry
+        );
+        assert_eq!(
+            amd(ZEN_5, 0).return_predictions,
+            ReturnPredictions::ClearedOnEntry
         );
     }
 
