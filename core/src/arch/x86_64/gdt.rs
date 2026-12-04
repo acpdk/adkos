@@ -35,16 +35,19 @@ struct Cpu {
     fault_stack: Stack<FAULT_STACK_SIZE>,
 }
 
+/// The code and data descriptors have their accessed bit set, so the CPU
+/// never writes it while user page tables are loaded.
+#[unsafe(link_section = ".data.user_entry")]
 static mut CPUS: [Cpu; MAX_CPUS] = [const {
     Cpu {
         table: [
             0,
-            0x00af_9a00_0000_ffff,
-            0x00cf_9200_0000_ffff,
+            0x00af_9b00_0000_ffff,
+            0x00cf_9300_0000_ffff,
             0,
             0,
-            0x00cf_f200_0000_ffff,
-            0x00af_fa00_0000_ffff,
+            0x00cf_f300_0000_ffff,
+            0x00af_fb00_0000_ffff,
         ],
         task_state: TaskState {
             reserved_0: 0,

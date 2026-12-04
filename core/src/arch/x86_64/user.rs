@@ -18,7 +18,7 @@ const DEVICE: u64 = 1 << 9;
 const UNCACHED: u64 = 0b11 << 3;
 
 global_asm!(
-    ".section .text",
+    ".section .text.user_entry, \"ax\"",
     ".global adkos_enter_user",
     "adkos_enter_user:",
     "push rbp",

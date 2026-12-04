@@ -115,6 +115,7 @@ pub(super) use entry_barrier;
 /// branch history injection: five rounds of five taken branches between
 /// calls 64 bytes apart, ended by the LFENCE of `entry_barrier!`. It
 /// clobbers `rax` and `rcx`.
+#[unsafe(link_section = ".data.user_entry")]
 pub(super) static ENTRY_WORK: AtomicU8 = AtomicU8::new(0);
 
 global_asm!(
@@ -143,13 +144,17 @@ global_asm!(
     "ret",
 );
 
-/// `IA32_SPEC_CTRL` while the kernel runs and while user code runs.
+/// `IA32_SPEC_CTRL` while the kernel runs.
 pub(super) static KERNEL_SPEC_CTRL: AtomicU64 = AtomicU64::new(0);
+/// `IA32_SPEC_CTRL` while user code runs.
+#[unsafe(link_section = ".data.user_entry")]
 pub(super) static USER_SPEC_CTRL: AtomicU64 = AtomicU64::new(0);
 
 /// Read by `exit_barrier!`.
+#[unsafe(link_section = ".data.user_entry")]
 pub(super) static CLEAR_BUFFERS: AtomicBool = AtomicBool::new(false);
 /// The VERW operand: any valid, writable data selector.
+#[unsafe(link_section = ".data.user_entry")]
 pub(super) static DATA_SELECTOR: u16 = KERNEL_DATA;
 
 static BRANCH_RESTRICTION: AtomicU8 = AtomicU8::new(0);

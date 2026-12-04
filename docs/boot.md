@@ -264,8 +264,11 @@ returns from there. The scheduler records that CPU's entry stack just above
 the thread's kernel stack whenever it switches to the thread, so a thread that
 moved to another CPU leaves through the right one. Only the entry stacks, the
 stubs and the descriptor tables have to stay mapped while user code runs,
-which page table isolation (Meltdown) needs. A double fault keeps its own
-stack and is never moved.
+which page table isolation (Meltdown) needs. They sit, with the mitigation
+flags the stubs read on the way out, in their own page-aligned sections
+(`.text.user_entry`, `.data.user_entry`, `.bss.user_entry`; see
+`core/linker.ld`), so no other kernel data shares their pages. A double
+fault keeps its own stack and is never moved.
 
 ## Kernel heap
 
