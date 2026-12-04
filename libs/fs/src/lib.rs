@@ -136,6 +136,37 @@ impl Extent {
     }
 }
 
+/// The steps along a chain of extent blocks, refusing one that loops by Brent's
+/// cycle detection: a mark moves to the current block after 1, 2, 4, ... steps, and
+/// meeting it again is a loop. A walk so ends within a few times the distinct
+/// blocks of the chain.
+struct Hops {
+    mark: u64,
+    since: u64,
+    span: u64,
+}
+
+impl Hops {
+    const fn from(chain: u64) -> Self {
+        Self {
+            mark: chain,
+            since: 0,
+            span: 1,
+        }
+    }
+
+    fn to(&mut self, next: u64) -> Result<()> {
+        if next != 0 && next == self.mark {
+            return Err(Error::Corrupt);
+        }
+        self.since += 1;
+        if self.since == self.span {
+            (self.mark, self.since, self.span) = (next, 0, self.span * 2);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Slot {
     Inline(usize),
@@ -323,6 +354,8 @@ impl<D: Device> Fs<D> {
     }
 
     /// Mounts a volume of format 4 or 5; a sealed one needs [`Fs::mount_sealed`].
+    /// A volume that claims more blocks than its device can read is corrupt, so
+    /// every bound taken from its size is one the disk really has.
     pub fn mount(device: D) -> Result<Self> {
         Self::mount_volume(device, None)
     }
@@ -357,7 +390,10 @@ impl<D: Device> Fs<D> {
         let key = keyed.then(|| [long(&first, KEY), long(&first, KEY + 8)]);
         let mut fs = Self::new(device, blocks, inodes, journal, key);
         fs.seal = seal.map(|seal| Seal::new(seal, fs.tree_start(), blocks));
-        if fs.data_start() >= blocks || !fs.journal_fits_tree() {
+        if fs.data_start() >= blocks
+            || !fs.journal_fits_tree()
+            || !fs.device.read(blocks - 1, &mut [0; BLOCK])
+        {
             return Err(Error::Corrupt);
         }
         let current = match fs.seal.as_mut() {
@@ -692,24 +728,44 @@ impl<D: Device> Fs<D> {
         Ok(())
     }
 
+    /// Visits every entry of a directory, leaf by leaf in the order its extents list
+    /// the blocks. Following the extents reads each block of the directory once, so
+    /// the work and memory follow the blocks on disk, not the size the inode claims
+    /// nor the links of its trie. Mapping more blocks than that size or the volume
+    /// holds, or a block that is neither an inner node nor a leaf, is corrupt.
     pub fn list(&mut self, inode: u32, mut visit: impl FnMut(Entry<'_>)) -> Result<()> {
         let node = self.load(inode)?;
         if node.kind() != Some(Kind::Directory) {
             return Err(Error::NotDirectory);
         }
-        for block in 0..node.size / BLOCK as u64 {
-            let data = self.node(inode, block)?;
-            if data[0] != LEAF {
-                continue;
+        let end = node.size / BLOCK as u64;
+        let mut left = end.min(self.blocks);
+        self.each_extent(&node, |fs, extent| {
+            let mapped = end
+                .saturating_sub(extent.logical)
+                .min(u64::from(extent.len));
+            for block in extent.start..extent.start + mapped {
+                left = left.checked_sub(1).ok_or(Error::Corrupt)?;
+                let mut data = [0; BLOCK];
+                fs.get(block, &mut data)?;
+                match data[0] {
+                    INNER => {}
+                    LEAF => fs.visit_leaf(&data, &mut visit)?,
+                    _ => return Err(Error::Corrupt),
+                }
             }
-            for (_, child, name) in entries(&data)? {
-                let child = self.load(child)?;
-                visit(Entry {
-                    name,
-                    kind: child.kind().ok_or(Error::Corrupt)?,
-                    size: child.size,
-                });
-            }
+            Ok(())
+        })
+    }
+
+    fn visit_leaf(&mut self, leaf: &[u8; BLOCK], visit: &mut impl FnMut(Entry<'_>)) -> Result<()> {
+        for (_, child, name) in entries(leaf)? {
+            let child = self.load(child)?;
+            visit(Entry {
+                name,
+                kind: child.kind().ok_or(Error::Corrupt)?,
+                size: child.size,
+            });
         }
         Ok(())
     }
@@ -968,7 +1024,7 @@ impl<D: Device> Fs<D> {
             return Ok(Some(found));
         }
         let mut chain = node.chain;
-        let mut hops = 0;
+        let mut hops = Hops::from(chain);
         while chain != 0 {
             let data = self.chain(chain)?;
             if let Some(found) = (0..count(&data))
@@ -978,10 +1034,7 @@ impl<D: Device> Fs<D> {
                 return Ok(Some(found));
             }
             chain = long(&data, 0);
-            hops += 1;
-            if hops > self.blocks {
-                return Err(Error::Corrupt);
-            }
+            hops.to(chain)?;
         }
         Ok(None)
     }
@@ -1068,6 +1121,28 @@ impl<D: Device> Fs<D> {
                 self.put(block, &data)
             }
         }
+    }
+
+    /// Calls `each` with every extent of `node`: the inline ones, then those of its chain.
+    fn each_extent(
+        &mut self,
+        node: &Inode,
+        mut each: impl FnMut(&mut Self, Extent) -> Result<()>,
+    ) -> Result<()> {
+        for extent in node.extents.into_iter().filter(|extent| extent.len != 0) {
+            each(self, extent)?;
+        }
+        let mut chain = node.chain;
+        let mut hops = Hops::from(chain);
+        while chain != 0 {
+            let data = self.chain(chain)?;
+            for at in 0..count(&data) {
+                each(self, extent_at(&data, at))?;
+            }
+            chain = long(&data, 0);
+            hops.to(chain)?;
+        }
+        Ok(())
     }
 
     fn chain(&mut self, block: u64) -> Result<[u8; BLOCK]> {

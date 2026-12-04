@@ -639,10 +639,14 @@ size, the inode count, the journal length, the head of the orphan list and
 the 128-bit key of the directory hash, then come the journal, the
 free-block bitmap and the inode table (and on a sealed volume the tree of
 tags), then the data. An inode takes 128 bytes and maps its
-data with extents, five inline and the rest in chained extent blocks. A
-directory is a hash trie of 16-way nodes over leaves of names up to 255 bytes,
+data with extents, five inline and the rest in chained extent blocks; a chain
+that loops, or a volume that claims more blocks than its disk can read, is
+corrupt. A directory is a hash trie of 16-way nodes over leaves of names up to 255 bytes,
 indexed by SipHash-2-4 of the name under the volume's key (`files` draws it from `entropy`;
-`Fs::format` uses an all-zero key); the root is inode 0. A format 4
+`Fs::format` uses an all-zero key); the root is inode 0. Listing reads a
+directory's blocks through its extents, once each, so neither the size its
+inode claims nor the links of its trie set the work, and extents that map more
+blocks than that size or the volume holds mark the directory corrupt. A format 4
 volume, whose hash had no key, still mounts and keeps hashing names with
 unkeyed FNV-1a, so it stays readable by both releases; it is never converted
 in place, and only new volumes get a key. Older formats are refused. Writing replaces the whole content, spread over several
