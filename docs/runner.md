@@ -15,23 +15,25 @@ cache) lives in `.github/actions/setup`.
 Pull requests enter `main` through GitHub's merge queue, which runs both
 again on the pull request applied on top of the latest `main` and of the
 pull requests ahead of it in the queue. There `ci-fast` skips the public API
-check, already done on the pull request, and `ci-full` runs every job and
-proves every crate, even for a Markdown-only change.
+check, already done on the pull request, and `ci-full` runs every job but
+`checks`, which repeats `ci-fast`, and proves every crate, even for a
+Markdown-only change.
 
 On pull requests, `ci-full` runs only the boot scenarios, and none when the
 pull request changes only Markdown files (`*.md`); lint and host tests are
 `ci-fast`'s. Coverage, Miri, Loom, timing, fuzzing and Kani run once, in the
 merge queue, on the exact tree that lands on `main`, so a merge gets no
 second run. Every job of a run takes a runner from the account's shared pool,
-and a full `ci-full` takes about 25, so running it on every push of every
-pull request left jobs waiting longer than they ran. The nightly schedule runs
-`ci-full` on `main` and saves the caches that every other run reads; `ci-fast`
-reads the cache of `ci-full`'s `checks` job, which runs the same command.
+and a full `ci-full` takes about 25 of them, so running it on every push of
+every pull request left jobs waiting longer than they ran. The nightly
+schedule runs `ci-full` on `main` and saves the caches that every other run
+reads; `ci-fast` reads the cache of `ci-full`'s `checks` job, which runs the
+same command and runs only on the schedule and by hand.
 
-Kani checks a crate's
-harnesses at once, one per core, on a runner with 16 GB, so each harness keeps
-its unwinding bound as low as its loops need: a bound of 40 on the ring's
-harnesses once took about 10 GB for one of them and the runner went down.
+Kani checks a crate's harnesses at once, one per core, on a runner with
+16 GB, so each harness keeps its unwinding bound as low as its loops need: a
+bound of 40 on the ring's harnesses once took about 10 GB for one of them and
+the runner went down.
 
 `nightly` fuzzes each target for ten minutes, runs the host unit tests under
 ThreadSanitizer and AddressSanitizer and the boot scenarios with the kernel

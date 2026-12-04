@@ -74,11 +74,11 @@ fn execute(args: &[String]) -> Result {
     };
     let command = args.first().map(String::as_str);
     let mut shard = None;
-    let proofs = if command == Some("verify") {
-        Proofs::parse(&args[1..])?
+    let mut proved = None;
+    if command == Some("verify") {
+        proved = verified_crate(&args[1..])?;
     } else if command == Some("miri") {
         shard = Shard::parse(&args[1..])?;
-        Proofs::default()
     } else {
         let allowed = |arg: &str| {
             arg == "--release" || arg == "--kasan" || (command == Some("idl") && arg == "--check")
@@ -92,8 +92,7 @@ fn execute(args: &[String]) -> Result {
         if let Some(unknown) = options.iter().find(|arg| !allowed(arg)) {
             return Err(format!("unknown option {unknown}\n\n{USAGE}").into());
         }
-        Proofs::default()
-    };
+    }
     build::prepare_keys()?;
     match command {
         Some("build") => build::system(profile).map(|esp| println!("{}", esp.display())),
@@ -106,7 +105,7 @@ fn execute(args: &[String]) -> Result {
         Some("idl") => idl::run(&build::workspace(), args.iter().any(|arg| arg == "--check")),
         Some("lint") => lint(),
         Some("size") => size::check(&build::workspace()),
-        Some("verify") => proofs.verify(),
+        Some("verify") => verify(proved),
         Some("deny") => deny(),
         Some("unused") => unused_dependencies(),
         Some("miri") => miri(shard),
@@ -128,7 +127,7 @@ fn execute(args: &[String]) -> Result {
             loom()?;
             timing()?;
             fuzz(SHORT_FUZZ_SECONDS)?;
-            Proofs::default().verify()
+            verify(None)
         }
         Some("nightly") => {
             let fuzzed = fuzz(600);
@@ -182,43 +181,38 @@ const VERIFIED: [&str; 10] = [
     "kernel",
 ];
 
-/// Which crates `verify` proves.
-#[derive(Debug, Default)]
-struct Proofs {
-    /// One crate of `VERIFIED`, or all of them.
-    crate_path: Option<&'static str>,
-}
-
-impl Proofs {
-    fn parse(options: &[String]) -> Result<Self> {
-        let mut proofs = Self::default();
-        for option in options {
-            if let Some(found) = VERIFIED.iter().find(|path| **path == option.as_str()) {
-                if proofs.crate_path.replace(found).is_some() {
-                    return Err("verify takes one crate".into());
-                }
-            } else {
-                return Err(format!(
+/// The crate that `verify <crate>` names, or `None` for every crate of
+/// `VERIFIED`.
+fn verified_crate(options: &[String]) -> Result<Option<&'static str>> {
+    match options {
+        [] => Ok(None),
+        [option] => VERIFIED
+            .iter()
+            .find(|path| **path == option.as_str())
+            .copied()
+            .map(Some)
+            .ok_or_else(|| {
+                format!(
                     "unknown option {option}; verify takes one of {}\n\n{USAGE}",
                     VERIFIED.join(", ")
                 )
-                .into());
-            }
-        }
-        Ok(proofs)
+                .into()
+            }),
+        _ => Err("verify takes one crate".into()),
     }
+}
 
-    fn verify(&self) -> Result {
-        let crates = if self.crate_path.is_some() {
-            self.crate_path.as_slice()
-        } else {
-            &VERIFIED
-        };
-        for crate_path in crates {
-            prove(crate_path)?;
-        }
-        Ok(())
+/// Proves one crate of `VERIFIED`, or all of them.
+fn verify(crate_path: Option<&str>) -> Result {
+    let crates = if crate_path.is_some() {
+        crate_path.as_slice()
+    } else {
+        &VERIFIED
+    };
+    for crate_path in crates {
+        prove(crate_path)?;
     }
+    Ok(())
 }
 
 /// Every harness of the crate, in parallel: one CBMC per core. Parallel
@@ -673,16 +667,15 @@ mod tests {
 
     #[test]
     fn verify_takes_a_known_crate() -> Result {
-        let proofs = Proofs::parse(&options("libs/net"))?;
-        assert_eq!(proofs.crate_path, Some("libs/net"));
-        assert!(Proofs::parse(&[])?.crate_path.is_none());
+        assert_eq!(verified_crate(&options("libs/net"))?, Some("libs/net"));
+        assert_eq!(verified_crate(&[])?, None);
         Ok(())
     }
 
     #[test]
     fn verify_refuses_unknown_crates_and_options() {
         for bad in ["libs/nope", "libs/net libs/ring", "--since", "--release"] {
-            assert!(Proofs::parse(&options(bad)).is_err(), "{bad}");
+            assert!(verified_crate(&options(bad)).is_err(), "{bad}");
         }
     }
 
