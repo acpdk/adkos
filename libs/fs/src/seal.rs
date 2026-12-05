@@ -152,14 +152,20 @@ fn digest<'a>(blocks: impl Iterator<Item = (u64, &'a [u8; BLOCK])>) -> [u8; TAG]
 }
 
 /// The tag of `index` in its node.
-fn slot(node: &[u8; BLOCK], index: u64) -> Result<[u8; TAG]> {
-    let at = (index % ARITY) as usize;
-    node.as_chunks().0.get(at).copied().ok_or(Error::Corrupt)
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the remainder is below ARITY, the tags a node holds"
+)]
+fn slot(node: &[u8; BLOCK], index: u64) -> [u8; TAG] {
+    node.as_chunks().0[(index % ARITY) as usize]
 }
 
-fn slot_mut(node: &mut [u8; BLOCK], index: u64) -> Result<&mut [u8; TAG]> {
-    let at = (index % ARITY) as usize;
-    node.as_chunks_mut().0.get_mut(at).ok_or(Error::Corrupt)
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the remainder is below ARITY, the tags a node holds"
+)]
+fn slot_mut(node: &mut [u8; BLOCK], index: u64) -> &mut [u8; TAG] {
+    &mut node.as_chunks_mut().0[(index % ARITY) as usize]
 }
 
 impl<D: Device> Fs<D> {
@@ -193,7 +199,7 @@ impl<D: Device> Fs<D> {
     /// written reads as zeros.
     pub(crate) fn verify(&mut self, block: u64, data: &mut [u8; BLOCK]) -> Result<()> {
         let leaf = self.tree_node(0, block / ARITY)?;
-        let expected = slot(&leaf, block)?;
+        let expected = slot(&leaf, block);
         let Some(seal) = &self.seal else {
             return Ok(());
         };
@@ -223,7 +229,7 @@ impl<D: Device> Fs<D> {
         let expected = if above == seal.levels.len() {
             field::<ROOT_AT, TAG, _>(&seal.first)
         } else {
-            slot(&self.tree_node(above, index / ARITY)?, index)?
+            slot(&self.tree_node(above, index / ARITY)?, index)
         };
         let mut data = [0; BLOCK];
         if expected != ZERO {
@@ -327,7 +333,7 @@ impl<D: Device> Fs<D> {
                     vacant.insert(self.tree_node(level, node)?);
                 }
                 if let Some(content) = nodes.get_mut(&node) {
-                    *slot_mut(content, index)? = tag;
+                    *slot_mut(content, index) = tag;
                 }
             }
             below = nodes

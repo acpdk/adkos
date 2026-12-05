@@ -1204,8 +1204,9 @@ fn an_older_journal_copied_home_by_hand_brings_back_its_epoch() {
         part.copy_from_slice(block);
     }
     let copies = usize::try_from(super::DESCRIPTORS).unwrap();
-    for index in 0..super::word(&descriptor, 16) as usize {
-        let home = super::long(&descriptor, super::DESCRIPTOR_HEADER + 8 * index);
+    let count = super::word::<16, _>(&descriptor) as usize;
+    for (index, home) in super::homes(&descriptor)[..count].iter().enumerate() {
+        let home = u64::from_le_bytes(*home);
         disk.blocks[usize::try_from(home).unwrap()] = journal[copies + index];
     }
     assert_eq!(

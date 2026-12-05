@@ -167,8 +167,7 @@ impl Hops {
         }
         self.since = self.since.saturating_add(1);
         if self.since == self.span {
-            let span = self.span.checked_mul(2).ok_or(Error::Corrupt)?;
-            (self.mark, self.since, self.span) = (next, 0, span);
+            (self.mark, self.since, self.span) = (next, 0, self.span.saturating_mul(2));
         }
         Ok(())
     }
@@ -209,7 +208,7 @@ enum Step {
     /// Copy pending block `n` into journal slot `n`.
     Copy(usize),
     /// Write descriptor block `n`; block 0 carries the magic and goes last.
-    Descriptor(u64),
+    Descriptor(usize),
     /// Write pending block `n` to its home.
     Home(usize),
     /// Clear descriptor block 0, ending the transaction.
@@ -224,7 +223,7 @@ enum Step {
 fn steps(count: usize) -> impl Iterator<Item = Step> {
     (0..count)
         .map(Step::Copy)
-        .chain((0..DESCRIPTORS).rev().map(Step::Descriptor))
+        .chain((0..DESCRIPTOR / BLOCK).rev().map(Step::Descriptor))
         .chain(core::iter::once(Step::Flush))
         .chain((0..count).map(Step::Home))
         .chain([Step::Flush, Step::Clear])
@@ -381,7 +380,8 @@ impl<D: Device> Fs<D> {
 
     /// Mounts a sealed volume (format 6) with `seal`, its tag key; a volume
     /// of an earlier format is refused with [`Error::Denied`] before anything
-    /// is written, so it cannot stand in for a sealed one.
+    /// is written, so it cannot stand in for a sealed one. The directory hash
+    /// key comes from the authenticated superblock, after any replay.
     pub fn mount_sealed(device: D, seal: [u8; SEAL_KEY]) -> Result<Self> {
         Self::mount_volume(device, Some(seal))
     }
@@ -505,6 +505,8 @@ impl<D: Device> Fs<D> {
         self.failed = true;
     }
 
+    /// Writes the pending blocks through the journal. When sealing them
+    /// fails nothing has reached the device, so the changes are dropped.
     fn commit(&mut self) -> Result<()> {
         if self.pending.is_empty() {
             return Ok(());
@@ -528,8 +530,23 @@ impl<D: Device> Fs<D> {
         descriptor[20..24].copy_from_slice(&sum.to_le_bytes());
         let blocks: Vec<(u64, &[u8; BLOCK])> =
             pending.iter().map(|(&at, data)| (at, data)).collect();
+        let parts = descriptor.as_chunks::<BLOCK>().0;
         for step in steps(blocks.len()) {
-            if !self.issue(step, &descriptor, &blocks) {
+            #[expect(
+                clippy::indexing_slicing,
+                clippy::arithmetic_side_effects,
+                reason = "`steps(blocks.len())` yields indices below `blocks.len()` and `DESCRIPTORS`"
+            )]
+            let written = match step {
+                Step::Copy(index) => self.device_write(SLOTS + index as u64, blocks[index].1),
+                Step::Descriptor(index) => {
+                    self.device_write(JOURNAL_START + index as u64, &parts[index])
+                }
+                Step::Home(index) => self.device_write(blocks[index].0, blocks[index].1),
+                Step::Clear => self.device_write(JOURNAL_START, &[0; BLOCK]),
+                Step::Flush => self.device.flush(),
+            };
+            if !written {
                 self.failed = true;
                 return Err(Error::Device);
             }
@@ -537,30 +554,6 @@ impl<D: Device> Fs<D> {
         drop(blocks);
         self.sealed_written(&pending);
         Ok(())
-    }
-
-    /// Issues one step of a commit of `blocks`, each with its home; false
-    /// when the device fails it.
-    fn issue(
-        &mut self,
-        step: Step,
-        descriptor: &[u8; DESCRIPTOR],
-        blocks: &[(u64, &[u8; BLOCK])],
-    ) -> bool {
-        match step {
-            Step::Copy(index) => blocks.get(index).is_some_and(|&(_, data)| {
-                self.device_write(SLOTS.saturating_add(index as u64), data)
-            }),
-            Step::Descriptor(index) => usize::try_from(index)
-                .ok()
-                .and_then(|at| descriptor.as_chunks().0.get(at))
-                .is_some_and(|part| self.device_write(JOURNAL_START.saturating_add(index), part)),
-            Step::Home(index) => blocks
-                .get(index)
-                .is_some_and(|&(home, data)| self.device_write(home, data)),
-            Step::Clear => self.device_write(JOURNAL_START, &[0; BLOCK]),
-            Step::Flush => self.device.flush(),
-        }
     }
 
     fn replay(&mut self, current: bool) -> Result<()> {
@@ -661,7 +654,7 @@ impl<D: Device> Fs<D> {
         let node = self.load(inode)?;
         let len = usize::try_from(node.size.saturating_sub(offset))
             .map_or(buffer.len(), |left| left.min(buffer.len()));
-        let mut rest = buffer.get_mut(..len).ok_or(Error::Corrupt)?;
+        let (mut rest, _) = buffer.split_at_mut(len);
         let mut position = offset;
         let mut run = None;
         while !rest.is_empty() {
