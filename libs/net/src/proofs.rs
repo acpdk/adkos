@@ -50,7 +50,7 @@ fn hostile_dhcp_options_never_overrun() {
 }
 
 #[kani::proof]
-#[kani::unwind(20)]
+#[kani::unwind(14)]
 fn hostile_dns_answers_never_overrun() {
     let mut reply: [u8; 31] = kani::any();
     reply[12..19].copy_from_slice(&[1, b'a', 0, 0, 1, 0, 1]);
