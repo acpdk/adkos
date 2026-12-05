@@ -308,7 +308,7 @@ pub fn start(scope: &RemappingUnit) -> bool {
     state.present = true;
     state.registers.push((scope.base, PAGE));
     let Err(devices) = start_unit(&mut state.units, scope, (devices, complete), io_apics) else {
-        if !scope.complete {
+        if !(complete && scope.complete) {
             state.lost.add(None);
         }
         return true;
@@ -400,8 +400,8 @@ pub fn start_remapping(io_apics: impl Iterator<Item = u8>) -> bool {
 /// driver is blocked, and returns how many units block. While the boot `framebuffer` is shown, a
 /// VT-d unit whose whole scope resolved to display controllers stays as the firmware left it: the
 /// kernel maps no reserved memory regions (RMRR) yet, and an integrated GPU blocked from them stops
-/// scanning out. A device of an unresolved scope entry would reach memory through such a unit while
-/// the kernel isolates it in the include-all unit, so its unit blocks.
+/// scanning out. A unit with an unresolved scope entry blocks, since the kernel gives that entry's
+/// device no DMA and it would otherwise reach memory through the firmware's state of the unit.
 pub fn block(framebuffer: bool) -> usize {
     let units = &mut IOMMU.lock().units;
     units
