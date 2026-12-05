@@ -172,8 +172,9 @@ impl Scope {
     }
 }
 
-/// The devices of segment 0 whose explicitly scoped unit could not start. Their DMA still goes
-/// through that unit, so the include-all unit must not claim them.
+/// The devices of segment 0 whose explicitly scoped unit could not start, and whether some scope is
+/// not fully known. Their DMA still goes through that unit, so the include-all unit must not claim
+/// them.
 #[derive(Debug, Default)]
 pub struct Lost {
     scopes: Vec<Scope>,
@@ -189,8 +190,9 @@ impl Lost {
         }
     }
 
-    /// Records a unit that did not start; `None` when its scope could not be fully resolved, which
-    /// leaves only explicitly scoped devices isolated.
+    /// Records the scope of a unit that did not start, or `None` when a scope could not be fully
+    /// resolved, whether or not its unit started, which leaves only explicitly scoped devices
+    /// isolated.
     pub fn add(&mut self, scope: Option<Scope>) {
         match scope {
             Some(scope) => self.scopes.push(scope),
@@ -200,7 +202,8 @@ impl Lost {
 }
 
 /// Picks the unit that translates `source`: the first one whose scope lists it, otherwise the first
-/// include-all unit, unless a unit that could not start owns it or its scope is unknown.
+/// include-all unit, unless a unit that could not start owns it or some unit's scope is not fully
+/// known.
 pub fn owner<'a>(
     source: u16,
     units: impl IntoIterator<Item = (&'a Scope, bool)> + Clone,
