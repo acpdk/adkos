@@ -70,7 +70,11 @@ impl<T: Copy> Table<T> {
         lent
     }
 
+    /// Checks the invariant in debug builds. Kani leaves it out: counting
+    /// the slots is a loop over a vector of symbolic length, which the
+    /// solver cannot bound, and the handle proofs check `held` themselves.
     fn check_count(&self) {
+        #[cfg(not(kani))]
         debug_assert_eq!(self.held, self.slots.iter().flatten().count());
     }
 
