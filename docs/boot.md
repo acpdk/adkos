@@ -1059,9 +1059,17 @@ whose failures are a typed code that the shell prints as a short reason
 one to itself:
 `do /user/<name> create`, `unlock`, `lock`, `password`, `recover` and `remove`,
 `set /user/<name>/<file> <text>` (class "only while unlocked": unreadable
-after `lock`), `set --keep /user/<name>/<file> <text>` (class "after first unlock":
-readable until the user is removed or the system restarts) and
-`get /user/<name>/<file>`. Secrets never go on the command line: after
+after `lock`), `set --keep /user/<name>/<file> <text>` (class "after first
+unlock": its key stays in `users` until the user is removed or the system
+restarts, for background work, which has no reader yet) and `get
+/user/<name>/<file>`. Unlocking (and `create` and `recover`, which unlock)
+answers a session: a new channel to `users` on which alone that user's files
+are read and written, by item name and with no user name, so who asks is the
+handle, not text anyone can type. The shell keeps one session at a time:
+unlocking another user, `lock` or removing the user closes it, and `users`
+then wipes that user's "only while unlocked" key. A file of any other user
+answers `locked`, whatever its class. Setting up the disk leaves the first
+user locked. Secrets never go on the command line: after
 `unlock`, `password` or `recover` the shell asks for the password, the old
 one or the recovery key, and every new password is asked for twice and
 refused when the two differ. Nothing typed at these prompts is echoed, and a
@@ -1100,10 +1108,11 @@ shell (handle 1). `run <program> [number] with <path>` is the powerbox: the
 person picks one file under `/file` or `/user/<name>`, and the shell answers
 `get`, `set` and `write` from that child (`file` requests with an empty path)
 for that file only, and `map` too for a file under `/file`; for a file under
-`/user/<name>` it turns them into the `account` calls `get`, `set` and
-`write`, and `users` opens the sealed file, writes at the offset (at most its
-size, at most 256 bytes in all) and seals it again in the same class; any
-request that names a path, or comes from a child given no file,
+`/user/<name>` it turns them into the `account` calls `get`, `set` and `write`
+on that user's session, only while it is the one unlocked, and `users` opens
+the sealed file, writes at the offset (at most its size, at most 256 bytes in
+all) and seals it again in the same class; any request that names a path, or
+comes from a child given no file,
 answers `Denied`. `shout`, an allowed program, tries another path, then
 reads its file, writes it back in capitals and appends `!` with `write_at`; the boot scenarios run it on
 `/file/shout.txt`, and the TPM scenario on an encrypted note.
@@ -1119,7 +1128,7 @@ and serial drivers can write. Wrong proofs are delayed like wrong passwords,
 and `users` logs each proof it checks as `users create|remove <name> proof
 accepted` or `refused reason=...`. `do /user/<name> remove` deletes the user's files, key
 and counter, destroying their keys, and `rm /user/<name>/<file>` erases one
-file of an unlocked user.
+file of the user unlocked.
 
 Not done yet: disk slots for users created after the first, disk secrets
 that can be changed, CRB firmware TPMs whose buffers lie outside the register page

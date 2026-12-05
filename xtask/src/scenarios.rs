@@ -929,16 +929,17 @@ fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
     session.sees("adkos: process 18 says users sealed bank=sha256 aes=256")?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     session.sees("adkos: process 9 says shell ready")?;
+    unlocks_the_first_user(&mut session)?;
     session.type_serial("set /user/ana/notes top secret\rset --keep /user/ana/token sync\r")?;
     session.type_serial("do /user/ana lock\rget /user/ana/token\rget /user/ana/notes\r")?;
     session.type_serial(&format!(
         "do /user/ana recover\r{code}\rswordfish\rswordfish\r"
     ))?;
     session
-        .type_serial("get /user/ana/notes\rdo /user/ana lock\rdo /user/ana unlock\rswordfish\r")?;
+        .type_serial("get /user/ana/notes\rget /user/ana/token\rdo /user/ana lock\rdo /user/ana unlock\rswordfish\r")?;
     for line in [
         "locked ana",
-        "sync",
+        "error: locked",
         "error: locked",
         "> do /user/ana recover",
         "recovery key for ana:",
@@ -946,6 +947,7 @@ fn keeps_users_sealed_with_a_crb_tpm(esp: &Path) -> Result {
         "type it again:",
         "recovered ana",
         "top secret",
+        "sync",
         "locked ana",
         "unlocked ana",
     ] {
@@ -982,6 +984,30 @@ fn sets_up_the_disk(session: &mut Session) -> Result<(String, String)> {
     Ok((recovery, disk))
 }
 
+/// Three wrong passwords for ana are refused, the fourth must wait, and the
+/// wait is over a second and a half later.
+fn waits_after_three_wrong_passwords(session: &mut Session) -> Result {
+    session.type_serial("do /user/ana unlock\ra\rdo /user/ana unlock\rb\rdo /user/ana unlock\rc\rdo /user/ana unlock\rd\r")?;
+    for line in [
+        "error: wrong password",
+        "error: wrong password",
+        "error: wrong password",
+        "error: too many attempts, wait",
+    ] {
+        session.expect(&format!("adkos: process 9 says {line}"))?;
+    }
+    thread::sleep(Duration::from_millis(1500));
+    Ok(())
+}
+
+/// Unlocks the first user, whom setting up the disk leaves locked, which
+/// gives the shell their session.
+fn unlocks_the_first_user(session: &mut Session) -> Result {
+    session.type_serial(&format!("do /user/ana unlock\r{DISK_PASSWORD}\r"))?;
+    session.expect("adkos: process 9 says unlocked ana")?;
+    Ok(())
+}
+
 /// The code a line that starts with `prefix` shows, of `len` characters.
 fn shown_code(session: &mut Session, prefix: &str, len: usize) -> Result<String> {
     let line = session.expect(prefix)?;
@@ -1004,8 +1030,10 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     session.sees("adkos: process 18 says users sealed bank=sha384 aes=256")?;
     session.sees("adkos: process 18 says users ok tpm=yes")?;
     session.sees("adkos: process 9 says shell ready")?;
-    session.type_serial("set /user/ana/notes top secret\r")?;
-    session.type_serial("get /user/ana/notes\rdo /user/ana lock\rget /user/ana/notes\r")?;
+    unlocks_the_first_user(&mut session)?;
+    session.type_serial(
+        "set /user/ana/notes top secret\rget /user/ana/notes\rdo /user/ana lock\rget /user/ana/notes\r",
+    )?;
     session.type_serial(&format!(
         "do /user/ana unlock\rwrong\rdo /user/ana unlock\r{DISK_PASSWORD}\r"
     ))?;
@@ -1034,16 +1062,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     ] {
         session.expect(&says(line))?;
     }
-    session.type_serial("do /user/ana unlock\ra\rdo /user/ana unlock\rb\rdo /user/ana unlock\rc\rdo /user/ana unlock\rd\r")?;
-    for line in [
-        "error: wrong password",
-        "error: wrong password",
-        "error: wrong password",
-        "error: too many attempts, wait",
-    ] {
-        session.expect(&says(line))?;
-    }
-    thread::sleep(Duration::from_millis(1500));
+    waits_after_three_wrong_passwords(&mut session)?;
     session.type_serial(&format!(
         "do /user/ana password\r{DISK_PASSWORD}\rswordfish\rswordfish\rdo /user/ana lock\rdo /user/ana unlock\r{DISK_PASSWORD}\r"
     ))?;
@@ -1084,6 +1103,7 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
         &disk,
         &[
             b"top secret",
+            b"secret plans",
             b"adkfs",
             b"users",
             b"notes",
@@ -1100,16 +1120,27 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
 /// logged by `users`.
 fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) -> Result {
     let says = |line: &str| format!("adkos: process 9 says {line}");
+    session.type_serial("set /user/ana/plans secret plans\r")?;
     session.type_serial(&format!(
         "do /user/bob create\rswordfish\rbobpass1\rbobpass1\rdo /user/bob create\r{code}\rbobpass1\rbobpass1\r"
     ))?;
+    session.type_serial(
+        "get /user/ana/plans\rrun shout with /user/ana/plans\rget /user/bob/plans\r",
+    )?;
     for line in [
+        "stored plans sealed=",
         "to create bob, the disk password or recovery code:",
         "error: wrong password",
         "created bob",
+        "> get /user/ana/plans",
+        "error: locked",
+        "exited code=1",
+        "> get /user/bob/plans",
+        "error: not found",
     ] {
         session.expect(&says(line))?;
     }
+    session.sees("says shout was given no file")?;
     session.sees("adkos: process 18 says users create bob refused reason=wrong password")?;
     session.sees("adkos: process 18 says users create bob proof accepted")?;
     session.type_serial(&format!(
@@ -1219,16 +1250,7 @@ fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
     session.expect("adkos: process 9 says error: Full")?;
     session.type_serial("help /dev\r")?;
     session.expect("fields: name kind base count")?;
-    session.type_serial("do /user/ana unlock\ra\rdo /user/ana unlock\rb\rdo /user/ana unlock\rc\rdo /user/ana unlock\rd\r")?;
-    for line in [
-        "error: wrong password",
-        "error: wrong password",
-        "error: wrong password",
-        "error: too many attempts, wait",
-    ] {
-        session.expect(&format!("adkos: process 9 says {line}"))?;
-    }
-    thread::sleep(Duration::from_millis(1500));
+    waits_after_three_wrong_passwords(&mut session)?;
     session.type_serial(&format!("do /user/ana unlock\r{DISK_PASSWORD}\r"))?;
     session.expect("adkos: process 9 says unlocked ana")?;
     Ok(())
