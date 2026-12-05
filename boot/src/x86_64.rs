@@ -87,16 +87,18 @@ const fn index(virtual_address: u64, level: u32) -> usize {
     ((virtual_address >> (12 + 9 * level)) & 511) as usize
 }
 
-/// A word for KASLR from `RDSEED` and `RDRAND` hashed together, so neither
-/// alone decides it, or `None` on a CPU that delivers from neither.
-pub fn random() -> Option<u64> {
+/// A word for KASLR from `RDSEED`, `RDRAND` and the firmware's random bytes
+/// hashed together, so no one source decides it, or `None` when none of them
+/// delivers.
+pub fn random(firmware: Option<[u8; 32]>) -> Option<u64> {
     let (seed, random) = (hardware_seed(), hardware_random());
-    if seed.is_none() && random.is_none() {
+    if seed.is_none() && random.is_none() && firmware.is_none() {
         return None;
     }
-    let mut words = [0; 16];
+    let mut words = [0; 48];
     words[..8].copy_from_slice(&seed.unwrap_or(0).to_le_bytes());
-    words[8..].copy_from_slice(&random.unwrap_or(0).to_le_bytes());
+    words[8..16].copy_from_slice(&random.unwrap_or(0).to_le_bytes());
+    words[16..].copy_from_slice(&firmware.unwrap_or_default());
     let mut word = [0; 8];
     word.copy_from_slice(&adkos_sign::sha512(&words)[..8]);
     Some(u64::from_le_bytes(word))

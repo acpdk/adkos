@@ -70,6 +70,19 @@ const TCG2: Guid = Guid(
     0x42be,
     [0x93, 0x0b, 0xe4, 0xd7, 0x6d, 0xb2, 0x72, 0x0f],
 );
+const RNG: Guid = Guid(
+    0x3152_bca5,
+    0xeade,
+    0x433d,
+    [0x86, 0x2e, 0xc0, 0x1c, 0xdc, 0x29, 0x1f, 0x44],
+);
+
+#[repr(C)]
+struct Rng {
+    get_info: usize,
+    get_rng: unsafe extern "efiapi" fn(*mut Self, *const Guid, usize, *mut u8) -> Status,
+}
+
 const EVENT_HEADER: u32 = 14;
 const LOADER_EVENT: u32 = 0x0d;
 const EVENT_NAME: &[u8] = b"adkos signing key";
@@ -477,20 +490,21 @@ impl Firmware {
         unsafe { ((*console).output_string)(console, buffer.as_ptr()) };
     }
 
-    pub fn display(&self) -> Display {
+    /// The firmware's single instance of the protocol `guid`, or `None`.
+    fn locate<T>(&self, guid: &Guid) -> Option<*mut T> {
         let mut interface = ptr::null_mut();
         // SAFETY: the GUID is valid, no registration is passed and `interface` is a valid output location.
         let status = unsafe {
-            (self.boot_services.locate_protocol)(
-                &GRAPHICS_OUTPUT,
-                ptr::null_mut(),
-                &raw mut interface,
-            )
+            (self.boot_services.locate_protocol)(guid, ptr::null_mut(), &raw mut interface)
         };
-        let graphics = interface.cast::<GraphicsOutput>();
-        if status.result().is_err() || graphics.is_null() {
+        let protocol = interface.cast::<T>();
+        (status.result().is_ok() && !protocol.is_null()).then_some(protocol)
+    }
+
+    pub fn display(&self) -> Display {
+        let Some(graphics) = self.locate::<GraphicsOutput>(&GRAPHICS_OUTPUT) else {
             return Display::default();
-        }
+        };
         // SAFETY: the firmware returned a graphics output protocol whose mode and mode information stay valid until boot services exit.
         let (mode, info) = unsafe {
             let mode = &*(*graphics).mode;
@@ -583,16 +597,20 @@ impl Firmware {
         status.result().is_ok()
     }
 
+    /// Random bytes from the firmware's `EFI_RNG_PROTOCOL` and its default
+    /// algorithm, or `None` when the firmware has none or it fails.
+    pub fn random(&self) -> Option<[u8; 32]> {
+        let rng = self.locate::<Rng>(&RNG)?;
+        let mut bytes = [0; 32];
+        // SAFETY: the firmware returned an RNG protocol that stays valid until boot services exit, and `bytes` holds the length passed.
+        let status = unsafe { ((*rng).get_rng)(rng, ptr::null(), bytes.len(), bytes.as_mut_ptr()) };
+        status.result().is_ok().then_some(bytes)
+    }
+
     pub fn measure(&self, pcr: u32, data: &[u8]) -> bool {
-        let mut interface = ptr::null_mut();
-        // SAFETY: the GUID is valid, no registration is passed and `interface` is a valid output location.
-        let status = unsafe {
-            (self.boot_services.locate_protocol)(&TCG2, ptr::null_mut(), &raw mut interface)
-        };
-        let tcg2 = interface.cast::<Tcg2>();
-        if status.result().is_err() || tcg2.is_null() {
+        let Some(tcg2) = self.locate::<Tcg2>(&TCG2) else {
             return false;
-        }
+        };
         let mut event = [0; 4 + EVENT_HEADER as usize + EVENT_NAME.len()];
         let size = u32::try_from(event.len()).unwrap_or(0);
         for (at, field) in [(0, size), (4, EVENT_HEADER), (10, pcr), (14, LOADER_EVENT)] {
