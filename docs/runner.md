@@ -34,7 +34,7 @@ and a full `ci-full` takes about 25 of them, so running it on every push of
 every pull request left jobs waiting longer than they ran. The nightly
 schedule runs `ci-full` on `main` and saves the caches that every other run
 reads; `ci-fast` reads the cache of `ci-full`'s `checks` job, which runs the
-same command and runs only on the schedule and by hand.
+same command and runs only on the schedule and by hand. In the queue the timing check runs only when the change touches what the timed primitives are built from (see [Known debt](debt.md#known-debt)).
 
 Kani checks a crate's harnesses at once, one per core, on a runner with
 16 GB, so each harness keeps its unwinding bound as low as its loops need: a
