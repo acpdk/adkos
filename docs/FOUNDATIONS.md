@@ -15,7 +15,7 @@ code. We study the history of operating systems to keep what proved right and
 discard what proved wrong, and we do not copy code or graft pieces from other
 projects.
 
-The base has two aims, with the same weight:
+The base has three aims, with the same weight:
 
 1. **Secure by itself.** The base is minimal, robust and secure by default.
    Its security does not depend on the user: in everyday use, on a laptop or
@@ -28,6 +28,15 @@ The base has two aims, with the same weight:
    why the stable interfaces (the IDL and the ABI), the `adk` tool, a clear
    API, the documentation and the examples have the same priority as
    security.
+3. **Private by default.** adkos is an alternative for anyone who wants real
+   privacy without being an expert. A person's data belongs to them alone:
+   it is encrypted under their own password, and nobody else reads it, not
+   other users and not the owner or administrator of the machine. The base
+   sends no telemetry and makes no connection that nobody asked for, beyond
+   joining the local network (DHCP and ARP) and fetching signed updates from
+   mirrors anyone can run; it depends on no company's service, and none of
+   this needs a setting. Where the code does not keep this yet, the
+   gap is a row of [Known debt](debt.md#known-debt) with its stage.
 
 **Design for the finished base.** Every decision is taken for the base as it
 will be when complete, not for what exists today. No tool, library or code is
@@ -43,12 +52,13 @@ what works and where they fall short.
 ## Goals
 
 1. **Security**: memory safety by construction, least privilege by default, a small audited trusted core.
-2. **Ease of building on top**: stable IDL and ABI, the `adk` tool, a clear API, documentation and examples, ranked with security.
-3. **Robustness**: a solid base before new features; no known fragility is carried forward.
-4. **Efficiency**: no unnecessary copies or context switches on hot paths; measurable performance budgets.
-5. **Maintainability**: small crates with clear boundaries, consistent style, automated checks.
-6. **Scalability**: multi-core from the first boot, several architectures through a thin hardware layer.
-7. **Full hardware use**: every core, memory node, CPU extension, queue and accelerator present is used, and nothing is wasted when idle.
+2. **Privacy**: each person's data readable only by them, no telemetry, no connections nobody asked for beyond the local network and signed updates, and no dependence on any company, with nothing to configure.
+3. **Ease of building on top**: stable IDL and ABI, the `adk` tool, a clear API, documentation and examples, ranked with security.
+4. **Robustness**: a solid base before new features; no known fragility is carried forward.
+5. **Efficiency**: no unnecessary copies or context switches on hot paths; measurable performance budgets.
+6. **Maintainability**: small crates with clear boundaries, consistent style, automated checks.
+7. **Scalability**: multi-core from the first boot, several architectures through a thin hardware layer.
+8. **Full hardware use**: every core, memory node, CPU extension, queue and accelerator present is used, and nothing is wasted when idle.
 
 ## Principles
 
@@ -170,9 +180,9 @@ adkos/
 
 - Identity is separate from authority: a user is a random ID with a key pair and grants nothing by itself. Logging in starts a session service that hands the user's processes only their handles, so system services and guests are principals of the same kind.
 - Apps start with an empty sandbox. Access is granted through a powerbox, as in Genode, Capsicum and Fuchsia: the user picks a file in a system picker and the app receives a handle to that file only, never a broad category such as "storage". Sharing between users is passing handles, with no groups. (started: the shell acts as the session, programs get only the console and a channel back to it, `run <program> with <path>` grants one file through the shell, and creating or removing a user needs a confirmation typed on the keyboard.)
-- There is no sudo. Administration is a capability requested through a trusted path, a system screen no app can draw or imitate, with re-authentication; it is time-limited and audited.
+- There is no sudo. Administration is a capability requested through a trusted path, a system screen no app can draw or imitate, with re-authentication; it is time-limited and audited. Authority over the machine belongs to owners holding that capability, and a device phrase written down at setup recovers it, without opening any user's files ([authority](authority.md)).
 - Each user's data is an encrypted, portable volume (keys and status in the security model above). Files belong to protection classes, as in iOS: "only while unlocked" keys are wiped on lock, "after first unlock" keys stay for background work such as sync.
-- The TPM rate-limits password attempts, as the Secure Enclave does, and talks to the system over encrypted sessions. A printed recovery key and FIDO2 keys are alternative unlock factors; passkeys authenticate to remote services.
+- The TPM rate-limits password attempts, as the Secure Enclave does, and talks to the system over encrypted sessions. Each user's recovery key and FIDO2 keys, with the password, are alternative unlock factors, and the device phrase is the disk's ([authority](authority.md)); passkeys authenticate to remote services.
 - Keys never leave the key service (planned: see the key row of [Known debt](debt.md#known-debt)). For the cluster, a user's root key (Ed25519 + ML-DSA) signs one key per device, revocable when a device is lost.
 
 ## Native applications
@@ -181,7 +191,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 
 - **The app-system boundary is IPC, not libraries.** Rust has no stable ABI, so apps link their dependencies statically and talk to the system only through protocols defined in an IDL, versioned by API level as on Android ([names and versions](naming.md)). An app built today keeps running years later, and there are no shared system libraries to break.
 - **Other languages come from the wire format, not a runtime.** Every protocol has a documented, stable binary encoding; any language that reads and writes it can talk to the system. Rust is the only official SDK; SDKs for other languages can be generated later from the same IDL, and WebAssembly can run as an ordinary app, never as part of the base.
-- **Apps declare what they need** in a manifest, and the user grants it through the powerbox, never by category. Apps, desktops, services and drivers are all capsules, and a signed profile decides which run and what each may reach; a kiosk is a profile with one capsule ([capsules](capsules.md)).
+- **Apps declare what they need** in a manifest, and the user grants it through the powerbox, never by category. Apps, desktops, services and drivers are all capsules, and a signed profile decides which system capsules run, which sources users may add and what each capsule may reach; a kiosk is a profile with one capsule ([capsules](capsules.md)).
 - **Mobile lifecycle from day one.** The system can suspend or stop an app at any time and the app restores its state. Background work runs only as tasks the system schedules, so battery and memory stay under control. Actions between apps, such as share or open with, go through the system.
 - **One official UI toolkit in Rust**, declarative and adaptive, with touch, accessibility and localization from the start. The compositor isolates windows: no app sees another's screen contents or input.
 - **Signed, self-contained packages** installed atomically with rollback and delta updates (blobs addressed by hash), each with its own storage; an update never gains a capability without asking the user ([updates](updates.md)). Several signed sources and sideloading with a warning, not one mandatory store.

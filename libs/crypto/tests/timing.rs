@@ -209,14 +209,34 @@ fn hmac_takes_the_same_time_for_every_key() {
     });
 }
 
+/// Seals 64 bytes under a key whose cipher half is `cipher` and whose MAC half is `mac`. The two
+/// halves are measured apart: the MAC half changes only the HMAC key, while the cipher half also
+/// changes the encrypted data the MAC reads, so a failure there may still come from HMAC.
+fn seal_with(cipher: &[u8], mac: &[u8]) {
+    let mut key = [0; 64];
+    key[..32].copy_from_slice(cipher);
+    key[32..].copy_from_slice(mac);
+    let mut data = [0; 64];
+    black_box(adkos_crypto::seal(&key, &[0; 16], &mut data));
+}
+
 #[test]
 #[ignore = "needs a release build; run by cargo xtask timing"]
-fn sealing_takes_the_same_time_for_every_key() {
-    assert_constant("seal", |seed| {
-        t_of(seed, scattered::<64>(), |key| {
-            let mut data = [0; 64];
-            black_box(adkos_crypto::seal(key, &[0; 16], &mut data));
-        })
+fn sealing_takes_the_same_time_for_every_cipher_key() {
+    let key = scattered::<64>();
+    let fixed: [u8; 32] = key[..32].try_into().unwrap();
+    assert_constant("seal cipher key", |seed| {
+        t_of(seed, fixed, |cipher| seal_with(cipher, &key[32..]))
+    });
+}
+
+#[test]
+#[ignore = "needs a release build; run by cargo xtask timing"]
+fn sealing_takes_the_same_time_for_every_mac_key() {
+    let key = scattered::<64>();
+    let fixed: [u8; 32] = key[32..].try_into().unwrap();
+    assert_constant("seal mac key", |seed| {
+        t_of(seed, fixed, |mac| seal_with(&key[..32], mac))
     });
 }
 

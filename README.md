@@ -18,9 +18,11 @@ standards needed to boot it on PCs and virtual machines. Apps, services, a
 desktop and drivers for other hardware are built on top as ordinary isolated
 programs, without changing the kernel.
 
-adkos has two aims of the same weight: to be secure by itself, so that nobody
-has to know how it works to stay safe, and to make building on it easy for any
-developer ([vision](docs/FOUNDATIONS.md#vision)).
+adkos has three aims of the same weight: to be secure by itself, so that nobody
+has to know how it works to stay safe; to make building on it easy for any
+developer; and to keep each person's data private by default, readable only by
+them, with no telemetry and no dependence on any company
+([vision](docs/FOUNDATIONS.md#vision)).
 
 ## Principles
 
@@ -182,6 +184,7 @@ docs/     design and guides
 Further reading: [boot](docs/boot.md), [writing a program](docs/programs.md),
 [the shell](docs/shell.md), [protocols and the wire format](docs/wire.md),
 [updates](docs/updates.md), [capsules and profiles](docs/capsules.md),
+[device authority](docs/authority.md),
 [developing for adkos](docs/developers.md) and [names and versions](docs/naming.md).
 
 ## License

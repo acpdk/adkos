@@ -157,7 +157,7 @@ jobs:
 
   # Timing runs in full at night and by hand. In the merge queue it runs only
   # when the queued change touches what the timed primitives are built from:
-  # on some runner CPUs (AMD EPYC 7763) the sealing check sits past its limit
+  # on some runner CPUs (AMD EPYC 7763) the sealing checks sit past their limit
   # for reasons not yet found, and it must not block changes that cannot
   # alter its result. See docs/debt.md.
   timing:

@@ -54,7 +54,7 @@ The ten kinds are reserved words:
 | `net` | interfaces (`if`), routes (`route`), connections (`conn`), names (`dns`) and firewall rules (`rule`) |
 | `vol` | volumes, mounts and snapshots |
 | `dev` | hardware: `cpu`, `gpu`, `usb`, `disk`, `disp`, `input`, `audio` |
-| `user` | users, groups and their sealed files |
+| `user` | users, owners and their sealed files |
 | `cap` | rights and grants: which program or service may reach which object |
 | `pkg` | the base, the installed and available packages, and their updates |
 | `log` | the system log, one child per source (`log web`), and the audit log (`log audit`) |
@@ -260,14 +260,15 @@ owning service grants with some rights.
 On the machine, packages are objects of the shell, like everything else:
 `search pkg editor`, `ls pkg`, `install pkg nginx`, `update pkg --dry`,
 `update pkg`, `rm pkg nginx`, `rollback pkg base`. A short name
-([names](naming.md#capsules)) is looked up in every source the profile names;
-before anything is installed the shell shows the publisher, the identifier and
-the capabilities asked for, and several matches give a numbered list, the
-official source first. The base is the package `base`, and its new version
-applies at the next restart ([updates](updates.md)). There is no
-separate package tool: `adk` is the developer's tool on top of cargo
-([developing](developers.md)), and it runs on the developer's machine, not in
-the base.
+([names](naming.md#capsules)) is looked up in every source the profile names
+or the user added; before anything is installed the shell shows the publisher,
+the identifier and the capabilities asked for, and several matches give a
+numbered list, the official source first. `rm pkg nginx` removes the app and its data, after
+showing how much data that is; `rm pkg nginx data=keep` keeps the data. The
+base is the package `base`, and its new version applies at the next restart
+([updates](updates.md)). There is no separate package tool: `adk` is the
+developer's tool on top of cargo ([developing](developers.md)), and it runs on
+the developer's machine, not in the base.
 
 ## Scripts
 
@@ -315,7 +316,7 @@ if $free < 100M {
   nothing; only `with` does. An object not reached through a handle fails and
   is written to `log audit`.
 - **Signed.** A script runs only with a signature (`clean.ash.sig`) by the
-  device owner key that signs the [profile](capsules.md#profiles), not by a
+  device owner ([authority](authority.md)) who signs the [profile](capsules.md#profiles), not by a
   program key, under its own domain string so that a script signature never
   passes for a program's. The new shell checks it before it reads a line.
 - **Unattended.** A script never waits for a person: a destructive line
@@ -355,7 +356,7 @@ ls net conn | where state = listen
 ping net example.org:443
 new net rule action=allow port=443
 new user ana
-set user ana group=admin
+set user ana owner=yes
 new cap svc=web to=/srv/www rights=read
 update pkg
 new svc backup script=/srv/backup.ash every=1d at=03:00 with vol data
