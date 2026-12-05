@@ -88,6 +88,9 @@ The minimums, because the security model rests on each of them:
 - **An IOMMU**: Intel VT-d, AMD-Vi, an Arm SMMU or the RISC-V IOMMU. Without
   one a device can reach any memory, so a driver could not be isolated.
 - **A TPM 2.0**, discrete or in firmware, for sealed keys and measured boot.
+- **Current CPU microcode.** A CPU whose microcode leaves the kernel open to
+  transient execution attacks runs no program until it is updated, or until
+  its hypervisor exposes the branch controls.
 
 Order: `x86_64` first; then `aarch64`, starting with SystemReady machines; then
 `riscv64` (roadmap item 26). Systems on a chip without a standard description
@@ -96,9 +99,10 @@ minimums, such as the Raspberry Pi 4 and 5 (no SMMU and no TPM), are outside
 the base for now.
 
 On a machine without an IOMMU the base runs, but no driver gets DMA, so its
-disks, network and USB do not work. Below the TPM minimum it still runs: the
-disk opens with its password alone, an entry of
-[Known debt](debt.md#known-debt) whose future is studied after stage 1.
+disks, network and USB do not work. There is no mode below the minimums: a
+machine without a TPM still runs today and its disk opens with its password
+alone, an entry of [Known debt](debt.md#known-debt), and roadmap item 11
+refuses it.
 
 ## Lessons from history
 
@@ -151,6 +155,7 @@ adkos/
 - W^X everywhere: no page is writable and executable at once, in the kernel and in user space.
 - ASLR for user space; KASLR for the kernel: the loader places the image at a random 2 MiB step inside 1 GiB and the physical window at a random 1 GiB step using RDSEED and RDRAND hashed together, applies the image's relocations and maps them read-only; the kernel places its heap, stacks and register pages at random 2 MiB steps.
 - Process isolation by address space, capabilities and the IOMMU; no ambient authority. The IOMMU is only a boundary when nothing goes around it: every IOTLB invalidation completes before a frame is reused, devices get no address translation service (ATS), and devices that can reach each other without the IOMMU (no PCIe access control services, ACS, on the path between them) share one domain and one driver ([Thunderclap](https://www.ndss-symposium.org/ndss-paper/thunderclap/)). (started: bus mastering is off from the kernel's first step on every PCI endpoint but the few that need it and every unit blocks all DMA from early boot until a device is isolated, except one that serves only the boot display; invalidations are waited for and checked, VT-d units flush their write buffer first and drain DMA when they can, and ATS is never enabled; a domain that cannot be cleared keeps its frames out of use; devices that may reach each other without the IOMMU share a group of which only the first isolated gets DMA, and the others are turned off, until the kernel reads ACS, roadmap item 4.)
+- Transient execution mitigations are chosen per CPU from its identification and microcode (IBRS, IBPB, VERW, branch history clearing, page table isolation, system call numbers and handle indices masked against Spectre v1, SMT siblings offline), and no program runs on a CPU that would leave the kernel's indirect branches, returns or CPU buffers open to it ([boot](boot.md#user-mode)).
 - Control flow protected in hardware where the CPU has it: CET shadow stacks and indirect branch tracking on `x86_64`, pointer authentication and branch target identification on `aarch64`, in the kernel and in user space, for the `unsafe` core and the assembly that Rust does not cover (planned: roadmap items 12 and 26).
 - Time protection between domains of different trust: besides the transient execution mitigations, the last-level cache is partitioned (Intel CAT or page colours) and core state is flushed on a switch between them, so one cannot time the other through shared caches ([time protection](https://arxiv.org/abs/1810.05345)) (planned: roadmap item 17).
 - No single source of randomness is trusted: the kernel hashes RDSEED and RDRAND into one pool and timing jitter into another, which keys its generator only in batches credited with 256 bits, and hands out nothing until a CPU generator has delivered or jitter alone is credited with 256 bits; `users` mixes in the TPM's `GetRandom`.
