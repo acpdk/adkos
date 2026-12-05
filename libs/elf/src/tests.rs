@@ -8,7 +8,7 @@ const CODE: u32 = 1 | 4;
 const DATA: u32 = 2 | 4;
 const PAYLOAD_OFFSET: usize = 0x100;
 
-struct ProgramHeader {
+struct Fixture {
     kind: u32,
     flags: u32,
     offset: u64,
@@ -17,8 +17,8 @@ struct ProgramHeader {
     memory_size: u64,
 }
 
-fn load(flags: u32, offset: u64, address: u64, file_size: u64, memory_size: u64) -> ProgramHeader {
-    ProgramHeader {
+fn load(flags: u32, offset: u64, address: u64, file_size: u64, memory_size: u64) -> Fixture {
+    Fixture {
         kind: SEGMENT_LOAD,
         flags,
         offset,
@@ -28,7 +28,7 @@ fn load(flags: u32, offset: u64, address: u64, file_size: u64, memory_size: u64)
     }
 }
 
-fn image(entry: u64, headers: &[ProgramHeader], payload: usize) -> Vec<u8> {
+fn image(entry: u64, headers: &[Fixture], payload: usize) -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&MAGIC);
     bytes.extend_from_slice(&[CLASS_64, LITTLE_ENDIAN, CURRENT_VERSION]);
@@ -237,7 +237,7 @@ fn position_independent(kind: u64, target: u64) -> Vec<u8> {
         &[
             load(CODE, 0x100, 0, 0x40, 0x40),
             load(DATA, 0x140, 0x1000, 0x60, 0x100),
-            ProgramHeader {
+            Fixture {
                 kind: SEGMENT_DYNAMIC,
                 flags: 4,
                 offset: 0x140,
@@ -307,7 +307,7 @@ fn finds_the_range_made_read_only_after_relocation() {
         0x10,
         &[
             load(CODE, 0x100, 0, 0x40, 0x40),
-            ProgramHeader {
+            Fixture {
                 kind: super::SEGMENT_READ_ONLY_AFTER_RELOCATION,
                 flags: 4,
                 offset: 0x100,
