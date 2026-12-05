@@ -183,7 +183,8 @@ pub trait UserAccess {
     fn audit(&mut self, event: fmt::Arguments<'_>);
     fn stats(&mut self) -> Stats;
     fn clock(&mut self) -> u64;
-    fn entropy(&mut self) -> u64;
+    /// Feeds the pool from the machine's sources (`random::Pool::harvest`).
+    fn entropy(&mut self, pool: &mut crate::random::Pool);
     fn interrupted(&mut self, vector: u8) -> bool;
     fn share(&mut self, pages: u64) -> Option<Vec<u64>>;
     fn map_shared(&mut self, frames: &[u64], writable: bool) -> Option<u64>;
@@ -277,7 +278,7 @@ pub struct System {
     channels: Vec<Option<Channel>>,
     devices: Vec<(&'static str, Object)>,
     finished: BTreeMap<u32, Option<crate::UserRun>>,
-    random: crate::random::Generator,
+    random: crate::random::Pool,
     supervised: BTreeMap<u32, Supervision>,
     waiting: BTreeMap<u32, Vec<Object>>,
     wakes: Vec<u32>,
@@ -312,7 +313,7 @@ impl System {
             channels: Vec::new(),
             devices: Vec::new(),
             finished: BTreeMap::new(),
-            random: crate::random::Generator::new(),
+            random: crate::random::Pool::new(),
             supervised: BTreeMap::new(),
             waiting: BTreeMap::new(),
             wakes: Vec::new(),
@@ -635,7 +636,12 @@ impl System {
             call::PORT_OUT => self.port(&mut call, first, second, fourth, Some(third)),
             call::QUERY => self.query(&mut call, first, second, third, fourth),
             call::CLOCK => Ok(call.user.clock()),
-            call::ENTROPY => self.entropy(&mut call, first, second),
+            call::ENTROPY => match self.entropy(&mut call, first, second) {
+                Err(Error::WouldBlock) => {
+                    return Outcome::Block(call.user.clock().saturating_add(1));
+                }
+                result => result,
+            },
             call::ALLOCATE => self.allocate(&mut call, first),
             call::FREE => self.free(&mut call, first, second),
             call::SHARE => self.share(&mut call, first),
@@ -1395,7 +1401,10 @@ impl System {
             .filter(|&len| (1..=crate::random::MAX_REQUEST).contains(&len))
             .ok_or(Error::BadAddress)?;
         let mut bytes = [0; crate::random::MAX_REQUEST];
-        self.random.fill(|| call.user.entropy(), &mut bytes[..len]);
+        call.user.entropy(&mut self.random);
+        if !self.random.fill(&mut bytes[..len]) {
+            return Err(Error::WouldBlock);
+        }
         if call.user.write(address, &bytes[..len]) {
             Ok(len as u64)
         } else {

@@ -11,6 +11,26 @@ const LARGEST_READ: usize = 1 << 20;
 const QUEUE_AT: u64 = 0x6000_0000;
 const QUEUE_BYTES: usize = queue::WORDS * 8;
 
+/// A CPU whose `RDSEED` delivers only on some calls and whose counter is
+/// stuck, so `entropy` both blocks and returns.
+struct Cpu {
+    delivers: bool,
+}
+
+impl crate::random::Sources for Cpu {
+    fn seed(&mut self) -> Option<u64> {
+        self.delivers.then_some(7)
+    }
+
+    fn random(&mut self) -> Option<u64> {
+        None
+    }
+
+    fn jitter(&mut self) -> u64 {
+        0
+    }
+}
+
 struct Machine {
     queue: Vec<u8>,
     now: u64,
@@ -87,8 +107,10 @@ impl UserAccess for Machine {
         self.now += 1;
         self.now
     }
-    fn entropy(&mut self) -> u64 {
-        7
+    fn entropy(&mut self, pool: &mut crate::random::Pool) {
+        pool.harvest(&mut Cpu {
+            delivers: self.now.is_multiple_of(2),
+        });
     }
     fn interrupted(&mut self, _: u8) -> bool {
         true

@@ -6,6 +6,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use adkos_elf::{Executable, Machine};
 use adkos_kernel::process::{Image, Outcome, Pci, Stats, System, UserAccess};
+use adkos_kernel::random::{Pool, Sources};
 use adkos_kernel::{UserOutcome, UserRun};
 
 use crate::arch::{self, AddressSpace, LARGE, PAGE, Serial};
@@ -26,6 +27,22 @@ struct Access<'a> {
     space: &'a mut AddressSpace,
     device: Option<Pci>,
     output: String,
+}
+
+struct Cpu;
+
+impl Sources for Cpu {
+    fn seed(&mut self) -> Option<u64> {
+        arch::hardware_seed()
+    }
+
+    fn random(&mut self) -> Option<u64> {
+        arch::hardware_random()
+    }
+
+    fn jitter(&mut self) -> u64 {
+        arch::jitter()
+    }
 }
 
 impl Access<'_> {
@@ -190,8 +207,8 @@ impl UserAccess for Access<'_> {
         self.space.held() + self.device.map_or(0, |pci| crate::iommu::tables(&pci))
     }
 
-    fn entropy(&mut self) -> u64 {
-        arch::random()
+    fn entropy(&mut self, pool: &mut Pool) {
+        pool.harvest(&mut Cpu);
     }
 }
 

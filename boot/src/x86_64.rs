@@ -88,7 +88,38 @@ const fn index(virtual_address: u64, level: u32) -> usize {
     ((virtual_address >> (12 + 9 * level)) & 511) as usize
 }
 
+/// A word for KASLR from `RDSEED` and `RDRAND` hashed together, so neither
+/// alone decides it, or `None` on a CPU that delivers from neither.
 pub fn random() -> Option<u64> {
+    let (seed, random) = (hardware_seed(), hardware_random());
+    if seed.is_none() && random.is_none() {
+        return None;
+    }
+    let mut words = [0; 16];
+    words[..8].copy_from_slice(&seed.unwrap_or(0).to_le_bytes());
+    words[8..].copy_from_slice(&random.unwrap_or(0).to_le_bytes());
+    let mut word = [0; 8];
+    word.copy_from_slice(&adkos_sign::sha512(&words)[..8]);
+    Some(u64::from_le_bytes(word))
+}
+
+fn hardware_seed() -> Option<u64> {
+    use core::arch::x86_64::{__cpuid, __cpuid_count};
+    const RDSEED: u32 = 1 << 18;
+    if __cpuid(0).eax < 7 || __cpuid_count(7, 0).ebx & RDSEED == 0 {
+        return None;
+    }
+    (0..16).find_map(|_| {
+        let (value, ok): (u64, u8);
+        // SAFETY: CPUID above reports RDSEED, which only writes its output registers.
+        unsafe {
+            core::arch::asm!("rdseed {}", "setc {}", out(reg) value, out(reg_byte) ok, options(nomem, nostack));
+        }
+        (ok != 0 && value != 0 && value != u64::MAX).then_some(value)
+    })
+}
+
+fn hardware_random() -> Option<u64> {
     use core::arch::x86_64::__cpuid;
     const RDRAND: u32 = 1 << 30;
     if __cpuid(1).ecx & RDRAND == 0 {
@@ -96,7 +127,7 @@ pub fn random() -> Option<u64> {
     }
     (0..16).find_map(|_| {
         let (value, ok): (u64, u8);
-        // SAFETY: RDRAND is reported by CPUID and only writes its output registers.
+        // SAFETY: CPUID above reports RDRAND, which only writes its output registers.
         unsafe {
             core::arch::asm!("rdrand {}", "setc {}", out(reg) value, out(reg_byte) ok, options(nomem, nostack));
         }

@@ -192,7 +192,10 @@ Not covered yet: per-user keys, and a TPM counter for the list version.
 | One unmapped page below the kernel stack | Guard: overflow raises a double fault on its own stack | none |
 | Lower half | The loader trampoline (read, execute) until the kernel unmaps the whole half, so null pointers fault | none after boot |
 
-Every KASLR step comes from `RDRAND`; without it each region stays at its base.
+The loader takes each of its KASLR steps from `RDSEED` and `RDRAND` hashed
+together with SHA-512, so neither decides it alone, and the kernel takes its
+own from `RDRAND`; without them each region stays at its base, and the time
+stamp counter is never used for them.
 The loader chooses the kernel image and the physical window and passes the
 window's start in the boot information; the kernel chooses its heap, stacks and
 register pages before its first allocation.
@@ -448,9 +451,25 @@ kernel stack of the next thread on every switch.
 - **Clock and entropy.** Two calls need no handle. `clock` returns the
   milliseconds since boot, counted by the timer interrupt. `entropy` fills 1
   to 256 bytes from a ChaCha20 generator in the kernel (checked against RFC
-  8439). It is seeded with 256 bits from RDRAND, or from the time stamp
-  counter on CPUs without it, mixes 64 fresh bits into its key on every call
-  and replaces its key after each use, so earlier output cannot be rebuilt.
+  8439, `kernel/src/random.rs`). No single source is trusted: each call
+  hashes up to four words from `RDSEED` and four from `RDRAND`, stopping at
+  the first failure, into one SHA-512 pool and timing jitter into another:
+  the time stamp counter ticks taken by a short walk over a stack buffer,
+  1024 samples before the first output and 64 after. A pool replaces the key
+  with the first 256 bits of SHA-512 over the pool and the old key. The CPU
+  pool does so on the next call after a CPU generator delivered; the jitter
+  pool only once it has earned 256 bits, as Fortuna batches its pools, so
+  one who knows the CPU words (a CPU generator with a back door) cannot
+  guess the few jitter bits of each call and follow the key. The first
+  reseed takes both pools. The generator also replaces its key after each
+  use, so earlier output cannot be rebuilt. A jitter sample earns 1/16 bit,
+  and only if its delta and the delta's first and second changes are all
+  non-zero (the stuck test of jitterentropy), so a batch needs 4096 such
+  samples. Until the first reseed no byte is handed out: on a CPU without
+  `RDSEED` and `RDRAND` the call blocks, retrying every millisecond, until
+  jitter has earned its 256 bits, so keys never come from the time stamp
+  counter alone, and on a counter that does not move it blocks for good.
+  `users` also mixes the TPM's `GetRandom` into every secret it draws.
 - **IPC.** A channel has two ends, each a handle. `send` queues up to 4 KiB,
   refusing more as a bad address (larger data goes through shared memory),
   and can move one handle with the `transfer` right to the other side, where
@@ -902,8 +921,8 @@ secret, stay unavailable (`users unavailable reason=corrupt seal`). On such a
 machine the data is copied off under the earlier release; after the update the
 machine is set up from scratch, which seals a new machine secret, and
 the old volume is not opened again. The session's ECDH
-secret comes from the kernel's generator, which without RDRAND is seeded from
-the timestamp counter alone (see Known debt). Sealing itself still
+secret comes from the kernel's generator, which without `RDSEED` and `RDRAND`
+waits for timing jitter (see Clock and entropy). Sealing itself still
 sends the new secret in clear, once, when the machine or the volume is set up.
 
 P-256 is classical cryptography, which the [principles](FOUNDATIONS.md#principles) treat as
