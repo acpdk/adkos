@@ -142,11 +142,21 @@ pub fn set_root(roots: Option<Roots>) {
     }
 }
 
+/// A process's page tables.
+///
+/// Invariant: under page table isolation (`user_root` not zero), every
+/// top-level entry of `user_root` below the kernel half equals the one in
+/// `root` but for the accessed bit, so user code sees the same mappings.
+/// `new` zeroes both lower halves, only `mirror` writes `user_root`'s after
+/// that, and [`AddressSpace::top_entries`] checks it.
 #[derive(Debug)]
 pub struct AddressSpace {
     root: u64,
     /// The root user code runs on, or zero without page table isolation.
     user_root: u64,
+    /// Frames held: its roots, every table under `root` and every frame it
+    /// owns (heap, large pages, owned physical mappings); borrowed device
+    /// frames are not counted.
     allocated: u64,
     large: u64,
 }
@@ -246,6 +256,7 @@ impl AddressSpace {
         });
         self.allocated += allocated;
         self.mirror(address);
+        debug_assert!(allocated == 0 || self.top_entries().is_some());
         entry
     }
 
@@ -521,6 +532,7 @@ impl AddressSpace {
                 child
             };
             self.mirror(address);
+            debug_assert!(self.top_entries().is_some());
             free(child);
             self.allocated -= 1;
         }
