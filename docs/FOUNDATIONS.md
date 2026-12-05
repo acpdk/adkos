@@ -186,7 +186,7 @@ adkos is a minimal, solid base in Rust; building native software on it must be e
 - **One official UI toolkit in Rust**, declarative and adaptive, with touch, accessibility and localization from the start. The compositor isolates windows: no app sees another's screen contents or input.
 - **Signed, self-contained packages** installed atomically with rollback and delta updates (blobs addressed by hash), each with its own storage; an update never gains a capability without asking the user ([updates](updates.md)). Several signed sources and sideloading with a warning, not one mandatory store.
 - **One minimal tool, `adk`**, built on cargo rather than replacing it: `new` with templates, `build`, `test`, `run` (in a host simulator or QEMU) and `sign`, with errors that name the manifest line to change ([developing](developers.md)).
-- **Left out on purpose**: a POSIX or C ABI as the native base (a minimal POSIX API may come as an optional capsule, item 26 of the [roadmap](roadmap.md#roadmap)), `fork` and signals, environment variables as global configuration, root and setuid, shared global libraries, a global registry, global screen and input access, unbounded background work, and `unsafe` in apps without justification.
+- **Left out on purpose**: a POSIX or C ABI as the native base (a minimal POSIX API may come as an optional capsule, item 27 of the [roadmap](roadmap.md#roadmap)), `fork` and signals, environment variables as global configuration, root and setuid, shared global libraries, a global registry, global screen and input access, unbounded background work, and `unsafe` in apps without justification.
 
 ## Quality and verification
 
