@@ -176,7 +176,8 @@ impl Local {
         connection: &Connection,
         seq: u32,
         flags: u8,
-        (window, data): (u16, &'a [u8]),
+        window: u16,
+        data: &'a [u8],
     ) -> Reply<'a> {
         Reply {
             mac: connection.mac,
@@ -201,7 +202,7 @@ impl Local {
         let window = connection.advertise();
         emit(
             self.mac,
-            &self.reply(connection, seq, flags, (window, data)),
+            &self.reply(connection, seq, flags, window, data),
             out,
         )
     }
@@ -471,7 +472,7 @@ impl Stack {
             } else if connection.fin_sent && data.len() == connection.pending.len() {
                 flags |= FIN;
             }
-            let reply = local.reply(connection, connection.unacked, flags, (window, data));
+            let reply = local.reply(connection, connection.unacked, flags, window, data);
             return (emit(local.mac, &reply, out), None);
         }
         (0, None)
@@ -493,7 +494,7 @@ impl Stack {
                 && (connection.address, connection.port) == (packet.source, segment.port)
         });
         if let Some(connection) = found {
-            return on_segment(connection, &segment, (&local, now), out);
+            return on_segment(connection, &segment, &local, now, out);
         }
         let waiting = self
             .connections
@@ -563,7 +564,8 @@ impl Stack {
 fn on_segment(
     connection: &mut Connection,
     segment: &Segment<'_>,
-    (local, now): (&Local, u64),
+    local: &Local,
+    now: u64,
     out: &mut [u8; FRAME],
 ) -> (usize, Option<Event>) {
     if connection.state == State::SynSent {

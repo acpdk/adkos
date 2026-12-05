@@ -208,11 +208,11 @@ struct Ipv4<'a> {
 
 fn parse_ipv4(packet: &[u8]) -> Option<Ipv4<'_>> {
     let fixed: &[u8; IP] = packet.first_chunk()?;
-    let len = usize::from(fixed[0] & 0x0f).checked_mul(4)?;
+    let header_len = usize::from(fixed[0] & 0x0f).checked_mul(4)?;
     let total = usize::from(u16::from_be_bytes([fixed[2], fixed[3]]));
-    let (header, payload) = packet.get(..total)?.split_at_checked(len)?;
+    let (header, payload) = packet.get(..total)?.split_at_checked(header_len)?;
     let whole = fixed[0] >> 4 == 4
-        && len >= IP
+        && header_len >= IP
         && u16::from_be_bytes([fixed[6], fixed[7]]).trailing_zeros() >= 14
         && checksum(header, 0) == 0;
     whole.then_some(Ipv4 {
