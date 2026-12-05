@@ -393,22 +393,10 @@ impl<'a> Command<'a> {
                     else {
                         return Err(Error::BadFilter);
                     };
-                    let before = lines;
-                    let mut slots = lines.iter_mut();
-                    let mut kept = 0_usize;
-                    for &line in before.iter().take(len) {
-                        let Some(ordering) = field(line, name).map(|own| compare(own, value))
-                        else {
-                            continue;
-                        };
-                        if matches(operator, ordering)? {
-                            if let Some(slot) = slots.next() {
-                                *slot = line;
-                            }
-                            kept = kept.saturating_add(1);
-                        }
-                    }
-                    len = kept;
+                    len = retain(shown(&mut lines, len), |line| {
+                        field(line, name)
+                            .map_or(Ok(false), |own| matches(operator, compare(own, value)))
+                    })?;
                 }
                 (Some("sort"), Some(name)) => {
                     let descending = match (words.next(), words.next()) {
@@ -416,8 +404,7 @@ impl<'a> Command<'a> {
                         (Some("desc"), None) => true,
                         _ => return Err(Error::BadFilter),
                     };
-                    let shown = lines.get_mut(..len).unwrap_or_default();
-                    shown.sort_unstable_by(|a, b| {
+                    shown(&mut lines, len).sort_unstable_by(|a, b| {
                         let ordering = match (field(a, name), field(b, name)) {
                             (Some(a), Some(b)) => compare(a, b),
                             (a, b) => a.is_some().cmp(&b.is_some()).reverse(),
@@ -442,7 +429,7 @@ impl<'a> Command<'a> {
                 _ => return Err(Error::BadFilter),
             }
         }
-        for line in lines.iter().take(len) {
+        for line in shown(&mut lines, len).iter() {
             match (self.field, pick) {
                 (Some(name), _) => writeln!(out, "{}", field(line, name).ok_or(Error::NoField)?)?,
                 (None, Some(names)) => {
@@ -460,6 +447,34 @@ impl<'a> Command<'a> {
         }
         Ok(())
     }
+}
+
+#[expect(
+    clippy::indexing_slicing,
+    reason = "`render` counts `len` while filling `lines`, so it never passes `MAX_RECORDS`"
+)]
+fn shown<'l, 'a>(lines: &'l mut [&'a str; MAX_RECORDS], len: usize) -> &'l mut [&'a str] {
+    &mut lines[..len]
+}
+
+/// Moves the lines that `keep` accepts to the front, in order, and returns how many there are.
+#[expect(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "`kept` never passes `index`, which stays below `lines.len()`"
+)]
+fn retain(
+    lines: &mut [&str],
+    mut keep: impl FnMut(&str) -> Result<bool, Error>,
+) -> Result<usize, Error> {
+    let mut kept = 0;
+    for index in 0..lines.len() {
+        if keep(lines[index])? {
+            lines.swap(kept, index);
+            kept += 1;
+        }
+    }
+    Ok(kept)
 }
 
 fn help(record: Option<&str>, out: &mut impl Write) -> Result<(), Error> {

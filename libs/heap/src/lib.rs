@@ -52,16 +52,7 @@ impl<S: Source> Heap<S> {
 
     pub fn allocate(&mut self, layout: Layout) -> *mut u8 {
         if let Some(index) = class(layout) {
-            if self.free.get(index).is_some_and(|head| head.is_null()) && !self.refill(index) {
-                return ptr::null_mut();
-            }
-            let Some(head) = self.free.get_mut(index) else {
-                return ptr::null_mut();
-            };
-            let block = *head;
-            // SAFETY: every listed block is a free block of this class that starts with the next pointer.
-            *head = unsafe { block.cast::<*mut u8>().read_unaligned() };
-            return block;
+            return self.take(index);
         }
         if layout.align() > PAGE {
             return ptr::null_mut();
@@ -94,21 +85,37 @@ impl<S: Source> Heap<S> {
             && NonNull::new(block).is_some_and(|whole| self.source.release(whole, pages))
     }
 
-    fn refill(&mut self, index: usize) -> bool {
-        let size = SMALLEST << index;
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`class` returns indices below `CLASSES`"
+    )]
+    fn take(&mut self, index: usize) -> *mut u8 {
+        if self.free[index].is_null() {
+            self.free[index] = self.carve(SMALLEST << index);
+        }
+        let block = self.free[index];
+        if !block.is_null() {
+            // SAFETY: every listed block is a free block of this class that starts with the next pointer.
+            self.free[index] = unsafe { block.cast::<*mut u8>().read_unaligned() };
+        }
+        block
+    }
+
+    fn carve(&mut self, size: usize) -> *mut u8 {
         let chunk = self.pages(CHUNK_PAGES);
-        let Some(head) = self.free.get_mut(index).filter(|_| !chunk.is_null()) else {
-            return false;
-        };
+        let mut head = ptr::null_mut();
+        if chunk.is_null() {
+            return head;
+        }
         for offset in (0..CHUNK_PAGES * PAGE).step_by(size).rev() {
             // SAFETY: the chunk spans CHUNK_PAGES fresh pages owned by this heap, and every block lies inside it.
             unsafe {
                 let block = chunk.add(offset);
-                block.cast::<*mut u8>().write_unaligned(*head);
-                *head = block;
+                block.cast::<*mut u8>().write_unaligned(head);
+                head = block;
             }
         }
-        true
+        head
     }
 
     fn pages(&mut self, count: usize) -> *mut u8 {

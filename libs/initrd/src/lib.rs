@@ -84,9 +84,7 @@ fn parse(archive: &[u8]) -> Result<Entry<'_>, Error> {
     let name = header[NAME]
         .split(|&byte| byte == 0)
         .next()
-        .unwrap_or_default();
-    let name = core::str::from_utf8(name)
-        .ok()
+        .and_then(|name| core::str::from_utf8(name).ok())
         .filter(|name| !name.is_empty())
         .ok_or(Error::BadName)?;
     let padded = size
