@@ -1,6 +1,5 @@
 #![no_std]
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 pub const BLOCK: usize = 512;
 pub const SLOT: [u8; 16] = *b"adkos-base-slot\0";
@@ -34,40 +33,49 @@ pub struct Header {
 impl Header {
     #[must_use]
     pub fn parse(block: &[u8; BLOCK], at: u64) -> Option<Self> {
-        let size = word(block, 12);
+        let size = word(block, 12)?;
         let header = Self {
-            current: long(block, 24),
-            alternate: long(block, 32),
-            first_usable: long(block, 40),
-            last_usable: long(block, 48),
-            entries: long(block, 72),
-            count: word(block, 80),
-            entry_size: word(block, 84),
+            current: long(block, 24)?,
+            alternate: long(block, 32)?,
+            first_usable: long(block, 40)?,
+            last_usable: long(block, 48)?,
+            entries: long(block, 72)?,
+            count: word(block, 80)?,
+            entry_size: word(block, 84)?,
             size,
-            entries_crc: word(block, 88),
+            entries_crc: word(block, 88)?,
         };
         let size = usize::try_from(size).ok()?;
         let entry_size = usize::try_from(header.entry_size).ok()?;
         let count = usize::try_from(header.count).ok()?;
+        let len = count.checked_mul(entry_size)?;
         let valid = block[..8] == *SIGNATURE
-            && word(block, 8) == REVISION
+            && word(block, 8)? == REVISION
             && (HEADER..=BLOCK).contains(&size)
             && header.current == at
             && header.alternate != at
             && header.first_usable <= header.last_usable
             && (header.entries >= 2 && header.entries < header.first_usable
                 || header.entries > header.last_usable && header.entries < at)
-            && count.checked_mul(entry_size)?.div_ceil(BLOCK) as u64
-                <= if header.entries < header.first_usable {
-                    header.first_usable - header.entries
-                } else {
-                    at - header.entries
-                }
+            && header
+                .room(at)
+                .is_some_and(|room| len.div_ceil(BLOCK) as u64 <= room)
             && entry_size >= ENTRY
             && entry_size.is_power_of_two()
-            && count.checked_mul(entry_size)? <= MAX_ENTRIES
-            && word(block, 16) == crc32(&zeroed_crc(block, size)[..size]);
+            && len <= MAX_ENTRIES
+            && word(block, 16)? == header_crc(block, size);
         valid.then_some(header)
+    }
+
+    /// The blocks between the entries and what follows them: the first usable
+    /// block when they come before it, the header itself otherwise.
+    fn room(&self, at: u64) -> Option<u64> {
+        let end = if self.entries < self.first_usable {
+            self.first_usable
+        } else {
+            at
+        };
+        end.checked_sub(self.entries)
     }
 
     #[must_use]
@@ -80,7 +88,7 @@ impl Header {
 
     #[must_use]
     pub const fn entries_len(&self) -> usize {
-        self.count as usize * self.entry_size as usize
+        (self.count as usize).saturating_mul(self.entry_size as usize)
     }
 
     #[must_use]
@@ -91,13 +99,13 @@ impl Header {
     #[must_use]
     pub fn partition(&self, entries: &[u8], index: usize) -> Option<Partition> {
         let size = self.entry_size as usize;
-        let entry = entries.get(index.checked_mul(size)?..)?.get(..ENTRY)?;
+        let entry: &[u8; ENTRY] = entries.get(index.checked_mul(size)?..)?.first_chunk()?;
         let partition = Partition {
             kind: entry[..16].try_into().ok()?,
             unique: entry[16..32].try_into().ok()?,
-            first: long(entry, 32),
-            last: long(entry, 40),
-            attributes: long(entry, 48),
+            first: long(entry, 32)?,
+            last: long(entry, 40)?,
+            attributes: long(entry, 48)?,
         };
         let inside = self.first_usable <= partition.first
             && partition.first <= partition.last
@@ -115,10 +123,11 @@ impl Header {
         if !self.entries_valid(entries) {
             return None;
         }
-        let at = index.checked_mul(self.entry_size as usize)? + 48;
-        entries
-            .get_mut(at..at + 8)?
-            .copy_from_slice(&attributes.to_le_bytes());
+        let at = index
+            .checked_mul(self.entry_size as usize)?
+            .checked_add(48)?;
+        let field: &mut [u8; 8] = entries.get_mut(at..)?.first_chunk_mut()?;
+        *field = attributes.to_le_bytes();
         self.reseal(block, entries);
         Some(())
     }
@@ -126,8 +135,7 @@ impl Header {
     fn reseal(&mut self, block: &mut [u8; BLOCK], entries: &[u8]) {
         self.entries_crc = crc32(entries);
         block[88..92].copy_from_slice(&self.entries_crc.to_le_bytes());
-        let size = self.size as usize;
-        let crc = crc32(&zeroed_crc(block, size)[..size]);
+        let crc = header_crc(block, self.size as usize);
         block[16..20].copy_from_slice(&crc.to_le_bytes());
     }
 }
@@ -257,9 +265,9 @@ pub fn entry(
     (first, last): (u64, u64),
     attributes: u64,
 ) -> Option<()> {
-    let entry = entries
+    let entry: &mut [u8; ENTRY] = entries
         .get_mut(index.checked_mul(ENTRY)?..)?
-        .get_mut(..ENTRY)?;
+        .first_chunk_mut()?;
     entry.fill(0);
     entry[..16].copy_from_slice(&kind);
     entry[16..32].copy_from_slice(&unique);
@@ -278,24 +286,25 @@ pub trait Disk {
 
 pub const TABLE_BUFFER: usize = 2 * MAX_ENTRIES;
 
+/// One copy of the table: its header, the block it was read from and its
+/// entries, `header.entries_len()` bytes of the caller's buffer.
 #[derive(Debug)]
-struct Side {
+struct Side<'a> {
     header: Header,
     block: [u8; BLOCK],
+    entries: &'a mut [u8],
 }
 
 #[derive(Debug)]
 pub struct Table<'a> {
-    copies: [Option<Side>; 2],
-    entries: [&'a mut [u8]; 2],
+    copies: [Option<Side<'a>>; 2],
 }
 
 impl<'a> Table<'a> {
     pub fn load(disk: &mut impl Disk, buffer: &'a mut [u8]) -> Option<Self> {
-        let (primary, backup) = buffer.get_mut(..TABLE_BUFFER)?.split_at_mut(MAX_ENTRIES);
-        let mut entries = [primary, backup];
+        let (primary, rest) = buffer.split_at_mut_checked(MAX_ENTRIES)?;
+        let backup = rest.get_mut(..MAX_ENTRIES)?;
         let last = disk.last_block();
-        let [primary, backup] = &mut entries;
         let mut copies = [
             read_copy(disk, 1, last, primary),
             read_copy(disk, last, 1, backup),
@@ -305,25 +314,21 @@ impl<'a> Table<'a> {
         {
             copies[1] = None;
         }
-        if let [Some(first), Some(second)] = &mut copies {
-            let len = first.header.entries_len();
-            let [primary, backup] = &mut entries;
-            if primary[..len] != backup[..len] {
-                backup[..len].copy_from_slice(&primary[..len]);
-                second.header.reseal(&mut second.block, &backup[..len]);
-            }
+        if let [Some(first), Some(second)] = &mut copies
+            && first.entries != second.entries
+        {
+            second.entries.copy_from_slice(first.entries);
+            second.header.reseal(&mut second.block, second.entries);
         }
-        (copies[0].is_some() || copies[1].is_some()).then_some(Self { copies, entries })
+        (copies[0].is_some() || copies[1].is_some()).then_some(Self { copies })
     }
 
     fn first(&self) -> Option<(&Header, &[u8])> {
         self.copies
             .iter()
-            .zip(&self.entries)
-            .find_map(|(copy, entries)| {
-                let copy = copy.as_ref()?;
-                Some((&copy.header, &entries[..copy.header.entries_len()]))
-            })
+            .flatten()
+            .next()
+            .map(|copy| (&copy.header, &*copy.entries))
     }
 
     #[must_use]
@@ -343,25 +348,24 @@ impl<'a> Table<'a> {
 
     pub fn set(&mut self, disk: &mut impl Disk, index: usize, attributes: u64) -> bool {
         let mut written = None;
-        for (copy, entries) in self.copies.iter_mut().zip(self.entries.iter_mut()) {
-            let Some(copy) = copy else {
-                continue;
-            };
-            let len = copy.header.entries_len();
-            let entries = &mut entries[..len];
-            let blocks = len.div_ceil(BLOCK);
+        for copy in self.copies.iter_mut().flatten() {
+            let blocks = copy.entries.len().div_ceil(BLOCK);
             let mut whole = [0; BLOCK];
             let updated = copy
                 .header
-                .set_attributes(&mut copy.block, entries, index, attributes)
+                .set_attributes(&mut copy.block, copy.entries, index, attributes)
                 .is_some()
-                && entries
+                && copy
+                    .entries
                     .chunks(BLOCK)
                     .zip(0..blocks as u64)
                     .all(|(chunk, at)| {
                         whole.fill(0);
-                        whole[..chunk.len()].copy_from_slice(chunk);
-                        disk.write(copy.header.entries + at, &whole)
+                        copy_into(&mut whole, chunk);
+                        copy.header
+                            .entries
+                            .checked_add(at)
+                            .is_some_and(|block| disk.write(block, &whole))
                     })
                 && disk.write(copy.header.current, &copy.block);
             written.get_or_insert(updated);
@@ -370,7 +374,12 @@ impl<'a> Table<'a> {
     }
 }
 
-fn read_copy(disk: &mut impl Disk, at: u64, alternate: u64, entries: &mut [u8]) -> Option<Side> {
+fn read_copy<'a>(
+    disk: &mut impl Disk,
+    at: u64,
+    alternate: u64,
+    buffer: &'a mut [u8],
+) -> Option<Side<'a>> {
     let mut block = [0; BLOCK];
     if !disk.read(at, &mut block) {
         return None;
@@ -384,19 +393,27 @@ fn read_copy(disk: &mut impl Disk, at: u64, alternate: u64, entries: &mut [u8]) 
                 header.entries > header.last_usable
             }
     })?;
-    let len = header.entries_len();
+    let entries = buffer.get_mut(..header.entries_len())?;
     let mut whole = [0; BLOCK];
-    for (index, chunk) in entries[..len].chunks_mut(BLOCK).enumerate() {
-        if !disk.read(header.entries + index as u64, &mut whole) {
+    for (index, chunk) in entries.chunks_mut(BLOCK).enumerate() {
+        let at = header.entries.checked_add(index as u64)?;
+        if !disk.read(at, &mut whole) {
             return None;
         }
-        chunk.copy_from_slice(&whole[..chunk.len()]);
+        copy_into(chunk, &whole);
     }
-    header
-        .entries_valid(&entries[..len])
-        .then_some(Side { header, block })
+    header.entries_valid(entries).then_some(Side {
+        header,
+        block,
+        entries,
+    })
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "choose returns the index of a bootable slot, which has tries left unless it succeeded"
+)]
 pub fn start(slots: &mut [Slot]) -> Option<usize> {
     for slot in slots.iter_mut() {
         slot.trying = false;
@@ -412,32 +429,41 @@ pub fn start(slots: &mut [Slot]) -> Option<usize> {
 
 #[must_use]
 pub fn crc32(bytes: &[u8]) -> u32 {
-    !bytes.iter().fold(u32::MAX, |crc, byte| {
+    crc32_of(bytes)
+}
+
+fn crc32_of<'a>(bytes: impl IntoIterator<Item = &'a u8>) -> u32 {
+    !bytes.into_iter().fold(u32::MAX, |crc, byte| {
         (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
             (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1))
         })
     })
 }
 
-fn zeroed_crc(block: &[u8; BLOCK], size: usize) -> [u8; BLOCK] {
+/// The CRC of the first `size` bytes of a header block, taken with its own
+/// CRC field zeroed.
+fn header_crc(block: &[u8; BLOCK], size: usize) -> u32 {
     let mut copy = *block;
     copy[16..20].fill(0);
-    copy[size.min(BLOCK)..].fill(0);
-    copy
+    crc32_of(copy.iter().take(size))
 }
 
-fn word(bytes: &[u8], at: usize) -> u32 {
-    bytes
-        .get(at..at + 4)
-        .and_then(|bytes| bytes.try_into().ok())
-        .map_or(0, u32::from_le_bytes)
+/// Copies the start of `from` over the start of `to`, as far as the shorter
+/// of the two goes.
+fn copy_into(to: &mut [u8], from: &[u8]) {
+    for (to, from) in to.iter_mut().zip(from) {
+        *to = *from;
+    }
 }
 
-fn long(bytes: &[u8], at: usize) -> u64 {
-    bytes
-        .get(at..at + 8)
-        .and_then(|bytes| bytes.try_into().ok())
-        .map_or(0, u64::from_le_bytes)
+fn word(bytes: &[u8], at: usize) -> Option<u32> {
+    let bytes = bytes.get(at..)?.first_chunk()?;
+    Some(u32::from_le_bytes(*bytes))
+}
+
+fn long(bytes: &[u8], at: usize) -> Option<u64> {
+    let bytes = bytes.get(at..)?.first_chunk()?;
+    Some(u64::from_le_bytes(*bytes))
 }
 
 #[cfg(test)]

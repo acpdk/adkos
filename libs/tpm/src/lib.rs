@@ -7,7 +7,6 @@
 
 #![no_std]
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 extern crate alloc;
 
@@ -40,9 +39,6 @@ const UNSEAL: u32 = 0x15e;
 const GET_CAPABILITY: u32 = 0x17a;
 const TEST_PARMS: u32 = 0x18a;
 const CAP_PCRS: u32 = 5;
-/// The bytes of a primary's template before its parameters: type, name
-/// algorithm, attributes and an empty policy.
-const TEMPLATE_HEAD: usize = 10;
 pub const PCR: u32 = 15;
 pub const MEASURED: u32 = 12;
 pub const INITIALIZE: u32 = 0x100;
@@ -170,14 +166,20 @@ impl Command {
             &session.key,
             &[cp_hash, nonce, &session.nonce, &[ENCRYPT]],
         );
-        let size = 4 + (2 + nonce.len()) + 1 + (2 + proof.len());
-        self.u32(u32::try_from(size).unwrap_or(0))
+        let auth = Self(Vec::new())
             .u32(session.handle)
             .sized(nonce)
             .u8(ENCRYPT)
             .sized(&proof)
+            .0;
+        self.u32(u32::try_from(auth.len()).unwrap_or(0))
+            .bytes(&auth)
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "every finished command starts with the header Command::new writes"
+    )]
     fn finish(mut self) -> Vec<u8> {
         let len = u32::try_from(self.0.len()).unwrap_or(0);
         self.0[2..6].copy_from_slice(&len.to_be_bytes());
@@ -186,15 +188,12 @@ impl Command {
 }
 
 fn selection(hash: Hash) -> [u8; 10] {
-    let mut bitmap = [0; 3];
-    for pcr in [MEASURED, PCR] {
-        bitmap[pcr as usize / 8] |= 1 << (pcr % 8);
-    }
+    let bitmap = (1u32 << MEASURED | 1u32 << PCR).to_le_bytes();
     let mut bytes = [0; 10];
     bytes[..4].copy_from_slice(&1u32.to_be_bytes());
     bytes[4..6].copy_from_slice(&hash.id().to_be_bytes());
     bytes[6] = 3;
-    bytes[7..].copy_from_slice(&bitmap);
+    bytes[7..].copy_from_slice(&bitmap[..3]);
     bytes
 }
 
@@ -226,12 +225,22 @@ pub fn random(count: u16) -> Vec<u8> {
     Command::new(false, 0x17b).u16(count).finish()
 }
 
+/// A primary's template: type, name algorithm, attributes, an empty policy
+/// and its [`parameters`].
 fn template(profile: Profile) -> Vec<u8> {
     Command(Vec::new())
         .u16(ECC)
         .u16(profile.hash.id())
         .u32(STORAGE)
         .u16(0)
+        .bytes(&parameters(profile))
+        .0
+}
+
+/// The parameters of the storage primary of `profile`: its AES key, mode,
+/// scheme and curve.
+fn parameters(profile: Profile) -> Vec<u8> {
+    Command(Vec::new())
         .u16(AES)
         .u16(profile.aes)
         .u16(CFB)
@@ -247,7 +256,7 @@ fn template(profile: Profile) -> Vec<u8> {
 pub fn test_parms(profile: Profile) -> Vec<u8> {
     Command::new(false, TEST_PARMS)
         .u16(ECC)
-        .bytes(&template(profile)[TEMPLATE_HEAD..])
+        .bytes(&parameters(profile))
         .finish()
 }
 
@@ -451,23 +460,41 @@ impl<'a> Reader<'a> {
         Some(taken)
     }
 
+    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let (taken, rest) = self.0.split_first_chunk()?;
+        self.0 = rest;
+        Some(*taken)
+    }
+
     fn u8(&mut self) -> Option<u8> {
-        self.take(1).map(|bytes| bytes[0])
+        self.array().map(u8::from_be_bytes)
     }
 
     fn u16(&mut self) -> Option<u16> {
-        let bytes = self.take(2)?;
-        Some(u16::from_be_bytes([bytes[0], bytes[1]]))
+        self.array().map(u16::from_be_bytes)
     }
 
     fn u32(&mut self) -> Option<u32> {
-        let bytes = self.take(4)?;
-        Some(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        self.array().map(u32::from_be_bytes)
     }
 
     fn sized(&mut self) -> Option<&'a [u8]> {
         let len = self.u16()?;
         self.take(usize::from(len))
+    }
+
+    /// A sealed object, its sized private and public areas, as one slice;
+    /// and its public area.
+    #[expect(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        reason = "a reader only moves forward, so what is left is the end of where it started"
+    )]
+    fn object(&mut self) -> Option<(&'a [u8], &'a [u8])> {
+        let start = self.0;
+        self.sized()?;
+        let public = self.sized()?;
+        Some((&start[..start.len() - self.0.len()], public))
     }
 }
 
@@ -537,10 +564,8 @@ pub fn banks(response: &[u8]) -> Result<Vec<Hash>, u32> {
 pub fn sealed(response: &[u8]) -> Result<&[u8], u32> {
     let mut reader = body(response)?;
     reader.u32().ok_or(MALFORMED)?;
-    let start = reader.0;
-    let private = reader.sized().ok_or(MALFORMED)?.len();
-    let public = reader.sized().ok_or(MALFORMED)?.len();
-    Ok(&start[..private + public + 4])
+    let (object, _) = reader.object().ok_or(MALFORMED)?;
+    Ok(object)
 }
 
 /// The values of PCRs 12 and 15 in the `hash` bank.
@@ -565,7 +590,7 @@ pub fn pcr_values(response: &[u8], hash: Hash) -> Result<[Vec<u8>; 2], u32> {
 /// over its new nonce and the caller's.
 pub fn unsealed(response: &[u8], session: &Session, nonce: &[u8]) -> Result<Vec<u8>, u32> {
     let mut reader = body(response)?;
-    if response[..2] != SESSIONS.to_be_bytes() {
+    if response.first_chunk() != Some(&SESSIONS.to_be_bytes()) {
         return Err(MALFORMED);
     }
     let len = usize::try_from(reader.u32().ok_or(MALFORMED)?).map_err(|_| MALFORMED)?;
@@ -573,15 +598,15 @@ pub fn unsealed(response: &[u8], session: &Session, nonce: &[u8]) -> Result<Vec<
     let mut fields = Reader(parameters);
     let data = fields.sized().ok_or(MALFORMED)?;
     let fresh = reader.sized().ok_or(MALFORMED)?;
-    let attributes = reader.take(1).ok_or(MALFORMED)?;
+    let attributes = reader.u8().ok_or(MALFORMED)?;
     let proof = reader.sized().ok_or(MALFORMED)?;
-    if !fields.0.is_empty() || !reader.0.is_empty() || attributes[0] & ENCRYPT == 0 {
+    if !fields.0.is_empty() || !reader.0.is_empty() || attributes & ENCRYPT == 0 {
         return Err(MALFORMED);
     }
     let hash = session.hash;
     let rp_hash =
         hash.digest(&[&0u32.to_be_bytes()[..], &UNSEAL.to_be_bytes(), parameters].concat());
-    let expected = hmac(hash, &session.key, &[&rp_hash, fresh, nonce, attributes]);
+    let expected = hmac(hash, &session.key, &[&rp_hash, fresh, nonce, &[attributes]]);
     let differences = expected
         .iter()
         .zip(proof)
@@ -617,7 +642,9 @@ pub fn primary_key(response: &[u8], profile: Profile) -> Result<Primary, u32> {
     let mut point = [0; 64];
     for half in point.chunks_exact_mut(32) {
         let coordinate = unique.sized().filter(|x| x.len() <= 32).ok_or(MALFORMED)?;
-        half[32 - coordinate.len()..].copy_from_slice(coordinate);
+        for (to, from) in half.iter_mut().rev().zip(coordinate.iter().rev()) {
+            *to = *from;
+        }
     }
     if !unique.0.is_empty() {
         return Err(MALFORMED);
@@ -689,12 +716,11 @@ pub fn unpin(blob: &[u8]) -> Option<Sealed<'_>> {
     let mut reader = Reader(blob);
     let hash = Hash::from_id(reader.u16()?)?;
     let aes = reader.u16().filter(|bits| matches!(bits, 128 | 256))?;
-    let start = reader.0;
-    reader.sized()?;
-    let public = reader.sized()?;
-    let object = &start[..start.len() - reader.0.len()];
+    let (object, public) = reader.object()?;
     let pinned = reader.sized().filter(|pinned| {
-        pinned.len() == 2 + hash.size() && pinned[..2] == hash.id().to_be_bytes()
+        pinned.split_first_chunk().is_some_and(|(id, digest)| {
+            *id == hash.id().to_be_bytes() && digest.len() == hash.size()
+        })
     })?;
     reader.0.is_empty().then(|| Sealed {
         profile: Profile { hash, aes },
@@ -732,38 +758,38 @@ fn kdfa(
     context_v: &[u8],
     len: usize,
 ) -> Vec<u8> {
-    let bits = u32::try_from(len * 8).unwrap_or(u32::MAX).to_be_bytes();
-    let mut stream = Vec::with_capacity(len + hash.size());
-    let mut counter = 1u32;
-    while stream.len() < len {
-        stream.extend_from_slice(&hmac(
-            hash,
-            key,
-            &[
-                &counter.to_be_bytes(),
-                label,
-                &[0],
-                context_u,
-                context_v,
-                &bits,
-            ],
-        ));
-        counter += 1;
-    }
-    stream.truncate(len);
-    stream
+    let bits = len
+        .checked_mul(8)
+        .and_then(|bits| u32::try_from(bits).ok())
+        .unwrap_or(u32::MAX)
+        .to_be_bytes();
+    (1u32..)
+        .flat_map(|counter| {
+            hmac(
+                hash,
+                key,
+                &[
+                    &counter.to_be_bytes(),
+                    label,
+                    &[0],
+                    context_u,
+                    context_v,
+                    &bits,
+                ],
+            )
+        })
+        .take(len)
+        .collect()
 }
 
 /// Checks that the index is our boot counter, defined as [`define_counter`]
 /// defines it, rather than an index someone else defined in its place.
 pub fn counter_is_genuine(response: &[u8]) -> Result<bool, u32> {
     let mut public = Vec::from(body(response)?.sized().ok_or(MALFORMED)?);
-    let Some(attributes) = public.get_mut(6..10) else {
+    let Some(attributes) = public.get_mut(6..).and_then(<[u8]>::first_chunk_mut) else {
         return Ok(false);
     };
-    let cleared =
-        u32::from_be_bytes([attributes[0], attributes[1], attributes[2], attributes[3]]) & !WRITTEN;
-    attributes.copy_from_slice(&cleared.to_be_bytes());
+    *attributes = (u32::from_be_bytes(*attributes) & !WRITTEN).to_be_bytes();
     Ok(public == counter_public())
 }
 
