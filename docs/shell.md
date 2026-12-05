@@ -260,14 +260,15 @@ owning service grants with some rights.
 On the machine, packages are objects of the shell, like everything else:
 `search pkg editor`, `ls pkg`, `install pkg nginx`, `update pkg --dry`,
 `update pkg`, `rm pkg nginx`, `rollback pkg base`. A short name
-([names](naming.md#capsules)) is looked up in every source the profile names;
-before anything is installed the shell shows the publisher, the identifier and
-the capabilities asked for, and several matches give a numbered list, the
-official source first. The base is the package `base`, and its new version
-applies at the next restart ([updates](updates.md)). There is no
-separate package tool: `adk` is the developer's tool on top of cargo
-([developing](developers.md)), and it runs on the developer's machine, not in
-the base.
+([names](naming.md#capsules)) is looked up in every source the profile names
+or the user added; before anything is installed the shell shows the publisher,
+the identifier and the capabilities asked for, and several matches give a
+numbered list, the official source first. `rm pkg nginx` removes the app and its data, after
+showing how much data that is; `rm pkg nginx data=keep` keeps the data. The
+base is the package `base`, and its new version applies at the next restart
+([updates](updates.md)). There is no separate package tool: `adk` is the
+developer's tool on top of cargo ([developing](developers.md)), and it runs on
+the developer's machine, not in the base.
 
 ## Scripts
 
