@@ -1,6 +1,10 @@
 use alloc::vec::Vec;
 
+use format::{InterruptEntry, PageEntry, command, device};
+
 use crate::iommu::{Error, Hardware};
+
+mod format;
 
 const DEVICE_TABLE: u32 = 0x00;
 const COMMAND_BUFFER: u32 = 0x08;
@@ -17,26 +21,8 @@ const COMMANDS_ON: u64 = 1 << 12;
 const ENTRIES_256: u64 = 8 << 56;
 const RING: u64 = 256 * 16;
 const DEVICE_PAGES: u32 = 512;
-const VALID: u64 = 1;
-const TRANSLATED: u64 = 1 << 1;
-const FOUR_LEVELS: u64 = 4 << 9;
-const READ_WRITE: u64 = 3 << 61;
-const PRESENT: u64 = 1;
-const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 const PAGE: u64 = 4096;
 const LIMIT: u64 = 1 << 48;
-const WAIT: u64 = 1 << 60 | 1;
-const INVALIDATE_DEVICE: u64 = 2 << 60;
-const INVALIDATE_PAGES: u64 = 3 << 60;
-const ALL_PAGES: u64 = 0x7fff_ffff_ffff_f000 | 0b11;
-const INVALIDATE_INTERRUPTS: u64 = 5 << 60;
-const PAGE_FAULT: u64 = 2;
-const INTERRUPT_FAULT: u64 = 1 << 51;
-const INTERRUPT_ADDRESSES: core::ops::Range<u64> = 0xfee0_0000..0xfef0_0000;
-const INTERRUPTS_CHECKED: u64 = 1;
-const INTERRUPTS_256: u64 = 8 << 1;
-const INTERRUPTS_REMAPPED: u64 = 2 << 60;
-const REMAP: u32 = 1;
 /// Polls before a unit counts as hung; fewer under Miri, where each is slow.
 const SPINS: u32 = if cfg!(miri) { 1_000 } else { 1_000_000 };
 
@@ -76,8 +62,8 @@ impl AmdIommu {
         let [commands, events, status] = frames;
         for page in 0..u64::from(DEVICE_PAGES) {
             let table = hardware.table(devices + page * PAGE);
-            for entry in table.chunks_exact_mut(4) {
-                entry[0] = VALID | TRANSLATED;
+            for entry in table.chunks_exact_mut(device::WORDS) {
+                entry[device::DMA] = device::BLOCKED;
             }
             hardware.flush(devices + page * PAGE);
         }
@@ -133,8 +119,8 @@ impl AmdIommu {
             self.submit(
                 hardware,
                 &[
-                    [INVALIDATE_DEVICE | u64::from(source), 0],
-                    [INVALIDATE_PAGES | u64::from(id) << 32, ALL_PAGES],
+                    command::invalidate_device(source),
+                    command::invalidate_pages(id),
                 ],
             )
         })
@@ -161,7 +147,7 @@ impl AmdIommu {
         if self.enabled || !Self::can_remap(destination) {
             return Err(Error::Unsupported);
         }
-        self.check_interrupts(hardware, INTERRUPTS_CHECKED);
+        self.check_interrupts(hardware, device::INTERRUPTS_BLOCKED);
         if let Err(error) = self.enable(hardware) {
             hardware.write(CONTROL, 0, true);
             self.enabled = false;
@@ -175,8 +161,8 @@ impl AmdIommu {
     fn check_interrupts(&self, hardware: &mut impl Hardware, control: u64) {
         for page in 0..u64::from(DEVICE_PAGES) {
             let table = hardware.table(self.devices + page * PAGE);
-            for entry in table.chunks_exact_mut(4) {
-                entry[2] = control;
+            for entry in table.chunks_exact_mut(device::WORDS) {
+                entry[device::INTERRUPTS] = control;
             }
             hardware.flush(self.devices + page * PAGE);
         }
@@ -189,32 +175,34 @@ impl AmdIommu {
         vector: u8,
         destination: u32,
     ) -> Result<(), Error> {
-        if !Self::can_remap(destination) {
+        let Some(destination) = u8::try_from(destination)
+            .ok()
+            .filter(|_| Self::can_remap(destination))
+        else {
             return Err(Error::Unsupported);
-        }
+        };
         let tables = self.interrupts.as_mut().ok_or(Error::Unsupported)?;
         let known = tables.iter().find(|&&(owner, _)| owner == source);
         let (table, fresh) = match known {
             Some(&(_, table)) => (table, false),
             None => (hardware.allocate().ok_or(Error::NoMemory)?, true),
         };
-        let entry = REMAP | destination << 8 | u32::from(vector) << 16;
+        let entry = InterruptEntry::new(vector, destination);
         let slot = &mut hardware.table(table)[usize::from(vector / 2)];
         let shift = u32::from(vector % 2) * 32;
-        *slot = *slot & !(0xffff_ffff << shift) | u64::from(entry) << shift;
+        *slot = *slot & !(0xffff_ffff << shift) | u64::from(entry.0) << shift;
         hardware.flush(table);
         if fresh {
             tables.push((source, table));
             let (frame, index) = self.entry(source);
-            hardware.table(frame)[index + 2] =
-                INTERRUPTS_CHECKED | INTERRUPTS_256 | table | INTERRUPTS_REMAPPED;
+            hardware.table(frame)[index + device::INTERRUPTS] = device::interrupts_remapped(table);
             hardware.flush(frame);
         }
         self.submit(
             hardware,
             &[
-                [INVALIDATE_DEVICE | u64::from(source), 0],
-                [INVALIDATE_INTERRUPTS | u64::from(source), 0],
+                command::invalidate_device(source),
+                command::invalidate_interrupts(source),
             ],
         )
     }
@@ -229,8 +217,8 @@ impl AmdIommu {
         self.point(hardware, source, id, table)
     }
 
-    /// Points `source`'s device table entry at `table`. IOTLB enable (I, bit 96) stays clear, so the
-    /// unit does not serve the device's ATS translation requests.
+    /// Points `source`'s device table entry at `table`, in domain `id`. The domain word is written
+    /// first, so the translation turns on with it; see [`device::DOMAIN`] for ATS.
     fn point(
         &mut self,
         hardware: &mut impl Hardware,
@@ -240,14 +228,14 @@ impl AmdIommu {
     ) -> Result<(), Error> {
         let (frame, index) = self.entry(source);
         let entry = hardware.table(frame);
-        entry[index + 1] = u64::from(id);
-        entry[index] = VALID | TRANSLATED | FOUR_LEVELS | table | READ_WRITE;
+        entry[index + device::DOMAIN] = device::domain(id);
+        entry[index + device::DMA] = device::translated(table);
         hardware.flush(frame);
         self.submit(
             hardware,
             &[
-                [INVALIDATE_DEVICE | u64::from(source), 0],
-                [INVALIDATE_PAGES | u64::from(id) << 32, ALL_PAGES],
+                command::invalidate_device(source),
+                command::invalidate_pages(id),
             ],
         )
     }
@@ -285,24 +273,21 @@ impl AmdIommu {
             let mut frame = table;
             for level in (1..4u64).rev() {
                 let index = (at >> (12 + 9 * level) & 0x1ff) as usize;
-                let entry = hardware.table(frame)[index];
-                frame = if entry & PRESENT == 0 {
+                let entry = PageEntry(hardware.table(frame)[index]);
+                frame = if entry.present() {
+                    entry.frame()
+                } else {
                     let child = hardware.allocate().ok_or(Error::NoMemory)?;
-                    hardware.table(frame)[index] = child | level << 9 | READ_WRITE | PRESENT;
+                    hardware.table(frame)[index] = PageEntry::table(child, level).0;
                     hardware.flush(frame);
                     child
-                } else {
-                    entry & ADDRESS
                 };
             }
             hardware.table(frame)[(at >> 12 & 0x1ff) as usize] =
-                (physical + page * PAGE) | READ_WRITE | PRESENT;
+                PageEntry::page(physical + page * PAGE).0;
             hardware.flush(frame);
         }
-        self.submit(
-            hardware,
-            &[[INVALIDATE_PAGES | u64::from(id) << 32, ALL_PAGES]],
-        )
+        self.submit(hardware, &[command::invalidate_pages(id)])
     }
 
     pub fn clear(&mut self, hardware: &mut impl Hardware, source: u16) -> Result<(), Error> {
@@ -331,13 +316,7 @@ impl AmdIommu {
                 hardware.load(self.events, index + 1),
             );
             self.event_head = (self.event_head + 16) % RING;
-            let interrupt = event & INTERRUPT_FAULT != 0 && INTERRUPT_ADDRESSES.contains(&address);
-            if event >> 60 == PAGE_FAULT && !interrupt && found.is_none() {
-                found = Some((
-                    u16::try_from(event & 0xffff).unwrap_or(0),
-                    address & ADDRESS,
-                ));
-            }
+            found = found.or(format::page_fault(event, address));
         }
         hardware.write(EVENT_HEAD, self.event_head, true);
         found
@@ -349,7 +328,7 @@ impl AmdIommu {
         }
         self.waits = self.waits.wrapping_add(1).max(1);
         let token = self.waits;
-        for &[low, high] in commands.iter().chain(&[[WAIT | self.status, token]]) {
+        for &[low, high] in commands.iter().chain(&[command::wait(self.status, token)]) {
             let index = (self.command_tail / 8) as usize;
             let ring = hardware.table(self.commands);
             ring[index] = low;
@@ -369,9 +348,9 @@ impl AmdIommu {
 
 fn release(hardware: &mut impl Hardware, frame: u64, level: u32) {
     if level > 0 {
-        let children = *hardware.table(frame);
-        for entry in children.iter().filter(|&&entry| entry & PRESENT != 0) {
-            release(hardware, entry & ADDRESS, level - 1);
+        let children = hardware.table(frame).map(PageEntry);
+        for entry in children.iter().filter(|entry| entry.present()) {
+            release(hardware, entry.frame(), level - 1);
         }
     }
     hardware.free(frame);
