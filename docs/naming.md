@@ -64,6 +64,9 @@ encrypted disk, `adkos-crypt`, whose key came from the TPM alone.
   offline; a store may also check the domain, as Flathub does with a file
   under `.well-known`.
 - `adkos.*` is reserved: only the adkos release keys sign it.
+- **Short name**: the unique name a source lists a capsule under, such as
+  `nginx`, used to find and install it. It is never part of the identity: an
+  installed capsule is updated by its identifier and key, never by its name.
 - **Version**: semver for people (`1.4.2`) and a `build` integer that only
   goes up, which the anti-rollback of [updates](updates.md) compares, as
   Android separates `versionName` from `versionCode`.
