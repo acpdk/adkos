@@ -51,7 +51,7 @@ fn every_crash_point_leaves_all_or_nothing() {
         }
         match step {
             Step::Copy(index) => slot[index] = true,
-            Step::Descriptor(index) => descriptor[index as usize] = true,
+            Step::Descriptor(index) => descriptor[index] = true,
             Step::Home(index) => home[index] = if epoch < crash || kani::any() { 1 } else { 2 },
             Step::Clear => cleared = true,
             Step::Flush => unreachable!(),

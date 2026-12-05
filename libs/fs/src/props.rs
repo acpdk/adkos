@@ -13,7 +13,7 @@ use std::{format, vec};
 
 use proptest::prelude::*;
 
-use super::{BLOCK, Device, Error, Fs, Kind, ORPHAN, ROOT, count, extent_at, long};
+use super::{BLOCK, BLOCK_BYTES, Device, Error, Fs, Kind, ORPHAN, ROOT, chain_extents, long};
 
 const BLOCKS: usize = 2048;
 const NAMES: [&str; 3] = ["a", "b", "c"];
@@ -86,7 +86,7 @@ impl Device for &mut Disk {
     }
 
     fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> bool {
-        self.writes += 1;
+        self.writes = self.writes.checked_add(1).unwrap();
         let block = usize::try_from(block).unwrap_or(usize::MAX);
         if self.down || block >= self.blocks.len() {
             return false;
@@ -100,7 +100,7 @@ impl Device for &mut Disk {
                 false
             }
             Some(left) => {
-                *left -= 1;
+                *left = left.checked_sub(1).unwrap();
                 self.cache.push((block, *data));
                 true
             }
@@ -112,7 +112,7 @@ impl Device for &mut Disk {
     }
 
     fn flush(&mut self) -> bool {
-        self.writes += 1;
+        self.writes = self.writes.checked_add(1).unwrap();
         if self.down {
             return false;
         }
@@ -121,7 +121,7 @@ impl Device for &mut Disk {
                 self.lose_power();
                 return false;
             }
-            Some(left) => *left -= 1,
+            Some(left) => *left = left.checked_sub(1).unwrap(),
             None => {}
         }
         for (block, data) in core::mem::take(&mut self.cache) {
@@ -185,7 +185,7 @@ fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         3 => (path(), kind).prop_map(|(path, kind)| Op::Create(path, kind)),
         3 => (path(), data()).prop_map(|(path, data)| Op::Set(path, data)),
-        2 => (path(), 0..4 * BLOCK as u64, data())
+        2 => (path(), 0..4 * BLOCK_BYTES, data())
             .prop_map(|(path, offset, data)| Op::WriteAt(path, offset, data)),
         2 => path().prop_map(Op::Remove),
         2 => (path(), path()).prop_map(|(from, to)| Op::Rename(from, to)),
@@ -315,10 +315,11 @@ fn write_at(contents: &mut Vec<u8>, offset: u64, data: &[u8]) {
         return;
     }
     let offset = usize::try_from(offset).unwrap();
-    if contents.len() < offset + data.len() {
-        contents.resize(offset + data.len(), 0);
+    let end = offset.checked_add(data.len()).unwrap();
+    if contents.len() < end {
+        contents.resize(end, 0);
     }
-    contents[offset..offset + data.len()].copy_from_slice(data);
+    contents[offset..end].copy_from_slice(data);
 }
 
 /// What `op` may leave if it fails partway, by power loss or a full volume:
@@ -378,7 +379,7 @@ impl<D: Device> Fs<D> {
     fn check(&mut self) {
         let mut owned = BTreeSet::new();
         let mut claim = |start: u64, len: u64| {
-            for block in start..start + len {
+            for block in start..start.checked_add(len).unwrap() {
                 assert!(owned.insert(block), "block {block} is claimed twice");
             }
         };
@@ -396,11 +397,10 @@ impl<D: Device> Fs<D> {
             while chain != 0 {
                 claim(chain, 1);
                 let data = self.chain(chain).unwrap();
-                for at in 0..count(&data) {
-                    let extent = extent_at(&data, at);
+                for extent in chain_extents(&data) {
                     claim(extent.start, u64::from(extent.len));
                 }
-                chain = long(&data, 0);
+                chain = long::<0, _>(&data);
             }
         }
         for block in 0..self.blocks {
@@ -487,9 +487,9 @@ proptest! {
         let total = formatted(sealed).writes;
         let mut disk = blank(sealed);
         disk.writes_left = Some(if near_the_end {
-            total - 1 - cut.index(3)
+            total.checked_sub(1).and_then(|last| last.checked_sub(cut.index(3))).unwrap()
         } else {
-            cut.index(total + 1)
+            cut.index(total.checked_add(1).unwrap())
         });
         disk.lands = lands;
         drop(format(&mut disk));
@@ -560,7 +560,7 @@ proptest! {
             let _ = run(&mut fs, op);
         }
         drop(fs);
-        disk.writes_left = Some(cut.index(dry.writes - disk.writes + 1));
+        disk.writes_left = Some(cut.index(dry.writes.checked_sub(disk.writes).unwrap().checked_add(1).unwrap()));
         disk.torn = torn;
         disk.lands = lands;
         let mut tree = Tree::new();
@@ -590,7 +590,7 @@ proptest! {
         let mut dry = disk.clone();
         dry.writes = 0;
         drop(mount(&mut dry).unwrap());
-        disk.writes_left = Some(recovery_cut.index(dry.writes + 1));
+        disk.writes_left = Some(recovery_cut.index(dry.writes.checked_add(1).unwrap()));
         disk.lands = recovery_lands;
         disk.torn = 0;
         drop(mount(&mut disk));
