@@ -90,7 +90,9 @@ The minimums, because the security model rests on each of them:
 - **A TPM 2.0**, discrete or in firmware, for sealed keys and measured boot.
 - **Current CPU microcode.** A CPU whose microcode leaves the kernel open to
   transient execution attacks runs no program until it is updated, or until
-  its hypervisor exposes the branch controls.
+  its hypervisor exposes the branch controls; a few CPUs that no microcode
+  fixes, listed in [Known debt](debt.md#known-debt), run none until stable
+  Rust has retpolines and return thunks.
 
 Order: `x86_64` first; then `aarch64`, starting with SystemReady machines; then
 `riscv64` (roadmap item 26). Systems on a chip without a standard description
@@ -99,10 +101,9 @@ minimums, such as the Raspberry Pi 4 and 5 (no SMMU and no TPM), are outside
 the base for now.
 
 On a machine without an IOMMU the base runs, but no driver gets DMA, so its
-disks, network and USB do not work. There is no mode below the minimums: a
-machine without a TPM still runs today and its disk opens with its password
-alone, an entry of [Known debt](debt.md#known-debt), and roadmap item 11
-refuses it.
+disks, network and USB do not work. A machine without a TPM still runs today
+and its disk opens with its password alone, an entry of
+[Known debt](debt.md#known-debt), until roadmap item 11 refuses it.
 
 ## Lessons from history
 
