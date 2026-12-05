@@ -72,7 +72,8 @@ pub fn answer<'a, D: Device>(
         Request::List(list) => {
             self::list(fs, path, list.start, listed).map(|more| Reply::List(listed, more))
         }
-        Request::Get(get) => read(fs, path, get.offset, data).map(|len| Reply::Get(&data[..len])),
+        Request::Get(get) => read(fs, path, get.offset, data)
+            .and_then(|len| data.get(..len).map(Reply::Get).ok_or(Error::Corrupt)),
         Request::New(_) => fs.create(path, Kind::File).map(|_| Reply::Done),
         Request::NewDirectory(_) => fs.create(path, Kind::Directory).map(|_| Reply::Done),
         Request::Set(set) => set_file(fs, path, set.data.0).map(|()| Reply::Done),
@@ -134,7 +135,7 @@ fn list<D: Device>(
         if seen >= start && listed.len() < file::MAX_ENTRIES {
             listed.push((String::from(entry.name), kind(entry.kind), entry.size));
         }
-        seen += 1;
+        seen = seen.saturating_add(1);
     })?;
     Ok(seen > start.saturating_add(listed.len()))
 }
@@ -170,10 +171,13 @@ fn copy<D: Device>(
     let mut offset = 0;
     while offset < size {
         let read = fs.read(inode, offset, chunk)?;
-        if read == 0 || !lent.write(into, offset, &chunk[..read]) {
+        let written = chunk
+            .get(..read)
+            .is_some_and(|bytes| lent.write(into, offset, bytes));
+        if read == 0 || !written {
             break;
         }
-        offset += read as u64;
+        offset = offset.saturating_add(read as u64);
     }
     Ok(size)
 }

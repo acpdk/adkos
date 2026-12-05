@@ -26,8 +26,11 @@ impl Disk for Memory {
         if self.1 {
             return Err(Error::BadCall);
         }
-        let at = usize::try_from(sector).unwrap() * block::SECTOR;
-        let stored = &mut self.0[at..at + data.len()];
+        let at = usize::try_from(sector)
+            .unwrap()
+            .checked_mul(block::SECTOR)
+            .unwrap();
+        let stored = &mut self.0[at..][..data.len()];
         if write {
             stored.copy_from_slice(data);
         } else {
@@ -47,14 +50,14 @@ impl Page for Lent {
     fn read_bytes(&self, offset: usize, out: &mut [u8]) -> usize {
         let page = self.0.borrow();
         let len = out.len().min(page.len().saturating_sub(offset));
-        out[..len].copy_from_slice(&page[offset..offset + len]);
+        out[..len].copy_from_slice(&page[offset..][..len]);
         len
     }
 
     fn write_bytes(&self, offset: usize, bytes: &[u8]) -> usize {
         let mut page = self.0.borrow_mut();
         let len = bytes.len().min(page.len().saturating_sub(offset));
-        page[offset..offset + len].copy_from_slice(&bytes[..len]);
+        page[offset..][..len].copy_from_slice(&bytes[..len]);
         len
     }
 }
@@ -177,9 +180,9 @@ struct Window(Vec<u8>);
 impl LentMemory for Window {
     fn write(&mut self, into: u64, offset: u64, bytes: &[u8]) -> bool {
         let at = usize::try_from(offset).unwrap();
-        let fits = into == 1 && at + bytes.len() <= self.0.len();
+        let fits = into == 1 && bytes.len() <= self.0.len().saturating_sub(at);
         if fits {
-            self.0[at..at + bytes.len()].copy_from_slice(bytes);
+            self.0[at..][..bytes.len()].copy_from_slice(bytes);
         }
         fits
     }

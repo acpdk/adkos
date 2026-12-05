@@ -73,7 +73,7 @@ pub fn handle<'r>(
             let (read, sent) = stack.read(owner, call.id, &mut data[..], out);
             *frame = sent;
             let len = read.map_err(|_| Failure::Closed)?;
-            Ok(Outcome::Data(&data[..len]))
+            data.get(..len).map(Outcome::Data).ok_or(Failure::Closed)
         }
         Request::Write(call) => {
             let (written, sent) = stack.write(owner, call.id, call.data.0, out);
@@ -91,9 +91,9 @@ pub fn handle<'r>(
         }
         Request::ReceiveFrom(call) => {
             let got = stack.receive_from(owner, call.port, &mut data[..DATAGRAM]);
-            Ok(Outcome::Datagram(
-                got.map(|(address, port, len)| (address, port, &data[..len])),
-            ))
+            Ok(Outcome::Datagram(got.and_then(|(address, port, len)| {
+                Some((address, port, data.get(..len)?))
+            })))
         }
         Request::SendTo(call) => {
             let target = (call.address.to_le_bytes(), call.remote);

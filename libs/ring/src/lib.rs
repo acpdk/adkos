@@ -10,7 +10,6 @@
 //! same ring fail (they never wait). Producers that do not trust each other
 //! get a ring each. Every word may be written by a hostile peer, so each
 //! value read is bounds checked before use.
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use core::sync::atomic::{AtomicU32, Ordering};
 

@@ -30,8 +30,9 @@ impl<'a> Source<'a> {
 
     pub fn u64(&mut self) -> u64 {
         let mut word = [0; 8];
-        let taken = self.take(8);
-        word[..taken.len()].copy_from_slice(taken);
+        for (to, from) in word.iter_mut().zip(self.take(8)) {
+            *to = *from;
+        }
         u64::from_le_bytes(word)
     }
 
@@ -68,7 +69,10 @@ impl<'a> Source<'a> {
         let bytes = self.bytes(max);
         match core::str::from_utf8(bytes) {
             Ok(text) => text,
-            Err(error) => core::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap_or_default(),
+            Err(error) => bytes
+                .get(..error.valid_up_to())
+                .and_then(|valid| core::str::from_utf8(valid).ok())
+                .unwrap_or_default(),
         }
     }
 }
@@ -84,7 +88,9 @@ macro_rules! numbers {
             fn arbitrary(source: &mut Source<'_>, _level: u32) -> Self {
                 let bytes = source.u64().to_le_bytes();
                 let mut value = [0; size_of::<$type>()];
-                value.copy_from_slice(&bytes[..size_of::<$type>()]);
+                for (to, from) in value.iter_mut().zip(bytes) {
+                    *to = from;
+                }
                 Self::from_le_bytes(value)
             }
         }
