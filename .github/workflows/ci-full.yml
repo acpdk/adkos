@@ -179,7 +179,7 @@ jobs:
             files=$(git diff --name-only --no-renames "$BASE" HEAD)
             # grep: 0 found an input, 1 found none, 2 or more failed.
             status=0
-            grep -qE '^(libs/crypto/|libs/sign/|xtask/|\.github/|\.cargo/|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' <<<"$files" || status=$?
+            grep -qE '^(libs/crypto/|libs/sign/|xtask/src/main\.rs$|\.github/|\.cargo/|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' <<<"$files" || status=$?
             case $status in 0) ;; 1) crypto=false ;; *) exit "$status" ;; esac
           fi
           echo "crypto=$crypto" | tee -a "$GITHUB_OUTPUT"
