@@ -209,14 +209,32 @@ fn hmac_takes_the_same_time_for_every_key() {
     });
 }
 
+/// Seals 64 bytes under a key whose cipher half is `cipher` and whose MAC half is `mac`.
+fn seal_with(cipher: &[u8; 32], mac: &[u8; 32]) {
+    let mut key = [0; 64];
+    key[..32].copy_from_slice(cipher);
+    key[32..].copy_from_slice(mac);
+    let mut data = [0; 64];
+    black_box(adkos_crypto::seal(&key, &[0; 16], &mut data));
+}
+
+/// The cipher half and the MAC half of a sealing key are checked apart, so a failure names the half
+/// that leaks: the cipher half changes the encrypted data that the MAC then reads.
 #[test]
 #[ignore = "needs a release build; run by cargo xtask timing"]
-fn sealing_takes_the_same_time_for_every_key() {
-    assert_constant("seal", |seed| {
-        t_of(seed, scattered::<64>(), |key| {
-            let mut data = [0; 64];
-            black_box(adkos_crypto::seal(key, &[0; 16], &mut data));
-        })
+fn sealing_takes_the_same_time_for_every_cipher_key() {
+    let mac = scattered::<32>();
+    assert_constant("seal cipher key", |seed| {
+        t_of(seed, scattered::<32>(), |cipher| seal_with(cipher, &mac))
+    });
+}
+
+#[test]
+#[ignore = "needs a release build; run by cargo xtask timing"]
+fn sealing_takes_the_same_time_for_every_mac_key() {
+    let cipher = scattered::<32>();
+    assert_constant("seal mac key", |seed| {
+        t_of(seed, scattered::<32>(), |mac| seal_with(&cipher, mac))
     });
 }
 
