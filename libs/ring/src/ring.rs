@@ -1,5 +1,5 @@
-// The ring itself. `lib.rs` picks the atomics; the Loom crate (loom/)
-// includes this same file with Loom's atomics to explore interleavings.
+//! The ring itself. `lib.rs` picks the atomics; the Loom crate (loom/)
+//! includes this same file with Loom's atomics to explore interleavings.
 
 use super::{AtomicU32, Ordering};
 
@@ -37,22 +37,13 @@ impl<'a> Ring<'a> {
         self.data.len().saturating_sub(1).saturating_mul(4)
     }
 
-    /// The word at `position`, wrapped into `data`, whose length is a power
-    /// of two, so it is always there.
-    fn word(&self, position: u32) -> Option<&AtomicU32> {
-        self.data
-            .get(position as usize & self.data.len().wrapping_sub(1))
-    }
-
-    fn load(&self, position: u32) -> u32 {
-        self.word(position)
-            .map_or(0, |word| word.load(Ordering::Relaxed))
-    }
-
-    fn store(&self, position: u32, value: u32) {
-        if let Some(word) = self.word(position) {
-            word.store(value, Ordering::Relaxed);
-        }
+    /// The word at `position`, wrapped into `data`.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`data` has a power-of-two length, so the mask keeps the index inside"
+    )]
+    fn word(&self, position: u32) -> &AtomicU32 {
+        &self.data[position as usize & self.data.len().wrapping_sub(1)]
     }
 
     fn used(&self, head: u32, tail: u32) -> Option<u32> {
@@ -93,9 +84,10 @@ impl<'a> Ring<'a> {
             for (to, from) in word.iter_mut().zip(chunk) {
                 *to = *from;
             }
-            self.store(head.wrapping_add(step), u32::from_le_bytes(word));
+            self.word(head.wrapping_add(step))
+                .store(u32::from_le_bytes(word), Ordering::Relaxed);
         }
-        self.store(head, length);
+        self.word(head).store(length, Ordering::Relaxed);
         self.head.store(head.wrapping_add(need), Ordering::Release);
         true
     }
@@ -106,14 +98,18 @@ impl<'a> Ring<'a> {
         let tail = self.tail.load(Ordering::Relaxed);
         let head = self.head.load(Ordering::Acquire);
         let used = self.used(head, tail).filter(|&used| used > 0)?;
-        let length = self.load(tail);
+        let length = self.word(tail).load(Ordering::Relaxed);
         let need = length.div_ceil(4).saturating_add(1);
         let length = usize::try_from(length).ok()?;
         if need > used {
             return None;
         }
-        for (step, chunk) in (1..).zip(out.get_mut(..length)?.chunks_mut(4)) {
-            let word = self.load(tail.wrapping_add(step)).to_le_bytes();
+        let out = out.get_mut(..length)?;
+        for (step, chunk) in (1..).zip(out.chunks_mut(4)) {
+            let word = self
+                .word(tail.wrapping_add(step))
+                .load(Ordering::Relaxed)
+                .to_le_bytes();
             for (to, from) in chunk.iter_mut().zip(word) {
                 *to = from;
             }

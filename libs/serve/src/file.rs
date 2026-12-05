@@ -171,10 +171,8 @@ fn copy<D: Device>(
     let mut offset = 0;
     while offset < size {
         let read = fs.read(inode, offset, chunk)?;
-        let written = chunk
-            .get(..read)
-            .is_some_and(|bytes| lent.write(into, offset, bytes));
-        if read == 0 || !written {
+        let bytes = chunk.get(..read).unwrap_or_default();
+        if bytes.is_empty() || !lent.write(into, offset, bytes) {
             break;
         }
         offset = offset.saturating_add(read as u64);

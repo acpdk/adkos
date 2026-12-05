@@ -327,13 +327,13 @@ impl<'a> Encoder<'a> {
         self.put(data)
     }
 
-    /// A handle, written as its index in the handles of the message.
+    /// A handle, written as its index in the handles of the message. The
+    /// index goes first, so a handle whose index does not fit is not taken.
     pub fn handle(&mut self, handle: u64) -> Result<(), Error> {
         let index = self.count;
         if index >= MAX_HANDLES || index >= self.handles.len() {
             return Err(Error::TooManyHandles);
         }
-        // The index first: if it does not fit, the handle is not taken.
         self.u32(u32::try_from(index).map_err(|_| Error::TooManyHandles)?)?;
         let slot = self.handles.get_mut(index).ok_or(Error::TooManyHandles)?;
         *slot = handle;
