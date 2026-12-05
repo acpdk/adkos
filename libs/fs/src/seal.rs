@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 
 use adkos_crypto::blake2b;
 
-use super::{BLOCK, Device, Error, Fs, Result, long};
+use super::{BLOCK, Device, Error, Fs, Result, field, long};
 
 pub(crate) const TAG: usize = 16;
 const PER_NODE: usize = BLOCK / TAG;
@@ -59,7 +59,7 @@ impl Seal {
         let (mut at, mut nodes) = (start, blocks.div_ceil(ARITY).max(1));
         loop {
             levels.push((at, nodes));
-            at += nodes;
+            at = at.saturating_add(nodes);
             if nodes == 1 {
                 break;
             }
@@ -86,7 +86,7 @@ impl Seal {
     pub(crate) fn path(&self, block: u64) -> impl Iterator<Item = u64> + '_ {
         let mut index = block / ARITY;
         self.levels.iter().map(move |&(at, _)| {
-            let node = at + index;
+            let node = at.saturating_add(index);
             index /= ARITY;
             node
         })
@@ -119,11 +119,11 @@ impl Seal {
     }
 
     pub(crate) fn generation(first: &[u8; BLOCK]) -> u64 {
-        long(first, GENERATION_AT)
+        long::<GENERATION_AT, _>(first)
     }
 
     pub(crate) fn epoch(&self) -> u64 {
-        long(&self.first, EPOCH_AT)
+        long::<EPOCH_AT, _>(&self.first)
     }
 
     fn remember(&mut self, node: u64, data: &[u8; BLOCK]) {
@@ -151,9 +151,21 @@ fn digest<'a>(blocks: impl Iterator<Item = (u64, &'a [u8; BLOCK])>) -> [u8; TAG]
     out
 }
 
-fn slot(index: u64) -> core::ops::Range<usize> {
-    let at = usize::try_from(index % ARITY).unwrap_or(0) * TAG;
-    at..at + TAG
+/// The tag of `index` in its node.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the remainder is below ARITY, the tags a node holds"
+)]
+fn slot(node: &[u8; BLOCK], index: u64) -> [u8; TAG] {
+    node.as_chunks().0[(index % ARITY) as usize]
+}
+
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the remainder is below ARITY, the tags a node holds"
+)]
+fn slot_mut(node: &mut [u8; BLOCK], index: u64) -> &mut [u8; TAG] {
+    &mut node.as_chunks_mut().0[(index % ARITY) as usize]
 }
 
 impl<D: Device> Fs<D> {
@@ -164,8 +176,8 @@ impl<D: Device> Fs<D> {
     /// The first block of the tree, right after the inode table.
     pub(crate) fn tree_start(&self) -> u64 {
         self.bitmap_start()
-            + self.bitmap_blocks()
-            + u64::from(self.inodes / super::INODES_PER_BLOCK)
+            .saturating_add(self.bitmap_blocks())
+            .saturating_add(u64::from(self.inodes / super::INODES_PER_BLOCK))
     }
 
     fn tree_blocks(&self) -> u64 {
@@ -173,7 +185,7 @@ impl<D: Device> Fs<D> {
     }
 
     pub(crate) fn tree_end(&self) -> u64 {
-        self.tree_start() + self.tree_blocks()
+        self.tree_start().saturating_add(self.tree_blocks())
     }
 
     /// Whether a tag guards `block`: the bitmap, the inodes and the data.
@@ -187,7 +199,7 @@ impl<D: Device> Fs<D> {
     /// written reads as zeros.
     pub(crate) fn verify(&mut self, block: u64, data: &mut [u8; BLOCK]) -> Result<()> {
         let leaf = self.tree_node(0, block / ARITY)?;
-        let expected: [u8; TAG] = leaf[slot(block)].try_into().map_err(|_| Error::Corrupt)?;
+        let expected = slot(&leaf, block);
         let Some(seal) = &self.seal else {
             return Ok(());
         };
@@ -209,19 +221,15 @@ impl<D: Device> Fs<D> {
         if index >= nodes {
             return Err(Error::Corrupt);
         }
-        let at = start + index;
+        let at = start.saturating_add(index);
         if let Some(found) = seal.verified.get(&at) {
             return Ok(*found);
         }
-        let top = level + 1 == seal.levels.len();
-        let expected: [u8; TAG] = if top {
-            seal.first[ROOT_AT..ROOT_AT + TAG]
-                .try_into()
-                .map_err(|_| Error::Corrupt)?
+        let above = level.saturating_add(1);
+        let expected = if above == seal.levels.len() {
+            field::<ROOT_AT, TAG, _>(&seal.first)
         } else {
-            self.tree_node(level + 1, index / ARITY)?[slot(index)]
-                .try_into()
-                .map_err(|_| Error::Corrupt)?
+            slot(&self.tree_node(above, index / ARITY)?, index)
         };
         let mut data = [0; BLOCK];
         if expected != ZERO {
@@ -251,7 +259,7 @@ impl<D: Device> Fs<D> {
         } else {
             Vec::new()
         };
-        if used + 1 + path.len() > capacity {
+        if used.saturating_add(1).saturating_add(path.len()) > capacity {
             return false;
         }
         seal.dirty.extend(path);
@@ -260,21 +268,24 @@ impl<D: Device> Fs<D> {
 
     /// Blocks the transaction will write, counting the tree and superblock.
     pub(crate) fn journaled_blocks(&self) -> usize {
-        self.pending.len()
-            + self.seal.as_ref().map_or(0, |seal| {
-                seal.dirty.len() + usize::from(!self.pending.contains_key(&0))
-            })
+        self.pending
+            .len()
+            .saturating_add(self.seal.as_ref().map_or(0, |seal| {
+                seal.dirty
+                    .len()
+                    .saturating_add(usize::from(!self.pending.contains_key(&0)))
+            }))
     }
 
     /// Whether a sealed transaction has room for its metadata twice over, so every
     /// step, the cleanup of orphans included, can make progress.
     pub(crate) fn journal_fits_tree(&self) -> bool {
-        !self.sealed() || self.capacity() >= 2 * self.reserve()
+        !self.sealed() || self.capacity() >= self.reserve().saturating_mul(2)
     }
 
     /// Room kept for metadata blocks, each with its path through the tree.
     pub(crate) fn reserve(&self) -> usize {
-        super::RESERVE * (1 + self.seal.as_ref().map_or(0, Seal::depth))
+        super::RESERVE.saturating_mul(self.seal.as_ref().map_or(0, Seal::depth).saturating_add(1))
     }
 
     /// Data blocks one transaction can take after the metadata it needs.
@@ -283,8 +294,8 @@ impl<D: Device> Fs<D> {
         match &self.seal {
             None => room,
             Some(seal) => {
-                let room = room.saturating_sub(2 * seal.depth() + 1);
-                (room * PER_NODE / (PER_NODE + 1)).saturating_sub(1)
+                let room = room.saturating_sub(seal.depth().saturating_mul(2).saturating_add(1));
+                (room.saturating_mul(PER_NODE) / (PER_NODE + 1)).saturating_sub(1)
             }
         }
     }
@@ -303,9 +314,7 @@ impl<D: Device> Fs<D> {
             .map(|block| (block, block))
             .collect();
         let seal = self.seal.as_ref().ok_or(Error::Corrupt)?;
-        let mut root: [u8; TAG] = seal.first[ROOT_AT..ROOT_AT + TAG]
-            .try_into()
-            .map_err(|_| Error::Corrupt)?;
+        let mut root = field::<ROOT_AT, TAG, _>(&seal.first);
         let starts: Vec<u64> = seal.levels.iter().map(|&(start, _)| start).collect();
         let mut changed: BTreeMap<u64, [u8; BLOCK]> = BTreeMap::new();
         for (level, &start) in starts.iter().enumerate() {
@@ -324,16 +333,19 @@ impl<D: Device> Fs<D> {
                     vacant.insert(self.tree_node(level, node)?);
                 }
                 if let Some(content) = nodes.get_mut(&node) {
-                    content[slot(index)].copy_from_slice(&tag);
+                    *slot_mut(content, index) = tag;
                 }
             }
-            below = nodes.keys().map(|&node| (node, start + node)).collect();
+            below = nodes
+                .keys()
+                .map(|&node| (node, start.saturating_add(node)))
+                .collect();
             changed.extend(
                 nodes
                     .into_iter()
-                    .map(|(node, content)| (start + node, content)),
+                    .map(|(node, content)| (start.saturating_add(node), content)),
             );
-            if level + 1 == starts.len() {
+            if level.saturating_add(1) == starts.len() {
                 let data = changed.get(&start).ok_or(Error::Corrupt)?;
                 root = self.seal.as_ref().ok_or(Error::Corrupt)?.tag(start, data);
             }
@@ -389,7 +401,7 @@ impl<D: Device> Fs<D> {
         let Some(seal) = &self.seal else {
             return true;
         };
-        let ordered = blocks.windows(2).all(|pair| pair[0].0 < pair[1].0);
+        let ordered = blocks.is_sorted_by(|before, after| before.0 < after.0);
         let Some((0, first)) = blocks.first().filter(|_| ordered) else {
             return false;
         };
