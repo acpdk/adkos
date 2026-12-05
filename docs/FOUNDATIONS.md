@@ -32,9 +32,10 @@ The base has three aims, with the same weight:
    privacy without being an expert. A person's data belongs to them alone:
    it is encrypted under their own password, and nobody else reads it, not
    other users and not the owner or administrator of the machine. The base
-   sends no telemetry, makes no connection that nobody asked for beyond
-   joining the local network (DHCP), and depends on no company's service;
-   none of this needs a setting. Where the code does not keep this yet, the
+   sends no telemetry and makes no connection that nobody asked for, beyond
+   joining the local network (DHCP and ARP) and fetching signed updates from
+   mirrors anyone can run; it depends on no company's service, and none of
+   this needs a setting. Where the code does not keep this yet, the
    gap is a row of [Known debt](debt.md#known-debt) with its stage.
 
 **Design for the finished base.** Every decision is taken for the base as it
@@ -51,7 +52,7 @@ what works and where they fall short.
 ## Goals
 
 1. **Security**: memory safety by construction, least privilege by default, a small audited trusted core.
-2. **Privacy**: each person's data readable only by them, no telemetry, no unrequested connections and no dependence on any company, with nothing to configure.
+2. **Privacy**: each person's data readable only by them, no telemetry, no connections nobody asked for beyond the local network and signed updates, and no dependence on any company, with nothing to configure.
 3. **Ease of building on top**: stable IDL and ABI, the `adk` tool, a clear API, documentation and examples, ranked with security.
 4. **Robustness**: a solid base before new features; no known fragility is carried forward.
 5. **Efficiency**: no unnecessary copies or context switches on hot paths; measurable performance budgets.
