@@ -1582,6 +1582,7 @@ pub mod account {
             Failure::Unavailable => "unavailable",
             Failure::WeakPassword => "weak password, use eight characters with letters and digits",
             Failure::TpmChanged => "tpm changed, type the recovery code",
+            Failure::NotOwner => "only the owner, with the disk password or recovery code",
             _ => "unknown failure",
         }
     }
