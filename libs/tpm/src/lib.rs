@@ -166,15 +166,14 @@ impl Command {
             &session.key,
             &[cp_hash, nonce, &session.nonce, &[ENCRYPT]],
         );
-        let size = [4, 2, nonce.len(), 1, 2, proof.len()]
-            .into_iter()
-            .try_fold(0, usize::checked_add)
-            .and_then(|size| u32::try_from(size).ok());
-        self.u32(size.unwrap_or(0))
+        let auth = Self(Vec::new())
             .u32(session.handle)
             .sized(nonce)
             .u8(ENCRYPT)
             .sized(&proof)
+            .0;
+        self.u32(u32::try_from(auth.len()).unwrap_or(0))
+            .bytes(&auth)
     }
 
     #[expect(
@@ -189,17 +188,12 @@ impl Command {
 }
 
 fn selection(hash: Hash) -> [u8; 10] {
-    let bitmap: [u8; 3] = core::array::from_fn(|byte| {
-        [MEASURED, PCR]
-            .into_iter()
-            .filter(|pcr| *pcr as usize / 8 == byte)
-            .fold(0, |bits, pcr| bits | 1 << (pcr % 8))
-    });
+    let bitmap = (1u32 << MEASURED | 1u32 << PCR).to_le_bytes();
     let mut bytes = [0; 10];
     bytes[..4].copy_from_slice(&1u32.to_be_bytes());
     bytes[4..6].copy_from_slice(&hash.id().to_be_bytes());
     bytes[6] = 3;
-    bytes[7..].copy_from_slice(&bitmap);
+    bytes[7..].copy_from_slice(&bitmap[..3]);
     bytes
 }
 
