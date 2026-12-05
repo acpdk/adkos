@@ -47,10 +47,15 @@ protocol account = 8 @since(0) {
         /// The TPM no longer releases the disk's secret: only the recovery
         /// code opens it.
         tpm_changed = 19,
+        /// Only the machine's owner, with the disk password or the disk
+        /// recovery code, does this; a disk without encryption has no owner.
+        not_owner = 20,
     }
 
     /// Creates an account and unlocks it; answers its recovery code, shown once.
-    @0 create(name: string<MAX_NAME>, password: string<MAX_SECRET>)
+    /// `proof` is the disk password or the disk recovery code: only the
+    /// machine's owner adds accounts, and never on a disk without encryption.
+    @0 create(name: string<MAX_NAME>, password: string<MAX_SECRET>, proof: string<MAX_SECRET>)
         -> (recovery: string<MAX_CODE>) ! Failure;
     @1 unlock(name: string<MAX_NAME>, password: string<MAX_SECRET>) -> () ! Failure;
     @2 lock(name: string<MAX_NAME>) -> () ! Failure;
@@ -62,8 +67,10 @@ protocol account = 8 @since(0) {
         -> (sealed: u32) ! Failure;
     @7 password(name: string<MAX_NAME>, old: string<MAX_SECRET>, new: string<MAX_SECRET>)
         -> () ! Failure;
-    /// Removes an account and everything it holds.
-    @8 remove(name: string<MAX_NAME>) -> () ! Failure;
+    /// Removes an account and everything it holds. `proof` is the account's
+    /// own password, or the disk password or the disk recovery code; on a disk
+    /// without encryption only the account's own password.
+    @8 remove(name: string<MAX_NAME>, proof: string<MAX_SECRET>) -> () ! Failure;
     @9 erase(name: string<MAX_NAME>, item: string<MAX_NAME>) -> () ! Failure;
     /// Like `set`, but readable after the first unlock since boot.
     @10 keep(name: string<MAX_NAME>, item: string<MAX_NAME>, text: string<MAX_ITEM>)

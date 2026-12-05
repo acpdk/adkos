@@ -513,10 +513,11 @@ impl Files {
 }
 
 /// What the encrypted disk waits for; `New` and `Locked` keep the request
-/// of `files` until the shell gives a disk secret.
+/// of `files` until the shell gives a disk secret, and `Open` keeps the
+/// volume header, whose slots prove the machine's owner.
 enum Disk {
     None,
-    Open,
+    Open(Vec<u8>),
     New(wire::Header),
     Locked(Locked),
     Failed,
@@ -662,7 +663,7 @@ impl Service {
     fn disk_state(&self) -> account::Disk {
         match self.disk {
             Disk::None => account::Disk::None,
-            Disk::Open => account::Disk::Open,
+            Disk::Open(_) => account::Disk::Open,
             Disk::New(_) => account::Disk::New,
             Disk::Locked(_) => account::Disk::Locked,
             Disk::Failed => account::Disk::Failed,
@@ -703,7 +704,7 @@ impl Service {
             return self.fail(failure);
         }
         let machine = self.mounted(&built.sealed, Ok(built.machine));
-        self.finish(Disk::Open, machine);
+        self.finish(Disk::Open(built.header), machine);
         let account = match (server, machine) {
             (false, Ok(machine)) => match self.create(name, password, &machine) {
                 Ok(Answer::Recovery(code)) => code,
@@ -787,8 +788,8 @@ impl Service {
                 return Err("bad request");
             }
         };
-        let (failures, last) = self.disk_attempts;
-        if clock() < last.saturating_add(delay(failures)) {
+        let (failures, _) = self.disk_attempts;
+        if waiting(self.disk_attempts) {
             self.disk = Disk::Locked(locked);
             return Err("too many attempts, wait");
         }
@@ -835,7 +836,7 @@ impl Service {
         }
         let sealed = slots::unpack(&locked.header).map_or(&[][..], |(sealed, _)| sealed);
         let machine = self.mounted(sealed, locked.machine);
-        self.finish(Disk::Open, machine);
+        self.finish(Disk::Open(locked.header.clone()), machine);
         Ok(Answer::Done)
     }
 
@@ -904,7 +905,7 @@ impl Service {
             .iter()
             .find(|entry| entry.0 == name)
             .map_or(0, |entry| entry.1);
-        if clock() < last.saturating_add(delay(failures)) {
+        if waiting((failures, last)) {
             return Err("too many attempts, wait");
         }
         let record = self.files.read(&alloc::format!("{ROOT}/{name}/{record}"))?;
@@ -1040,6 +1041,49 @@ impl Service {
         Ok(Answer::Recovery(String::from(code)))
     }
 
+    /// Checks that `typed` is the disk password or the disk recovery code (see
+    /// `proves_owner`); a server's own secret is not enough. A disk without
+    /// encryption has no slots, so nobody proves ownership of it. Wrong
+    /// attempts are delayed as at the disk prompt.
+    fn prove_owner(&mut self, typed: &str, machine: &[u8]) -> Result<(), Failure> {
+        let Disk::Open(header) = &self.disk else {
+            return Err("not owner");
+        };
+        if waiting(self.disk_attempts) {
+            return Err("too many attempts, wait");
+        }
+        let (sealed, slots) = slots::unpack(header).ok_or("tampered")?;
+        let machine = (!sealed.is_empty()).then_some(machine);
+        if !slots::proves_owner(slots, typed.as_bytes(), machine, COST) {
+            self.disk_attempts = (self.disk_attempts.0.saturating_add(1), clock());
+            return Err("wrong password");
+        }
+        self.disk_attempts = (0, 0);
+        Ok(())
+    }
+
+    /// Checks that `typed` is the account's own password or proves the
+    /// machine's owner. The owner proof is tried even while the account's own
+    /// attempts are delayed, so a user cannot keep the owner from removing
+    /// them.
+    fn prove_self_or_owner(
+        &mut self,
+        name: &str,
+        typed: &str,
+        machine: &[u8],
+    ) -> Result<(), Failure> {
+        match self.check(name, typed, machine, "key") {
+            Ok(_) => Ok(()),
+            Err(own @ ("wrong password" | "too many attempts, wait")) => {
+                match self.prove_owner(typed, machine) {
+                    Err("not owner") => Err(own),
+                    proved => proved,
+                }
+            }
+            Err(failure) => Err(failure),
+        }
+    }
+
     fn handle(&mut self, request: &Request<'_>) -> Result<Answer, Failure> {
         match request {
             Request::Disk(_) => return Ok(Answer::Disk(self.disk_state())),
@@ -1065,6 +1109,8 @@ impl Service {
         }
         match request {
             Request::Create(create) if !create.password.0.is_empty() => {
+                let proved = self.prove_owner(create.proof.0, &machine);
+                record("create", name, proved)?;
                 self.create(name, create.password.0, &machine)
             }
             Request::Unlock(unlock) => {
@@ -1083,9 +1129,11 @@ impl Service {
                 self.remember(name, key)?;
                 Ok(Answer::Done)
             }
-            Request::Remove(_) => {
+            Request::Remove(remove) => {
                 let home = alloc::format!("{ROOT}/{name}");
                 self.files.read(&alloc::format!("{home}/key"))?;
+                let proved = self.prove_self_or_owner(name, remove.proof.0, &machine);
+                record("remove", name, proved)?;
                 self.forget(name);
                 for item in self.files.names(&alloc::format!("{home}/files"))? {
                     self.files.remove(&alloc::format!("{home}/files/{item}"))?;
@@ -1241,6 +1289,7 @@ fn code(failure: Failure) -> account::Failure {
         "no storage" => Code::NoStorage,
         "weak password" => Code::WeakPassword,
         "tpm changed" => Code::TpmChanged,
+        "not owner" => Code::NotOwner,
         _ => Code::Unavailable,
     }
 }
@@ -1264,6 +1313,12 @@ fn failures_path(name: &str) -> String {
     alloc::format!("{ROOT}/{name}/failures")
 }
 
+/// Whether attempts that failed `failures` times, the last at `last`, must
+/// still wait before the next.
+fn waiting((failures, last): (u32, u64)) -> bool {
+    clock() < last.saturating_add(delay(failures))
+}
+
 fn delay(failures: u32) -> u64 {
     failures
         .checked_sub(FREE_ATTEMPTS)
@@ -1279,6 +1334,18 @@ fn valid(name: &str) -> bool {
 
 fn report(text: &str) {
     let _ = write(CONSOLE, text.as_bytes());
+}
+
+/// Writes to the console log whether the proof for creating or removing an
+/// account was accepted, before the change is made, and passes the result on.
+fn record(action: &str, name: &str, proved: Result<(), Failure>) -> Result<(), Failure> {
+    let mut line = Text::<96>::new();
+    let _ = match proved {
+        Ok(()) => write!(line, "users {action} {name} proof accepted"),
+        Err(failure) => write!(line, "users {action} {name} refused reason={failure}"),
+    };
+    report(core::str::from_utf8(line.as_bytes()).unwrap_or_default());
+    proved
 }
 
 fn main(tpm: u64) -> u64 {

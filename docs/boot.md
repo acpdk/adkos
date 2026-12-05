@@ -1108,12 +1108,18 @@ answers `Denied`. `shout`, an allowed program, tries another path, then
 reads its file, writes it back in capitals and appends `!` with `write_at`; the boot scenarios run it on
 `/file/shout.txt`, and the TPM scenario on an encrypted note.
 
-Creating and removing a user are administrative: the shell prints
-`confirm: create user <name>? type yes` and reads the answer straight from the
-key channel, which only the keyboard and serial drivers can write, so no
-program can answer for the person. `do /user/<name> remove` deletes the
-user's files, key and counter, destroying their keys, and
-`rm /user/<name>/<file>` erases one file of an unlocked user.
+Creating and removing a user need a proof that `users` checks, not the
+shell: creating one takes the disk password or the disk recovery code (the
+machine's owner), and removing one also takes that user's own password. A
+server's disk secret, typed at every boot, is not enough, and on a disk
+without encryption, which has no owner, only an account's own password
+removes it and no account can be created. The shell asks for the proof without
+echoing it, reading it straight from the key channel, which only the keyboard
+and serial drivers can write. Wrong proofs are delayed like wrong passwords,
+and `users` logs each proof it checks as `users create|remove <name> proof
+accepted` or `refused reason=...`. `do /user/<name> remove` deletes the user's files, key
+and counter, destroying their keys, and `rm /user/<name>/<file>` erases one
+file of an unlocked user.
 
 Not done yet: disk slots for users created after the first, disk secrets
 that can be changed, CRB firmware TPMs whose buffers lie outside the register page
