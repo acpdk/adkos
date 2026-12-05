@@ -643,7 +643,11 @@ multi-function devices) and lists each function under `/dev` as
   ports, which also covers Intel's TCO watchdog) or the I/O BAR of a function
   no driver takes is refused:
   its I/O decoding stays off and the device gets no driver. The same holds
-  for the virtio network device.
+  for the virtio network device. A device behind a bridge must also keep its
+  BARs inside the I/O, memory or prefetchable window of every bridge up to
+  bus 0, so a pluggable device cannot reach the chipset's ports or
+  registers; a device on bus 0 is part of the chipset and trusted to report
+  its BARs, and one on a bus no bridge leads to gets no driver.
 - **Device registers.** A memory BAR (NVMe, AHCI, xHCI) is handed to a
   driver only if it starts on a page, ends below 2^52 (page table entries
   ignore the bits above, so a higher address would alias RAM), and its pages
