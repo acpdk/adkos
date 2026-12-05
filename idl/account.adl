@@ -1,6 +1,10 @@
 /// User accounts, served by `users` to the shell: each account holds a key
 /// sealed by its password and its recovery code, and items sealed with it.
 /// The shell also opens the encrypted disk through it, before anything else.
+/// Unlocking an account answers a session: a new channel on which only
+/// `get`, `set`, `keep`, `write` and `erase` are served, for that account
+/// alone. Closing it locks the account; those methods are refused on the
+/// shell's channel, and the others on a session.
 protocol account = 8 @since(0) {
     const MAX_NAME = 32;
     const MAX_SECRET = 128;
@@ -56,35 +60,32 @@ protocol account = 8 @since(0) {
     /// `proof` is the disk password or the disk recovery code: only the
     /// machine's owner adds accounts, and never on a disk without encryption.
     @0 create(name: string<MAX_NAME>, password: string<MAX_SECRET>, proof: string<MAX_SECRET>)
-        -> (recovery: string<MAX_CODE>) ! Failure;
-    @1 unlock(name: string<MAX_NAME>, password: string<MAX_SECRET>) -> () ! Failure;
-    @2 lock(name: string<MAX_NAME>) -> () ! Failure;
-    /// The plain contents of an item.
-    @3 get(name: string<MAX_NAME>, item: string<MAX_NAME>) -> (data: bytes<MAX_ITEM>) ! Failure;
+        -> (recovery: string<MAX_CODE>, session: handle) ! Failure;
+    @1 unlock(name: string<MAX_NAME>, password: string<MAX_SECRET>) -> (session: handle) ! Failure;
+    /// The plain contents of an item of the session's account.
+    @3 get(item: string<MAX_NAME>) -> (data: bytes<MAX_ITEM>) ! Failure;
     /// Replaces an item, readable only while the account is unlocked; answers
     /// the size of what was stored.
-    @4 set(name: string<MAX_NAME>, item: string<MAX_NAME>, text: string<MAX_ITEM>)
-        -> (sealed: u32) ! Failure;
+    @4 set(item: string<MAX_NAME>, text: string<MAX_ITEM>) -> (sealed: u32) ! Failure;
     @7 password(name: string<MAX_NAME>, old: string<MAX_SECRET>, new: string<MAX_SECRET>)
         -> () ! Failure;
     /// Removes an account and everything it holds. `proof` is the account's
     /// own password, or the disk password or the disk recovery code; on a disk
     /// without encryption only the account's own password.
     @8 remove(name: string<MAX_NAME>, proof: string<MAX_SECRET>) -> () ! Failure;
-    @9 erase(name: string<MAX_NAME>, item: string<MAX_NAME>) -> () ! Failure;
+    @9 erase(item: string<MAX_NAME>) -> () ! Failure;
     /// Like `set`, but readable after the first unlock since boot.
-    @10 keep(name: string<MAX_NAME>, item: string<MAX_NAME>, text: string<MAX_ITEM>)
-        -> (sealed: u32) ! Failure;
+    @10 keep(item: string<MAX_NAME>, text: string<MAX_ITEM>) -> (sealed: u32) ! Failure;
     /// Sets a new password with the recovery code, and unlocks.
     @11 recover(name: string<MAX_NAME>, code: string<MAX_CODE>, new: string<MAX_SECRET>)
-        -> () ! Failure;
+        -> (session: handle) ! Failure;
     /// Writes `text` at `offset`, at most the item's size, sealed in its class.
-    @12 write(name: string<MAX_NAME>, item: string<MAX_NAME>, offset: u64, text: string<MAX_ITEM>)
+    @12 write(item: string<MAX_NAME>, offset: u64, text: string<MAX_ITEM>)
         -> (sealed: u32) ! Failure;
     /// The state of the encrypted disk.
     @13 disk() -> (state: Disk) ! Failure;
     /// Sets up a new disk. With a name, a personal machine: `password` opens
-    /// the disk and the first account, created with it. With an empty name,
+    /// the disk and the first account, created with it and left locked. With an empty name,
     /// a server: `users` makes the disk secret. Answers the disk's recovery
     /// code, the server's secret (empty with a name) and the account's
     /// recovery code (empty without one), each shown once.

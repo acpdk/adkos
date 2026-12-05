@@ -121,7 +121,13 @@ fn read(path: &str, suffix: &[u8]) -> Result<Vec<u8>, file::Fault> {
     Ok(bytes)
 }
 
-fn run(launched: &Launch<'_>, reply: &mut [u8; MAX_MESSAGE], console: &mut Console) -> fmt::Result {
+fn run(
+    launched: &Launch<'_>,
+    unlocked: &Unlocked,
+    reply: &mut [u8; MAX_MESSAGE],
+    console: &mut Console,
+) -> fmt::Result {
+    let user_session = unlocked.of_grant(launched.grant);
     let mut text = Line::<20>::new();
     let _ = write!(text, "{}", launched.argument);
     let Ok(output) = duplicate(CONSOLE, rights::ALL) else {
@@ -197,7 +203,12 @@ fn run(launched: &Launch<'_>, reply: &mut [u8; MAX_MESSAGE], console: &mut Conso
             };
             if header.protocol == file::PROTOCOL {
                 let message = (&body[..], level, carried);
-                granted(child.channel, launched.grant, &header, message);
+                granted(
+                    child.channel,
+                    (launched.grant, user_session),
+                    &header,
+                    message,
+                );
             } else {
                 lend(child.channel, launched.grant, &header, (&body, level));
             }
@@ -216,11 +227,12 @@ fn run(launched: &Launch<'_>, reply: &mut [u8; MAX_MESSAGE], console: &mut Conso
 }
 
 /// Answers a child's file request on the file its launch lent it, if any:
-/// `/user/<name>/<item>` through the users service, `/file<path>` through files.
-/// A handle the child moved goes on to files with `map`, or is closed.
+/// `/user/<name>/<item>` through that account's session, while it is the one
+/// unlocked, `/file<path>` through files. A handle the child moved goes on to
+/// files with `map`, or is closed.
 fn granted(
     child: u64,
-    grant: Option<&str>,
+    (grant, user_session): (Option<&str>, Option<u64>),
     header: &wire::Header,
     (body, level, moved): (&[u8], u32, Option<u64>),
 ) {
@@ -230,7 +242,13 @@ fn granted(
     let forwarded = match (grant, request) {
         (Some(grant), Ok(request)) if file::path(&request).is_empty() => {
             if let Some(rest) = grant.strip_prefix("/user/") {
-                account_item(child, header, rest, &request)
+                let item = rest.split_once('/').map(|(_, item)| item);
+                match (user_session, item) {
+                    (Some(session), Some(item)) => {
+                        account_item(child, header, (session, item), &request)
+                    }
+                    _ => Err(file::Failure::Denied.value()),
+                }
             } else if let Some(path) = grant.strip_prefix("/file") {
                 forward(child, header, path, request, &mut reply)
             } else {
@@ -259,31 +277,27 @@ fn text<const N: usize>(data: &[u8]) -> Result<Text<'_, N>, u32> {
     }
 }
 
-/// Reads, sets or writes an account item for a child, which sees it as a file.
+/// Reads, sets or writes an account item for a child, which sees it as a
+/// file, through the account's `session`.
 fn account_item(
     child: u64,
     header: &wire::Header,
-    rest: &str,
+    (session, item): (u64, &str),
     request: &FileRequest<'_>,
 ) -> Result<(), u32> {
     let denied = file::Failure::Denied.value();
-    let (name, item) = rest.split_once('/').ok_or(denied)?;
-    let (name, item) = (Text(name), Text(item));
+    let item = Text(item);
     let call = match request {
-        FileRequest::Get(_) => accounts::Request::Get(
-            accounts::GetRequest::default()
-                .with_name(name)
-                .with_item(item),
-        ),
+        FileRequest::Get(_) => {
+            accounts::Request::Get(accounts::GetRequest::default().with_item(item))
+        }
         FileRequest::Set(set) => accounts::Request::Set(
             accounts::SetRequest::default()
-                .with_name(name)
                 .with_item(item)
                 .with_text(text(set.data.0)?),
         ),
         FileRequest::Write(write) => accounts::Request::Write(
             accounts::WriteRequest::default()
-                .with_name(name)
                 .with_item(item)
                 .with_offset(write.offset)
                 .with_text(text(write.data.0)?),
@@ -293,8 +307,9 @@ fn account_item(
     let mut reply = [0; MAX_MESSAGE];
     let mut slot = 0;
     let sent = if let FileRequest::Get(get) = request {
-        let got = accounts::call::<accounts::GetResponse<'_>>(USERS, &call, &mut reply, &mut slot)
-            .map_err(|_| denied)?;
+        let got =
+            accounts::call::<accounts::GetResponse<'_>>(session, &call, &mut reply, &mut slot)
+                .map_err(|_| denied)?;
         let bytes = got.data.0;
         let start = usize::try_from(get.offset)
             .ok()
@@ -307,7 +322,7 @@ fn account_item(
         let response = file::GetResponse::default().with_data(Bytes(data));
         protocol::answer(child, header, Ok(&response), file::SINCE)
     } else {
-        accounts::call::<accounts::SetResponse>(USERS, &call, &mut reply, &mut slot)
+        accounts::call::<accounts::SetResponse>(session, &call, &mut reply, &mut slot)
             .map_err(|_| denied)?;
         if header.transaction == 0 {
             return Ok(());
@@ -521,11 +536,16 @@ fn talk(id: u16, text: &str, deadline: u64) -> Result<Vec<u8>, socket::Fault> {
 /// The call to the users service that `request` asks for, with the secrets
 /// typed at its prompts: `old` is the current password, the recovery key or
 /// the proof that allows creating or removing an account, `new` the password
-/// to set.
-fn account_call<'r>(request: &Request<'r>, old: &'r str, new: &'r str) -> accounts::Request<'r> {
+/// to set. Item calls go on the account's session and name only the item;
+/// `lock` needs no call, since ending the session locks the account.
+fn account_call<'r>(
+    request: &Request<'r>,
+    old: &'r str,
+    new: &'r str,
+) -> Option<accounts::Request<'r>> {
     let (old, new) = (Text(old), Text(new));
     let (name, item) = (Text(request.name), Text(request.item));
-    match request.action {
+    let call = match request.action {
         Account::Create => accounts::Request::Create(
             accounts::CreateRequest::default()
                 .with_name(name)
@@ -537,37 +557,28 @@ fn account_call<'r>(request: &Request<'r>, old: &'r str, new: &'r str) -> accoun
                 .with_name(name)
                 .with_password(old),
         ),
-        Account::Lock => accounts::Request::Lock(accounts::LockRequest::default().with_name(name)),
         Account::Remove => accounts::Request::Remove(
             accounts::RemoveRequest::default()
                 .with_name(name)
                 .with_proof(old),
         ),
-        Account::Erase => accounts::Request::Erase(
-            accounts::EraseRequest::default()
-                .with_name(name)
-                .with_item(item),
-        ),
+        Account::Erase => {
+            accounts::Request::Erase(accounts::EraseRequest::default().with_item(item))
+        }
         Account::Password => accounts::Request::Password(
             accounts::PasswordRequest::default()
                 .with_name(name)
                 .with_old(old)
                 .with_new(new),
         ),
-        Account::Get => accounts::Request::Get(
-            accounts::GetRequest::default()
-                .with_name(name)
-                .with_item(item),
-        ),
+        Account::Get => accounts::Request::Get(accounts::GetRequest::default().with_item(item)),
         Account::Set => accounts::Request::Set(
             accounts::SetRequest::default()
-                .with_name(name)
                 .with_item(item)
                 .with_text(Text(request.text)),
         ),
         Account::Keep => accounts::Request::Keep(
             accounts::KeepRequest::default()
-                .with_name(name)
                 .with_item(item)
                 .with_text(Text(request.text)),
         ),
@@ -577,15 +588,73 @@ fn account_call<'r>(request: &Request<'r>, old: &'r str, new: &'r str) -> accoun
                 .with_code(Text(old.0))
                 .with_new(new),
         ),
+        Account::Lock => return None,
+    };
+    Some(call)
+}
+
+/// The one account unlocked at the console, with the session `users`
+/// answered for it: its items are reached through that handle alone.
+#[derive(Default)]
+struct Unlocked {
+    unlocked: Option<(String, u64)>,
+}
+
+impl Unlocked {
+    /// The session handle of account `name`, if it is the one unlocked.
+    fn of(&self, name: &str) -> Option<u64> {
+        self.unlocked
+            .as_ref()
+            .filter(|(unlocked, _)| unlocked == name)
+            .map(|&(_, handle)| handle)
+    }
+
+    /// The session handle of the account a `/user/<name>/<item>` grant names,
+    /// if it is the one unlocked.
+    fn of_grant(&self, grant: Option<&str>) -> Option<u64> {
+        let rest = grant?.strip_prefix("/user/")?;
+        let (name, _) = rest.split_once('/')?;
+        self.of(name)
+    }
+
+    /// Makes `handle` the session of account `name`, ending the previous one,
+    /// which locks that account.
+    fn start(&mut self, name: &str, handle: u64) {
+        self.end();
+        self.unlocked = Some((String::from(name), handle));
+    }
+
+    /// Ends the session, if any, and answers whether there was one for `name`.
+    fn end_for(&mut self, name: &str) -> bool {
+        let found = self.of(name).is_some();
+        if found {
+            self.end();
+        }
+        found
+    }
+
+    fn end(&mut self) {
+        if let Some((_, handle)) = self.unlocked.take() {
+            let _ = close(handle);
+        }
     }
 }
 
 fn user(
     request: &Request<'_>,
+    session: &mut Unlocked,
     reply: &mut [u8; MAX_MESSAGE],
     console: &mut Console,
 ) -> fmt::Result {
     let name = request.name;
+    let channel = if is_item(request.action) {
+        match session.of(name) {
+            Some(handle) => handle,
+            None => return writeln!(console, "error: locked"),
+        }
+    } else {
+        USERS
+    };
     let (mut old, mut new, mut again) = ([0; LINE], [0; LINE], [0; LINE]);
     let old = match request.action {
         Account::Unlock => ask_secret(console, format_args!("password for {name}:"), &mut old)?,
@@ -619,48 +688,84 @@ fn user(
         }
         _ => "",
     };
-    let call = account_call(request, old, new);
-    let item = request.item;
+    let Some(call) = account_call(request, old, new) else {
+        return if session.end_for(name) {
+            writeln!(console, "locked {name}")
+        } else {
+            writeln!(console, "error: locked")
+        };
+    };
+    match answer_account(request, &call, channel, session, reply, console) {
+        Ok(written) => written,
+        Err(fault) => refused(fault, console),
+    }
+}
+
+/// Whether `action` works on an item, which only the account's session reaches.
+const fn is_item(action: Account) -> bool {
+    matches!(
+        action,
+        Account::Get | Account::Set | Account::Keep | Account::Erase
+    )
+}
+
+/// Sends `call` on `channel` and shows its answer. An unlock starts the
+/// account's session, and removing the unlocked account ends it.
+fn answer_account(
+    request: &Request<'_>,
+    call: &accounts::Request<'_>,
+    channel: u64,
+    session: &mut Unlocked,
+    reply: &mut [u8; MAX_MESSAGE],
+    console: &mut Console,
+) -> Result<fmt::Result, accounts::Fault> {
+    let (name, item) = (request.name, request.item);
     let mut slot = 0;
     let shown = match request.action {
-        Account::Create => accounts::call::<accounts::CreateResponse<'_>>(
-            USERS, &call, reply, &mut slot,
-        )
-        .map(|created| {
+        Account::Create => {
+            let created =
+                accounts::call::<accounts::CreateResponse<'_>>(channel, call, reply, &mut slot)?;
+            session.start(name, created.session.0);
             writeln!(
                 console,
                 "created {name}\nrecovery key {}",
                 created.recovery.0
             )
-        }),
-        Account::Get => accounts::call::<accounts::GetResponse<'_>>(USERS, &call, reply, &mut slot)
-            .map(|got| {
-                core::str::from_utf8(got.data.0)
-                    .unwrap_or("<binary>")
-                    .lines()
-                    .try_for_each(|line| writeln!(console, "{line}"))
-            }),
+        }
+        Account::Unlock | Account::Recover => {
+            let unlocked =
+                accounts::call::<accounts::UnlockResponse>(channel, call, reply, &mut slot)?;
+            session.start(name, unlocked.session.0);
+            if request.action == Account::Unlock {
+                writeln!(console, "unlocked {name}")
+            } else {
+                writeln!(console, "recovered {name}")
+            }
+        }
+        Account::Get => {
+            let got = accounts::call::<accounts::GetResponse<'_>>(channel, call, reply, &mut slot)?;
+            core::str::from_utf8(got.data.0)
+                .unwrap_or("<binary>")
+                .lines()
+                .try_for_each(|line| writeln!(console, "{line}"))
+        }
         Account::Set | Account::Keep => {
-            accounts::call::<accounts::SetResponse>(USERS, &call, reply, &mut slot)
-                .map(|set| writeln!(console, "stored {item} sealed={}", set.sealed))
+            let set = accounts::call::<accounts::SetResponse>(channel, call, reply, &mut slot)?;
+            writeln!(console, "stored {item} sealed={}", set.sealed)
         }
         action => {
-            accounts::call::<accounts::UnlockResponse>(USERS, &call, reply, &mut slot).map(|_| {
-                match action {
-                    Account::Unlock => writeln!(console, "unlocked {name}"),
-                    Account::Lock => writeln!(console, "locked {name}"),
-                    Account::Remove => writeln!(console, "removed {name}"),
-                    Account::Erase => writeln!(console, "erased {item}"),
-                    Account::Password => writeln!(console, "password changed for {name}"),
-                    _ => writeln!(console, "recovered {name}"),
+            accounts::call::<accounts::PasswordResponse>(channel, call, reply, &mut slot)?;
+            match action {
+                Account::Remove => {
+                    session.end_for(name);
+                    writeln!(console, "removed {name}")
                 }
-            })
+                Account::Erase => writeln!(console, "erased {item}"),
+                _ => writeln!(console, "password changed for {name}"),
+            }
         }
     };
-    match shown {
-        Ok(written) => written,
-        Err(fault) => refused(fault, console),
-    }
+    Ok(shown)
 }
 
 fn refused(fault: accounts::Fault, console: &mut Console) -> fmt::Result {
@@ -779,9 +884,14 @@ fn start_disk(console: &mut Console) -> fmt::Result {
     }
 }
 
-fn execute(line: &str, reply: &mut [u8; MAX_MESSAGE], console: &mut Console) -> fmt::Result {
+fn execute(
+    line: &str,
+    session: &mut Unlocked,
+    reply: &mut [u8; MAX_MESSAGE],
+    console: &mut Console,
+) -> fmt::Result {
     match account(line) {
-        Some(Ok(request)) => return user(&request, reply, console),
+        Some(Ok(request)) => return user(&request, session, reply, console),
         Some(Err(error)) => return writeln!(console, "error: {error:?}"),
         None => {}
     }
@@ -807,7 +917,7 @@ fn execute(line: &str, reply: &mut [u8; MAX_MESSAGE], console: &mut Console) -> 
         None => {}
     }
     match launch(line) {
-        Some(Ok(launched)) => return run(&launched, reply, console),
+        Some(Ok(launched)) => return run(&launched, session, reply, console),
         Some(Err(error)) => return writeln!(console, "error: {error:?}"),
         None => {}
     }
@@ -854,6 +964,7 @@ fn main(_: u64) -> u64 {
         return 1;
     }
     let mut reply = [0; MAX_MESSAGE];
+    let mut session = Unlocked::default();
     let mut editor = Editor::new();
     let mut line = [0; LINE];
     loop {
@@ -870,7 +981,7 @@ fn main(_: u64) -> u64 {
             continue;
         }
         if log(format_args!("> {echo}"))
-            .and_then(|()| execute(text, &mut reply, &mut console))
+            .and_then(|()| execute(text, &mut session, &mut reply, &mut console))
             .is_err()
         {
             return 3;

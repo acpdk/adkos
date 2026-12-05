@@ -12,8 +12,8 @@ use core::fmt::Write;
 use adkos_proto::account::Request;
 use adkos_tpm::{Hash, Profile};
 use adkos_user::{
-    MAX_MESSAGE, Registers, Text, account, clock, close, entropy, file, protocol, sleep, volume,
-    write,
+    FOREVER, MAX_MESSAGE, Registers, Text, account, channel, clock, close, entropy, file, protocol,
+    sleep, volume, wait_any, write,
 };
 use adkos_vault::volume::{self as slots, Factor};
 use adkos_vault::{
@@ -551,6 +551,7 @@ struct Service {
     unlocked: Vec<(String, Key)>,
     kept: Vec<(String, Key)>,
     failed: Vec<(String, u64)>,
+    sessions: Vec<UserSession>,
 }
 
 impl Service {
@@ -707,7 +708,7 @@ impl Service {
         self.finish(Disk::Open(built.header), machine);
         let account = match (server, machine) {
             (false, Ok(machine)) => match self.create(name, password, &machine) {
-                Ok(Answer::Recovery(code)) => code,
+                Ok((code, _)) => code,
                 _ => String::new(),
             },
             _ => String::new(),
@@ -1004,16 +1005,24 @@ impl Service {
     }
 
     fn forget(&mut self, name: &str) {
-        wipe(&mut self.unlocked, name);
+        self.end_sessions(name);
         wipe(&mut self.kept, name);
     }
 
-    fn remember(&mut self, name: &str, key: Key) -> Result<(), Failure> {
-        self.lock(name);
+    /// Fails when account `name` could not be unlocked now, so a step that
+    /// unlocks it fails before it changes anything.
+    fn room_to_unlock(&self, name: &str) -> Result<(), Failure> {
+        let unlocked = self.unlocked.len() - usize::from(find_key(&self.unlocked, name).is_some());
         let known = find_key(&self.kept, name).is_some();
-        if self.unlocked.len() >= MAX_UNLOCKED || (!known && self.kept.len() >= MAX_UNLOCKED) {
+        if unlocked >= MAX_UNLOCKED || (!known && self.kept.len() >= MAX_UNLOCKED) {
             return Err("too many unlocked");
         }
+        Ok(())
+    }
+
+    fn remember(&mut self, name: &str, key: Key) -> Result<(), Failure> {
+        self.room_to_unlock(name)?;
+        self.lock(name);
         wipe(&mut self.kept, name);
         let kept = adkos_vault::class_key(&key, AFTER_FIRST_UNLOCK);
         self.kept.push((String::from(name), kept));
@@ -1021,7 +1030,13 @@ impl Service {
         Ok(())
     }
 
-    fn create(&mut self, name: &str, password: &str, machine: &[u8]) -> Result<Answer, Failure> {
+    /// Creates account `name`, locked; answers its recovery code and its key.
+    fn create(
+        &mut self,
+        name: &str,
+        password: &str,
+        machine: &[u8],
+    ) -> Result<(String, Key), Failure> {
         match self.files.read(&alloc::format!("{ROOT}/{name}/key")) {
             Err("not found") => {}
             Ok(_) => return Err("exists"),
@@ -1037,8 +1052,7 @@ impl Service {
             .write(&failures_path(name), &0u32.to_le_bytes())?;
         self.rewrap(name, password, machine, &key, "key")?;
         self.rewrap(name, code, machine, &key, "recovery")?;
-        self.remember(name, key)?;
-        Ok(Answer::Recovery(String::from(code)))
+        Ok((String::from(code), key))
     }
 
     /// Checks that `typed` is the disk password or the disk recovery code (see
@@ -1084,6 +1098,8 @@ impl Service {
         }
     }
 
+    /// Answers a request on the shell's channel: the disk, and creating,
+    /// unlocking and managing accounts. Items are only served on a session.
     fn handle(&mut self, request: &Request<'_>) -> Result<Answer, Failure> {
         match request {
             Request::Disk(_) => return Ok(Answer::Disk(self.disk_state())),
@@ -1096,27 +1112,18 @@ impl Service {
         if !valid(name) {
             return Err("bad name");
         }
-        let item = match request {
-            Request::Get(get) => Some(get.item.0),
-            Request::Set(set) => Some(set.item.0),
-            Request::Erase(erase) => Some(erase.item.0),
-            Request::Keep(keep) => Some(keep.item.0),
-            Request::Write(write) => Some(write.item.0),
-            _ => None,
-        };
-        if item.is_some_and(|item| !valid(item)) {
-            return Err("bad name");
-        }
         match request {
             Request::Create(create) if !create.password.0.is_empty() => {
                 let proved = self.prove_owner(create.proof.0, &machine);
                 record("create", name, proved)?;
-                self.create(name, create.password.0, &machine)
+                self.room_to_unlock(name)?;
+                let (code, key) = self.create(name, create.password.0, &machine)?;
+                let session = self.open_session(name, key)?;
+                Ok(Answer::Created(code, session))
             }
             Request::Unlock(unlock) => {
                 let key = self.check(name, unlock.password.0, &machine, "key")?;
-                self.remember(name, key)?;
-                Ok(Answer::Done)
+                self.open_session(name, key).map(Answer::Session)
             }
             Request::Password(change) if !change.new.0.is_empty() => {
                 let key = self.check(name, change.old.0, &machine, "key")?;
@@ -1125,9 +1132,9 @@ impl Service {
             }
             Request::Recover(recover) if !recover.new.0.is_empty() => {
                 let key = self.check(name, recover.code.0, &machine, "recovery")?;
+                self.room_to_unlock(name)?;
                 self.rewrap(name, recover.new.0, &machine, &key, "key")?;
-                self.remember(name, key)?;
-                Ok(Answer::Done)
+                self.open_session(name, key).map(Answer::Session)
             }
             Request::Remove(remove) => {
                 let home = alloc::format!("{ROOT}/{name}");
@@ -1144,49 +1151,111 @@ impl Service {
                 self.files.remove(&home)?;
                 Ok(Answer::Done)
             }
-            Request::Erase(erase) => {
+            _ => Err("bad request"),
+        }
+    }
+
+    /// Answers a request on the session of account `name`: only its items.
+    fn handle_session(&mut self, name: &str, request: &Request<'_>) -> Result<Answer, Failure> {
+        let item = match request {
+            Request::Get(get) => get.item.0,
+            Request::Set(set) => set.item.0,
+            Request::Erase(erase) => erase.item.0,
+            Request::Keep(keep) => keep.item.0,
+            Request::Write(write) => write.item.0,
+            _ => return Err("bad request"),
+        };
+        if !valid(item) {
+            return Err("bad name");
+        }
+        match request {
+            Request::Erase(_) => {
                 self.key(name)?;
-                let path = alloc::format!("{ROOT}/{name}/files/{}", erase.item.0);
+                let path = alloc::format!("{ROOT}/{name}/files/{item}");
                 Files::check(file::remove(self.files.0, &path))?;
                 Ok(Answer::Done)
             }
-            Request::Lock(_) => {
-                self.key(name)?;
-                self.lock(name);
-                Ok(Answer::Done)
-            }
             Request::Set(set) => self
-                .store(name, set.item.0, set.text.0.as_bytes(), UNLOCKED)
+                .store(name, item, set.text.0.as_bytes(), UNLOCKED)
                 .map(Answer::Sealed),
             Request::Keep(keep) => self
-                .store(
-                    name,
-                    keep.item.0,
-                    keep.text.0.as_bytes(),
-                    AFTER_FIRST_UNLOCK,
-                )
+                .store(name, item, keep.text.0.as_bytes(), AFTER_FIRST_UNLOCK)
                 .map(Answer::Sealed),
             Request::Write(write) => {
                 let offset = usize::try_from(write.offset).map_err(|_| "past the end")?;
-                self.write_at(name, write.item.0, offset, write.text.0.as_bytes())
+                self.write_at(name, item, offset, write.text.0.as_bytes())
                     .map(Answer::Sealed)
             }
-            Request::Get(get) => {
-                let (_, plain) = self.load(name, get.item.0)?;
+            _ => {
+                let (_, plain) = self.load(name, item)?;
                 if plain.len() > ITEM {
                     return Err("too large");
                 }
                 Ok(Answer::Data(plain))
             }
-            _ => Err("bad request"),
         }
     }
+
+    /// Unlocks account `name` with `key` and answers the far end of a new
+    /// session channel for it. A session the account already had ends.
+    fn open_session(&mut self, name: &str, key: Key) -> Result<u64, Failure> {
+        self.end_sessions(name);
+        self.remember(name, key)?;
+        let Ok((near, far)) = channel() else {
+            self.lock(name);
+            return Err("no memory");
+        };
+        self.sessions.push(UserSession {
+            channel: near,
+            name: String::from(name),
+            wire: protocol::Session::default(),
+        });
+        Ok(far)
+    }
+
+    /// Ends the session on `channel`, and locks its account unless another
+    /// session still serves it.
+    fn end_session(&mut self, channel: u64) {
+        let Some(at) = self
+            .sessions
+            .iter()
+            .position(|session| session.channel == channel)
+        else {
+            return;
+        };
+        let session = self.sessions.remove(at);
+        let _ = close(session.channel);
+        if !self.sessions.iter().any(|other| other.name == session.name) {
+            self.lock(&session.name);
+        }
+    }
+
+    /// Closes every session of account `name`, which locks it.
+    fn end_sessions(&mut self, name: &str) {
+        self.sessions.retain(|session| {
+            let ended = session.name == name;
+            if ended {
+                let _ = close(session.channel);
+            }
+            !ended
+        });
+        self.lock(name);
+    }
+}
+
+/// A session channel and the account it serves, with the protocol level
+/// agreed on it.
+struct UserSession {
+    channel: u64,
+    name: String,
+    wire: protocol::Session,
 }
 
 /// What a request answers when it succeeds.
 enum Answer {
     Done,
-    Recovery(String),
+    Created(String, u64),
+    Session(u64),
     Data(Vec<u8>),
     Sealed(usize),
     Disk(account::Disk),
@@ -1254,15 +1323,9 @@ fn account_name<'r>(request: &Request<'r>) -> &'r str {
     match *request {
         Request::Create(account::CreateRequest { name, .. })
         | Request::Unlock(account::UnlockRequest { name, .. })
-        | Request::Lock(account::LockRequest { name, .. })
-        | Request::Get(account::GetRequest { name, .. })
-        | Request::Set(account::SetRequest { name, .. })
         | Request::Password(account::PasswordRequest { name, .. })
         | Request::Remove(account::RemoveRequest { name, .. })
-        | Request::Erase(account::EraseRequest { name, .. })
-        | Request::Keep(account::KeepRequest { name, .. })
-        | Request::Recover(account::RecoverRequest { name, .. })
-        | Request::Write(account::WriteRequest { name, .. }) => name.0,
+        | Request::Recover(account::RecoverRequest { name, .. }) => name.0,
         _ => "",
     }
 }
@@ -1363,6 +1426,7 @@ fn main(tpm: u64) -> u64 {
         unlocked: Vec::new(),
         kept: Vec::new(),
         failed: Vec::new(),
+        sessions: Vec::new(),
     };
     match tpm {
         Ok(tpm) => {
@@ -1374,72 +1438,122 @@ fn main(tpm: u64) -> u64 {
     serve(&mut service)
 }
 
+/// Serves the shell's channel and every open session until the shell's
+/// channel fails. A session whose peer closed it ends, which locks its account.
 fn serve(service: &mut Service) -> u64 {
     let mut buffer = [0; MAX_MESSAGE];
-    let mut session = protocol::Session::default();
+    let mut shell = protocol::Session::default();
     loop {
-        let Ok((header, body, handle)) = protocol::wait_message(SHELL, &mut buffer) else {
+        let mut channels = Vec::with_capacity(1 + service.sessions.len());
+        channels.push(SHELL);
+        channels.extend(service.sessions.iter().map(|session| session.channel));
+        let Ok(ready) = wait_any(&channels, FOREVER) else {
             return 0;
         };
-        if let Some(handle) = handle {
-            let _ = close(handle);
-        }
-        if header.kind != Kind::Request {
+        if ready == 0 {
+            if serve_one(service, SHELL, &mut shell, None, &mut buffer).is_err() {
+                return 0;
+            }
             continue;
         }
-        let levels = (account::SINCE, account::SINCE);
-        let level = match protocol::accept(SHELL, &mut session, &header, body, levels) {
-            Ok(Some(level)) => level,
-            Ok(None) => continue,
-            Err(_) => return 0,
+        let Some(session) = service.sessions.get(ready - 1) else {
+            continue;
         };
-        let sent = match Request::decode(&header, body, &[], level) {
-            Ok(request) => {
-                let answer = service.handle(&request);
-                if header.transaction == 0 {
-                    continue;
-                }
-                reply(&header, answer)
-            }
-            Err(_) if header.transaction == 0 => continue,
-            Err(wire::Error::Method) => fail(&header, status::UNKNOWN_METHOD),
-            Err(_) => fail(&header, status::BAD_MESSAGE),
-        };
-        if sent.is_err() {
-            return 0;
+        let (channel, name, mut wire) = (session.channel, session.name.clone(), session.wire);
+        if serve_one(service, channel, &mut wire, Some(&name), &mut buffer).is_err() {
+            service.end_session(channel);
+        } else if let Some(session) = service.sessions.iter_mut().find(|s| s.channel == channel) {
+            session.wire = wire;
         }
     }
 }
 
-fn fail(request: &wire::Header, code: u32) -> Result<(), adkos_user::Error> {
-    protocol::answer::<u32>(SHELL, request, Err(code), account::SINCE).map(drop)
+/// Answers one message on `channel`: the shell's when `account` is `None`, or
+/// the session of that account; an error means the channel failed.
+fn serve_one(
+    service: &mut Service,
+    channel: u64,
+    wire: &mut protocol::Session,
+    account: Option<&str>,
+    buffer: &mut [u8; MAX_MESSAGE],
+) -> Result<(), adkos_user::Error> {
+    let (header, body, handle) = protocol::wait_message(channel, buffer)?;
+    if let Some(handle) = handle {
+        let _ = close(handle);
+    }
+    if header.kind != Kind::Request {
+        return Ok(());
+    }
+    let levels = (account::SINCE, account::SINCE);
+    let Some(level) = protocol::accept(channel, wire, &header, body, levels)? else {
+        return Ok(());
+    };
+    match Request::decode(&header, body, &[], level) {
+        Ok(request) => {
+            let answer = match account {
+                None => service.handle(&request),
+                Some(name) => service.handle_session(name, &request),
+            };
+            if header.transaction == 0 {
+                close_session_in(&answer);
+                return Ok(());
+            }
+            reply(channel, &header, &answer)
+        }
+        Err(_) if header.transaction == 0 => Ok(()),
+        Err(wire::Error::Method) => fail(channel, &header, status::UNKNOWN_METHOD),
+        Err(_) => fail(channel, &header, status::BAD_MESSAGE),
+    }
 }
 
-fn reply(request: &wire::Header, answer: Result<Answer, Failure>) -> Result<(), adkos_user::Error> {
+/// Closes the session handle an answer carries that nobody will receive.
+fn close_session_in(answer: &Result<Answer, Failure>) {
+    if let Ok(Answer::Created(_, session) | Answer::Session(session)) = answer {
+        let _ = close(*session);
+    }
+}
+
+fn fail(channel: u64, request: &wire::Header, code: u32) -> Result<(), adkos_user::Error> {
+    protocol::answer::<u32>(channel, request, Err(code), account::SINCE).map(drop)
+}
+
+/// Answers `request` on `channel`. A session handle that could not be sent
+/// is closed, which ends that session.
+fn reply(
+    channel: u64,
+    request: &wire::Header,
+    answer: &Result<Answer, Failure>,
+) -> Result<(), adkos_user::Error> {
     let level = account::SINCE;
     let sent = match answer {
         Ok(Answer::Done) => protocol::answer(
-            SHELL,
+            channel,
             request,
-            Ok(&account::UnlockResponse::default()),
+            Ok(&account::PasswordResponse::default()),
             level,
         ),
-        Ok(Answer::Recovery(code)) => {
-            let response = account::CreateResponse::default().with_recovery(wire::Text(&code));
-            protocol::answer(SHELL, request, Ok(&response), level)
+        Ok(Answer::Created(code, session)) => {
+            let response = account::CreateResponse::default()
+                .with_recovery(wire::Text(code))
+                .with_session(wire::Handle(*session));
+            protocol::answer(channel, request, Ok(&response), level)
+        }
+        Ok(Answer::Session(session)) => {
+            let response = account::UnlockResponse::default().with_session(wire::Handle(*session));
+            protocol::answer(channel, request, Ok(&response), level)
         }
         Ok(Answer::Data(data)) => {
-            let response = account::GetResponse::default().with_data(wire::Bytes(&data));
-            protocol::answer(SHELL, request, Ok(&response), level)
+            let response = account::GetResponse::default().with_data(wire::Bytes(data));
+            protocol::answer(channel, request, Ok(&response), level)
         }
         Ok(Answer::Sealed(sealed)) => {
             let response = account::SetResponse::default()
-                .with_sealed(u32::try_from(sealed).unwrap_or(u32::MAX));
-            protocol::answer(SHELL, request, Ok(&response), level)
+                .with_sealed(u32::try_from(*sealed).unwrap_or(u32::MAX));
+            protocol::answer(channel, request, Ok(&response), level)
         }
         Ok(Answer::Disk(state)) => {
-            let response = account::DiskResponse::default().with_state(state);
-            protocol::answer(SHELL, request, Ok(&response), level)
+            let response = account::DiskResponse::default().with_state(*state);
+            protocol::answer(channel, request, Ok(&response), level)
         }
         Ok(Answer::Setup {
             recovery,
@@ -1447,12 +1561,15 @@ fn reply(request: &wire::Header, answer: Result<Answer, Failure>) -> Result<(), 
             account,
         }) => {
             let response = account::SetupResponse::default()
-                .with_recovery(wire::Text(&recovery))
-                .with_secret(wire::Text(&secret))
-                .with_account(wire::Text(&account));
-            protocol::answer(SHELL, request, Ok(&response), level)
+                .with_recovery(wire::Text(recovery))
+                .with_secret(wire::Text(secret))
+                .with_account(wire::Text(account));
+            protocol::answer(channel, request, Ok(&response), level)
         }
-        Err(failure) => return fail(request, code(failure).value()),
+        Err(failure) => return fail(channel, request, code(failure).value()),
     };
+    if sent.is_err() {
+        close_session_in(answer);
+    }
     sent.map(drop)
 }
