@@ -46,11 +46,11 @@ Pieces that make this safe and fast:
 - **Supervisor**: a user-space service starts every driver and service, watches
   them (crash, timeout, watchdog heartbeat, memory limit) and restarts them with
   backoff. A component that keeps failing is disabled and reported instead of
-  looping (planned). Today the kernel does a simpler job: when a driver or
+  looping (planned: roadmap item 15). Today the kernel does a simpler job: when a driver or
   service is killed, it turns off its device's bus mastering, drops its DMA
   mappings and restarts it up to three times with the same handles, with no
   timeout, heartbeat or backoff ([boot](boot.md#pci-and-disks)).
-- **State recovery** (planned): on restart the supervisor resets the device (PCIe function
+- **State recovery** (planned: roadmap item 15): on restart the supervisor resets the device (PCIe function
   level reset, USB port reset), revokes the old handles and DMA mappings, and
   starts a clean driver. The class layer re-submits requests that were in flight
   (block reads and writes are idempotent; network packets may be retransmitted
