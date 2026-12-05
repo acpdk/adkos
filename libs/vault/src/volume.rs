@@ -24,7 +24,6 @@ const GROUP_DIGITS: usize = 2 * CODE / GROUPS;
 /// A code as shown: eight groups of eight hex digits and a check digit,
 /// joined by `-`.
 pub const CODE_TEXT: usize = GROUPS * (GROUP_DIGITS + 1) + GROUPS - 1;
-const DIGITS: &[u8; 16] = b"0123456789abcdef";
 const SEALED_LEN: usize = 2;
 const VERSION: u8 = 1;
 const SLOT_HEADER: usize = 4;
@@ -142,7 +141,7 @@ pub fn encode(key: &Key, slots: &[Vec<u8>]) -> Option<Vec<u8>> {
     let whole = parsed
         .iter()
         .zip(slots)
-        .all(|(stored, slot)| SLOT_HEADER + stored.payload.len() == slot.len());
+        .all(|(stored, slot)| stored.payload.len().checked_add(SLOT_HEADER) == Some(slot.len()));
     whole.then_some(header)
 }
 
@@ -174,7 +173,11 @@ fn parse(header: &[u8]) -> Option<(Vec<Stored<'_>>, usize)> {
         });
         rest = after;
     }
-    (rest.len() == TAG).then_some((slots, header.len() - TAG))
+    let body = header
+        .len()
+        .checked_sub(TAG)
+        .filter(|_| rest.len() == TAG)?;
+    Some((slots, body))
 }
 
 fn usable<'a>(slot: &Stored<'a>) -> Option<(Factor, &'a [u8])> {
@@ -239,11 +242,15 @@ fn check_digit(digits: &[u8]) -> u8 {
         .iter()
         .rev()
         .enumerate()
-        .fold(0, |sum, (at, &digit)| {
-            let addend = if at % 2 == 0 { digit * 2 } else { digit };
-            sum + addend / 16 + addend % 16
+        .fold(0_u8, |sum, (at, &digit)| {
+            let addend = if at % 2 == 0 {
+                digit.saturating_mul(2)
+            } else {
+                digit
+            };
+            sum.saturating_add(addend / 16).saturating_add(addend % 16)
         });
-    (16 - sum % 16) % 16
+    16_u8.saturating_sub(sum % 16) % 16
 }
 
 /// `code` as shown to the person: [`CODE_TEXT`] characters.
@@ -255,10 +262,10 @@ pub fn code_text(code: &[u8; CODE]) -> [u8; CODE_TEXT] {
             .iter()
             .flat_map(|byte| [byte >> 4, byte & 0xf])
             .collect();
-        let start = group * (GROUP_DIGITS + 2);
+        let start = group.saturating_mul(GROUP_DIGITS + 2);
         let shown = digits.iter().copied().chain([check_digit(&digits)]);
-        for (place, digit) in text[start..].iter_mut().zip(shown) {
-            *place = DIGITS[usize::from(digit)];
+        for (place, digit) in text.iter_mut().skip(start).zip(shown) {
+            *place = super::hex(digit);
         }
     }
     text
@@ -285,8 +292,8 @@ pub fn parse_code(text: &[u8]) -> Option<[u8; CODE]> {
         if check_digit(digits) != *check {
             return None;
         }
-        for (byte, pair) in bytes.iter_mut().zip(digits.chunks_exact(2)) {
-            *byte = pair[0] << 4 | pair[1];
+        for (byte, &[high, low]) in bytes.iter_mut().zip(digits.as_chunks::<2>().0) {
+            *byte = high << 4 | low;
         }
     }
     Some(code)
@@ -294,7 +301,7 @@ pub fn parse_code(text: &[u8]) -> Option<[u8; CODE]> {
 
 fn hex_digit(byte: u8) -> Option<u8> {
     let lower = byte.to_ascii_lowercase();
-    DIGITS
+    super::HEX_DIGITS
         .iter()
         .position(|&digit| digit == lower)
         .and_then(|value| u8::try_from(value).ok())
