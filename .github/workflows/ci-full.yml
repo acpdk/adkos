@@ -168,6 +168,8 @@ jobs:
           cache-key: ci-full-timing
           save-cache: ${{ env.SAVE_CACHE }}
           tools: ""
+      # Timing depends on the CPU, so the log names it.
+      - run: grep -m1 'model name' /proc/cpuinfo
       - run: cargo xtask timing
 
   fuzz:
