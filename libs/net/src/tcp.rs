@@ -1,9 +1,10 @@
+//! TCP connections: each one is owned by a program, which opens, reads, writes and
+//! closes it through the stack, while `tick` retransmits unacknowledged data.
+
 use alloc::vec::Vec;
 
-use super::{
-    ANY, Address, Event, FRAME, IPV4, Ipv4, Mac, Owner, Stack, be16, checksum, ethernet, held,
-    ipv4, open, place, pseudo, sum, take,
-};
+use super::{ANY, Address, Event, FRAME, Mac, Owner, Stack, held, open};
+use segment::{Reply, emit};
 
 pub const PROTOCOL: u8 = 6;
 pub const RETRANSMIT: u64 = 1000;
@@ -13,8 +14,6 @@ const EPHEMERAL: u16 = 49152;
 const EPHEMERAL_PORTS: u32 = 16384;
 const MSS: usize = 1460;
 const RETRIES: u8 = 8;
-const HEADER: usize = 20;
-const MSS_OPTION: [u8; 4] = [2, 4, 5, 0xb4];
 const FIN: u8 = 1;
 const SYN: u8 = 2;
 const RST: u8 = 4;
@@ -89,80 +88,6 @@ impl Connection {
         self.advertised = BUFFER.saturating_sub(self.incoming.len());
         u16::try_from(self.advertised).unwrap_or(0)
     }
-}
-
-struct Segment<'a> {
-    port: u16,
-    local: u16,
-    seq: u32,
-    ack: u32,
-    flags: u8,
-    data: &'a [u8],
-}
-
-fn be32(data: &[u8], at: usize) -> Option<u32> {
-    take::<4>(data, at).map(u32::from_be_bytes)
-}
-
-fn parse<'a>(packet: &Ipv4<'a>) -> Option<Segment<'a>> {
-    let bytes = packet.payload;
-    let header: &[u8; HEADER] = bytes.first_chunk()?;
-    let offset = usize::from(header[12] >> 4).checked_mul(4)?;
-    let data = bytes.get(offset..).filter(|_| offset >= HEADER)?;
-    let valid = checksum(
-        bytes,
-        pseudo(packet.source, packet.target, PROTOCOL, bytes.len()),
-    ) == 0;
-    if !valid {
-        return None;
-    }
-    Some(Segment {
-        port: be16(header, 0)?,
-        local: be16(header, 2)?,
-        seq: be32(header, 4)?,
-        ack: be32(header, 8)?,
-        flags: header[13],
-        data,
-    })
-}
-
-struct Reply<'a> {
-    mac: Mac,
-    route: (Address, Address),
-    ports: (u16, u16),
-    seq: u32,
-    ack: u32,
-    flags: u8,
-    window: u16,
-    data: &'a [u8],
-}
-
-/// Writes a segment carrying at most `MSS` bytes of data, and options only
-/// on SYN, which carries none; returns the frame's length.
-fn emit(own: Mac, reply: &Reply<'_>, out: &mut [u8; FRAME]) -> usize {
-    let syn = reply.flags & SYN != 0;
-    let mut header = [0; HEADER + MSS_OPTION.len()];
-    header[..2].copy_from_slice(&reply.ports.0.to_be_bytes());
-    header[2..4].copy_from_slice(&reply.ports.1.to_be_bytes());
-    header[4..8].copy_from_slice(&reply.seq.to_be_bytes());
-    header[8..12].copy_from_slice(&reply.ack.to_be_bytes());
-    header[13] = reply.flags;
-    header[14..16].copy_from_slice(&reply.window.to_be_bytes());
-    if syn {
-        header[12] = 6 << 4;
-        header[HEADER..].copy_from_slice(&MSS_OPTION);
-    } else {
-        header[12] = 5 << 4;
-    }
-    let used = if syn { header.len() } else { HEADER };
-    let len = used.saturating_add(reply.data.len());
-    let initial = sum(&header, pseudo(reply.route.0, reply.route.1, PROTOCOL, len));
-    let check = checksum(reply.data, u32::from(initial));
-    header[16..18].copy_from_slice(&check.to_be_bytes());
-    let header: &[u8] = if syn { &header } else { &header[..HEADER] };
-    place(out, header, reply.data);
-    ethernet(out, reply.mac, own, IPV4);
-    ipv4(out, reply.route, PROTOCOL, len)
 }
 
 struct Local {
@@ -477,187 +402,16 @@ impl Stack {
         }
         (0, None)
     }
-
-    pub(crate) fn on_tcp(
-        &mut self,
-        mac: Mac,
-        packet: &Ipv4<'_>,
-        out: &mut [u8; FRAME],
-    ) -> (usize, Option<Event>) {
-        let Some(segment) = parse(packet) else {
-            return (0, None);
-        };
-        let (start, local, now) = (self.seed, self.local(), self.now);
-        let found = self.connections.iter_mut().find(|connection| {
-            connection.state != State::Free
-                && connection.local == segment.local
-                && (connection.address, connection.port) == (packet.source, segment.port)
-        });
-        if let Some(connection) = found {
-            return on_segment(connection, &segment, &local, now, out);
-        }
-        let waiting = self
-            .connections
-            .iter()
-            .filter(|connection| connection.local == segment.local && !connection.accepted)
-            .filter(|connection| connection.state != State::Free)
-            .count();
-        let listening = open(&self.listening, segment.local) && waiting < super::BACKLOG;
-        if !listening || segment.flags & (SYN | ACK | RST) != SYN {
-            return (self.reset(mac, packet, &segment, out), None);
-        }
-        let admitted = self.admit(Connection {
-            state: State::SynReceived,
-            mac,
-            address: packet.source,
-            port: segment.port,
-            local: segment.local,
-            unacked: start,
-            next: start.wrapping_add(1),
-            expected: segment.seq.wrapping_add(1),
-            sent_at: now,
-            pending: Vec::with_capacity(BUFFER),
-            incoming: Vec::with_capacity(BUFFER),
-            ..Connection::FREE
-        });
-        let Some(connection) = admitted else {
-            return (self.reset(mac, packet, &segment, out), None);
-        };
-        let sent = local.send(connection, start, SYN | ACK, &[], out);
-        (sent, Some(Event::Accepted(packet.source, segment.port)))
-    }
-
-    fn reset(
-        &self,
-        mac: Mac,
-        packet: &Ipv4<'_>,
-        segment: &Segment<'_>,
-        out: &mut [u8; FRAME],
-    ) -> usize {
-        if segment.flags & RST != 0 {
-            return 0;
-        }
-        let ack = segment
-            .seq
-            .wrapping_add(count(segment.data.len()))
-            .wrapping_add(u32::from(segment.flags & SYN != 0))
-            .wrapping_add(u32::from(segment.flags & FIN != 0));
-        let (seq, ack, flags) = if segment.flags & ACK == 0 {
-            (0, ack, RST | ACK)
-        } else {
-            (segment.ack, 0, RST)
-        };
-        let reply = Reply {
-            mac,
-            route: (packet.target, packet.source),
-            ports: (segment.local, segment.port),
-            seq,
-            ack,
-            flags,
-            window: 0,
-            data: &[],
-        };
-        emit(self.mac, &reply, out)
-    }
 }
 
-fn on_segment(
-    connection: &mut Connection,
-    segment: &Segment<'_>,
-    local: &Local,
-    now: u64,
-    out: &mut [u8; FRAME],
-) -> (usize, Option<Event>) {
-    if connection.state == State::SynSent {
-        let acceptable = segment.flags & ACK != 0 && segment.ack == connection.next;
-        if segment.flags & RST != 0 || !acceptable || segment.flags & SYN == 0 {
-            let reset = segment.flags & RST != 0 && acceptable;
-            return (0, reset.then(|| connection.free()));
-        }
-        connection.expected = segment.seq.wrapping_add(1);
-        connection.unacked = segment.ack;
-        connection.retries = 0;
-        connection.state = State::Established;
-        let seq = connection.next;
-        let sent = local.send(connection, seq, ACK, &[], out);
-        return (
-            sent,
-            Some(Event::Connected(connection.address, connection.port)),
-        );
-    }
-    if segment.flags & RST != 0 {
-        let event = (segment.seq == connection.expected).then(|| connection.free());
-        return (0, event);
-    }
-    if segment.flags & SYN != 0 {
-        let (seq, flags) = if connection.state == State::SynReceived {
-            (connection.unacked, SYN | ACK)
-        } else {
-            (connection.next, ACK)
-        };
-        return (local.send(connection, seq, flags, &[], out), None);
-    }
-    if segment.flags & ACK == 0 {
-        return (0, None);
-    }
-    let acked = segment.ack.wrapping_sub(connection.unacked);
-    if acked > connection.next.wrapping_sub(connection.unacked) {
-        let seq = connection.next;
-        return (local.send(connection, seq, ACK, &[], out), None);
-    }
-    if acked > 0 {
-        let mut bytes = usize::try_from(acked).unwrap_or(usize::MAX);
-        if connection.state == State::SynReceived {
-            connection.state = State::Established;
-            bytes = bytes.saturating_sub(1);
-        }
-        if connection.fin_sent && segment.ack == connection.next {
-            bytes = bytes.saturating_sub(1);
-        }
-        let bytes = bytes.min(connection.pending.len());
-        connection.pending.drain(..bytes);
-        connection.unacked = segment.ack;
-        connection.retries = 0;
-        connection.sent_at = now;
-        if connection.state == State::LastAck && connection.unacked == connection.next {
-            return (0, Some(connection.free()));
-        }
-    }
-    let fin = segment.flags & FIN != 0;
-    if segment.data.is_empty() && !fin {
-        return (0, None);
-    }
-    let open = matches!(connection.state, State::Established | State::FinWait);
-    if segment.seq != connection.expected || !open {
-        let seq = connection.next;
-        return (local.send(connection, seq, ACK, &[], out), None);
-    }
-    let room = BUFFER.saturating_sub(connection.incoming.len());
-    let taken = segment.data.get(..room).unwrap_or(segment.data);
-    connection.incoming.extend_from_slice(taken);
-    connection.received = connection.received.saturating_add(taken.len());
-    connection.expected = connection.expected.wrapping_add(count(taken.len()));
-    let mut event = None;
-    if fin && taken.len() == segment.data.len() {
-        connection.expected = connection.expected.wrapping_add(1);
-        if connection.state == State::FinWait {
-            let seq = connection.next;
-            let sent = local.send(connection, seq, ACK, &[], out);
-            event = Some(connection.free());
-            return (sent, event);
-        }
-        connection.state = State::CloseWait;
-    }
-    let seq = connection.next;
-    (local.send(connection, seq, ACK, &[], out), event)
-}
-
+mod receive;
+mod segment;
 #[cfg(test)]
 mod tests;
 
 #[cfg(kani)]
-pub(super) fn parse_is_bounded(packet: &Ipv4<'_>, len: usize) {
-    if let Some(segment) = parse(packet) {
-        assert!(segment.data.len() + HEADER <= len);
+pub(super) fn parse_is_bounded(packet: &super::Ipv4<'_>, len: usize) {
+    if let Some(segment) = segment::parse(packet) {
+        assert!(segment.data.len() + segment::HEADER <= len);
     }
 }
