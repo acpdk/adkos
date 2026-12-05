@@ -155,6 +155,11 @@ jobs:
           tools: ""
       - run: cargo xtask loom
 
+  # Timing runs in full at night and by hand. In the merge queue it runs only
+  # when the queued change touches what the timed primitives are built from:
+  # on some runner CPUs (AMD EPYC 7763) the sealing check sits past its limit
+  # for reasons not yet found, and it must not block changes that cannot
+  # alter its result. See docs/debt.md.
   timing:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -163,14 +168,32 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - id: inputs
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          crypto=true
+          if [ "$EVENT" = merge_group ]; then
+            git fetch --quiet --depth=1 origin "$BASE"
+            files=$(git diff --name-only --no-renames "$BASE" HEAD)
+            # grep: 0 found an input, 1 found none, 2 or more failed.
+            status=0
+            grep -qE '^(libs/crypto/|libs/sign/|xtask/src/main\.rs$|\.github/|\.cargo/|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' <<<"$files" || status=$?
+            case $status in 0) ;; 1) crypto=false ;; *) exit "$status" ;; esac
+          fi
+          echo "crypto=$crypto" | tee -a "$GITHUB_OUTPUT"
+      - if: steps.inputs.outputs.crypto == 'true'
+        uses: ./.github/actions/setup
         with:
           cache-key: ci-full-timing
           save-cache: ${{ env.SAVE_CACHE }}
           tools: ""
       # Timing depends on the CPU, so the log names it.
-      - run: grep -m1 'model name' /proc/cpuinfo
-      - run: cargo xtask timing
+      - if: steps.inputs.outputs.crypto == 'true'
+        run: grep -m1 'model name' /proc/cpuinfo
+      - if: steps.inputs.outputs.crypto == 'true'
+        run: cargo xtask timing
 
   fuzz:
     if: github.event_name != 'pull_request'
