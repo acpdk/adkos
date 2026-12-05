@@ -7,14 +7,21 @@ use std::vec::Vec;
 use super::*;
 
 fn hex(text: &str) -> Vec<u8> {
-    (0..text.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
         .collect()
 }
 
+fn sum(parts: &[usize]) -> usize {
+    parts
+        .iter()
+        .try_fold(0, |sum: usize, part| sum.checked_add(*part))
+        .unwrap()
+}
+
 fn response(code: u32, body: &[u8]) -> Vec<u8> {
-    let len = u32::try_from(HEADER + body.len()).unwrap();
+    let len = u32::try_from(sum(&[HEADER, body.len()])).unwrap();
     [
         &NO_SESSIONS.to_be_bytes()[..],
         &len.to_be_bytes(),
@@ -431,8 +438,8 @@ fn answers_are_checked_and_decrypted(session: &Session, model: &Model) {
     short.pop();
     let len = u32::try_from(short.len()).unwrap().to_be_bytes();
     short[2..6].copy_from_slice(&len);
-    let last = short.len() - proof.len();
-    short[last] = size - 1;
+    let last = short.len().checked_sub(proof.len()).unwrap();
+    short[last] = size.checked_sub(1).unwrap();
     assert_eq!(unsealed(&short, session, &ours), Err(MALFORMED));
     let mut trailing = answer(&cipher, ENCRYPT);
     trailing.push(0);
@@ -453,8 +460,8 @@ fn answers_are_checked_and_decrypted(session: &Session, model: &Model) {
 fn requests_carry_the_hmac(session: &Session, model: &Model) {
     let size = session.hash.size();
     let name = [&session.hash.id().to_be_bytes()[..], &vec![8; size]].concat();
-    let auth = 4 + 2 + size + 1 + 2 + size;
-    let total = 10 + 4 + 4 + auth;
+    let auth = sum(&[4, 2, size, 1, 2, size]);
+    let total = sum(&[10, 4, 4, auth]);
     assert_eq!(
         unseal(0x8000_0001, &name, session, &vec![6; size]),
         hex(&[

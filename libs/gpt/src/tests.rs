@@ -168,7 +168,7 @@ impl super::Disk for Memory {
     }
 
     fn last_block(&self) -> u64 {
-        u64::try_from(self.0.len()).unwrap() - 1
+        u64::try_from(self.0.len()).unwrap().checked_sub(1).unwrap()
     }
 }
 
@@ -188,9 +188,12 @@ fn memory() -> Memory {
     let mut backup = [0; BLOCK];
     seal(&layout, &mut backup, &entries).unwrap();
     disk.0[usize::try_from(last).unwrap()] = backup;
-    for (index, chunk) in entries.chunks(BLOCK).enumerate() {
-        disk.0[2 + index].copy_from_slice(chunk);
-        disk.0[usize::try_from(last - 32).unwrap() + index].copy_from_slice(chunk);
+    for (chunk, block) in entries.chunks(BLOCK).zip(&mut disk.0[2..]) {
+        block.copy_from_slice(chunk);
+    }
+    let backup_entries = usize::try_from(last - 32).unwrap();
+    for (chunk, block) in entries.chunks(BLOCK).zip(&mut disk.0[backup_entries..]) {
+        block.copy_from_slice(chunk);
     }
     disk
 }
@@ -287,8 +290,8 @@ fn an_update_counts_only_when_the_copy_read_first_takes_it() {
 
 fn reseal_primary(disk: &mut Memory, alternate: u64, last_usable: u64) {
     let mut entries = vec![0; 128 * 128];
-    for (index, chunk) in entries.chunks_mut(BLOCK).enumerate() {
-        chunk.copy_from_slice(&disk.0[2 + index][..chunk.len()]);
+    for (chunk, block) in entries.chunks_mut(BLOCK).zip(&disk.0[2..]) {
+        chunk.copy_from_slice(&block[..chunk.len()]);
     }
     let layout = Layout {
         current: 1,
