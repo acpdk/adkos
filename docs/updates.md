@@ -70,9 +70,11 @@ list that already exists.
 
 ## Supply chain
 
-- **Reproducible builds from git**: releases are built from the tagged commit,
-  never from release tarballs, and are signed only when two independent
-  builders produce identical bytes.
+- **Reproducible builds from git**: releases are built from the commit that a
+  signed tag names, fetched by its hash, never from release tarballs or from
+  the publisher's own CI, and are signed only when two independent builders
+  produce identical bytes. Attestations made elsewhere are not trusted in
+  their place.
 - **Transparency log**: every base image and package manifest is published in
   an append-only public log, as Android does for Pixel images. A machine
   refuses an update without a proof of inclusion, so a malicious update aimed
@@ -114,9 +116,10 @@ list that already exists.
 ## For developers
 
 - **Publish**: `adk sign` builds a manifest with the hash of every blob and the
-  levels the app needs. The developer signs with their own hybrid key and the
-  source adds its signature on top. The developer keeps the key; there is no
-  custody by the store.
+  levels the app needs. The developer signs every version with their own
+  hybrid key and the source adds its signature on top. The developer keeps the
+  key; there is no custody by the store, and no long-lived publishing token
+  or password that phishing or a stolen CI secret could use.
 - **Rotate a key**: a signed lineage (old key signs new key), as in APK
   signature scheme v3, so a lost or retired key does not orphan an app. A
   stolen key is revoked by the source.
@@ -125,8 +128,14 @@ list that already exists.
   new. `adk test` boots the app against each declared level in QEMU.
 - **Deltas**: nothing to do. Reproducible builds keep the set of new blobs
   small.
-- **Review**: checks are automatic and fast. A person reviews only the first
-  publication of an app and any update that asks for a new capability.
+- **Review**: checks are automatic and fast, the same that `adk` runs
+  locally. A person reviews only the first publication of an app, any update
+  that asks for a new capability, and any change of publisher: a new key that
+  no lineage links to the old one, or an app handed to someone else, counts as
+  a first publication, and its capabilities do not grow.
+- **Advisories**: when a new security advisory names a dependency, every
+  published package built with it is checked again; its publisher is told,
+  and its listing is marked until a fixed version ships.
 
 ## For users
 
@@ -137,6 +146,10 @@ list that already exists.
   picks or schedules. Nothing restarts in the middle of work; after a few days
   the system proposes a time and restarts when idle. Servers follow the
   administrator's policy.
+- **Installing runs nothing**: a package is signed data. Installing checks it,
+  writes the blobs and moves one pointer; no script of the package ever runs.
+- **No dependencies between apps**: every package is complete, so removing
+  one never breaks another, and a blob two apps share is downloaded once.
 - **Permissions never grow silently**: an update that asks for a new
   capability asks the user, through the trusted path.
 - **Going back**: automatic if the new base does not confirm a healthy boot,
