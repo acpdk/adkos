@@ -1,18 +1,24 @@
 #![no_std]
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 extern crate alloc;
 
 use alloc::vec::Vec;
 
+use core::ops::Range;
+
 const BLOCK: usize = 512;
-const NAME: usize = 100;
-const SIZE: usize = 124;
-const CHECKSUM: usize = 148;
+const NAME: Range<usize> = 0..100;
+const MODE: Range<usize> = 100..108;
+const OWNER: Range<usize> = 108..116;
+const GROUP: Range<usize> = 116..124;
+const SIZE: Range<usize> = 124..136;
+const TIME: Range<usize> = 136..148;
+const CHECKSUM: Range<usize> = 148..156;
 const KIND: usize = 156;
-const MAGIC: usize = 257;
-const USTAR: &[u8; 6] = b"ustar\0";
+const MAGIC: Range<usize> = 257..263;
+const VERSION: Range<usize> = 263..265;
+const USTAR: &[u8] = b"ustar\0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -65,28 +71,26 @@ impl<'a> Iterator for Files<'a> {
 type Entry<'a> = (File<'a>, bool, &'a [u8]);
 
 fn parse(archive: &[u8]) -> Result<Entry<'_>, Error> {
-    let header = archive.get(..BLOCK).ok_or(Error::Truncated)?;
-    if header[MAGIC..MAGIC + USTAR.len()] != *USTAR {
+    let (header, body) = archive
+        .split_first_chunk::<BLOCK>()
+        .ok_or(Error::Truncated)?;
+    if header[MAGIC] != *USTAR {
         return Err(Error::NotUstar);
     }
-    if number(&header[CHECKSUM..CHECKSUM + 8])? != checksum(header) {
+    if number(&header[CHECKSUM])? != checksum(header) {
         return Err(Error::BadChecksum);
     }
-    let size = usize::try_from(number(&header[SIZE..SIZE + 12])?).map_err(|_| Error::BadNumber)?;
-    let name = &header[..NAME];
-    let name = name
-        .iter()
-        .position(|&byte| byte == 0)
-        .map_or(name, |end| &name[..end]);
-    let name = core::str::from_utf8(name)
-        .ok()
+    let size = usize::try_from(number(&header[SIZE])?).map_err(|_| Error::BadNumber)?;
+    let name = header[NAME]
+        .split(|&byte| byte == 0)
+        .next()
+        .and_then(|name| core::str::from_utf8(name).ok())
         .filter(|name| !name.is_empty())
         .ok_or(Error::BadName)?;
     let padded = size
         .div_ceil(BLOCK)
         .checked_mul(BLOCK)
         .ok_or(Error::BadNumber)?;
-    let body = &archive[BLOCK..];
     let data = body.get(..size).ok_or(Error::Truncated)?;
     let next = body.get(padded..).ok_or(Error::Truncated)?;
     Ok((File { name, data }, matches!(header[KIND], b'0' | 0), next))
@@ -105,14 +109,14 @@ fn number(field: &[u8]) -> Result<u64, Error> {
         })
 }
 
-fn checksum(header: &[u8]) -> u64 {
+fn checksum(header: &[u8; BLOCK]) -> u64 {
     header.iter().enumerate().fold(0, |sum, (index, &byte)| {
-        let byte = if (CHECKSUM..CHECKSUM + 8).contains(&index) {
+        let byte = if CHECKSUM.contains(&index) {
             b' '
         } else {
             byte
         };
-        sum + u64::from(byte)
+        sum.saturating_add(u64::from(byte))
     })
 }
 
@@ -121,34 +125,41 @@ pub fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut archive = Vec::new();
     for (name, data) in files {
         let mut header = [0_u8; BLOCK];
-        let name = &name.as_bytes()[..name.len().min(NAME - 1)];
-        header[..name.len()].copy_from_slice(name);
-        octal(&mut header[100..108], 0o644);
-        octal(&mut header[108..116], 0);
-        octal(&mut header[116..124], 0);
-        octal(&mut header[SIZE..SIZE + 12], data.len() as u64);
-        octal(&mut header[136..148], 0);
+        if let Some((_, name_field)) = header[NAME].split_last_mut() {
+            for (to, from) in name_field.iter_mut().zip(name.as_bytes()) {
+                *to = *from;
+            }
+        }
+        octal(&mut header[MODE], 0o644);
+        octal(&mut header[OWNER], 0);
+        octal(&mut header[GROUP], 0);
+        octal(&mut header[SIZE], data.len() as u64);
+        octal(&mut header[TIME], 0);
         header[KIND] = b'0';
-        header[MAGIC..MAGIC + USTAR.len()].copy_from_slice(USTAR);
-        header[263..265].copy_from_slice(b"00");
+        header[MAGIC].copy_from_slice(USTAR);
+        header[VERSION].copy_from_slice(b"00");
         let sum = checksum(&header);
-        octal(&mut header[CHECKSUM..CHECKSUM + 7], sum);
-        header[CHECKSUM + 7] = b' ';
+        if let Some((space, digits)) = header[CHECKSUM].split_last_mut() {
+            octal(digits, sum);
+            *space = b' ';
+        }
         archive.extend_from_slice(&header);
         archive.extend_from_slice(data);
         archive.resize(archive.len().next_multiple_of(BLOCK), 0);
     }
-    archive.resize(archive.len() + 2 * BLOCK, 0);
+    archive.extend_from_slice(&[0; 2 * BLOCK]);
     archive
 }
 
 fn octal(field: &mut [u8], mut value: u64) {
-    let digits = field.len() - 1;
-    for byte in field[..digits].iter_mut().rev() {
-        *byte = b'0' + (value % 8) as u8;
+    let Some((end, digits)) = field.split_last_mut() else {
+        return;
+    };
+    *end = 0;
+    for digit in digits.iter_mut().rev() {
+        *digit = b'0'.saturating_add((value % 8) as u8);
         value /= 8;
     }
-    field[digits] = 0;
 }
 
 #[cfg(test)]

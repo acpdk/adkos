@@ -1,6 +1,5 @@
 #![no_std]
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use core::cmp::Ordering;
 use core::fmt::{self, Write};
@@ -371,7 +370,7 @@ impl<'a> Command<'a> {
         let mut len = 0;
         for line in records.lines().filter(|line| !line.is_empty()) {
             *lines.get_mut(len).ok_or(Error::TooManyRecords)? = line;
-            len += 1;
+            len = len.saturating_add(1);
         }
         match self.verb {
             Verb::Help => return help(lines.first().filter(|_| len > 0).copied(), out),
@@ -394,19 +393,10 @@ impl<'a> Command<'a> {
                     else {
                         return Err(Error::BadFilter);
                     };
-                    let mut kept = 0;
-                    for index in 0..len {
-                        let Some(ordering) =
-                            field(lines[index], name).map(|own| compare(own, value))
-                        else {
-                            continue;
-                        };
-                        if matches(operator, ordering)? {
-                            lines[kept] = lines[index];
-                            kept += 1;
-                        }
-                    }
-                    len = kept;
+                    len = retain(shown(&mut lines, len), |line| {
+                        field(line, name)
+                            .map_or(Ok(false), |own| matches(operator, compare(own, value)))
+                    })?;
                 }
                 (Some("sort"), Some(name)) => {
                     let descending = match (words.next(), words.next()) {
@@ -414,7 +404,7 @@ impl<'a> Command<'a> {
                         (Some("desc"), None) => true,
                         _ => return Err(Error::BadFilter),
                     };
-                    lines[..len].sort_unstable_by(|a, b| {
+                    shown(&mut lines, len).sort_unstable_by(|a, b| {
                         let ordering = match (field(a, name), field(b, name)) {
                             (Some(a), Some(b)) => compare(a, b),
                             (a, b) => a.is_some().cmp(&b.is_some()).reverse(),
@@ -429,7 +419,9 @@ impl<'a> Command<'a> {
                 (Some("first"), Some(count)) if words.next().is_none() => {
                     len = len.min(count.parse().map_err(|_| Error::BadFilter)?);
                 }
-                (Some("pick"), Some(_)) => pick = Some(stage.trim_start()["pick".len()..].trim()),
+                (Some("pick"), Some(_)) => {
+                    pick = stage.trim_start().strip_prefix("pick").map(str::trim);
+                }
                 (Some("count"), None) if stages.next().is_none() => {
                     writeln!(out, "count={len}")?;
                     return Ok(());
@@ -437,7 +429,7 @@ impl<'a> Command<'a> {
                 _ => return Err(Error::BadFilter),
             }
         }
-        for line in &lines[..len] {
+        for line in shown(&mut lines, len).iter() {
             match (self.field, pick) {
                 (Some(name), _) => writeln!(out, "{}", field(line, name).ok_or(Error::NoField)?)?,
                 (None, Some(names)) => {
@@ -455,6 +447,34 @@ impl<'a> Command<'a> {
         }
         Ok(())
     }
+}
+
+#[expect(
+    clippy::indexing_slicing,
+    reason = "`render` counts `len` while filling `lines`, so it never passes `MAX_RECORDS`"
+)]
+fn shown<'l, 'a>(lines: &'l mut [&'a str; MAX_RECORDS], len: usize) -> &'l mut [&'a str] {
+    &mut lines[..len]
+}
+
+/// Moves the lines that `keep` accepts to the front, in order, and returns how many there are.
+#[expect(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "`kept` never passes `index`, which stays below `lines.len()`"
+)]
+fn retain(
+    lines: &mut [&str],
+    mut keep: impl FnMut(&str) -> Result<bool, Error>,
+) -> Result<usize, Error> {
+    let mut kept = 0;
+    for index in 0..lines.len() {
+        if keep(lines[index])? {
+            lines.swap(kept, index);
+            kept += 1;
+        }
+    }
+    Ok(kept)
 }
 
 fn help(record: Option<&str>, out: &mut impl Write) -> Result<(), Error> {
