@@ -176,7 +176,7 @@ jobs:
           crypto=true
           if [ "$EVENT" = merge_group ]; then
             git fetch --quiet --depth=1 origin "$BASE"
-            files=$(git diff --name-only "$BASE" HEAD)
+            files=$(git diff --name-only --no-renames "$BASE" HEAD)
             # grep: 0 found an input, 1 found none, 2 or more failed.
             status=0
             grep -qE '^(libs/crypto/|libs/sign/|xtask/|\.github/|\.cargo/|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' <<<"$files" || status=$?
