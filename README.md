@@ -58,6 +58,11 @@ networking, each confined by the IOMMU (Intel VT-d or AMD-Vi). On top come its
 own journaled file system, TCP/IP stack, users encrypted with keys sealed in
 the TPM, and a small shell.
 
+Its hardware minimums are 64-bit UEFI, an IOMMU, a TPM 2.0 and current CPU
+microcode ([hardware target](docs/FOUNDATIONS.md#hardware-target)). Without an
+IOMMU no driver gets DMA, so disks, network and USB do not work; without a TPM
+the disk still opens with its password alone, until roadmap item 11 refuses it.
+
 It is early work. It has only been run in QEMU, never on a physical machine,
 and it still carries the limits listed under
 [Known debt](docs/debt.md#known-debt). See the
