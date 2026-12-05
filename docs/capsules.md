@@ -62,8 +62,8 @@ system above the base, the same format on a server, a laptop and a kiosk.
 - **Policy**: powerbox (open, a fixed list or none), updates (update channel and
   maintenance window) and what happens when the session root fails.
 
-The profile is signed by the **device owner**, a role separate from the adkos
-release keys, as TUF separates roles. It carries a version that never goes
+The profile is signed by a **device owner** ([authority](authority.md)), a role
+separate from the adkos release keys, as TUF separates roles. It carries a version that never goes
 back, is measured into the TPM like the boot stages, and is installed like a
 package: a new generation, confirmed by a healthy start, otherwise the previous
 one returns. A personal machine runs a default profile signed by its owner at
