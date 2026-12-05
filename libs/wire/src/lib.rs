@@ -13,7 +13,6 @@
 //! [`Wire`]; nothing here allocates, panics or uses `unsafe`.
 #![no_std]
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 /// Version of the header layout; it only changes if the header does.
 pub const VERSION: u16 = 2;
@@ -106,17 +105,34 @@ impl Header {
         let (head, body) = bytes
             .split_first_chunk::<HEADER_SIZE>()
             .ok_or(Error::Short)?;
-        let half = |at: usize| u16::from_le_bytes([head[at], head[at + 1]]);
-        let word =
-            |at: usize| u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
-        let kind = Kind::ALL.get(usize::from(half(2))).copied();
+        let [
+            v0,
+            v1,
+            k0,
+            k1,
+            p0,
+            p1,
+            p2,
+            p3,
+            m0,
+            m1,
+            m2,
+            m3,
+            t0,
+            t1,
+            t2,
+            t3,
+        ] = *head;
+        let kind = Kind::ALL
+            .get(usize::from(u16::from_le_bytes([k0, k1])))
+            .copied();
         match kind {
-            Some(kind) if half(0) == VERSION => Ok((
+            Some(kind) if u16::from_le_bytes([v0, v1]) == VERSION => Ok((
                 Self {
                     kind,
-                    protocol: word(4),
-                    method: word(8),
-                    transaction: word(12),
+                    protocol: u32::from_le_bytes([p0, p1, p2, p3]),
+                    method: u32::from_le_bytes([m0, m1, m2, m3]),
+                    transaction: u32::from_le_bytes([t0, t1, t2, t3]),
                 },
                 body,
             )),
@@ -311,16 +327,17 @@ impl<'a> Encoder<'a> {
         self.put(data)
     }
 
-    /// A handle, written as its index in the handles of the message.
+    /// A handle, written as its index in the handles of the message. The
+    /// index goes first, so a handle whose index does not fit is not taken.
     pub fn handle(&mut self, handle: u64) -> Result<(), Error> {
         let index = self.count;
         if index >= MAX_HANDLES || index >= self.handles.len() {
             return Err(Error::TooManyHandles);
         }
-        // The index first: if it does not fit, the handle is not taken.
         self.u32(u32::try_from(index).map_err(|_| Error::TooManyHandles)?)?;
-        self.handles[index] = handle;
-        self.count = index + 1;
+        let slot = self.handles.get_mut(index).ok_or(Error::TooManyHandles)?;
+        *slot = handle;
+        self.count = index.saturating_add(1);
         Ok(())
     }
 
@@ -434,7 +451,7 @@ impl<'a> Decoder<'a> {
             return Err(Error::Handle);
         }
         let handle = *self.handles.get(index).ok_or(Error::Handle)?;
-        self.used = index + 1;
+        self.used = index.saturating_add(1);
         Ok(handle)
     }
 
@@ -473,10 +490,12 @@ pub fn message<'a, T: Wire<'a>>(
     bytes: &mut [u8],
     handles: &mut [u64],
 ) -> Result<(usize, usize), Error> {
-    let head = bytes.get_mut(..HEADER_SIZE).ok_or(Error::Full)?;
-    head.copy_from_slice(&header.encode());
-    let (len, count) = encode(value, level, &mut bytes[HEADER_SIZE..], handles)?;
-    Ok((HEADER_SIZE + len, count))
+    let (head, body) = bytes
+        .split_first_chunk_mut::<HEADER_SIZE>()
+        .ok_or(Error::Full)?;
+    *head = header.encode();
+    let (len, count) = encode(value, level, body, handles)?;
+    Ok((HEADER_SIZE.saturating_add(len), count))
 }
 
 /// Decodes a whole body as one `T`.
@@ -639,7 +658,7 @@ impl<T: Copy + Default, const MAX: usize> List<T, MAX> {
         match self.items.get_mut(self.len) {
             Some(slot) => {
                 *slot = item;
-                self.len += 1;
+                self.len = self.len.saturating_add(1);
                 Ok(())
             }
             None => Err(item),

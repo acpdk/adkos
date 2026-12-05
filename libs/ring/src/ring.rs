@@ -1,5 +1,5 @@
-// The ring itself. `lib.rs` picks the atomics; the Loom crate (loom/)
-// includes this same file with Loom's atomics to explore interleavings.
+//! The ring itself. `lib.rs` picks the atomics; the Loom crate (loom/)
+//! includes this same file with Loom's atomics to explore interleavings.
 
 use super::{AtomicU32, Ordering};
 
@@ -25,20 +25,25 @@ impl<'a> Ring<'a> {
         }
         let capacity = 1 << available.ilog2();
         Some(Self {
-            head: &words[HEAD],
-            lock: &words[LOCK],
-            tail: &words[TAIL],
-            data: &words[DATA..DATA + capacity],
+            head: words.get(HEAD)?,
+            lock: words.get(LOCK)?,
+            tail: words.get(TAIL)?,
+            data: words.get(DATA..DATA.checked_add(capacity)?)?,
         })
     }
 
     #[must_use]
     pub const fn capacity(&self) -> usize {
-        (self.data.len() - 1) * 4
+        self.data.len().saturating_sub(1).saturating_mul(4)
     }
 
+    /// The word at `position`, wrapped into `data`.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`data` has a power-of-two length, so the mask keeps the index inside"
+    )]
     fn word(&self, position: u32) -> &AtomicU32 {
-        &self.data[position as usize & (self.data.len() - 1)]
+        &self.data[position as usize & self.data.len().wrapping_sub(1)]
     }
 
     fn used(&self, head: u32, tail: u32) -> Option<u32> {
@@ -65,18 +70,20 @@ impl<'a> Ring<'a> {
     }
 
     fn publish(&self, message: &[u8], length: u32) -> bool {
-        let need = 1 + length.div_ceil(4);
+        let need = length.div_ceil(4).saturating_add(1);
         let head = self.head.load(Ordering::Relaxed);
         let tail = self.tail.load(Ordering::Acquire);
         let Some(used) = self.used(head, tail) else {
             return false;
         };
-        if need as usize > self.data.len() - used as usize {
+        if need as usize > self.data.len().saturating_sub(used as usize) {
             return false;
         }
         for (step, chunk) in (1..).zip(message.chunks(4)) {
             let mut word = [0; 4];
-            word[..chunk.len()].copy_from_slice(chunk);
+            for (to, from) in word.iter_mut().zip(chunk) {
+                *to = *from;
+            }
             self.word(head.wrapping_add(step))
                 .store(u32::from_le_bytes(word), Ordering::Relaxed);
         }
@@ -92,17 +99,20 @@ impl<'a> Ring<'a> {
         let head = self.head.load(Ordering::Acquire);
         let used = self.used(head, tail).filter(|&used| used > 0)?;
         let length = self.word(tail).load(Ordering::Relaxed);
-        let need = 1 + length.div_ceil(4);
+        let need = length.div_ceil(4).saturating_add(1);
         let length = usize::try_from(length).ok()?;
-        if need > used || length > out.len() {
+        if need > used {
             return None;
         }
-        for (step, chunk) in (1..).zip(out[..length].chunks_mut(4)) {
+        let out = out.get_mut(..length)?;
+        for (step, chunk) in (1..).zip(out.chunks_mut(4)) {
             let word = self
                 .word(tail.wrapping_add(step))
                 .load(Ordering::Relaxed)
                 .to_le_bytes();
-            chunk.copy_from_slice(&word[..chunk.len()]);
+            for (to, from) in chunk.iter_mut().zip(word) {
+                *to = from;
+            }
         }
         self.tail.store(tail.wrapping_add(need), Ordering::Release);
         Some(length)

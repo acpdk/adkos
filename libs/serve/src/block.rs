@@ -92,7 +92,10 @@ fn transfer<'d>(
     if !inside || !(1..=most).contains(&count) {
         return Err(Failure::Refused);
     }
-    let data = &mut data[..count * SECTOR];
+    let data = count
+        .checked_mul(SECTOR)
+        .and_then(|len| data.get_mut(..len))
+        .ok_or(Failure::Refused)?;
     let taken = match (write, page) {
         (false, _) => inline.is_empty(),
         (true, Some(page)) => inline.is_empty() && page.read_bytes(0, data) == data.len(),
