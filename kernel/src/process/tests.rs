@@ -2537,8 +2537,12 @@ fn an_exit_collects_exactly_the_channels_no_survivor_reaches() {
         id: end / 2,
         end: end % 2,
     };
-    // Miri checks a spread sample (a prime stride); the native run checks all.
-    let stride = if cfg!(miri) { 1021 } else { 1 };
+    let prime_stride_for_a_spread_sample = 1021;
+    let stride = if cfg!(miri) {
+        prime_stride_for_a_spread_sample
+    } else {
+        1
+    };
     for code in (0..(0..ENDS).fold(1, |states, _| states * PLACES)).step_by(stride) {
         let mut rest = code;
         let places: [usize; ENDS] = core::array::from_fn(|_| {

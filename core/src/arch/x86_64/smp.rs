@@ -276,12 +276,14 @@ fn wait(ticks: u64, done: impl Fn() -> bool) -> bool {
     }
 }
 
+/// Brings up an application processor. One that cannot turn on its
+/// protections halts before it arrives, so the boot processor counts it
+/// offline.
 extern "sysv64" fn processor_main(cpu: usize) -> ! {
     gdt::load(cpu);
     interrupts::install();
     write_msr(CPU_INDEX, cpu as u64);
     if !super::protect() {
-        // Never arrives, so the boot processor counts it offline.
         super::halt();
     }
     apic::start_local_timer();

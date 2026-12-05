@@ -435,9 +435,10 @@ fn a_path_through_bridges_starts_from_the_scope_bus() {
     );
 }
 
+/// `named` is an ACPI HID device entry: 22 bytes, then a 2-byte UID in
+/// string form.
 #[test]
 fn amd_units_skip_named_devices_and_unknown_blocks() {
-    // A named (ACPI HID) device: 22 bytes, then a 2-byte UID in string form.
     let mut named = std::vec![0; 24];
     named[0] = 0xf0;
     named[20] = 2;

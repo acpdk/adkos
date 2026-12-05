@@ -441,6 +441,9 @@ fn load(space: &mut AddressSpace, executable: &Executable<'_>, base: u64) -> boo
     })
 }
 
+/// Runs the thread in user mode until it leaves. Leaving user mode returns
+/// here past the system call's frames, so under KASAN their redzones are
+/// forgotten.
 fn enter(session: &mut Session<'_>, roots: arch::Roots, entry: u64, stack: u64, argument: u64) {
     let interrupts = arch::disable_interrupts();
     scheduler::set_user(Some(UserThread {
@@ -452,7 +455,6 @@ fn enter(session: &mut Session<'_>, roots: arch::Roots, entry: u64, stack: u64, 
     if let Some(user) = scheduler::user() {
         // SAFETY: interrupts are disabled, the process root is loaded and the thread's user state outlives user mode.
         unsafe { arch::enter_user(&raw mut (*user).kernel_stack, entry, stack, argument) };
-        // Leaving user mode jumps back here past the system call's frames.
         #[cfg(kasan)]
         crate::kasan::forget_dead_frames();
     }

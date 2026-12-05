@@ -10,6 +10,9 @@
 //! not checked. The heap adds a redzone to each block and poisons blocks it
 //! frees, and a frame freed to the frame allocator is poisoned in the window
 //! until it is handed out again.
+//!
+//! The checks read their state through `read`, never through `core`: `core`
+//! is instrumented too, and its calls would come straight back here.
 
 #![expect(
     clippy::inline_always,
@@ -39,8 +42,6 @@ pub const FRAME_FREED: u8 = 0xfe;
 /// Bytes added to each heap block, so that an overflow lands in a redzone.
 pub const REDZONE: usize = 16;
 
-// The checks read these through `read`, never through `core`: `core` is
-// instrumented too, and its calls would come straight back here.
 static READY: AtomicU64 = AtomicU64::new(0);
 static REPORTING: AtomicU64 = AtomicU64::new(0);
 static EXPECTING: AtomicBool = AtomicBool::new(false);

@@ -92,8 +92,8 @@ fn execute(args: &[String]) -> Result {
         let allowed = |arg: &str| {
             arg == "--release" || arg == "--kasan" || (command == Some("idl") && arg == "--check")
         };
-        // `semver` checks its own options.
-        let options = if command == Some("semver") {
+        let semver_checks_its_own_options = command == Some("semver");
+        let options = if semver_checks_its_own_options {
             &[]
         } else {
             &args[1..]
@@ -279,9 +279,10 @@ fn documentation() -> Command {
     doc
 }
 
+/// Runs cargo-deny on the workspace and on `fuzz/` and `loom/`, which are
+/// workspaces of their own under the same `deny.toml`.
 fn deny() -> Result {
     run(build::cargo().args(["deny", "--workspace", "check"]))?;
-    // fuzz/ and loom/ are workspaces of their own; this same deny.toml applies.
     for manifest in ["fuzz/Cargo.toml", "loom/Cargo.toml"] {
         run(build::cargo().args(["deny", "--manifest-path", manifest, "check"])).map_err(
             |error| format!("{error}\nif a tool is missing, deny needs cargo-deny: cargo install --locked cargo-deny"),
@@ -341,7 +342,12 @@ fn timing() -> Result {
 }
 
 /// The sanitizers instrument the standard library too, so it is rebuilt with
-/// them (`-Zbuild-std`), each into a target directory of its own.
+/// them (`-Zbuild-std`), each into a target directory of its own. Tests
+/// unwind, as build-std must agree on one panic strategy. The heap check
+/// asks for an impossible block on purpose and expects it to fail, not to
+/// abort the process, and kernel tests leak their fixtures to get `'static`
+/// data, so leaks are not checked. `xtask` is left out: it is build tooling
+/// that runs rustfmt and QEMU, not adkos code.
 fn sanitize() -> Result {
     let toolchain = nightly_toolchain();
     for sanitizer in ["thread", "address"] {
@@ -350,11 +356,7 @@ fn sanitize() -> Result {
         test.env("RUSTFLAGS", &flags)
             .env("RUSTDOCFLAGS", &flags)
             .env("CARGO_TARGET_DIR", format!("target/sanitize-{sanitizer}"))
-            // Tests unwind anyway, and build-std must agree on one strategy.
             .env("CARGO_PROFILE_DEV_PANIC", "unwind")
-            // The heap check asks for an impossible block on purpose and
-            // expects it to fail, not to abort the process. Kernel tests leak
-            // their fixtures to get `'static` data, so leaks are not checked.
             .env("ASAN_OPTIONS", "allocator_may_return_null=1:detect_leaks=0")
             .env("TSAN_OPTIONS", "allocator_may_return_null=1")
             .args([
@@ -365,7 +367,6 @@ fn sanitize() -> Result {
                 "--no-fail-fast",
             ])
             .args(["--lib", "--tests"])
-            // xtask is build tooling that runs rustfmt and QEMU, not adkos code.
             .args(
                 build::HOST_PACKAGES
                     .iter()
@@ -487,6 +488,8 @@ impl Shard {
     }
 }
 
+/// Runs this shard's Miri jobs in parallel. It builds their tests first, so
+/// that the jobs do not wait on Cargo's lock.
 fn miri(shard: Option<Shard>) -> Result {
     let toolchain = nightly_toolchain();
     let fast: Vec<&str> = MIRI_PACKAGES
@@ -502,7 +505,6 @@ fn miri(shard: Option<Shard>) -> Result {
     let packages = jobs
         .iter()
         .flat_map(|job| job.iter().take_while(|arg| **arg != "--"));
-    // Build everything first, so the jobs below do not wait on Cargo's lock.
     let mut build = nightly_cargo(&toolchain);
     build.args(["miri", "test", "--no-run"]).args(packages);
     if let Err(error) = run(&mut build) {

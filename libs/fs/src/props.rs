@@ -308,8 +308,9 @@ fn rename(tree: &mut Tree, from: &str, to: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Writes `data` at `offset`, padding with zeros. Writing nothing changes
+/// nothing, even past the end.
 fn write_at(contents: &mut Vec<u8>, offset: u64, data: &[u8]) {
-    // Writing nothing changes nothing, even past the end.
     if data.is_empty() {
         return;
     }

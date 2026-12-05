@@ -134,8 +134,7 @@ pub fn check(protocol: &Protocol, testing: bool) -> Result<Context, Error> {
         ));
     }
     let mut context = Context::default();
-    // The generated module already has these two constants.
-    let mut names = BTreeSet::from(["PROTOCOL".to_owned(), "SINCE".to_owned()]);
+    let mut names = BTreeSet::from(GENERATED_CONSTANTS.map(str::to_owned));
     let mut ordinals = BTreeSet::new();
     let mut variants = BTreeSet::new();
     let mut unique = |at: Position, name: &str| {
@@ -290,17 +289,20 @@ fn handles(protocol: &Protocol, ty: &Type) -> bool {
     }
 }
 
+/// Constants every generated module already has.
+const GENERATED_CONSTANTS: [&str; 2] = ["PROTOCOL", "SINCE"];
+
+/// Prelude names the generated code relies on, and `Self`.
+const RESERVED_NAMES: [&str; 8] = [
+    "Option", "Result", "Default", "Some", "None", "Ok", "Err", "Self",
+];
+
+/// Endings of the types the generated code adds.
+const GENERATED_SUFFIXES: [&str; 3] = ["Request", "Response", "Event"];
+
 fn type_name(at: Position, n: &str) -> Result<(), Error> {
     name(at, n, is_camel(n), "type")?;
-    // Generated names, and the prelude names the generated code relies on.
-    let taken = [
-        "Option", "Result", "Default", "Some", "None", "Ok", "Err", "Self",
-    ];
-    if taken.contains(&n)
-        || ["Request", "Response", "Event"]
-            .iter()
-            .any(|end| n.ends_with(end))
-    {
+    if RESERVED_NAMES.contains(&n) || GENERATED_SUFFIXES.iter().any(|end| n.ends_with(end)) {
         return Err(Error::at(
             at,
             format!("{n} would clash with a generated type"),

@@ -404,11 +404,12 @@ pub struct Tpm {
     pub crb: bool,
 }
 
+/// The TPM the firmware describes, if any. A table too short for its start
+/// method reads 0 there, which is no interface.
 pub fn tpm(memory: &impl PhysicalMemory, rsdp: u64) -> Result<Option<Tpm>, Error> {
     let Some((table, _)) = find(memory, rsdp, *b"TPM2")? else {
         return Ok(None);
     };
-    // A table too short for its start method reads 0 there, which is no interface.
     Ok(match u32_at(table, TPM_START_METHOD) {
         TPM_FIFO => Some(Tpm {
             base: TPM_REGISTERS,
