@@ -357,6 +357,13 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
             space.large_pages()
         );
     }
+    if space.top_entries().is_none() {
+        let _guard = OUTPUT.lock();
+        let _ = writeln!(
+            Serial::attach(),
+            "adkos: process {id} user root differs from its root"
+        );
+    }
     if cleared {
         (run.frames, run.released) = space.release(crate::free_frame);
     } else {
@@ -368,6 +375,39 @@ fn run(id: u32, image: &[u8], argument: u64) -> (UserRun, bool) {
         );
     }
     (run, cleared)
+}
+
+/// Maps a page at each end of one top-level entry, 512 GiB of address space,
+/// and unmaps them in turn. The entry must stay until the second is gone, the
+/// user root must match the root below the kernel half throughout, and every
+/// frame must come back.
+pub fn check_page_tables() -> bool {
+    const TOP: u64 = 1 << 39;
+    let pages = [TOP, 2 * TOP - PAGE];
+    let before = crate::free_frames();
+    let Some(mut space) = AddressSpace::new(crate::allocate_frame, crate::free_frame) else {
+        return false;
+    };
+    let mapped = pages.iter().all(|&page| {
+        space
+            .map(page, true, false, crate::allocate_frame)
+            .is_some()
+    });
+    let top = space.top_entries();
+    let interrupts = arch::disable_interrupts();
+    arch::set_root(Some(space.roots()));
+    let tops = pages.map(|page| {
+        let unmapped = space.unmap_heap(page, 1, crate::free_frame);
+        space.top_entries().filter(|_| unmapped)
+    });
+    arch::set_root(None);
+    arch::restore_interrupts(interrupts);
+    let (held, released) = space.release(crate::free_frame);
+    mapped
+        && top == Some(1)
+        && tops == [Some(1), Some(0)]
+        && held == released
+        && crate::free_frames() == before
 }
 
 fn load(space: &mut AddressSpace, executable: &Executable<'_>, base: u64) -> bool {
