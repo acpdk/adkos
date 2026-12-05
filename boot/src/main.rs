@@ -48,6 +48,7 @@ enum BootError {
     SlotImage,
     SlotUnrecorded,
     NoBootableSlot,
+    NoExecuteMissing,
     Firmware(Status),
 }
 
@@ -89,6 +90,10 @@ impl fmt::Display for BootError {
             Self::SlotImage => write!(formatter, "slot image is invalid"),
             Self::SlotUnrecorded => write!(formatter, "cannot record the boot try"),
             Self::NoBootableSlot => write!(formatter, "no bootable base slot"),
+            Self::NoExecuteMissing => write!(
+                formatter,
+                "this CPU cannot mark pages no-execute, which W^X needs; turn on NX (Execute Disable) in the firmware settings"
+            ),
             Self::Firmware(status) => write!(formatter, "firmware call failed ({status})"),
         }
     }
@@ -108,6 +113,7 @@ impl BootError {
             | Self::SlotTable
             | Self::SlotUnrecorded
             | Self::NoBootableSlot => Status::LOAD_ERROR,
+            Self::NoExecuteMissing => Status::UNSUPPORTED,
             Self::SignatureInvalid
             | Self::KeysInvalid
             | Self::KeysRolledBack(..)

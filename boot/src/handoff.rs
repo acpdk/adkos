@@ -6,7 +6,7 @@ use adkos_bootinfo::{
 };
 
 use crate::uefi::{Firmware, MemoryMap, MemoryType, Status};
-use crate::x86_64::{self, AddressSpace, LARGE_PAGE, PRESENT, Table, WRITABLE};
+use crate::x86_64::{self, AddressSpace, LARGE_PAGE, NO_EXECUTE, PRESENT, Table, WRITABLE};
 use crate::{BootError, Console, Kernel};
 
 const GIB: u64 = 1 << 30;
@@ -43,6 +43,9 @@ pub fn prepare(
     keys: &'static [u8],
     base_slot: u64,
 ) -> Result<Handoff, BootError> {
+    if !x86_64::enable_no_execute() {
+        return Err(BootError::NoExecuteMissing);
+    }
     let info = &mut firmware.allocate_array(
         1,
         BootInfo::new(
@@ -77,10 +80,6 @@ pub fn prepare(
     let tables = 7 + window_directories + top / GIB + (end - start).div_ceil(LARGE_PAGE) + 1;
     let tables = usize::try_from(tables).map_err(|_| Status::OUT_OF_RESOURCES)?;
     let mut address_space = AddressSpace::new(firmware.allocate_array::<Table>(tables, [0; 512])?);
-    let no_execute = x86_64::no_execute();
-    if no_execute == 0 {
-        let _ = writeln!(Console(firmware), "adkos-boot: CPU lacks no-execute pages");
-    }
     let huge = {
         let ram = map
             .descriptors()
@@ -95,7 +94,6 @@ pub fn prepare(
             &mut address_space,
             (offset, top, x86_64::huge_pages()),
             &ram,
-            no_execute,
         )?
     };
     let _ = writeln!(
@@ -103,7 +101,7 @@ pub fn prepare(
         "adkos-boot: physical window {} GiB, {huge} in 1 GiB pages",
         top / GIB
     );
-    map_kernel(&mut address_space, kernel, no_execute)?;
+    map_kernel(&mut address_space, kernel)?;
     map_trampoline(&mut address_space)?;
     Ok(Handoff {
         map,
@@ -127,9 +125,8 @@ fn map_physical_memory(
     address_space: &mut AddressSpace,
     (offset, top, huge_pages): (u64, u64, bool),
     ram: &(impl Iterator<Item = core::ops::Range<u64>> + Clone),
-    no_execute: u64,
 ) -> Result<u64, Status> {
-    let flags = PRESENT | WRITABLE | no_execute;
+    let flags = PRESENT | WRITABLE | NO_EXECUTE;
     let mut huge = 0;
     for gibibyte in (0..top / GIB).map(|index| index * GIB) {
         if huge_pages && covers(ram, &(gibibyte..gibibyte + GIB)) {
@@ -153,14 +150,10 @@ fn map_trampoline(address_space: &mut AddressSpace) -> Result<(), Status> {
     Ok(())
 }
 
-fn map_kernel(
-    address_space: &mut AddressSpace,
-    kernel: &Kernel,
-    no_execute: u64,
-) -> Result<(), Status> {
+fn map_kernel(address_space: &mut AddressSpace, kernel: &Kernel) -> Result<(), Status> {
     let protected = kernel.executable.read_only_after_relocation();
     for segment in kernel.executable.segments() {
-        let data = if segment.executable { 0 } else { no_execute };
+        let data = if segment.executable { 0 } else { NO_EXECUTE };
         let first = segment.address - segment.address % 4096;
         for page in (first..segment.end()).step_by(4096) {
             let read_only = protected.is_some_and(|(start, end)| start <= page && page < end);

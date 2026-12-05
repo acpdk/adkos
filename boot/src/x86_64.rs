@@ -4,7 +4,6 @@ pub type Table = [u64; 512];
 
 pub const PRESENT: u64 = 1;
 pub const WRITABLE: u64 = 1 << 1;
-const NO_EXECUTE: u64 = 1 << 63;
 const HUGE: u64 = 1 << 7;
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 const TABLE_SIZE: u64 = 4096;
@@ -143,14 +142,18 @@ pub fn huge_pages() -> bool {
     __cpuid(0x8000_0000).eax >= EXTENDED_FEATURES && __cpuid(EXTENDED_FEATURES).edx & PAGE_1GB != 0
 }
 
-pub fn no_execute() -> u64 {
+pub const NO_EXECUTE: u64 = 1 << 63;
+
+/// Turns on no-execute pages, which W^X needs; false if the CPU lacks them or the firmware hides
+/// them (Execute Disable turned off).
+pub fn enable_no_execute() -> bool {
     use core::arch::x86_64::__cpuid;
     const EXTENDED_FEATURES: u32 = 0x8000_0001;
     const NX: u32 = 1 << 20;
     if __cpuid(0x8000_0000).eax < EXTENDED_FEATURES || __cpuid(EXTENDED_FEATURES).edx & NX == 0 {
-        return 0;
+        return false;
     }
-    // SAFETY: the caller passes a root table that maps the trampoline, the kernel and the argument, so execution continues at the entry.
+    // SAFETY: setting EFER.NXE only lets page entries carry the no-execute bit; the CPU reports it.
     unsafe {
         core::arch::asm!(
             "mov ecx, 0xc0000080",
@@ -163,7 +166,7 @@ pub fn no_execute() -> u64 {
             options(nomem, nostack, preserves_flags),
         );
     }
-    NO_EXECUTE
+    true
 }
 
 #[inline(never)]

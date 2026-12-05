@@ -73,13 +73,12 @@ const SCENARIOS: [(&str, Check); 31] = [
             "cpus=2 online=2 io-apics=1 apic=xapic clock=acpi-pm",
         )
     }),
-    ("boots_on_a_cpu_without_no_execute", |esp| {
-        boots(
-            Machine::new(esp.to_path_buf())
-                .cpus(2)
-                .option("-cpu", "qemu64,-nx"),
-            "cpus=2 online=2 io-apics=1 apic=any clock=acpi-pm",
-        )
+    ("refuses_a_cpu_without_no_execute", |esp| {
+        let mut session = Machine::new(esp.to_path_buf())
+            .option("-cpu", "qemu64,-nx")
+            .boot()?;
+        session.expect("adkos-boot: error: this CPU cannot mark pages no-execute")?;
+        Ok(())
     }),
     ("isolates_user_mode_with_smep_smap_and_umip", |esp| {
         boots_with(

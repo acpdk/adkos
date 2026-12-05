@@ -6,8 +6,8 @@ use super::gdt::{USER_CODE, USER_DATA};
 use super::isolation;
 use super::trampoline::{set_entry_roots, thread_top_slot};
 use super::{
-    ADDRESS, HUGE, KERNEL_ROOT, LOWER_HALF_ENTRIES, NOT_PRESENT, PRESENT, USER, WRITABLE,
-    entry as table_entry, leaf, no_execute, root_table, table,
+    ADDRESS, HUGE, KERNEL_ROOT, LOWER_HALF_ENTRIES, NO_EXECUTE, NOT_PRESENT, PRESENT, USER,
+    WRITABLE, entry as table_entry, leaf, root_table, table,
 };
 
 pub const PAGE: u64 = 4096;
@@ -241,7 +241,7 @@ impl AddressSpace {
         self.allocated += allocated;
         let (entry, frame) = (entry?, frame?);
         let writable = if writable { WRITABLE } else { 0 };
-        let flags = writable | if executable { 0 } else { no_execute() };
+        let flags = writable | if executable { 0 } else { NO_EXECUTE };
         // SAFETY: the frame is fresh and owned by this space, mapped through the physical window.
         unsafe {
             *entry = frame | PRESENT | USER | flags;
@@ -285,7 +285,7 @@ impl AddressSpace {
             for page in (0..LARGE).step_by(PAGE as usize) {
                 (*table(physical + page)).fill(0);
             }
-            *entry = physical | PRESENT | USER | WRITABLE | HUGE | no_execute();
+            *entry = physical | PRESENT | USER | WRITABLE | HUGE | NO_EXECUTE;
         }
         self.allocated += LARGE / PAGE;
         self.large += 1;
@@ -541,7 +541,7 @@ impl AddressSpace {
                         (*table(frame).cast::<[u8; PAGE as usize]>()).fill(0);
                         self.allocated += 1;
                     }
-                    *entry = frame | PRESENT | USER | access | kind | no_execute();
+                    *entry = frame | PRESENT | USER | access | kind | NO_EXECUTE;
                 }
             }
         }
