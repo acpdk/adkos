@@ -1,6 +1,5 @@
 #![no_std]
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 pub const REPORT: usize = 8;
 const INTERFACE: u8 = 4;
@@ -11,7 +10,9 @@ const KEYBOARD: u8 = 1;
 const INTERRUPT: u8 = 3;
 const IN: u8 = 0x80;
 const SHIFTS: u8 = 0x22;
-const LETTERS: core::ops::RangeInclusive<u8> = 0x04..=0x1d;
+const FIRST_LETTER: u8 = 0x04;
+const LETTERS: &[u8; 26] = b"abcdefghijklmnopqrstuvwxyz";
+const FIRST_DIGIT: u8 = 0x1e;
 const DIGITS: &[u8; 10] = b"1234567890";
 const SHIFTED_DIGITS: &[u8; 10] = b"!@#$%^&*()";
 const SYMBOLS: [(u8, u8, u8); 11] = [
@@ -44,7 +45,7 @@ pub fn find_keyboard(descriptors: &[u8]) -> Option<Keyboard> {
     let mut rest = descriptors;
     while let [len, kind, ..] = *rest {
         let len = usize::from(len);
-        let descriptor = rest.get(..len).filter(|_| len >= 2)?;
+        let (descriptor, next) = rest.split_at_checked(len).filter(|_| len >= 2)?;
         match (kind, descriptor) {
             (INTERFACE, [_, _, number, _, _, class, subclass, protocol, ..]) => {
                 interface = (*class == HID && *subclass == BOOT && *protocol == KEYBOARD)
@@ -66,7 +67,7 @@ pub fn find_keyboard(descriptors: &[u8]) -> Option<Keyboard> {
             }
             _ => {}
         }
-        rest = &rest[len..];
+        rest = next;
     }
     None
 }
@@ -74,19 +75,16 @@ pub fn find_keyboard(descriptors: &[u8]) -> Option<Keyboard> {
 #[must_use]
 pub fn translate(usage: u8, shifted: bool) -> Option<u8> {
     let pick = |plain: u8, shift: u8| if shifted { shift } else { plain };
+    if let Some(letter) = entry(LETTERS, FIRST_LETTER, usage) {
+        return Some(pick(letter, letter.to_ascii_uppercase()));
+    }
+    if let (Some(digit), Some(symbol)) = (
+        entry(DIGITS, FIRST_DIGIT, usage),
+        entry(SHIFTED_DIGITS, FIRST_DIGIT, usage),
+    ) {
+        return Some(pick(digit, symbol));
+    }
     match usage {
-        usage if LETTERS.contains(&usage) => {
-            let letter = b'a' + (usage - LETTERS.start());
-            Some(if shifted {
-                letter.to_ascii_uppercase()
-            } else {
-                letter
-            })
-        }
-        0x1e..=0x27 => {
-            let index = usize::from(usage - 0x1e);
-            Some(pick(DIGITS[index], SHIFTED_DIGITS[index]))
-        }
         0x28 => Some(b'\n'),
         0x2a => Some(0x08),
         0x2c => Some(b' '),
@@ -95,6 +93,11 @@ pub fn translate(usage: u8, shifted: bool) -> Option<u8> {
             .find(|entry| entry.0 == usage)
             .map(|&(_, plain, shift)| pick(plain, shift)),
     }
+}
+
+/// The byte of `table` for `usage`, when `table` lists usages from `first`.
+fn entry(table: &[u8], first: u8, usage: u8) -> Option<u8> {
+    table.get(usize::from(usage.checked_sub(first)?)).copied()
 }
 
 /// The VT sequence an editing key sends, as a serial terminal sends it: the
@@ -164,7 +167,7 @@ pub fn find_storage(descriptors: &[u8]) -> Option<Storage> {
     let mut rest = descriptors.get(..usize::from(total))?;
     while let [len, kind, ..] = *rest {
         let len = usize::from(len);
-        let descriptor = rest.get(..len).filter(|_| len >= 2)?;
+        let (descriptor, next) = rest.split_at_checked(len).filter(|_| len >= 2)?;
         match (kind, descriptor) {
             (INTERFACE, [_, _, number, _, _, class, subclass, protocol, ..]) => {
                 if found.is_some_and(|storage| storage.input != 0 && storage.output != 0) {
@@ -194,7 +197,7 @@ pub fn find_storage(descriptors: &[u8]) -> Option<Storage> {
             }
             _ => {}
         }
-        rest = &rest[len..];
+        rest = next;
     }
     found.filter(|storage| storage.input != 0 && storage.output != 0)
 }
@@ -210,16 +213,19 @@ pub fn command_block(tag: u32, length: u32, inward: bool, command: &[u8]) -> Opt
     block[8..12].copy_from_slice(&length.to_le_bytes());
     block[12] = if inward { IN } else { 0 };
     block[14] = u8::try_from(command.len()).ok()?;
-    block[15..15 + command.len()].copy_from_slice(command);
+    for (to, from) in block[15..].iter_mut().zip(command) {
+        *to = *from;
+    }
     Some(block)
 }
 
 #[must_use]
 pub fn command_status(tag: u32, status: &[u8; STATUS]) -> Option<u32> {
-    let word = |at: usize| {
-        u32::from_le_bytes([status[at], status[at + 1], status[at + 2], status[at + 3]])
-    };
-    (word(0) == STATUS_SIGNATURE && word(4) == tag && status[12] == 0).then(|| word(8))
+    let [s0, s1, s2, s3, t0, t1, t2, t3, r0, r1, r2, r3, result] = *status;
+    let signature = u32::from_le_bytes([s0, s1, s2, s3]);
+    let residue = u32::from_le_bytes([r0, r1, r2, r3]);
+    (signature == STATUS_SIGNATURE && u32::from_le_bytes([t0, t1, t2, t3]) == tag && result == 0)
+        .then_some(residue)
 }
 
 #[must_use]

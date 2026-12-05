@@ -1,6 +1,5 @@
 #![no_std]
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 extern crate alloc;
 
@@ -87,22 +86,44 @@ pub fn class_key(user: &Key, class: u8) -> Key {
 
 #[must_use]
 pub fn recovery_code(random: &[u8; RECOVERY]) -> [u8; RECOVERY * 2 + RECOVERY / 2 - 1] {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut code = [b'-'; RECOVERY * 2 + RECOVERY / 2 - 1];
-    for (at, byte) in random.iter().enumerate() {
-        let place = at * 2 + at / 2;
-        code[place] = DIGITS[usize::from(byte >> 4)];
-        code[place + 1] = DIGITS[usize::from(byte & 0xf)];
+    let places = code
+        .chunks_mut(5)
+        .flat_map(|group| group.iter_mut().take(4));
+    let digits = random.iter().flat_map(|byte| [byte >> 4, byte & 0xf]);
+    for (place, digit) in places.zip(digits) {
+        *place = hex(digit);
     }
     code
+}
+
+/// The lowercase hex digit of the low four bits of `nibble`.
+#[expect(clippy::indexing_slicing, reason = "four bits index sixteen digits")]
+fn hex(nibble: u8) -> u8 {
+    HEX_DIGITS[usize::from(nibble & 0xf)]
+}
+
+const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+
+/// `random` split into the nonce that wraps the file key, the file key and
+/// the nonce that seals the data.
+#[expect(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "FILE_RANDOM is the sum of the three parts, so every index is inside"
+)]
+fn file_parts(random: &[u8; FILE_RANDOM]) -> ([u8; NONCE], Key, [u8; NONCE]) {
+    (
+        core::array::from_fn(|at| random[at]),
+        core::array::from_fn(|at| random[NONCE + at]),
+        core::array::from_fn(|at| random[NONCE + KEY + at]),
+    )
 }
 
 #[must_use]
 pub fn seal_file(user: &Key, file: &str, random: &[u8; FILE_RANDOM], data: &[u8]) -> Vec<u8> {
     let wrap = derive(user, FILE_SALT, file.as_bytes());
-    let key_nonce: [u8; NONCE] = core::array::from_fn(|at| random[at]);
-    let file_key: Key = core::array::from_fn(|at| random[NONCE + at]);
-    let data_nonce: [u8; NONCE] = core::array::from_fn(|at| random[NONCE + KEY + at]);
+    let (key_nonce, file_key, data_nonce) = file_parts(random);
     let mut wrapped = file_key;
     let key_tag = seal(&wrap, &key_nonce, &mut wrapped);
     let mut body = Vec::from(data);

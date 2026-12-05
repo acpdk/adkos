@@ -96,7 +96,7 @@ fn unknown_or_reserved_slots_are_skipped() {
 }
 
 fn sample_code() -> [u8; super::CODE] {
-    core::array::from_fn(|at| u8::try_from(at * 37 % 256).unwrap())
+    core::array::from_fn(|at| u8::try_from(at).unwrap().wrapping_mul(37))
 }
 
 #[test]
