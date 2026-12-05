@@ -656,7 +656,9 @@ multi-function devices) and lists each function under `/dev` as
   mastering, memory and I/O decoding off, prints
   `dma refused` with its address, and the driver gets no DMA. A DMAR or IVRS
   table the kernel cannot read still counts as an IOMMU, and then no device
-  falls back to an include-all unit.
+  falls back to an include-all unit; neither does any device once a unit's
+  scope lists a bridge, or a device behind one, that the kernel cannot find at boot, so only
+  explicitly scoped devices get DMA.
 - **DMA memory.** `map` on a DMA handle allocates 1 to 16 physically
   contiguous frames, clears them, maps them writable and never executable at
   a random address, and returns their physical address too. They are freed
