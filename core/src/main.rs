@@ -213,6 +213,10 @@ impl Platform for Machine {
         ranges
     }
 
+    fn chipset_ports(&mut self) -> Vec<(u16, u16)> {
+        CHIPSET_PORTS.lock().to_vec()
+    }
+
     fn interrupt(
         &mut self,
         table: u64,
@@ -259,6 +263,8 @@ const REGISTERS_SIZE: u64 = 256 * PAGE;
 static REGISTERS: AtomicU64 = AtomicU64::new(REGISTERS_START);
 static REGISTERS_NEXT: AtomicU64 = AtomicU64::new(REGISTERS_START);
 static ROUTING: sync::SpinLock<Option<Topology>> = sync::SpinLock::new(None);
+/// The chipset's power management, timer and event ports the FADT lists.
+static CHIPSET_PORTS: sync::SpinLock<[(u16, u16); 8]> = sync::SpinLock::new([(0, 0); 8]);
 const SELECT: usize = 0;
 const WINDOW: usize = 4;
 const VERSION: u32 = 1;
@@ -379,6 +385,9 @@ fn discover(
         });
     *ROUTING.lock() = Some(topology);
     let pm_timer = adkos_acpi::pm_timer(&firmware, rsdp).ok().flatten();
+    if let Ok(ports) = adkos_acpi::chipset_ports(&firmware, rsdp) {
+        *CHIPSET_PORTS.lock() = ports;
+    }
     let tpm = adkos_acpi::tpm(&firmware, rsdp)
         .ok()
         .flatten()

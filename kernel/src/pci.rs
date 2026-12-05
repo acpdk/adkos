@@ -37,6 +37,7 @@ const CONFIG_SIZE: u16 = 0x100;
 const HEADER_LAYOUT: u32 = 0x7f << 16;
 const DISPLAY_CLASS: u16 = 0x03;
 const IOMMU_CLASS: u16 = 0x0806;
+const HOST_BRIDGE_CLASS: u16 = 0x0600;
 pub const USB_CLASS: u16 = 0x0c03;
 
 const fn address(pci: &Pci, offset: u8) -> u32 {
@@ -82,9 +83,11 @@ fn read(platform: &mut impl Platform, pci: &Pci, offset: u8) -> u32 {
     platform.pci_read(address(pci, offset))
 }
 
-pub fn enumerate(platform: &mut impl Platform) -> Vec<Pci> {
+/// Lists every function on segment 0; with `past_gaps` also a multi-function
+/// device's functions after a missing one.
+pub fn enumerate(platform: &mut impl Platform, past_gaps: bool) -> Vec<Pci> {
     let mut found = Vec::new();
-    each_function(platform, false, |_, pci| found.push(pci));
+    each_function(platform, past_gaps, |_, pci| found.push(pci));
     found
 }
 
@@ -192,13 +195,45 @@ pub fn decode_io(platform: &mut impl Platform, pci: &Pci) {
 /// not a memory BAR, or has no size that is a power of two, leaves the
 /// command register as it was.
 pub fn size_memory(platform: &mut impl Platform, pci: &Pci, bar: u8) -> Option<(u64, u64)> {
-    let low = read(platform, pci, bar);
-    if low & IO_BAR != 0 || !(BAR0..=LAST_BAR).contains(&bar) {
+    if read(platform, pci, bar) & IO_BAR != 0 || !(BAR0..=LAST_BAR).contains(&bar) {
         return None;
     }
-    let wide = low & 0b110 == MEMORY_64 && bar < LAST_BAR;
     let command = read(platform, pci, COMMAND) & 0xffff;
     platform.pci_write(address(pci, COMMAND), command & !(MEMORY_SPACE | IO_SPACE));
+    let sized = size_bar(platform, pci, bar)
+        .0
+        .filter(|sized| sized.0 == Space::Memory);
+    if sized.is_none() {
+        platform.pci_write(address(pci, COMMAND), command);
+    }
+    sized.map(|(_, base, size)| (base, size))
+}
+
+/// The ranges every BAR of an endpoint decodes, sized with its decoding off
+/// and the command register restored afterwards; nothing for a bridge, an
+/// IOMMU, whose registers the kernel reserves itself, or a host bridge, which
+/// may stop forwarding to memory while its decoding is off.
+pub fn ranges(platform: &mut impl Platform, pci: &Pci) -> Vec<(Space, u64, u64)> {
+    let mut found = Vec::new();
+    let skipped = [IOMMU_CLASS, HOST_BRIDGE_CLASS].contains(&pci.class);
+    if read(platform, pci, HEADER) & HEADER_LAYOUT != 0 || skipped {
+        return found;
+    }
+    let command = read(platform, pci, COMMAND) & 0xffff;
+    platform.pci_write(address(pci, COMMAND), command & !(MEMORY_SPACE | IO_SPACE));
+    let mut bar = BAR0;
+    while bar <= LAST_BAR {
+        let (sized, next) = size_bar(platform, pci, bar);
+        found.extend(sized);
+        bar = next;
+    }
+    platform.pci_write(address(pci, COMMAND), command);
+    found
+}
+
+/// Sizes BAR `bar` of a device whose decoding is off, restores its value,
+/// and returns what it decodes, if anything, and the offset of the next BAR.
+fn size_bar(platform: &mut impl Platform, pci: &Pci, bar: u8) -> (Option<(Space, u64, u64)>, u8) {
     let mut size = |offset: u8| {
         let value = read(platform, pci, offset);
         platform.pci_write(address(pci, offset), u32::MAX);
@@ -206,22 +241,33 @@ pub fn size_memory(platform: &mut impl Platform, pci: &Pci, bar: u8) -> Option<(
         platform.pci_write(address(pci, offset), value);
         (value, mask)
     };
-    let (_, low_mask) = size(bar);
+    let (low, low_mask) = size(bar);
+    if low & IO_BAR != 0 {
+        let count = u64::from((low_mask & !3).wrapping_neg() & 0xffff);
+        let base = u64::from(low & !3);
+        let sized = (base != 0 && count.is_power_of_two()).then_some((Space::Io, base, count));
+        return (sized, bar + 4);
+    }
+    let wide = low & 0b110 == MEMORY_64 && bar < LAST_BAR;
     let (high, high_mask) = if wide { size(bar + 4) } else { (0, u32::MAX) };
     let base = u64::from(high) << 32 | u64::from(low & !0xf);
     let mask = u64::from(high_mask) << 32 | u64::from(low_mask & !0xf);
     let size = mask.wrapping_neg();
-    if base == 0 || size == 0 || !size.is_power_of_two() {
-        platform.pci_write(address(pci, COMMAND), command);
-        return None;
-    }
-    Some((base, size))
+    let sized = (base != 0 && size.is_power_of_two()).then_some((Space::Memory, base, size));
+    (sized, if wide { bar + 8 } else { bar + 4 })
 }
 
 /// Turns on the device's memory decoding.
 pub fn decode_memory(platform: &mut impl Platform, pci: &Pci) {
     let command = read(platform, pci, COMMAND) & 0xffff;
     platform.pci_write(address(pci, COMMAND), command | MEMORY_SPACE);
+}
+
+/// The address space a BAR decodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Space {
+    Io,
+    Memory,
 }
 
 /// Physical addresses from here on alias lower ones, since page table
@@ -242,6 +288,11 @@ impl Claims {
         let mut taken = kernel;
         taken.extend(memory.iter().map(|region| (region.start, region.bytes())));
         Self { taken }
+    }
+
+    /// Keeps the pages of `size` bytes at `base` from every later claim.
+    pub fn reserve(&mut self, base: u64, size: u64) {
+        self.taken.push((base, size));
     }
 
     /// Claims the pages of `size` bytes at `base` for one device, unless they

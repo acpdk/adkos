@@ -56,7 +56,7 @@ fn enumerate_lists_functions_and_only_probes_multifunction_devices() {
         (far, 0x08, 0x0200_0000, 0),
         (far, 0x0c, 0, 0),
     ]);
-    let found: Vec<_> = pci::enumerate(&mut platform)
+    let found: Vec<_> = pci::enumerate(&mut platform, false)
         .into_iter()
         .map(|pci| {
             (
@@ -330,7 +330,7 @@ fn bus_mastering_stops_past_a_gap_that_drivers_are_not_offered() {
     assert_eq!(pci::stop_dma(&mut platform, false), 2);
     assert_eq!(platform.config[&at(&third, 0x04)], 0x0002);
     assert!(!platform.config.contains_key(&at(&gap, 0x04)));
-    let found: Vec<_> = pci::enumerate(&mut platform)
+    let found: Vec<_> = pci::enumerate(&mut platform, false)
         .iter()
         .map(|pci| pci.function)
         .collect();
@@ -367,4 +367,59 @@ fn device_registers_stay_clear_of_memory_and_registers_that_are_not_theirs() {
     ] {
         assert_eq!(claims.take(base, size), claimed, "{base:#x}+{size:#x}");
     }
+}
+
+#[test]
+fn functions_without_a_driver_and_the_chipset_keep_their_ranges() {
+    let (idle, past_gap, disk) = (function(0, 2, 0), function(0, 2, 2), function(0, 3, 0));
+    let mut platform = config_space(&[
+        (idle, 0x00, 0xabcd_1234, 0),
+        (idle, 0x04, 0x0003, 0),
+        (idle, 0x08, 0x0200_0000, 0),
+        (idle, 0x0c, 0x0080_0000, 0),
+        (idle, 0x10, 0xfebd_0000, 0xffff_f000),
+        (idle, 0x14, 0x0000_c001, 0xffff_ffe1),
+        (idle, 0x18, 0x0000_000c, 0xffe0_000c),
+        (idle, 0x1c, 0x0000_0001, 0xffff_ffff),
+        (idle, 0x20, 0, 0),
+        (idle, 0x24, 0, 0),
+        (past_gap, 0x00, 0xa323_8086, 0),
+        (past_gap, 0x04, 0x0001, 0),
+        (past_gap, 0x08, 0x0c05_0000, 0),
+        (past_gap, 0x0c, 0, 0),
+        (past_gap, 0x10, 0, 0),
+        (past_gap, 0x14, 0, 0),
+        (past_gap, 0x18, 0, 0),
+        (past_gap, 0x1c, 0, 0),
+        (past_gap, 0x20, 0x0000_efa1, 0xffff_ffe1),
+        (past_gap, 0x24, 0, 0),
+        (disk, 0x10, 0x0000_1801, 0xffff_ffe1),
+        (disk, 0x04, 0, 0),
+    ]);
+    platform.chipset_ports = Vec::from([(0x1800, 0x80)]);
+    let mut functions = [idle, disk];
+    functions[1].vendor = 0x1af4;
+    functions[1].id = 0x1001;
+    let mut claims = pci::Claims::new(&[], Vec::new());
+    let ports = crate::reserve(&mut platform, &mut claims);
+    assert_eq!(ports, [(0x1800, 0x80), (0xc000, 0x20), (0xefa0, 0x20)]);
+    assert!(
+        !claims.take(0xfebd_0000, 0x1000),
+        "the idle function's registers"
+    );
+    assert!(!claims.take(0x1_0010_0000, 0x1000), "its 64-bit BAR");
+    assert!(claims.take(0x1_0020_0000, 0x1000));
+    assert_eq!(
+        platform.config[&at(&idle, 0x04)],
+        0x0003,
+        "decoding restored"
+    );
+    assert_eq!(
+        platform.config[&at(&idle, 0x10)],
+        0xfebd_0000,
+        "BAR restored"
+    );
+    let mut taken = ports;
+    let claimed = crate::claim(&mut platform, &functions, (0x1001, 4), &mut taken);
+    assert!(claimed.is_empty(), "a disk over the chipset's ports");
 }

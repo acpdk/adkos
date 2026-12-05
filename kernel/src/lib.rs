@@ -105,6 +105,8 @@ pub trait Platform: Write {
     fn probe_isolation(&mut self, pci: &process::Pci) -> Option<(bool, bool)>;
     /// The physical ranges of the registers the kernel itself drives.
     fn kernel_registers(&mut self) -> Vec<(u64, u64)>;
+    /// The chipset's own I/O ports above `0x1000` that no device may claim.
+    fn chipset_ports(&mut self) -> Vec<(u16, u16)>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -505,7 +507,7 @@ fn start_drivers(
     base_slot: u64,
 ) -> Result<String, UserCheckError> {
     use process::{Object, Rights};
-    let functions = pci::enumerate(platform);
+    let functions = pci::enumerate(platform, false);
     let claims = &mut claims(platform, memory, display, tpm);
     let (hardware, blocks, net) = hardware(platform, &functions, claims);
     let mut drivers = Vec::from([
@@ -678,13 +680,38 @@ fn claim_registers(
     None
 }
 
+/// Whether a driver may take a function of this kind.
+fn has_driver(pci: &process::Pci) -> bool {
+    [(VIRTIO, VIRTIO_BLOCK), (VIRTIO, VIRTIO_NET)].contains(&(pci.vendor, pci.id))
+        || [NVME_CLASS, AHCI_CLASS, pci::USB_CLASS].contains(&pci.class)
+}
+
+/// The chipset's ports, and the ports and registers of every function no
+/// driver takes, those past a gap in a device's functions included, so that
+/// no driven device can claim them.
+fn reserve(platform: &mut impl Platform, claims: &mut pci::Claims) -> Vec<(u16, u16)> {
+    let mut ports = platform.chipset_ports();
+    let functions = pci::enumerate(platform, true);
+    for pci in functions.iter().filter(|pci| !has_driver(pci)) {
+        for (space, base, size) in pci::ranges(platform, pci) {
+            match space {
+                pci::Space::Memory => claims.reserve(base, size),
+                pci::Space::Io => {
+                    ports.extend(u16::try_from(base).ok().zip(u16::try_from(size).ok()));
+                }
+            }
+        }
+    }
+    ports
+}
+
 fn hardware(
     platform: &mut impl Platform,
     functions: &[process::Pci],
     claims: &mut pci::Claims,
 ) -> (Vec<Driven>, usize, bool) {
     use process::Object;
-    let mut ports_taken = Vec::new();
+    let mut ports_taken = reserve(platform, claims);
     let ports = |(base, count)| Object::Ports { base, count };
     let mut disks: Vec<(Object, process::Pci)> = claim(
         platform,
@@ -1021,6 +1048,7 @@ mod tests {
         masks: HashMap<u32, u32>,
         launched: Vec<(u32, u64)>,
         iommu: Option<Vec<u8>>,
+        chipset_ports: Vec<(u16, u16)>,
     }
 
     #[derive(Clone, Copy, PartialEq)]
@@ -1216,6 +1244,10 @@ mod tests {
 
         fn kernel_registers(&mut self) -> Vec<(u64, u64)> {
             Vec::new()
+        }
+
+        fn chipset_ports(&mut self) -> Vec<(u16, u16)> {
+            self.chipset_ports.clone()
         }
 
         fn interrupt(&mut self, table: u64, _: &process::Pci, owner: u32) -> Option<u8> {
