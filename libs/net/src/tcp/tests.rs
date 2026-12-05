@@ -2,9 +2,8 @@ extern crate std;
 
 use std::vec::Vec;
 
-use super::{
-    ACK, BUFFER, Closed, FIN, MSS, PSH, RETRANSMIT, RETRIES, RST, Reply, SYN, Segment, emit, parse,
-};
+use super::segment::{Reply, Segment, emit, parse};
+use super::{ACK, BUFFER, Closed, FIN, MSS, PSH, RETRANSMIT, RETRIES, RST, SYN};
 use crate::tests::{GIVEN, OWN, ROUTER, SERVER, bound};
 use crate::{ANY, ETHERNET, Event, FRAME, IPV4, Ipv4, Stack, ethernet, parse_ipv4, udp};
 
