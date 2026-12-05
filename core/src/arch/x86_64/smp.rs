@@ -7,8 +7,8 @@ use adkos_kernel::cores::one_thread_per_core;
 
 pub use super::gdt::MAX_CPUS;
 use super::{
-    CPU_INDEX, EFER, NO_EXECUTE_ENABLE, PAGE, apic, gdt, interrupts, read_msr, root_table,
-    unmap_page, wait_for_interrupt, write_msr,
+    CPU_INDEX, NO_EXECUTE_ENABLE, PAGE, apic, gdt, interrupts, root_table, unmap_page,
+    wait_for_interrupt, write_msr,
 };
 
 const LOW_MEMORY: u64 = 0x10_0000;
@@ -222,11 +222,7 @@ fn prepare(
         CODE_64 << 32 | (base + address(unsafe { &adkos_trampoline_long }) - start),
     );
     put(code, TEMPORARY_ROOT, base + PAGE);
-    put(
-        code,
-        EXTENDED_FEATURES,
-        LONG_MODE | (read_msr(EFER) & NO_EXECUTE_ENABLE),
-    );
+    put(code, EXTENDED_FEATURES, LONG_MODE | NO_EXECUTE_ENABLE);
     // SAFETY: only the address of the symbol is taken.
     put(code, ENTRY, address(unsafe { &adkos_processor_entry }));
     put(code, KERNEL_ROOT, root_table());

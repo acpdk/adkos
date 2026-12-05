@@ -113,7 +113,9 @@ the base for now.
 On a machine without an IOMMU the base runs, but no driver gets DMA, so its
 disks, network and USB do not work. A machine without a TPM still runs today
 and its disk opens with its password alone, an entry of
-[Known debt](debt.md#known-debt), until roadmap item 11 refuses it.
+[Known debt](debt.md#known-debt), until roadmap item 11 refuses it. A CPU
+without no-execute pages (NX, or Execute Disable turned off in the firmware)
+does not boot: W^X rests on them.
 
 ## Lessons from history
 
@@ -163,7 +165,7 @@ adkos/
 
 ## Security model
 
-- W^X everywhere: no page is writable and executable at once, in the kernel and in user space (a CPU without the no-execute bit still boots, a critical row of [Known debt](debt.md#known-debt)).
+- W^X everywhere: no page is writable and executable at once, in the kernel and in user space; a CPU without the no-execute bit does not boot.
 - ASLR for user space; KASLR for the kernel: the loader places the image at a random 2 MiB step inside 1 GiB and the physical window at a random 1 GiB step using RDSEED and RDRAND hashed together, applies the image's relocations and maps them read-only; the kernel places its heap, stacks and register pages at random 2 MiB steps.
 - Process isolation by address space, capabilities and the IOMMU; no ambient authority. The IOMMU is only a boundary when nothing goes around it: every IOTLB invalidation completes before a frame is reused, devices get no address translation service (ATS), and devices that can reach each other without the IOMMU (no PCIe access control services, ACS, on the path between them) share one domain and one driver ([Thunderclap](https://www.ndss-symposium.org/ndss-paper/thunderclap/)). (started: bus mastering is off from the kernel's first step on every PCI endpoint but the few that need it and every unit blocks all DMA from early boot until a device is isolated, except one that serves only the boot display; invalidations are waited for and checked, VT-d units flush their write buffer first and drain DMA when they can, and ATS is never enabled; a domain that cannot be cleared keeps its frames out of use; devices that may reach each other without the IOMMU share a group of which only the first isolated gets DMA, and the others are turned off, until the kernel reads ACS, roadmap item 4.)
 - Transient execution mitigations are chosen per CPU from its identification and microcode (IBRS, IBPB, VERW, branch history clearing, page table isolation, system call numbers and handle indices masked against Spectre v1, SMT siblings offline), and no program runs on a CPU that would leave the kernel's indirect branches, returns or CPU buffers open to it ([boot](boot.md#user-mode)).
