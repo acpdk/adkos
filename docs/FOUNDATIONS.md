@@ -167,7 +167,7 @@ adkos/
 - There is no sudo. Administration is a capability requested through a trusted path, a system screen no app can draw or imitate, with re-authentication; it is time-limited and audited.
 - Each user's data is an encrypted, portable volume (keys and status in the security model above). Files belong to protection classes, as in iOS: "only while unlocked" keys are wiped on lock, "after first unlock" keys stay for background work such as sync.
 - The TPM rate-limits password attempts, as the Secure Enclave does, and talks to the system over encrypted sessions. A printed recovery key and FIDO2 keys are alternative unlock factors; passkeys authenticate to remote services.
-- Keys never leave the key service. For the cluster, a user's root key (Ed25519 + ML-DSA) signs one key per device, revocable when a device is lost.
+- Keys never leave the key service (planned: see the key row of [Known debt](debt.md#known-debt)). For the cluster, a user's root key (Ed25519 + ML-DSA) signs one key per device, revocable when a device is lost.
 
 ## Native applications
 
