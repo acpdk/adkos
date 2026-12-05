@@ -1146,3 +1146,71 @@ fn a_chain_that_loops_is_corrupt_at_once() {
         assert_eq!(result, Ok(Err(Error::Corrupt)), "{operation}");
     }
 }
+
+/// A volume whose `/f` held 8s at epoch 0, with the journal of that commit
+/// kept aside, then 9s at epoch 1, as after the next boot.
+fn rolled_forward() -> (Disk, Vec<[u8; BLOCK]>) {
+    let mut disk = uncleared_journal();
+    let journal = disk.blocks[1..129].to_vec();
+    let mut fs = Fs::mount_sealed(&mut disk, SEAL).unwrap();
+    fs.set_epoch(1).unwrap();
+    drop(fs);
+    write_f(&mut disk, 9);
+    assert_eq!(
+        replayed_epoch_f(&mut disk),
+        (false, Some(1), [9; 3000].to_vec())
+    );
+    (disk, journal)
+}
+
+/// Whether the mount replayed the journal, the epoch it reads and `/f`.
+fn replayed_epoch_f(disk: &mut Disk) -> (bool, Option<u64>, Vec<u8>) {
+    let recovered = Fs::mount_sealed(&mut disk.clone(), SEAL)
+        .unwrap()
+        .recovered();
+    let epoch = Fs::mount_sealed(&mut disk.clone(), SEAL).unwrap().epoch();
+    (recovered, epoch, read_f(disk).unwrap())
+}
+
+#[test]
+fn an_older_journal_behind_a_damaged_superblock_brings_back_its_epoch() {
+    let (mut disk, journal) = rolled_forward();
+    disk.blocks[1..129].copy_from_slice(&journal);
+    disk.blocks[0][100] ^= 1;
+    assert_eq!(
+        replayed_epoch_f(&mut disk),
+        (true, Some(0), [8; 3000].to_vec())
+    );
+}
+
+#[test]
+fn an_older_journal_copied_home_by_hand_brings_back_its_epoch() {
+    let (mut disk, journal) = rolled_forward();
+    let mut descriptor = [0; super::DESCRIPTOR];
+    for (part, block) in descriptor.chunks_exact_mut(BLOCK).zip(&journal) {
+        part.copy_from_slice(block);
+    }
+    let copies = usize::try_from(super::DESCRIPTORS).unwrap();
+    for index in 0..super::word(&descriptor, 16) as usize {
+        let home = super::long(&descriptor, super::DESCRIPTOR_HEADER + 8 * index);
+        disk.blocks[usize::try_from(home).unwrap()] = journal[copies + index];
+    }
+    assert_eq!(
+        replayed_epoch_f(&mut disk),
+        (false, Some(0), [8; 3000].to_vec())
+    );
+}
+
+#[test]
+fn a_damaged_superblock_and_journal_stop_the_mount_before_it_writes() {
+    let mut disk = uncleared_journal();
+    let data = 1 + usize::try_from(super::DESCRIPTORS).unwrap();
+    disk.blocks[data + 1][7] ^= 1;
+    disk.blocks[0][100] ^= 1;
+    let before = disk.blocks.clone();
+    assert_eq!(
+        Fs::mount_sealed(&mut disk, SEAL).err(),
+        Some(Error::Corrupt)
+    );
+    assert_eq!(disk.blocks, before);
+}

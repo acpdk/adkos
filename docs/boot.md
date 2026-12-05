@@ -821,14 +821,22 @@ once, as a commit writes them, and the key of the directory hash is taken from
 the superblock replay installs. When block 0 itself fails its tag but keeps
 its magic and the geometry of the journaled superblock, any genuine journal is
 replayed, older ones included; damage to those fields stops the mount before
-replay writes anything. A sealed volume needs a journal of at least twice the
-room its metadata and tree paths take, so it cannot be formatted on a few
-hundred blocks. A whole volume put back to an older
-state still mounts here: the boot epoch is there for the TPM counter of
-`files` and `users` (below) to catch it. A block read once is checked once: the page cache marks
-it until a write replaces it. Volumes of format 4 and 5 mount unauthenticated
-with `Fs::mount`, and `Fs::mount_sealed` refuses them before writing anything,
-so an unsealed volume cannot stand in for a sealed one.
+replay writes anything. This adds nothing to what the disk already allows:
+an older journal holds a genuine superblock and every block of its commit,
+so whoever keeps one can copy them home by hand, with block 0 intact and no
+replay at all, and the volume mounts at that commit with its epoch. Nothing
+on the disk outside block 0 records the generation, so no check of the disk
+can tell such a state from the commit itself; only the boot counter bounds
+it, as for a whole older copy ([Known debt](debt.md#known-debt)), and
+`recovered` says that a journal was replayed, not that the volume is fresh.
+A sealed volume needs a journal of at least twice the room its metadata and
+tree paths take, so it cannot be formatted on a few hundred blocks. A whole
+volume put back to an older state still mounts here: the boot epoch is there
+for the TPM counter of `files` and `users` (below) to catch it. A block read
+once is checked once: the page cache marks it until a write replaces it.
+Volumes of format 4 and 5 mount unauthenticated with `Fs::mount`, and
+`Fs::mount_sealed` refuses them before writing anything, so an unsealed
+volume cannot stand in for a sealed one.
 
 The `files` process holds one lane to each block driver and a channel to the
 shell. It mounts the first disk with a file system, and formats a disk only
