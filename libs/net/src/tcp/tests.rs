@@ -6,7 +6,7 @@ use super::{
     ACK, BUFFER, Closed, FIN, MSS, PSH, RETRANSMIT, RETRIES, RST, Reply, SYN, Segment, emit, parse,
 };
 use crate::tests::{GIVEN, OWN, ROUTER, SERVER, bound};
-use crate::{ANY, ETHERNET, Event, FRAME, IPV4, Ipv4, Stack, UDP_DATA, ethernet, parse_ipv4, udp};
+use crate::{ANY, ETHERNET, Event, FRAME, IPV4, Ipv4, Stack, ethernet, parse_ipv4, udp};
 
 const PEER: u16 = 5000;
 const WINDOW: u32 = 16 * 1024;
@@ -66,12 +66,12 @@ fn open(stack: &mut Stack) -> (u16, u32) {
     assert_eq!((ack, flags), (101, SYN | ACK));
     assert_eq!(stack.accept(0, 7), None);
     assert_eq!(
-        send(stack, &segment(7, 101, start + 1, ACK, &[])),
+        send(stack, &segment(7, 101, start.wrapping_add(1), ACK, &[])),
         (None, None)
     );
     let (handle, address, port) = stack.accept(0, 7).unwrap();
     assert_eq!((address, port, stack.accept(0, 7)), (SERVER, PEER, None));
-    (handle, start + 1)
+    (handle, start.wrapping_add(1))
 }
 
 #[test]
@@ -308,7 +308,7 @@ fn a_listener_queues_and_an_owner_accepts_at_most_a_quota() {
     }
     assert_eq!(starts.len(), crate::BACKLOG);
     for &(peer, start) in &starts {
-        stack.receive(&from(peer, 101, start + 1, ACK), &mut out);
+        stack.receive(&from(peer, 101, start.wrapping_add(1), ACK), &mut out);
     }
     let accepted = (0..6).filter_map(|_| stack.accept(0, 7)).count();
     assert_eq!(accepted, 4);
@@ -366,7 +366,7 @@ fn handshake(stack: &mut Stack, peer: u16) {
     let start = parse(&parse_ipv4(&out[ETHERNET..len]).unwrap())
         .unwrap()
         .seq;
-    stack.receive(&from(peer, 101, start + 1, ACK), &mut out);
+    stack.receive(&from(peer, 101, start.wrapping_add(1), ACK), &mut out);
 }
 
 #[test]
@@ -477,8 +477,8 @@ fn fill(stack: &mut Stack, next: u32, bytes: usize) -> Option<Answer> {
     while left > 0 {
         let chunk = left.min(1400);
         last = send(stack, &segment(7, seq, next, ACK, &[9; 1400][..chunk])).0;
-        seq += u32::try_from(chunk).unwrap();
-        left -= chunk;
+        seq = seq.wrapping_add(u32::try_from(chunk).unwrap());
+        left = left.checked_sub(chunk).unwrap();
     }
     last
 }
@@ -522,9 +522,8 @@ fn a_write_takes_only_the_room_left() {
 
 fn datagram(port: u16, data: &[u8]) -> [u8; FRAME] {
     let mut frame = [0; FRAME];
-    frame[UDP_DATA..UDP_DATA + data.len()].copy_from_slice(data);
     ethernet(&mut frame, OWN, ROUTER, IPV4);
-    udp(&mut frame, (SERVER, GIVEN), (9999, port), data.len());
+    udp(&mut frame, (SERVER, GIVEN), (9999, port), data);
     frame
 }
 

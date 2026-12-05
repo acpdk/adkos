@@ -1,4 +1,4 @@
-use super::{Address, be16, take};
+use super::{Address, be16};
 
 pub const PORT: u16 = 53;
 pub const LONGEST: usize = 253;
@@ -32,49 +32,53 @@ pub fn valid(name: &[u8]) -> bool {
 
 #[must_use]
 pub fn query(id: u16, name: &[u8], out: &mut [u8]) -> Option<usize> {
-    let len = HEADER + name.len() + 2 + 4;
+    let len = name.len().checked_add(HEADER + 2 + 4)?;
     if !valid(name) || out.len() < len {
         return None;
     }
-    out[..HEADER].fill(0);
-    out[..2].copy_from_slice(&id.to_be_bytes());
-    out[2..4].copy_from_slice(&RECURSE.to_be_bytes());
-    out[5] = 1;
-    let mut at = HEADER;
+    let (header, mut rest) = out.split_first_chunk_mut::<HEADER>()?;
+    *header = [0; HEADER];
+    header[..2].copy_from_slice(&id.to_be_bytes());
+    header[2..4].copy_from_slice(&RECURSE.to_be_bytes());
+    header[5] = 1;
     for label in name.split(|&byte| byte == b'.') {
-        out[at] = u8::try_from(label.len()).ok()?;
-        out[at + 1..at + 1 + label.len()].copy_from_slice(label);
-        at += 1 + label.len();
+        let (size, tail) = core::mem::take(&mut rest).split_first_mut()?;
+        *size = u8::try_from(label.len()).ok()?;
+        let (field, tail) = tail.split_at_mut_checked(label.len())?;
+        field.copy_from_slice(label);
+        rest = tail;
     }
-    out[at] = 0;
-    out[at + 1..at + 5].copy_from_slice(&[0, 1, 0, 1]);
+    *rest.first_chunk_mut()? = [0, 0, 1, 0, 1];
     Some(len)
 }
 
-fn skip(packet: &[u8], mut at: usize) -> Option<usize> {
+/// The bytes after the name that starts `packet`.
+fn skip(mut packet: &[u8]) -> Option<&[u8]> {
     for _ in 0..=LONGEST {
-        let len = *packet.get(at)?;
+        let (&len, rest) = packet.split_first()?;
         match len {
-            0 => return Some(at + 1),
-            _ if len & POINTER == POINTER => return packet.get(at + 1).map(|_| at + 2),
-            _ if usize::from(len) <= LABEL => at += 1 + usize::from(len),
+            0 => return Some(rest),
+            _ if len & POINTER == POINTER => return rest.get(1..),
+            _ if usize::from(len) <= LABEL => packet = rest.get(usize::from(len)..)?,
             _ => return None,
         }
     }
     None
 }
 
-fn asked(packet: &[u8], name: &[u8]) -> Option<usize> {
-    let mut at = HEADER;
+/// The bytes after the question, when it asks for the A record of `name`.
+fn asked<'a>(packet: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
+    let mut rest = packet.get(HEADER..)?;
     for label in name.split(|&byte| byte == b'.') {
-        let len = usize::from(*packet.get(at)?);
-        let found = packet.get(at + 1..at + 1 + len)?;
+        let (&len, tail) = rest.split_first()?;
+        let (found, tail) = tail.split_at_checked(usize::from(len))?;
         if !found.eq_ignore_ascii_case(label) {
             return None;
         }
-        at += 1 + len;
+        rest = tail;
     }
-    (packet.get(at..at + 5)? == [0, 0, 1, 0, 1]).then_some(at + 5)
+    let (question, rest) = rest.split_first_chunk::<5>()?;
+    (*question == [0, 0, 1, 0, 1]).then_some(rest)
 }
 
 #[must_use]
@@ -83,23 +87,20 @@ pub fn answer(id: u16, name: &[u8], packet: &[u8]) -> Option<Answer> {
     if be16(packet, 0)? != id || flags & ANSWER == 0 || be16(packet, 4)? != 1 {
         return None;
     }
-    let mut at = asked(packet, name)?;
+    let mut rest = asked(packet, name)?;
     if flags & 0xf != 0 {
         return Some(Answer::Missing);
     }
     for _ in 0..be16(packet, 6)? {
-        at = skip(packet, at)?;
-        let (kind, class, len) = (
-            be16(packet, at)?,
-            be16(packet, at + 2)?,
-            be16(packet, at + 8)?,
-        );
-        let ttl = u32::from_be_bytes(take::<4>(packet, at + 4)?);
-        let data = packet.get(at + 10..at + 10 + usize::from(len))?;
+        let (record, tail) = skip(rest)?.split_first_chunk::<10>()?;
+        let [k0, k1, c0, c1, t0, t1, t2, t3, l0, l1] = *record;
+        let (data, tail) = tail.split_at_checked(usize::from(u16::from_be_bytes([l0, l1])))?;
+        let (kind, class) = (u16::from_be_bytes([k0, k1]), u16::from_be_bytes([c0, c1]));
         if (kind, class) == (A, IN) {
+            let ttl = u32::from_be_bytes([t0, t1, t2, t3]);
             return Some(Answer::Found(data.try_into().ok()?, ttl));
         }
-        at += 10 + usize::from(len);
+        rest = tail;
     }
     Some(Answer::Missing)
 }
