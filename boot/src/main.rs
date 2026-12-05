@@ -25,7 +25,7 @@ const MEASURED_PCR: u32 = 12;
 const PUBLIC_KEY: &adkos_keys::RootKey = include_bytes!(env!("ADKOS_PUBLIC_KEY"));
 const KERNEL_BASE: u64 = 0xffff_ffff_8000_0000;
 const KASLR_SPAN: u64 = 1 << 30;
-const KASLR_ALIGN: u64 = 2 << 20;
+const KASLR_ALIGN: u64 = PAGE_SIZE as u64;
 
 #[derive(Debug)]
 enum BootError {
@@ -319,7 +319,7 @@ fn load_kernel(firmware: &Firmware, file: &'static [u8]) -> Result<Kernel, BootE
         pages,
         room,
     } = layout(file)?;
-    let random = x86_64::random();
+    let random = x86_64::random(firmware.random());
     let slide = adkos_bootinfo::slide(random, room, KASLR_ALIGN);
     let image = firmware.allocate_pages(MemoryType::Kernel, pages)?;
     image.fill(0);

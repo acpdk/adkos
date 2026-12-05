@@ -189,14 +189,15 @@ Not covered yet: per-user keys, and a TPM counter for the list version.
 | `0xffff_c000_0000_0000` plus a random 2 MiB step inside 16 TiB (KASLR) | Kernel heap, mapped by the kernel as it grows | read, write, no execute |
 | `0xffff_e000_0000_0000` plus a random 2 MiB step inside 8 TiB (KASLR) | Kernel thread stacks, mapped by the kernel | read, write, no execute |
 | `0xffff_f000_0000_0000` plus a random 2 MiB step inside 8 TiB (KASLR) | Device registers the kernel uses (I/O APIC, interrupt tables), up to 256 pages | read, write, uncached |
-| `0xffff_ffff_8000_0000` plus a random 2 MiB step inside 1 GiB (KASLR) | Kernel segments, relocated by the loader, 4 KiB pages | per segment: code read and execute, rodata read, data read and write |
+| `0xffff_ffff_8000_0000` plus a random 4 KiB step inside 1 GiB (KASLR) | Kernel segments, relocated by the loader, 4 KiB pages | per segment: code read and execute, rodata read, data read and write |
 | One unmapped page below the kernel stack | Guard: overflow raises a double fault on its own stack | none |
 | Lower half | The loader trampoline (read, execute) until the kernel unmaps the whole half, so null pointers fault | none after boot |
 
-The loader takes each of its KASLR steps from `RDSEED` and `RDRAND` hashed
-together with SHA-512, so neither decides it alone, and the kernel takes its
-own from `RDRAND`; without them each region stays at its base, and the time
-stamp counter is never used for them.
+The loader takes each of its KASLR steps from `RDSEED`, `RDRAND` and 32 bytes
+of the firmware's `EFI_RNG_PROTOCOL` hashed together with SHA-512, so no one
+source decides it alone, and the kernel takes its own from `RDRAND`; without
+them each region stays at its base, and the time stamp counter is never used
+for them.
 The loader chooses the kernel image and the physical window and passes the
 window's start in the boot information; the kernel chooses its heap, stacks and
 register pages before its first allocation.

@@ -74,7 +74,7 @@ pub fn prepare(
     let room = WINDOW_AREA
         .checked_sub(top)
         .ok_or(Status::OUT_OF_RESOURCES)?;
-    let offset = PHYSICAL_OFFSET + slide(x86_64::random(), room, GIB);
+    let offset = PHYSICAL_OFFSET + slide(x86_64::random(firmware.random()), room, GIB);
     let window_directories = ((offset + top - 1) >> 39) - (offset >> 39) + 1;
     let (start, end) = kernel.executable.span();
     let tables = 7 + window_directories + top / GIB + (end - start).div_ceil(LARGE_PAGE) + 1;
