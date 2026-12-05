@@ -19,9 +19,8 @@ fn frame(out: &[u8; FRAME], len: usize) -> Vec<u8> {
 
 fn udp_frame(route: (Address, Address), ports: (u16, u16), data: &[u8]) -> Vec<u8> {
     let mut out = [0; FRAME];
-    out[UDP_DATA..UDP_DATA + data.len()].copy_from_slice(data);
     ethernet(&mut out, OWN, ROUTER, IPV4);
-    let len = udp(&mut out, route, ports, data.len());
+    let len = udp(&mut out, route, ports, data);
     frame(&out, len)
 }
 
@@ -138,6 +137,22 @@ fn arp_answers_and_resolves() {
     assert_eq!((&out[28..32], &out[38..42]), (&GIVEN[..], &SERVER[..]));
     answer[38..42].copy_from_slice(&[10, 0, 2, 99]);
     assert_eq!(stack.receive(&answer, &mut out), (0, None));
+}
+
+#[test]
+fn ignores_a_ping_whose_reply_would_not_fit_a_frame() {
+    let mut stack = bound();
+    let mut out = [0; FRAME];
+    let mut ping = std::vec![0; FRAME];
+    ping[0] = 8;
+    let check = checksum(&ping, 0);
+    ping[2..4].copy_from_slice(&check.to_be_bytes());
+    let mut header = [0; FRAME];
+    ethernet(&mut header, OWN, ROUTER, IPV4);
+    ipv4(&mut header, (SERVER, GIVEN), 1, ping.len());
+    let mut request = header[..ETHERNET + IP].to_vec();
+    request.extend(&ping);
+    assert_eq!(stack.receive(&request, &mut out), (0, None));
 }
 
 #[test]
