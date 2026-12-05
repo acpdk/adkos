@@ -10,7 +10,9 @@ const KEYBOARD: u8 = 1;
 const INTERRUPT: u8 = 3;
 const IN: u8 = 0x80;
 const SHIFTS: u8 = 0x22;
-const LETTERS: core::ops::RangeInclusive<u8> = 0x04..=0x1d;
+const FIRST_LETTER: u8 = 0x04;
+const LETTERS: &[u8; 26] = b"abcdefghijklmnopqrstuvwxyz";
+const FIRST_DIGIT: u8 = 0x1e;
 const DIGITS: &[u8; 10] = b"1234567890";
 const SHIFTED_DIGITS: &[u8; 10] = b"!@#$%^&*()";
 const SYMBOLS: [(u8, u8, u8); 11] = [
@@ -73,19 +75,16 @@ pub fn find_keyboard(descriptors: &[u8]) -> Option<Keyboard> {
 #[must_use]
 pub fn translate(usage: u8, shifted: bool) -> Option<u8> {
     let pick = |plain: u8, shift: u8| if shifted { shift } else { plain };
+    if let Some(letter) = entry(LETTERS, FIRST_LETTER, usage) {
+        return Some(pick(letter, letter.to_ascii_uppercase()));
+    }
+    if let (Some(digit), Some(symbol)) = (
+        entry(DIGITS, FIRST_DIGIT, usage),
+        entry(SHIFTED_DIGITS, FIRST_DIGIT, usage),
+    ) {
+        return Some(pick(digit, symbol));
+    }
     match usage {
-        usage if LETTERS.contains(&usage) => {
-            let letter = b'a'.saturating_add(usage.saturating_sub(*LETTERS.start()));
-            Some(if shifted {
-                letter.to_ascii_uppercase()
-            } else {
-                letter
-            })
-        }
-        0x1e..=0x27 => {
-            let index = usize::from(usage.saturating_sub(0x1e));
-            Some(pick(*DIGITS.get(index)?, *SHIFTED_DIGITS.get(index)?))
-        }
         0x28 => Some(b'\n'),
         0x2a => Some(0x08),
         0x2c => Some(b' '),
@@ -94,6 +93,11 @@ pub fn translate(usage: u8, shifted: bool) -> Option<u8> {
             .find(|entry| entry.0 == usage)
             .map(|&(_, plain, shift)| pick(plain, shift)),
     }
+}
+
+/// The byte of `table` for `usage`, when `table` lists usages from `first`.
+fn entry(table: &[u8], first: u8, usage: u8) -> Option<u8> {
+    table.get(usize::from(usage.checked_sub(first)?)).copied()
 }
 
 /// The VT sequence an editing key sends, as a serial terminal sends it: the

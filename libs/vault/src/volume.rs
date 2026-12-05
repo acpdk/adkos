@@ -257,14 +257,14 @@ fn check_digit(digits: &[u8]) -> u8 {
 #[must_use]
 pub fn code_text(code: &[u8; CODE]) -> [u8; CODE_TEXT] {
     let mut text = [b'-'; CODE_TEXT];
-    for (group, bytes) in code.chunks_exact(CODE / GROUPS).enumerate() {
+    let groups = text.chunks_mut(GROUP_DIGITS + 2);
+    for (places, bytes) in groups.zip(code.chunks_exact(CODE / GROUPS)) {
         let digits: Vec<u8> = bytes
             .iter()
             .flat_map(|byte| [byte >> 4, byte & 0xf])
             .collect();
-        let start = group.saturating_mul(GROUP_DIGITS + 2);
         let shown = digits.iter().copied().chain([check_digit(&digits)]);
-        for (place, digit) in text.iter_mut().skip(start).zip(shown) {
+        for (place, digit) in places.iter_mut().zip(shown) {
             *place = super::hex(digit);
         }
     }
