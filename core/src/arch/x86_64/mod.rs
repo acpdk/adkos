@@ -58,7 +58,6 @@ const RDSEED: u32 = 1 << 18;
 
 static PHYSICAL_OFFSET: AtomicU64 = AtomicU64::new(0);
 static KERNEL_ROOT: AtomicU64 = AtomicU64::new(0);
-static NO_EXECUTE_FLAG: AtomicU64 = AtomicU64::new(0);
 static HAS_RDRAND: AtomicBool = AtomicBool::new(false);
 static HAS_RDSEED: AtomicBool = AtomicBool::new(false);
 
@@ -69,9 +68,6 @@ pub fn init(physical_offset: u64) {
     interrupts::load();
     unmap_lower_half(physical_offset);
     KERNEL_ROOT.store(root_table(), Ordering::Relaxed);
-    if read_msr(EFER) & NO_EXECUTE_ENABLE != 0 {
-        NO_EXECUTE_FLAG.store(NO_EXECUTE, Ordering::Relaxed);
-    }
     HAS_RDRAND.store(__cpuid(1).ecx & RDRAND != 0, Ordering::Relaxed);
     HAS_RDSEED.store(
         __cpuid(0).eax >= 7 && __cpuid_count(7, 0).ebx & RDSEED != 0,
@@ -107,7 +103,7 @@ pub fn protections() -> [(&'static str, bool); 4] {
     // SAFETY: reading CR4 has no side effects.
     unsafe { asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags)) };
     [
-        ("nx", no_execute() != 0),
+        ("nx", read_msr(EFER) & NO_EXECUTE_ENABLE != 0),
         ("smep", cr4 & CR4_SMEP != 0),
         ("smap", cr4 & CR4_SMAP != 0),
         ("umip", cr4 & CR4_UMIP != 0),
@@ -314,7 +310,7 @@ pub fn map_page(virtual_address: u64, mut allocate: impl FnMut() -> Option<u64>)
             return false;
         };
         // SAFETY: the entry is valid and the frame belongs to the caller from now on.
-        unsafe { *entry = frame | PRESENT | WRITABLE | no_execute() };
+        unsafe { *entry = frame | PRESENT | WRITABLE | NO_EXECUTE };
     }
     true
 }
@@ -332,7 +328,7 @@ pub fn map_read_only(
     // SAFETY: `leaf` returns a valid entry of a mapped page table, and a present entry is kept.
     unsafe {
         if *entry & PRESENT == 0 {
-            *entry = physical & ADDRESS | PRESENT | no_execute();
+            *entry = physical & ADDRESS | PRESENT | NO_EXECUTE;
         }
     }
     true
@@ -351,7 +347,7 @@ pub fn map_registers(
         if *entry & PRESENT != 0 {
             return false;
         }
-        *entry = physical & ADDRESS | PRESENT | WRITABLE | UNCACHED | no_execute();
+        *entry = physical & ADDRESS | PRESENT | WRITABLE | UNCACHED | NO_EXECUTE;
     }
     true
 }
@@ -366,10 +362,6 @@ fn unmap_page(virtual_address: u64) -> bool {
         asm!("invlpg [{}]", in(reg) virtual_address, options(nostack, preserves_flags));
     }
     true
-}
-
-fn no_execute() -> u64 {
-    NO_EXECUTE_FLAG.load(Ordering::Relaxed)
 }
 
 pub fn disable_interrupts() -> bool {

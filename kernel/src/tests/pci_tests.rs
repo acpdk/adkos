@@ -423,3 +423,108 @@ fn functions_without_a_driver_and_the_chipset_keep_their_ranges() {
     let claimed = crate::claim(&mut platform, &functions, (0x1001, 4), &mut taken);
     assert!(claimed.is_empty(), "a disk over the chipset's ports");
 }
+
+/// A bridge at `pci` leading to `buses` (secondary and subordinate) with
+/// `memory` as its memory window and no prefetchable window.
+fn bridge(pci: process::Pci, buses: u32, memory: u32) -> [(process::Pci, u32, u32, u32); 5] {
+    [
+        (pci, 0x00, 0x1234_8086, 0),
+        (pci, 0x0c, 0x0081_0000, 0),
+        (pci, 0x18, buses, 0),
+        (pci, 0x20, memory, 0),
+        (pci, 0x24, 0x0000_fff0, 0),
+    ]
+}
+
+#[test]
+fn a_device_behind_bridges_stays_inside_their_windows() {
+    use pci::Space::{Io, Memory};
+    let (port, card, stray) = (function(0, 0x1c, 0), function(1, 0, 0), function(2, 0, 0));
+    let mut platform = config_space(&[
+        (port, 0x00, 0x1234_8086, 0),
+        (port, 0x0c, 0x0001_0000, 0),
+        (port, 0x18, 0x0001_0100, 0),
+        (port, 0x1c, 0x0000_d0d0, 0),
+        (port, 0x20, 0xfe00_fe00, 0),
+        (port, 0x24, 0x0011_0001, 0),
+        (port, 0x28, 0x0000_0001, 0),
+        (port, 0x2c, 0x0000_0001, 0),
+    ]);
+    let mut inside = |pci, space| pci::inside_bridges(&mut platform, pci, space);
+    assert!(inside(&card, (Memory, 0xfe00_0000, 0x10_0000)));
+    assert!(
+        inside(&card, (Memory, 0x1_0010_0000, 0x10_0000)),
+        "prefetchable"
+    );
+    assert!(inside(&card, (Io, 0xd000, 0x1000)));
+    assert!(
+        !inside(&card, (Memory, 0xfe0f_f000, 0x2000)),
+        "past the window"
+    );
+    assert!(
+        !inside(&card, (Memory, 0xfed1_0000, 0x1000)),
+        "chipset registers"
+    );
+    assert!(!inside(&card, (Io, 0x1800, 0x80)), "chipset ports");
+    assert!(
+        !inside(&stray, (Memory, 0xfe00_0000, 0x1000)),
+        "no bridge leads to it"
+    );
+    assert!(
+        inside(&port, (Memory, 0xfed1_0000, 0x1000)),
+        "bus 0 is the chipset"
+    );
+}
+
+#[test]
+fn a_root_port_past_a_gap_in_its_device_still_leads_to_its_card() {
+    use pci::Space::Memory;
+    let (first, port, card) = (
+        function(0, 0x1c, 0),
+        function(0, 0x1c, 4),
+        function(2, 0, 0),
+    );
+    let mut registers = Vec::from(bridge(first, 0x0001_0100, 0xfff0_0000));
+    registers.extend(bridge(port, 0x0002_0200, 0xfe00_fe00));
+    let mut platform = config_space(&registers);
+    assert!(pci::inside_bridges(
+        &mut platform,
+        &card,
+        (Memory, 0xfe00_0000, 0x4000)
+    ));
+}
+
+#[test]
+fn a_bridge_in_a_dock_cannot_take_over_a_bus_behind_another_root_port() {
+    use pci::Space::Memory;
+    let (dock, hostile, port, switch, disk) = (
+        function(0, 0x1c, 0),
+        function(1, 0, 0),
+        function(0, 0x1d, 0),
+        function(2, 0, 0),
+        function(3, 0, 0),
+    );
+    let mut registers = Vec::from(bridge(dock, 0x0001_0100, 0xfd00_fd00));
+    registers.extend(bridge(hostile, 0x0003_0301, 0xfff0_0000));
+    registers.extend(bridge(port, 0x0003_0200, 0xfe00_fe00));
+    registers.extend(bridge(switch, 0x0003_0302, 0xfe00_fe00));
+    let mut platform = config_space(&registers);
+    assert!(pci::inside_bridges(
+        &mut platform,
+        &disk,
+        (Memory, 0xfe00_0000, 0x4000)
+    ));
+}
+
+#[test]
+fn a_window_at_address_zero_forwards_nothing() {
+    use pci::Space::Memory;
+    let (port, card) = (function(0, 0x1c, 0), function(1, 0, 0));
+    let mut registers = Vec::from(bridge(port, 0x0001_0100, 0xfe00_fe00));
+    registers.push((port, 0x24, 0, 0));
+    let mut platform = config_space(&registers);
+    assert!(
+        !pci::inside_bridges(&mut platform, &card, (Memory, 0xa_0000, 0x1000)),
+        "an unimplemented prefetchable window reads as 0"
+    );
+}

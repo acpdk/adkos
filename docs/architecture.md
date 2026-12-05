@@ -99,8 +99,9 @@ the test machine from stage 2 and on several machines in stage 4:
 - **Assume nothing optional exists.** No legacy PIT, no COM1, no PS/2, no
   memory below 4 GiB, no specific interrupt controller mode. Each one is probed
   and has a fallback.
-- **Ask the CPU.** Features such as NX, x2APIC, invariant TSC or large pages are
-  checked with CPUID before use; the system degrades instead of faulting.
+- **Ask the CPU.** Features such as x2APIC, invariant TSC or large pages are
+  checked with CPUID before use; the system degrades instead of faulting. NX is
+  required: W^X rests on it, so the loader refuses a CPU without it.
 - **Distrust firmware.** ACPI tables and memory maps are parsed defensively,
   checksums are verified, and a missing or broken table leaves a working system
   with safe defaults (one CPU, PIT or ACPI PM timer) and a clear message.

@@ -12,13 +12,13 @@ adkos boots through its own UEFI loader. Nothing from other boot loaders is used
    the firmware picks. Kernel pages get their own UEFI memory type so they are
    recognised in the final map.
 3. It reads the optional `\adkos\cmdline` boot options.
-4. It builds the kernel address space (below), reserves the boot information,
-   exits boot services and translates the firmware memory map into adkos
-   memory kinds, sorted and merged.
-5. It enables no-execute pages when CPUID reports them (otherwise it maps
-   without them and says so) and write protection, loads the new page tables
-   and jumps to the kernel entry with a pointer to `BootInfo` (System V calling
-   convention).
+4. It enables no-execute pages, which W^X needs, and stops with an error
+   when CPUID does not report them (the CPU lacks them or the firmware turned
+   off Execute Disable). It builds the kernel address space (below), reserves
+   the boot information, exits boot services and translates the firmware
+   memory map into adkos memory kinds, sorted and merged.
+5. It enables write protection, loads the new page tables and jumps to the
+   kernel entry with a pointer to `BootInfo` (System V calling convention).
 6. `core` disables interrupts, switches to its own stack, checks the
    `BootInfo` magic and version, loads its GDT, TSS and IDT, unmaps the lower
    half, turns bus mastering off on PCI endpoints (see "DMA at the handover"
@@ -248,9 +248,8 @@ STARTUP IPI and a second one if the CPU has not arrived after 20 ms, then
 waits up to 0.5 s.
 
 The CPU runs the routine in real mode, loads a temporary GDT, enters protected
-mode, enables PAE, long mode, no-execute (only when the bootstrap CPU uses it),
-paging and write protection, clears the cache-disable bits that INIT sets, and
-jumps to the kernel. There it switches to the kernel page tables and its own
+mode, enables PAE, long mode, no-execute, paging and write protection, clears
+the cache-disable bits that INIT sets, and jumps to the kernel. There it switches to the kernel page tables and its own
 stack, GDT, TSS with a double fault stack, and starts its local APIC timer in
 the same mode as the bootstrap CPU. After 10 of its own ticks it reports ready,
 stops its timer and halts. The kernel reports `cpus=` (enabled in the MADT)
@@ -643,7 +642,11 @@ multi-function devices) and lists each function under `/dev` as
   ports, which also covers Intel's TCO watchdog) or the I/O BAR of a function
   no driver takes is refused:
   its I/O decoding stays off and the device gets no driver. The same holds
-  for the virtio network device.
+  for the virtio network device. A device behind a bridge must also keep its
+  BARs inside the I/O, memory or prefetchable window of every bridge up to
+  bus 0, so a pluggable device cannot reach the chipset's ports or
+  registers; a device on bus 0 is part of the chipset and trusted to report
+  its BARs, and one on a bus no bridge leads to gets no driver.
 - **Device registers.** A memory BAR (NVMe, AHCI, xHCI) is handed to a
   driver only if it starts on a page, ends below 2^52 (page table entries
   ignore the bits above, so a higher address would alias RAM), and its pages

@@ -35,6 +35,14 @@ const MEMORY_64: u32 = 0b100;
 const MAX_CAPABILITIES: usize = 48;
 const CONFIG_SIZE: u16 = 0x100;
 const HEADER_LAYOUT: u32 = 0x7f << 16;
+const BRIDGE_LAYOUT: u32 = 1 << 16;
+const BUSES: u8 = 0x18;
+const IO_WINDOW: u8 = 0x1c;
+const MEMORY_WINDOW: u8 = 0x20;
+const PREFETCH_WINDOW: u8 = 0x24;
+const PREFETCH_BASE_HIGH: u8 = 0x28;
+const PREFETCH_LIMIT_HIGH: u8 = 0x2c;
+const WIDE_PREFETCH: u32 = 1;
 const DISPLAY_CLASS: u16 = 0x03;
 const IOMMU_CLASS: u16 = 0x0806;
 const HOST_BRIDGE_CLASS: u16 = 0x0600;
@@ -130,34 +138,44 @@ fn each_function<P: Platform>(
     mut found: impl FnMut(&mut P, Pci),
 ) {
     for bus in 0..=u8::MAX {
-        for device in 0..32 {
-            let mut functions = 1;
-            let mut function = 0;
-            while function < functions {
-                let mut pci = Pci {
-                    bus,
-                    device,
-                    function,
-                    vendor: ABSENT,
-                    id: 0,
-                    class: 0,
-                };
-                function += 1;
-                let [vendor, id] = split(read(platform, &pci, ID));
-                if vendor == ABSENT && past_gaps {
-                    continue;
-                }
-                if vendor == ABSENT {
-                    break;
-                }
-                if pci.function == 0 && read(platform, &pci, HEADER) & MULTIFUNCTION != 0 {
-                    functions = 8;
-                }
-                pci.vendor = vendor;
-                pci.id = id;
-                pci.class = split(read(platform, &pci, CLASS))[1];
-                found(platform, pci);
+        each_function_on(platform, bus, past_gaps, &mut found);
+    }
+}
+
+/// Visits every function on `bus`, as [`each_function`] does.
+fn each_function_on<P: Platform>(
+    platform: &mut P,
+    bus: u8,
+    past_gaps: bool,
+    found: &mut impl FnMut(&mut P, Pci),
+) {
+    for device in 0..32 {
+        let mut functions = 1;
+        let mut function = 0;
+        while function < functions {
+            let mut pci = Pci {
+                bus,
+                device,
+                function,
+                vendor: ABSENT,
+                id: 0,
+                class: 0,
+            };
+            function += 1;
+            let [vendor, id] = split(read(platform, &pci, ID));
+            if vendor == ABSENT && past_gaps {
+                continue;
             }
+            if vendor == ABSENT {
+                break;
+            }
+            if pci.function == 0 && read(platform, &pci, HEADER) & MULTIFUNCTION != 0 {
+                functions = 8;
+            }
+            pci.vendor = vendor;
+            pci.id = id;
+            pci.class = split(read(platform, &pci, CLASS))[1];
+            found(platform, pci);
         }
     }
 }
@@ -268,6 +286,87 @@ pub fn decode_memory(platform: &mut impl Platform, pci: &Pci) {
 pub enum Space {
     Io,
     Memory,
+}
+
+/// Whether the `size` bytes at `base` in `space` lie inside the windows of
+/// every bridge between bus 0 and the device, so that a device behind a
+/// bridge cannot claim the chipset's ports or registers. The walk starts at
+/// bus 0, so a bridge further down cannot lead it into another root port's
+/// buses. A device on bus 0 is part of the chipset; one whose bus no bridge
+/// leads to is refused.
+pub fn inside_bridges(
+    platform: &mut impl Platform,
+    pci: &Pci,
+    (space, base, size): (Space, u64, u64),
+) -> bool {
+    let Some(last) = size.checked_sub(1).and_then(|span| base.checked_add(span)) else {
+        return false;
+    };
+    let mut bus = 0;
+    while bus != pci.bus {
+        let Some((bridge, secondary)) = downstream(platform, bus, pci.bus) else {
+            return false;
+        };
+        let inside = windows(platform, &bridge, space)
+            .iter()
+            .any(|&(start, limit)| start != 0 && start <= base && last <= limit);
+        if !inside {
+            return false;
+        }
+        bus = secondary;
+    }
+    true
+}
+
+/// The first bridge on `bus` whose buses include `target`, and its secondary
+/// bus. Every function on `bus` is visited, past gaps too. The secondary bus
+/// must lie above `bus`, so that walking down always ends.
+fn downstream(platform: &mut impl Platform, bus: u8, target: u8) -> Option<(Pci, u8)> {
+    let mut found = None;
+    each_function_on(platform, bus, true, &mut |platform, bridge| {
+        let [_, secondary, subordinate, _] = read(platform, &bridge, BUSES).to_le_bytes();
+        let leads = read(platform, &bridge, HEADER) & HEADER_LAYOUT == BRIDGE_LAYOUT
+            && bus < secondary
+            && (secondary..=subordinate).contains(&target);
+        found = found.or(leads.then_some((bridge, secondary)));
+    });
+    found
+}
+
+/// The first and last address of each window a bridge forwards in `space`;
+/// a window whose first address is above its last forwards nothing, and so
+/// does one at address 0, which is also what a window the bridge does not
+/// implement reads as.
+fn windows(platform: &mut impl Platform, bridge: &Pci, space: Space) -> [(u64, u64); 2] {
+    const NOTHING: (u64, u64) = (1, 0);
+    if space == Space::Io {
+        let word = u64::from(read(platform, bridge, IO_WINDOW));
+        return [
+            ((word & 0xf0) << 8, (word >> 8 & 0xf0) << 8 | 0xfff),
+            NOTHING,
+        ];
+    }
+    let memory = u64::from(read(platform, bridge, MEMORY_WINDOW));
+    let prefetch = read(platform, bridge, PREFETCH_WINDOW);
+    let mut high = |offset| {
+        if prefetch & 0xf == WIDE_PREFETCH {
+            u64::from(read(platform, bridge, offset)) << 32
+        } else {
+            0
+        }
+    };
+    let (base_high, limit_high) = (high(PREFETCH_BASE_HIGH), high(PREFETCH_LIMIT_HIGH));
+    let prefetch = u64::from(prefetch);
+    [
+        (
+            (memory & 0xfff0) << 16,
+            (memory >> 16 & 0xfff0) << 16 | 0xf_ffff,
+        ),
+        (
+            base_high | (prefetch & 0xfff0) << 16,
+            limit_high | (prefetch >> 16 & 0xfff0) << 16 | 0xf_ffff,
+        ),
+    ]
 }
 
 /// Physical addresses from here on alias lower ones, since page table
