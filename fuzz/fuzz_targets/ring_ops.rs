@@ -1,8 +1,8 @@
 //! Any bytes as a run of pushes, pops, stalled producers and hostile writes
 //! on one ring. Until the first hostile write the ring must behave exactly
 //! like a queue, and a stalled producer must never hide a published message;
-//! after it, nothing may panic or overrun. A stalled producer stopped
-//! halfway and scribbled on free words only.
+//! after it, nothing may panic or overrun. A stalled producer is modelled as
+//! one that stopped halfway and wrote only to free words.
 #![no_main]
 
 use std::collections::VecDeque;
@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use adkos_ring::Ring;
 use libfuzzer_sys::fuzz_target;
 
-/// The word of the ring's head; the tail follows the producer lock.
+/// The word of the ring's head.
 const HEAD: usize = 0;
 /// The word of the producer lock.
 const LOCK: usize = 1;

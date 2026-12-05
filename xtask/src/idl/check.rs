@@ -292,18 +292,17 @@ fn handles(protocol: &Protocol, ty: &Type) -> bool {
 /// Constants every generated module already has.
 const GENERATED_CONSTANTS: [&str; 2] = ["PROTOCOL", "SINCE"];
 
-/// Prelude names the generated code relies on.
-const PRELUDE_NAMES: [&str; 8] = [
+/// Prelude names the generated code relies on, and `Self`.
+const RESERVED_NAMES: [&str; 8] = [
     "Option", "Result", "Default", "Some", "None", "Ok", "Err", "Self",
 ];
 
+/// Endings of the types the generated code adds.
+const GENERATED_SUFFIXES: [&str; 3] = ["Request", "Response", "Event"];
+
 fn type_name(at: Position, n: &str) -> Result<(), Error> {
     name(at, n, is_camel(n), "type")?;
-    if PRELUDE_NAMES.contains(&n)
-        || ["Request", "Response", "Event"]
-            .iter()
-            .any(|end| n.ends_with(end))
-    {
+    if RESERVED_NAMES.contains(&n) || GENERATED_SUFFIXES.iter().any(|end| n.ends_with(end)) {
         return Err(Error::at(
             at,
             format!("{n} would clash with a generated type"),

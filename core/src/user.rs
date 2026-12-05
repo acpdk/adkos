@@ -441,6 +441,9 @@ fn load(space: &mut AddressSpace, executable: &Executable<'_>, base: u64) -> boo
     })
 }
 
+/// Runs the thread in user mode until it leaves. Leaving user mode returns
+/// here past the system call's frames, so under KASAN their redzones are
+/// forgotten.
 fn enter(session: &mut Session<'_>, roots: arch::Roots, entry: u64, stack: u64, argument: u64) {
     let interrupts = arch::disable_interrupts();
     scheduler::set_user(Some(UserThread {

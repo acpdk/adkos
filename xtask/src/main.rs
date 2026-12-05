@@ -488,8 +488,8 @@ impl Shard {
     }
 }
 
-/// Builds every test first, so that the jobs that follow do not wait on
-/// Cargo's lock.
+/// Runs this shard's Miri jobs in parallel. It builds their tests first, so
+/// that the jobs do not wait on Cargo's lock.
 fn miri(shard: Option<Shard>) -> Result {
     let toolchain = nightly_toolchain();
     let fast: Vec<&str> = MIRI_PACKAGES
