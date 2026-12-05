@@ -56,7 +56,7 @@ The ten kinds are reserved words:
 | `dev` | hardware: `cpu`, `gpu`, `usb`, `disk`, `disp`, `input`, `audio` |
 | `user` | users, groups and their sealed files |
 | `cap` | rights and grants: which program or service may reach which object |
-| `pkg` | the base and the installed packages, and their updates |
+| `pkg` | the base, the installed and available packages, and their updates |
 | `log` | the system log, one child per source (`log web`), and the audit log (`log audit`) |
 | `sys` | `mem`, `power`, `temp`, `time` |
 
@@ -259,11 +259,12 @@ owning service grants with some rights.
 
 On the machine, packages are objects of the shell, like everything else:
 `search pkg editor`, `ls pkg`, `install pkg nginx`, `update pkg --dry`,
-`update pkg`, `rm pkg nginx`, `rollback pkg base`. A short name is looked up
-in the official source; before anything is installed the shell shows the
-publisher, the identifier and the capabilities asked for, and a name found in
-several sources gives a numbered list, the official source first. The base is the package `base`, and its
-new version applies at the next restart ([updates](updates.md)). There is no
+`update pkg`, `rm pkg nginx`, `rollback pkg base`. A short name
+([names](naming.md#capsules)) is looked up in every source the profile names;
+before anything is installed the shell shows the publisher, the identifier and
+the capabilities asked for, and several matches give a numbered list, the
+official source first. The base is the package `base`, and its new version
+applies at the next restart ([updates](updates.md)). There is no
 separate package tool: `adk` is the developer's tool on top of cargo
 ([developing](developers.md)), and it runs on the developer's machine, not in
 the base.

@@ -70,11 +70,12 @@ list that already exists.
 
 ## Supply chain
 
-- **Reproducible builds from git**: releases are built from the commit that a
-  signed tag names, fetched by its hash, never from release tarballs or from
-  the publisher's own CI, and are signed only when two independent builders
-  produce identical bytes. Attestations made elsewhere are not trusted in
-  their place.
+- **Reproducible builds from git**: base releases and open source packages
+  are built from the commit that a signed tag names, fetched by its hash,
+  never from release tarballs or from the publisher's own CI, and are signed
+  only when two independent builders produce identical bytes. Attestations
+  made elsewhere are not trusted in their place. A closed source package is
+  signed as its publisher built it and labelled so.
 - **Transparency log**: every base image and package manifest is published in
   an append-only public log, as Android does for Pixel images. A machine
   refuses an update without a proof of inclusion, so a malicious update aimed
@@ -128,11 +129,13 @@ list that already exists.
   new. `adk test` boots the app against each declared level in QEMU.
 - **Deltas**: nothing to do. Reproducible builds keep the set of new blobs
   small.
-- **Review**: checks are automatic and fast, the same that `adk` runs
-  locally. A person reviews only the first publication of an app, any update
-  that asks for a new capability, and any change of publisher: a new key that
-  no lineage links to the old one, or an app handed to someone else, counts as
-  a first publication, and its capabilities do not grow.
+- **Review**: checks are automatic and fast: `adk build` and `adk test`, plus
+  `cargo deny`, the reproducible build and a fixed time of fuzzing the
+  protocols the app offers. A person reviews only the first publication of an
+  app, any update that asks for a new capability, and any change of
+  publisher, such as an app handed to someone else, which counts as a first
+  publication. A new key with no lineage to the old one makes a new capsule,
+  not an update ([names](naming.md#capsules)).
 - **Advisories**: when a new security advisory names a dependency, every
   published package built with it is checked again; its publisher is told,
   and its listing is marked until a fixed version ships.
