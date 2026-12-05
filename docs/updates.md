@@ -148,8 +148,8 @@ list that already exists.
   is ready in the other slot and applies at the next restart the user makes,
   with a discreet notice. The system never restarts without permission: an
   urgent security fix left waiting for days only makes the notice more
-  insistent. Servers restart at the hour their administrator sets, and by
-  default follow the same rule.
+  insistent. Servers restart only at the hour their administrator sets; with
+  no hour set, they follow the same rule.
 - **Installing runs nothing**: a package is signed data. Installing checks it,
   writes the blobs and moves one pointer; no script of the package ever runs.
 - **No dependencies between apps**: every package is complete, so removing
