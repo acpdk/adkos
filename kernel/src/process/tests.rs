@@ -26,6 +26,7 @@ struct User {
     held: u64,
     frames: Vec<(u64, u64, Vec<u8>)>,
     stuck_clock: bool,
+    stray: u64,
 }
 
 /// A CPU without generators when its counter is stuck, otherwise one with `RDRAND`.
@@ -81,16 +82,22 @@ impl UserAccess for User {
     }
 
     fn map_heap(&mut self, pages: u64) -> Option<u64> {
-        self.held += if pages == 7 { 0 } else { pages };
+        self.held += if pages == 7 { self.stray } else { pages };
         (pages != 7).then_some(0x9000_0000)
     }
 
     fn map_memory(&mut self, pages: u64, _: Option<Pci>) -> Result<(u64, u64), bool> {
-        match pages {
+        let mapped = match pages {
             3 => Err(true),
             4 => Err(false),
             _ => Ok((0x7000_0000, pages << 12)),
-        }
+        };
+        self.held += if mapped == Err(false) {
+            self.stray
+        } else {
+            pages
+        };
+        mapped
     }
 
     fn console(&mut self, _: u32, bytes: &[u8]) {
@@ -3241,4 +3248,97 @@ fn writes_into_shared_memory_land_in_its_frames() {
     );
     assert_eq!(user.frames.len(), 2);
     assert!(user.console.is_empty());
+}
+
+#[test]
+fn a_map_that_fails_after_taking_page_tables_is_charged_only_for_them() {
+    for (pages, number, table_sets) in [(7, call::ALLOCATE, 1), (4, call::MAP, 2)] {
+        let (mut system, mut user) = system();
+        let tables = tables_for(pages);
+        let budget = pages + table_sets * tables;
+        system.processes.get_mut(&A).unwrap().budget = budget;
+        let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
+        let arguments = if number == call::MAP {
+            [dma, pages, 0x2000, 0]
+        } else {
+            [pages, 0, 0, 0]
+        };
+        user.stray = tables;
+        let failed = call(&mut system, &mut user, A, number, arguments);
+        assert_eq!(failed, Error::NoMemory.code());
+        assert!(user.audit.is_empty());
+        let again = call(&mut system, &mut user, A, number, arguments);
+        assert_eq!(again, Error::NoMemory.code());
+        assert_eq!(user.audit, ["process 7 exceeded its memory budget"]);
+        let process = &system.processes[&A];
+        assert_eq!(
+            (process.used, process.owned, process.overhead),
+            (tables, 0, tables)
+        );
+    }
+}
+
+/// A restart charges the next run only for its own address space.
+#[test]
+fn a_restart_charges_only_the_new_run() {
+    let (mut system, mut user) = system();
+    system.processes.get_mut(&A).unwrap().budget = 100;
+    let dma = system.grant(A, Object::Dma, Rights::MAP).unwrap();
+    system.supervise(A, None, 1);
+    user.held = 10;
+    assert!(system.admit(A, user.held));
+    for (pages, mapped) in [(2, 0x7000_0000), (3, Error::NoMemory.code())] {
+        let map = call(
+            &mut system,
+            &mut user,
+            A,
+            call::MAP,
+            [dma, pages, 0x2000, 0],
+        );
+        assert_eq!(map, mapped);
+    }
+    let heap = call(&mut system, &mut user, A, call::ALLOCATE, [79, 0, 0, 0]);
+    assert_eq!(heap, 0x9000_0000);
+    let process = &system.processes[&A];
+    assert_eq!(
+        (process.used, process.owned, process.overhead),
+        (94, 84, 10)
+    );
+    assert!(system.restart(A, true).is_some());
+    let process = &system.processes[&A];
+    assert_eq!((process.used, process.owned, process.overhead), (0, 0, 0));
+}
+
+#[test]
+fn kernel_pages_count_every_quota_and_round_up() {
+    let pages = |handles, messages, programs| {
+        kernel_pages(Quota {
+            pages: 0,
+            handles,
+            messages,
+            programs,
+        })
+    };
+    assert_eq!(pages(0, 0, 0), 20);
+    assert_eq!(pages(1, 0, 0), 21);
+    assert_eq!(pages(0, 2, 0), 23);
+    assert_eq!(pages(0, 0, 3), 80);
+    assert_eq!(pages(5, 3, 2), 65);
+}
+
+#[test]
+fn tables_for_counts_one_table_per_range_at_each_level() {
+    let span = 512;
+    for (pages, tables) in [
+        (0, 0),
+        (1, 6),
+        (span, 6),
+        (span + 1, 7),
+        (span * span, 517),
+        (span * span + 1, 519),
+        (span * span * span, 262_660),
+        (span * span * span + 1, 262_663),
+    ] {
+        assert_eq!(tables_for(pages), tables, "{pages} pages");
+    }
 }
