@@ -123,7 +123,7 @@ pillars.
 
 The platforms of [Servers and virtual machines](architecture.md#servers-and-virtual-machines).
 
-15. Device manager with class interfaces: it builds the device tree, binds drivers by standard identifiers and hands each one only its resources.
+15. Device manager with class interfaces: it builds the device tree, binds drivers by standard identifiers and hands each one only its resources; and the [supervisor](architecture.md#kernel-model-safe-microkernel-with-isolated-drivers) in user space, which watches every driver and service (crash, timeout, heartbeat, memory limit), restarts them with backoff after a device reset and with fresh handles, and disables one that keeps failing.
 16. Server platforms, as complete as possible: modern virtio with multiqueue, virtio-mmio with PVH boot (also the fast boot for the cloud and for tests), vsock, rng, balloon and paravirtual clocks, then ENA, VMBus and the VMware devices.
 17. Throughput, measured at every step: steps 3 to 7 of the [performance path](architecture.md#performance-path), and items 1 to 4 of [Clusters, HPC and large models](architecture.md#clusters-hpc-and-large-models) (lazy TLB invalidation, NUMA, huge pages reserved at boot and isolated cores); time protection between domains of different trust, through Intel CAT where the CPU has it, measured against the huge pages it can conflict with; CAT splits only where lines are allocated, and channels through shared cache directories survive it, so domains that must not time each other also avoid running at once on cores that share a last-level cache.
 18. A node service whose encrypted channels serve both a server cluster and syncing a phone with a desktop.
