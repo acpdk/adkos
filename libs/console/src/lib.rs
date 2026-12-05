@@ -21,7 +21,8 @@
 //! and ignored.
 #![no_std]
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
+use core::num::NonZeroUsize;
 
 mod editor;
 mod font;
@@ -73,6 +74,7 @@ const BACKSPACE: u8 = 0x08;
 const ESCAPE: u8 = 0x1b;
 const MAX_VALUES: usize = 4;
 const NO_PAPER: u8 = u8::MAX;
+const SHADES: u32 = LEVELS as u32;
 
 /// The glyph that draws `character`: its place in the font, or that of `?`
 /// when the font lacks it.
@@ -88,6 +90,11 @@ pub fn glyph(character: char) -> u8 {
 /// covered: 0 for none, up to [`LEVELS`] for all of it. A `scale` of 0
 /// counts as 1.
 #[must_use]
+#[expect(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "the scale is at least 1, the glyph is taken modulo the font's length and the pixel modulo the glyph's size, so every index is inside its array"
+)]
 pub fn coverage(glyph: u8, scale: usize, x: usize, y: usize) -> u8 {
     let (_, bytes) = font::GLYPHS[usize::from(glyph) % font::GLYPHS.len()];
     let scale = scale.max(1);
@@ -100,10 +107,16 @@ pub fn coverage(glyph: u8, scale: usize, x: usize, y: usize) -> u8 {
 #[must_use]
 pub fn mix(paper: u32, ink: u32, coverage: u8) -> u32 {
     let covered = coverage.min(LEVELS);
-    let (covered, bare) = (u32::from(covered), u32::from(LEVELS - covered));
+    let (covered, bare) = (
+        u32::from(covered),
+        u32::from(LEVELS.saturating_sub(covered)),
+    );
     [16, 8, 0].iter().fold(0, |color, shift| {
         let (paper, ink) = (paper >> shift & 0xff, ink >> shift & 0xff);
-        let channel = (paper * bare + ink * covered) / u32::from(LEVELS);
+        let weighted = paper
+            .saturating_mul(bare)
+            .saturating_add(ink.saturating_mul(covered));
+        let channel = weighted / SHADES;
         color | channel << shift
     })
 }
@@ -149,16 +162,18 @@ impl Values {
         if let Some(number) = self.numbers.get_mut(self.count) {
             *number = number
                 .saturating_mul(10)
-                .saturating_add(u16::from(digit - b'0'));
+                .saturating_add(u16::from(digit.saturating_sub(b'0')));
         }
     }
 
     fn next(&mut self) {
-        self.count = (self.count + 1).min(MAX_VALUES);
+        self.count = self.count.saturating_add(1).min(MAX_VALUES);
     }
 
+    /// The numbers kept: up to the one being read, or all of them once
+    /// later ones were dropped.
     fn all(&self) -> &[u16] {
-        &self.numbers[..=self.count.min(MAX_VALUES - 1)]
+        self.numbers.get(..=self.count).unwrap_or(&self.numbers)
     }
 
     /// The first number as a count of cells: 1 when it is missing or zero.
@@ -176,11 +191,11 @@ enum State {
 
 #[derive(Debug)]
 pub struct Grid {
-    columns: usize,
+    columns: NonZeroUsize,
     rows: usize,
-    glyphs: [u8; MAX_COLUMNS * MAX_ROWS],
-    inks: [u8; MAX_COLUMNS * MAX_ROWS],
-    papers: [u8; MAX_COLUMNS * MAX_ROWS],
+    glyphs: [[u8; MAX_COLUMNS]; MAX_ROWS],
+    inks: [[u8; MAX_COLUMNS]; MAX_ROWS],
+    papers: [[u8; MAX_COLUMNS]; MAX_ROWS],
     column: usize,
     row: usize,
     ink: u8,
@@ -202,11 +217,11 @@ impl Grid {
     #[must_use]
     pub fn new(columns: usize, rows: usize) -> Self {
         Self {
-            columns: columns.clamp(1, MAX_COLUMNS),
+            columns: NonZeroUsize::new(columns.min(MAX_COLUMNS)).unwrap_or(NonZeroUsize::MIN),
             rows: rows.clamp(1, MAX_ROWS),
-            glyphs: [glyph(' '); MAX_COLUMNS * MAX_ROWS],
-            inks: [DEFAULT; MAX_COLUMNS * MAX_ROWS],
-            papers: [NO_PAPER; MAX_COLUMNS * MAX_ROWS],
+            glyphs: [[glyph(' '); MAX_COLUMNS]; MAX_ROWS],
+            inks: [[DEFAULT; MAX_COLUMNS]; MAX_ROWS],
+            papers: [[NO_PAPER; MAX_COLUMNS]; MAX_ROWS],
             column: 0,
             row: 0,
             ink: DEFAULT,
@@ -218,21 +233,32 @@ impl Grid {
 
     #[must_use]
     pub const fn size(&self) -> (usize, usize) {
-        (self.columns, self.rows)
+        (self.columns.get(), self.rows)
     }
 
-    fn at(&self, index: usize) -> Cell {
+    /// The cell at `column` of the cursor's row.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the cursor's row is below `rows` and callers pass a column below `columns`, which are at most MAX_ROWS and MAX_COLUMNS"
+    )]
+    fn at(&self, column: usize) -> Cell {
+        let paper = self.papers[self.row][column];
         Cell {
-            glyph: self.glyphs[index],
-            ink: self.inks[index],
-            paper: Some(self.papers[index]).filter(|&paper| paper != NO_PAPER),
+            glyph: self.glyphs[self.row][column],
+            ink: self.inks[self.row][column],
+            paper: Some(paper).filter(|&paper| paper != NO_PAPER),
         }
     }
 
-    fn set(&mut self, index: usize, cell: Cell) {
-        self.glyphs[index] = cell.glyph;
-        self.inks[index] = cell.ink;
-        self.papers[index] = cell.paper.unwrap_or(NO_PAPER);
+    /// Keeps `cell` at `column` of the cursor's row.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the cursor's row is below `rows` and callers pass a column below `columns`, which are at most MAX_ROWS and MAX_COLUMNS"
+    )]
+    fn set(&mut self, column: usize, cell: Cell) {
+        self.glyphs[self.row][column] = cell.glyph;
+        self.inks[self.row][column] = cell.ink;
+        self.papers[self.row][column] = cell.paper.unwrap_or(NO_PAPER);
     }
 
     /// Writes `bytes` at the cursor and draws what changed on `screen`.
@@ -277,21 +303,23 @@ impl Grid {
             needed,
             length,
         } = self.character;
-        if needed > 0 && (0x80..=0xbf).contains(&byte) {
+        if let Some(needed) = needed.checked_sub(1)
+            && (0x80..=0xbf).contains(&byte)
+        {
             let bits = bits << 6 | u32::from(byte & 0x3f);
             self.character = Utf8 {
                 bits,
-                needed: needed - 1,
+                needed,
                 length,
             };
-            if needed == 1 {
+            if needed == 0 {
                 let character = char::from_u32(bits).filter(|c| c.len_utf8() == length);
                 self.put(character.unwrap_or('?'), screen);
             }
             return;
         }
         self.drop_unfinished(screen);
-        let (bits, length) = match byte {
+        let (bits, length): (u8, u8) = match byte {
             0xc2..=0xdf => (byte & 0x1f, 2),
             0xe0..=0xef => (byte & 0x0f, 3),
             0xf0..=0xf4 => (byte & 0x07, 4),
@@ -299,7 +327,7 @@ impl Grid {
         };
         self.character = Utf8 {
             bits: u32::from(bits),
-            needed: length - 1,
+            needed: length.saturating_sub(1),
             length: usize::from(length),
         };
     }
@@ -339,7 +367,7 @@ impl Grid {
     }
 
     fn style(&mut self, code: u16) {
-        let color = |first: u16| u8::try_from(code - first).ok();
+        let color = |first: u16| u8::try_from(code.checked_sub(first)?).ok();
         match code {
             0 => (self.ink, self.paper) = (DEFAULT, None),
             39 => self.ink = DEFAULT,
@@ -353,7 +381,7 @@ impl Grid {
     }
 
     fn put(&mut self, character: char, screen: &mut impl Screen) {
-        if self.column == self.columns {
+        if self.column == self.columns.get() {
             self.newline(screen);
         }
         let cell = Cell {
@@ -361,18 +389,24 @@ impl Grid {
             ink: self.ink,
             paper: self.paper,
         };
-        self.set(self.row * self.columns + self.column, cell);
+        self.set(self.column, cell);
         screen.draw(self.column, self.row, cell, false);
-        self.column += 1;
+        self.column = self.column.saturating_add(1);
     }
 
     /// The cursor as a count of cells from the top left.
     const fn position(&self) -> usize {
-        self.row * self.columns + self.column
+        self.row
+            .saturating_mul(self.columns.get())
+            .saturating_add(self.column)
     }
 
     fn place(&mut self, position: usize) {
-        let last = self.columns * self.rows - 1;
+        let last = self
+            .columns
+            .get()
+            .saturating_mul(self.rows)
+            .saturating_sub(1);
         let position = position.min(last);
         (self.row, self.column) = (position / self.columns, position % self.columns);
     }
@@ -386,9 +420,10 @@ impl Grid {
     }
 
     fn erase_row(&mut self, screen: &mut impl Screen) {
-        for column in self.column..self.columns {
-            self.set(self.row * self.columns + column, Cell::blank());
-            screen.draw(column, self.row, Cell::blank(), false);
+        let blank = Cell::blank();
+        for column in self.column..self.columns.get() {
+            self.set(column, blank);
+            screen.draw(column, self.row, blank, false);
         }
     }
 
@@ -402,24 +437,25 @@ impl Grid {
     }
 
     fn show_cursor(&self, cursor: bool, screen: &mut impl Screen) {
-        let column = self.column.min(self.columns - 1);
-        let cell = self.at(self.row * self.columns + column);
+        let column = self.column.min(self.columns.get().saturating_sub(1));
+        let cell = self.at(column);
         screen.draw(column, self.row, cell, cursor);
     }
 
     fn newline(&mut self, screen: &mut impl Screen) {
         self.column = 0;
-        if self.row + 1 < self.rows {
-            self.row += 1;
+        let next = self.row.saturating_add(1);
+        if next < self.rows {
+            self.row = next;
             return;
         }
-        let (all, last) = (self.columns * self.rows, self.columns * (self.rows - 1));
-        self.glyphs.copy_within(self.columns..all, 0);
-        self.inks.copy_within(self.columns..all, 0);
-        self.papers.copy_within(self.columns..all, 0);
-        self.glyphs[last..all].fill(glyph(' '));
-        self.inks[last..all].fill(DEFAULT);
-        self.papers[last..all].fill(NO_PAPER);
+        self.glyphs.copy_within(1..self.rows, 0);
+        self.inks.copy_within(1..self.rows, 0);
+        self.papers.copy_within(1..self.rows, 0);
+        let blank = Cell::blank();
+        for column in 0..self.columns.get() {
+            self.set(column, blank);
+        }
         screen.scroll();
     }
 }
