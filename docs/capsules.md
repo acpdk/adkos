@@ -58,9 +58,17 @@ system above the base, the same format on a server, a laptop and a kiosk.
 - **Tasks**: scheduled [scripts](shell.md#scripts), each with its handles,
   period and time limit.
 - **Publishers**: the keys accepted for third-party capsules beyond the
-  system's sources.
+  system's sources, when sources are a fixed list.
+- **Sources**: open by default, so any user installs apps for themselves from
+  any source and adds one, with a warning for a source outside the profile;
+  another user sees the app only after installing it too, and the blobs are
+  stored once. A source a user adds still signs with TUF roles and publishes
+  in a transparency log, and a package without a proof of inclusion is
+  refused ([updates](updates.md)). A profile may fix the list instead, for a
+  managed device or a future parental control. Drivers stay with the owner,
+  as [below](#drivers-as-capsules).
 - **Policy**: powerbox (open, a fixed list or none), updates (update channel and
-  maintenance window) and what happens when the session root fails.
+  the hour the system may restart; with none set, only the user restarts it) and what happens when the session root fails.
 
 The profile is signed by a **device owner** ([authority](authority.md)), a role
 separate from the adkos release keys, as TUF separates roles. It carries a version that never goes
@@ -68,7 +76,8 @@ back, is measured into the TPM like the boot stages, and is installed like a
 package: a new generation, confirmed by a healthy start, otherwise the previous
 one returns. A personal machine runs a default profile signed by its owner at
 setup; a fleet signs one profile and rolls it out in waves with a stop button,
-since nothing skips the waves, configuration included.
+since nothing skips the waves, configuration included, and a fleet profile
+fixes the list of sources.
 
 ## Encoding
 
