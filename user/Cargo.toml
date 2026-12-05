@@ -95,6 +95,11 @@ name = "fetch"
 test = false
 bench = false
 
+[[bin]]
+name = "stress"
+test = false
+bench = false
+
 [dependencies]
 adkos-abi.workspace = true
 adkos-crypto.workspace = true
