@@ -14,7 +14,6 @@ const BAR0: u8 = 0x10;
 const LAST_BAR: u8 = 0x24;
 const ABSENT: u16 = 0xffff;
 const MULTIFUNCTION: u32 = 0x80 << 16;
-const IO_BAR: u32 = 1;
 const IO_SPACE: u32 = 1;
 /// Ports below this belong to the chipset: PCI configuration, timers,
 /// interrupt controllers, serial, PS/2 and ACPI.
@@ -31,7 +30,6 @@ const MSI_MULTIPLE: u32 = 0b111 << 20;
 const LEGACY_OFF: u32 = 1 << 10;
 const MSIX_ENABLE: u32 = 1 << 31;
 const FUNCTION_MASK: u32 = 1 << 30;
-const MEMORY_64: u32 = 0b100;
 const MAX_CAPABILITIES: usize = 48;
 const CONFIG_SIZE: u16 = 0x100;
 const HEADER_LAYOUT: u32 = 0x7f << 16;
@@ -78,17 +76,57 @@ pub fn bus_master(
 /// device refused DMA neither sends it nor answers the peer-to-peer writes of a device in its
 /// group, which never reach the IOMMU.
 pub fn allow_dma(platform: &mut impl Platform, pci: &Pci, allowed: bool) {
-    let command = read(platform, pci, COMMAND) & 0xffff;
+    let command = read_command(platform, pci);
     let command = if allowed {
         command | BUS_MASTER
     } else {
         command & !(BUS_MASTER | MEMORY_SPACE | IO_SPACE)
     };
-    platform.pci_write(address(pci, COMMAND), command);
+    write_command(platform, pci, command);
 }
 
 fn read(platform: &mut impl Platform, pci: &Pci, offset: u8) -> u32 {
     platform.pci_read(address(pci, offset))
+}
+
+/// The command register, the low 16 bits of the dword at offset 4 (PCI Local
+/// Bus Specification, "Command Register"): bit 0 I/O space, bit 1 memory
+/// space, bit 2 bus master, bit 10 interrupt disable.
+fn read_command(platform: &mut impl Platform, pci: &Pci) -> u32 {
+    read(platform, pci, COMMAND) & 0xffff
+}
+
+/// Writes the command register. The status register above it is written as
+/// zero, which clears none of its write-one-to-clear bits.
+fn write_command(platform: &mut impl Platform, pci: &Pci, command: u32) {
+    platform.pci_write(address(pci, COMMAND), command);
+}
+
+/// The low dword of a base address register (PCI Local Bus Specification,
+/// "Base Address Registers"). Bit 0 is set for an I/O BAR, whose bits 31:2
+/// hold the port. A memory BAR has its type in bits 2:1 (`10` for a 64-bit
+/// BAR, whose high dword is the next register) and its address in bits 31:4.
+#[derive(Debug, Clone, Copy)]
+struct Bar(u32);
+
+impl Bar {
+    const fn is_io(self) -> bool {
+        self.0 & 1 != 0
+    }
+
+    const fn port(self) -> u32 {
+        self.0 & !0b11
+    }
+
+    const fn is_wide(self) -> bool {
+        self.0 & 0b110 == 0b100
+    }
+
+    /// The memory address, with `high` the next register's value for a
+    /// 64-bit BAR.
+    fn memory(self, high: u32) -> u64 {
+        u64::from(high) << 32 | u64::from(self.0 & !0xf)
+    }
 }
 
 /// Lists every function on segment 0; with `past_gaps` also a multi-function
@@ -107,9 +145,9 @@ pub fn stop_dma(platform: &mut impl Platform, framebuffer: bool) -> usize {
     let mut stopped = 0;
     each_function(platform, true, |platform, pci| {
         let endpoint = read(platform, &pci, HEADER) & HEADER_LAYOUT == 0;
-        let command = read(platform, &pci, COMMAND) & 0xffff;
+        let command = read_command(platform, &pci);
         if endpoint && command & BUS_MASTER != 0 && !keeps_dma(pci.class, framebuffer) {
-            platform.pci_write(address(&pci, COMMAND), command & !BUS_MASTER);
+            write_command(platform, &pci, command & !BUS_MASTER);
             stopped += 1;
         }
     });
@@ -186,16 +224,16 @@ fn each_function_on<P: Platform>(
 /// a power of two is refused, so a device cannot hand its driver the
 /// chipset's ports.
 pub fn size_io(platform: &mut impl Platform, pci: &Pci) -> Option<(u16, u16)> {
-    let bar = read(platform, pci, BAR0);
-    if bar & IO_BAR == 0 {
+    let bar = Bar(read(platform, pci, BAR0));
+    if !bar.is_io() {
         return None;
     }
-    let command = read(platform, pci, COMMAND) & 0xffff;
-    platform.pci_write(address(pci, COMMAND), command & !IO_SPACE);
+    let command = read_command(platform, pci);
+    write_command(platform, pci, command & !IO_SPACE);
     platform.pci_write(address(pci, BAR0), u32::MAX);
-    let mask = read(platform, pci, BAR0) & !3;
-    platform.pci_write(address(pci, BAR0), bar);
-    let base = u16::try_from(bar & !3).ok()?;
+    let mask = Bar(read(platform, pci, BAR0)).port();
+    platform.pci_write(address(pci, BAR0), bar.0);
+    let base = u16::try_from(bar.port()).ok()?;
     let count = u16::try_from(mask.wrapping_neg() & 0xffff)
         .ok()
         .filter(|count| count.is_power_of_two())?;
@@ -204,8 +242,8 @@ pub fn size_io(platform: &mut impl Platform, pci: &Pci) -> Option<(u16, u16)> {
 
 /// Turns on the device's I/O decoding.
 pub fn decode_io(platform: &mut impl Platform, pci: &Pci) {
-    let command = read(platform, pci, COMMAND) & 0xffff;
-    platform.pci_write(address(pci, COMMAND), command | IO_SPACE);
+    let command = read_command(platform, pci);
+    write_command(platform, pci, command | IO_SPACE);
 }
 
 /// Sizes memory BAR `bar`. The device's memory and I/O decoding stay off,
@@ -213,16 +251,16 @@ pub fn decode_io(platform: &mut impl Platform, pci: &Pci) {
 /// not a memory BAR, or has no size that is a power of two, leaves the
 /// command register as it was.
 pub fn size_memory(platform: &mut impl Platform, pci: &Pci, bar: u8) -> Option<(u64, u64)> {
-    if read(platform, pci, bar) & IO_BAR != 0 || !(BAR0..=LAST_BAR).contains(&bar) {
+    if Bar(read(platform, pci, bar)).is_io() || !(BAR0..=LAST_BAR).contains(&bar) {
         return None;
     }
-    let command = read(platform, pci, COMMAND) & 0xffff;
-    platform.pci_write(address(pci, COMMAND), command & !(MEMORY_SPACE | IO_SPACE));
+    let command = read_command(platform, pci);
+    write_command(platform, pci, command & !(MEMORY_SPACE | IO_SPACE));
     let sized = size_bar(platform, pci, bar)
         .0
         .filter(|sized| sized.0 == Space::Memory);
     if sized.is_none() {
-        platform.pci_write(address(pci, COMMAND), command);
+        write_command(platform, pci, command);
     }
     sized.map(|(_, base, size)| (base, size))
 }
@@ -237,15 +275,15 @@ pub fn ranges(platform: &mut impl Platform, pci: &Pci) -> Vec<(Space, u64, u64)>
     if read(platform, pci, HEADER) & HEADER_LAYOUT != 0 || skipped {
         return found;
     }
-    let command = read(platform, pci, COMMAND) & 0xffff;
-    platform.pci_write(address(pci, COMMAND), command & !(MEMORY_SPACE | IO_SPACE));
+    let command = read_command(platform, pci);
+    write_command(platform, pci, command & !(MEMORY_SPACE | IO_SPACE));
     let mut bar = BAR0;
     while bar <= LAST_BAR {
         let (sized, next) = size_bar(platform, pci, bar);
         found.extend(sized);
         bar = next;
     }
-    platform.pci_write(address(pci, COMMAND), command);
+    write_command(platform, pci, command);
     found
 }
 
@@ -260,25 +298,25 @@ fn size_bar(platform: &mut impl Platform, pci: &Pci, bar: u8) -> (Option<(Space,
         (value, mask)
     };
     let (low, low_mask) = size(bar);
-    if low & IO_BAR != 0 {
-        let count = u64::from((low_mask & !3).wrapping_neg() & 0xffff);
-        let base = u64::from(low & !3);
+    let (low, low_mask) = (Bar(low), Bar(low_mask));
+    if low.is_io() {
+        let count = u64::from(low_mask.port().wrapping_neg() & 0xffff);
+        let base = u64::from(low.port());
         let sized = (base != 0 && count.is_power_of_two()).then_some((Space::Io, base, count));
         return (sized, bar + 4);
     }
-    let wide = low & 0b110 == MEMORY_64 && bar < LAST_BAR;
+    let wide = low.is_wide() && bar < LAST_BAR;
     let (high, high_mask) = if wide { size(bar + 4) } else { (0, u32::MAX) };
-    let base = u64::from(high) << 32 | u64::from(low & !0xf);
-    let mask = u64::from(high_mask) << 32 | u64::from(low_mask & !0xf);
-    let size = mask.wrapping_neg();
+    let base = low.memory(high);
+    let size = low_mask.memory(high_mask).wrapping_neg();
     let sized = (base != 0 && size.is_power_of_two()).then_some((Space::Memory, base, size));
     (sized, if wide { bar + 8 } else { bar + 4 })
 }
 
 /// Turns on the device's memory decoding.
 pub fn decode_memory(platform: &mut impl Platform, pci: &Pci) {
-    let command = read(platform, pci, COMMAND) & 0xffff;
-    platform.pci_write(address(pci, COMMAND), command | MEMORY_SPACE);
+    let command = read_command(platform, pci);
+    write_command(platform, pci, command | MEMORY_SPACE);
 }
 
 /// The address space a BAR decodes.
@@ -441,22 +479,22 @@ pub fn message_interrupts(platform: &mut impl Platform, pci: &Pci) -> Option<(u8
     if bar > BAR0 + 20 {
         return None;
     }
-    let low = read(platform, pci, bar);
-    if low & IO_BAR != 0 {
+    let low = Bar(read(platform, pci, bar));
+    if low.is_io() {
         return None;
     }
-    let high = if low & 0b110 == MEMORY_64 && bar < BAR0 + 20 {
+    let high = if low.is_wide() && bar < BAR0 + 20 {
         read(platform, pci, bar + 4)
     } else {
         0
     };
-    let base = u64::from(high) << 32 | u64::from(low & !0xf);
+    let base = low.memory(high);
     let table = base.checked_add(u64::from(location & !7))?;
     if base == 0 {
         return None;
     }
-    let command = read(platform, pci, COMMAND) & 0xffff;
-    platform.pci_write(address(pci, COMMAND), command | MEMORY_SPACE);
+    let command = read_command(platform, pci);
+    write_command(platform, pci, command | MEMORY_SPACE);
     platform.pci_write(address(pci, at), header | MSIX_ENABLE | FUNCTION_MASK);
     Some((at, table))
 }
@@ -479,8 +517,8 @@ pub fn enable_message(platform: &mut impl Platform, pci: &Pci, at: u8, address: 
         at + 12
     };
     platform.pci_write(self::address(pci, data), u32::from(vector));
-    let command = read(platform, pci, COMMAND) & 0xffff;
-    platform.pci_write(self::address(pci, COMMAND), command | LEGACY_OFF);
+    let command = read_command(platform, pci);
+    write_command(platform, pci, command | LEGACY_OFF);
     platform.pci_write(self::address(pci, at), header & !MSI_MULTIPLE | MSI_ENABLE);
 }
 
