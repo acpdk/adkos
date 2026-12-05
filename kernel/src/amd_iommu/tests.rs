@@ -6,6 +6,17 @@ use std::vec::Vec;
 
 use super::*;
 
+const VALID: u64 = 1;
+const TRANSLATED: u64 = 1 << 1;
+const READ_WRITE: u64 = 3 << 61;
+const PRESENT: u64 = 1;
+const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
+const PAGE_FAULT: u64 = 2;
+const INTERRUPT_FAULT: u64 = 1 << 51;
+const INTERRUPTS_CHECKED: u64 = 1;
+const INTERRUPTS_256: u64 = 8 << 1;
+const INTERRUPTS_REMAPPED: u64 = 2 << 60;
+
 struct Fake {
     registers: HashMap<u32, u64>,
     tables: HashMap<u64, Box<[u64; 512]>>,
