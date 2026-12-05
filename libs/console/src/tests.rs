@@ -112,7 +112,11 @@ fn clear_blanks_every_cell_and_keeps_the_cursor_home() {
     grid.write(b"abc\nde\x1b[2J\x1b[H", &mut cells);
     assert_eq!(cells.text(), ["   ", "   "]);
     assert_eq!(cells.cursor, Some((0, 0)));
-    assert!((0..6).all(|index| grid.at(index) == Cell::blank()));
+    for row in 0..2 {
+        assert_eq!(grid.glyphs[row][..3], [glyph(' '); 3]);
+        assert_eq!(grid.inks[row][..3], [DEFAULT; 3]);
+        assert_eq!(grid.papers[row][..3], [super::NO_PAPER; 3]);
+    }
 }
 
 #[test]
