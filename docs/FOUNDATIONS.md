@@ -15,7 +15,7 @@ code. We study the history of operating systems to keep what proved right and
 discard what proved wrong, and we do not copy code or graft pieces from other
 projects.
 
-The base has two aims, with the same weight:
+The base has three aims, with the same weight:
 
 1. **Secure by itself.** The base is minimal, robust and secure by default.
    Its security does not depend on the user: in everyday use, on a laptop or
@@ -28,6 +28,15 @@ The base has two aims, with the same weight:
    why the stable interfaces (the IDL and the ABI), the `adk` tool, a clear
    API, the documentation and the examples have the same priority as
    security.
+3. **Private by default.** adkos is an alternative for anyone who wants real
+   privacy without being an expert. A person's data belongs to them alone:
+   it is encrypted under their own password, and nobody else reads it, not
+   other users and not the owner or administrator of the machine. The base
+   sends no telemetry and makes no connection that nobody asked for, beyond
+   joining the local network (DHCP and ARP) and fetching signed updates from
+   mirrors anyone can run; it depends on no company's service, and none of
+   this needs a setting. Where the code does not keep this yet, the
+   gap is a row of [Known debt](debt.md#known-debt) with its stage.
 
 **Design for the finished base.** Every decision is taken for the base as it
 will be when complete, not for what exists today. No tool, library or code is
@@ -43,12 +52,13 @@ what works and where they fall short.
 ## Goals
 
 1. **Security**: memory safety by construction, least privilege by default, a small audited trusted core.
-2. **Ease of building on top**: stable IDL and ABI, the `adk` tool, a clear API, documentation and examples, ranked with security.
-3. **Robustness**: a solid base before new features; no known fragility is carried forward.
-4. **Efficiency**: no unnecessary copies or context switches on hot paths; measurable performance budgets.
-5. **Maintainability**: small crates with clear boundaries, consistent style, automated checks.
-6. **Scalability**: multi-core from the first boot, several architectures through a thin hardware layer.
-7. **Full hardware use**: every core, memory node, CPU extension, queue and accelerator present is used, and nothing is wasted when idle.
+2. **Privacy**: each person's data readable only by them, no telemetry, no connections nobody asked for beyond the local network and signed updates, and no dependence on any company, with nothing to configure.
+3. **Ease of building on top**: stable IDL and ABI, the `adk` tool, a clear API, documentation and examples, ranked with security.
+4. **Robustness**: a solid base before new features; no known fragility is carried forward.
+5. **Efficiency**: no unnecessary copies or context switches on hot paths; measurable performance budgets.
+6. **Maintainability**: small crates with clear boundaries, consistent style, automated checks.
+7. **Scalability**: multi-core from the first boot, several architectures through a thin hardware layer.
+8. **Full hardware use**: every core, memory node, CPU extension, queue and accelerator present is used, and nothing is wasted when idle.
 
 ## Principles
 
