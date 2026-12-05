@@ -1,7 +1,23 @@
+//! A parser for the 64-bit little-endian ELF executables adkos loads. The
+//! layouts follow the System V ABI's "ELF-64 Object File Format": the file
+//! header, program headers, the dynamic section and `Elf64_Rela`
+//! relocations.
 #![no_std]
 #![forbid(unsafe_code)]
 
 const HEADER_SIZE: usize = 64;
+/// `e_type`: executable or position independent.
+const TYPE_AT: usize = 16;
+/// `e_machine`: the processor architecture.
+const MACHINE_AT: usize = 18;
+/// `e_entry`: the entry point.
+const ENTRY_AT: usize = 24;
+/// `e_phoff`: where the program headers start in the file.
+const PROGRAM_HEADERS_AT: usize = 32;
+/// `e_phentsize`: the size of one program header.
+const PROGRAM_HEADER_ENTRY_SIZE_AT: usize = 54;
+/// `e_phnum`: the number of program headers.
+const PROGRAM_HEADER_COUNT_AT: usize = 56;
 const PROGRAM_HEADER_SIZE: usize = 56;
 const MAGIC: [u8; 4] = [0x7f, b'E', b'L', b'F'];
 const CLASS_64: u8 = 2;
@@ -12,14 +28,19 @@ const TYPE_POSITION_INDEPENDENT: u16 = 3;
 const SEGMENT_LOAD: u32 = 1;
 const SEGMENT_DYNAMIC: u32 = 2;
 const SEGMENT_READ_ONLY_AFTER_RELOCATION: u32 = 0x6474_e552;
+/// An `Elf64_Dyn`: the tag at 0 and the value at 8.
 const DYNAMIC_ENTRY_SIZE: usize = 16;
 const TAG_END: u64 = 0;
 const TAG_RELOCATIONS: u64 = 7;
 const TAG_RELOCATIONS_SIZE: u64 = 8;
 const TAG_RELOCATION_ENTRY: u64 = 9;
+/// An `Elf64_Rela`: the target address at 0, the info word at 8 (symbol in
+/// its high 32 bits, type in its low 32) and the addend at 16.
 const RELOCATION_SIZE: usize = 24;
 const RELOCATION_RELATIVE: u64 = 8;
+/// `PF_X` in `p_flags`.
 const FLAG_EXECUTE: u32 = 1;
+/// `PF_W` in `p_flags`.
 const FLAG_WRITE: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +88,31 @@ impl Segment<'_> {
     }
 }
 
+/// A program header (`Elf64_Phdr`): `p_type` at 0, `p_flags` at 4,
+/// `p_offset` at 8, `p_vaddr` at 16, `p_filesz` at 32 and `p_memsz` at 40.
+#[derive(Debug, Clone, Copy)]
+struct ProgramHeader {
+    kind: u32,
+    flags: u32,
+    offset: u64,
+    address: u64,
+    file_size: u64,
+    memory_size: u64,
+}
+
+impl ProgramHeader {
+    fn parse(header: &[u8]) -> Result<Self, Error> {
+        Ok(Self {
+            kind: u32_at(header, 0)?,
+            flags: u32_at(header, 4)?,
+            offset: u64_at(header, 8)?,
+            address: u64_at(header, 16)?,
+            file_size: u64_at(header, 32)?,
+            memory_size: u64_at(header, 40)?,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Executable<'a> {
     data: &'a [u8],
@@ -85,21 +131,21 @@ impl<'a> Executable<'a> {
         if header.get(4..7) != Some(&[CLASS_64, LITTLE_ENDIAN, CURRENT_VERSION][..]) {
             return Err(Error::Unsupported);
         }
-        let kind = u16_at(header, 16)?;
+        let kind = u16_at(header, TYPE_AT)?;
         if kind != TYPE_EXECUTABLE && kind != TYPE_POSITION_INDEPENDENT {
             return Err(Error::NotExecutable);
         }
-        if u16_at(header, 18)? != machine as u16 {
+        if u16_at(header, MACHINE_AT)? != machine as u16 {
             return Err(Error::WrongMachine);
         }
-        if usize::from(u16_at(header, 54)?) != PROGRAM_HEADER_SIZE {
+        if usize::from(u16_at(header, PROGRAM_HEADER_ENTRY_SIZE_AT)?) != PROGRAM_HEADER_SIZE {
             return Err(Error::Unsupported);
         }
         let mut executable = Self {
             data,
-            entry: u64_at(header, 24)?,
-            program_headers: usize_at(header, 32)?,
-            program_header_count: usize::from(u16_at(header, 56)?),
+            entry: u64_at(header, ENTRY_AT)?,
+            program_headers: usize_at(header, PROGRAM_HEADERS_AT)?,
+            program_header_count: usize::from(u16_at(header, PROGRAM_HEADER_COUNT_AT)?),
             relocations: &[],
         };
         executable.validate()?;
@@ -120,7 +166,7 @@ impl<'a> Executable<'a> {
 
     #[must_use]
     pub fn relocatable(&self) -> bool {
-        u16_at(self.data, 16) == Ok(TYPE_POSITION_INDEPENDENT)
+        u16_at(self.data, TYPE_AT) == Ok(TYPE_POSITION_INDEPENDENT)
     }
 
     pub fn relocations(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
@@ -132,11 +178,11 @@ impl<'a> Executable<'a> {
     fn find_relocations(&self) -> Result<&'a [u8], Error> {
         let Some(dynamic) = (0..self.program_header_count)
             .filter_map(|index| self.header(index).ok())
-            .find(|header| u32_at(header, 0) == Ok(SEGMENT_DYNAMIC))
+            .find(|header| header.kind == SEGMENT_DYNAMIC)
         else {
             return Ok(&[]);
         };
-        let (offset, size) = (usize_at(dynamic, 8)?, usize_at(dynamic, 32)?);
+        let (offset, size) = (to_usize(dynamic.offset)?, to_usize(dynamic.file_size)?);
         let entries = offset
             .checked_add(size)
             .and_then(|end| self.data.get(offset..end))
@@ -193,9 +239,9 @@ impl<'a> Executable<'a> {
     pub fn read_only_after_relocation(&self) -> Option<(u64, u64)> {
         let header = (0..self.program_header_count)
             .filter_map(|index| self.header(index).ok())
-            .find(|header| u32_at(header, 0) == Ok(SEGMENT_READ_ONLY_AFTER_RELOCATION))?;
-        let start = u64_at(header, 16).ok()?;
-        Some((start, start.checked_add(u64_at(header, 40).ok()?)?))
+            .find(|header| header.kind == SEGMENT_READ_ONLY_AFTER_RELOCATION)?;
+        let start = header.address;
+        Some((start, start.checked_add(header.memory_size)?))
     }
 
     #[must_use]
@@ -230,25 +276,27 @@ impl<'a> Executable<'a> {
         }
     }
 
-    fn header(&self, index: usize) -> Result<&'a [u8], Error> {
+    fn header(&self, index: usize) -> Result<ProgramHeader, Error> {
         let offset = index
             .checked_mul(PROGRAM_HEADER_SIZE)
             .and_then(|relative| relative.checked_add(self.program_headers))
             .ok_or(Error::Truncated)?;
-        self.data
+        let bytes = self
+            .data
             .get(offset..offset.saturating_add(PROGRAM_HEADER_SIZE))
-            .ok_or(Error::Truncated)
+            .ok_or(Error::Truncated)?;
+        ProgramHeader::parse(bytes)
     }
 
     fn segment(&self, index: usize) -> Result<Option<Segment<'a>>, Error> {
         let header = self.header(index)?;
-        if u32_at(header, 0)? != SEGMENT_LOAD {
+        if header.kind != SEGMENT_LOAD {
             return Ok(None);
         }
-        let file_offset = usize_at(header, 8)?;
-        let address = u64_at(header, 16)?;
-        let file_size = usize_at(header, 32)?;
-        let memory_size = u64_at(header, 40)?;
+        let file_offset = to_usize(header.offset)?;
+        let address = header.address;
+        let file_size = to_usize(header.file_size)?;
+        let memory_size = header.memory_size;
         if (file_size as u64) > memory_size || address.checked_add(memory_size).is_none() {
             return Err(Error::SegmentOverflow);
         }
@@ -256,9 +304,8 @@ impl<'a> Executable<'a> {
             .checked_add(file_size)
             .and_then(|end| self.data.get(file_offset..end))
             .ok_or(Error::SegmentOutsideFile)?;
-        let flags = u32_at(header, 4)?;
-        let executable = flags & FLAG_EXECUTE != 0;
-        let writable = flags & FLAG_WRITE != 0;
+        let executable = header.flags & FLAG_EXECUTE != 0;
+        let writable = header.flags & FLAG_WRITE != 0;
         if executable && writable {
             return Err(Error::WritableCode);
         }
@@ -293,7 +340,11 @@ fn u64_at(data: &[u8], offset: usize) -> Result<u64, Error> {
 }
 
 fn usize_at(data: &[u8], offset: usize) -> Result<usize, Error> {
-    usize::try_from(u64_at(data, offset)?).map_err(|_| Error::Truncated)
+    to_usize(u64_at(data, offset)?)
+}
+
+fn to_usize(value: u64) -> Result<usize, Error> {
+    usize::try_from(value).map_err(|_| Error::Truncated)
 }
 
 #[cfg(test)]
