@@ -59,8 +59,12 @@ system above the base, the same format on a server, a laptop and a kiosk.
   period and time limit.
 - **Publishers**: the keys accepted for third-party capsules beyond the
   system's sources.
-- **Policy**: powerbox (open, a fixed list or none), updates (update channel and
-  maintenance window) and what happens when the session root fails.
+- **Policy**: powerbox (open, a fixed list or none), package sources (open by
+  default: any user installs apps from any source and adds one, with a
+  warning for a source outside the profile; drivers stay with the owner, as
+  below; or a fixed list, for a managed device or a
+  future parental control), updates (update channel and maintenance window)
+  and what happens when the session root fails.
 
 The profile is signed by the **device owner**, a role separate from the adkos
 release keys, as TUF separates roles. It carries a version that never goes
