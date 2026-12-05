@@ -6,6 +6,11 @@ use std::vec::Vec;
 
 use super::*;
 
+const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
+const PRESENT: u64 = 1;
+const READ_WRITE: u64 = 0b11;
+const LEVEL_TRIGGERED: u64 = 1 << 4;
+const VERIFY_SOURCE: u64 = 1 << 18;
 const IOTLB: u32 = 0x108;
 const RECORDS: u32 = 0x220;
 const DRAIN: u64 = 1 << 49 | 1 << 48;

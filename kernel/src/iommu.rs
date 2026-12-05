@@ -5,6 +5,9 @@
 
 use alloc::vec::Vec;
 
+use entry::{ContextEntry, Destination, PageEntry, RemapEntry, RootEntry};
+
+mod entry;
 pub mod topology;
 
 const CAPABILITY: u32 = 0x08;
@@ -35,9 +38,6 @@ const FLUSH_WRITES: u32 = 1 << 27;
 const CONTEXT_DONE: u64 = 0b11 << 59;
 const IOTLB_DONE: u64 = 0b11 << 57;
 const COHERENT: u64 = 1;
-const PRESENT: u64 = 1;
-const READ_WRITE: u64 = 0b11;
-const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 const PAGE: u64 = 4096;
 /// Polls before a unit counts as hung; fewer under Miri, where each is slow.
 const SPINS: u32 = if cfg!(miri) { 1_000 } else { 1_000_000 };
@@ -57,8 +57,6 @@ const CONTEXT_DESCRIPTOR: u64 = 1 | 1 << 4;
 const IOTLB_DESCRIPTOR: u64 = 2 | 1 << 4;
 const ENTRY_CACHE_DESCRIPTOR: u64 = 4;
 const WAIT_DESCRIPTOR: u64 = 5 | 1 << 5 | 1 << 32;
-const LEVEL_TRIGGERED: u64 = 1 << 4;
-const VERIFY_SOURCE: u64 = 1 << 18;
 
 pub trait Hardware {
     fn read(&mut self, offset: u32, wide: bool) -> u64;
@@ -207,23 +205,23 @@ impl Iommu {
 
     fn context(&self, hardware: &mut impl Hardware, source: u16) -> Result<u64, Error> {
         let bus = 2 * usize::from(source >> 8);
-        let context = hardware.table(self.root)[bus] & ADDRESS;
+        let context = RootEntry(hardware.table(self.root)[bus]).context_table();
         if context != 0 {
             return Ok(context);
         }
         let context = hardware.allocate().ok_or(Error::NoMemory)?;
-        self.write_table(hardware, self.root, bus, context | PRESENT);
+        let entry = RootEntry::pointing_at(context);
+        self.write_table(hardware, self.root, bus, entry.0);
         Ok(context)
     }
 
-    /// Points `source`'s context entry at `table`. Its translation type (TT, bits 3:2) stays 00,
-    /// untranslated requests only, so the unit blocks the device's ATS translation requests and the
-    /// requests it marks as already translated.
+    /// Points `source`'s context entry at `table`, for untranslated requests only (see
+    /// [`ContextEntry`]). The high half is written first, so the entry turns present whole.
     fn point(&self, hardware: &mut impl Hardware, context: u64, source: u16, id: u64, table: u64) {
         let slot = 2 * usize::from(source & 0xff);
-        let width = u64::from(self.levels - 2);
-        self.write_table(hardware, context, slot + 1, width | id << 8);
-        self.write_table(hardware, context, slot, table | PRESENT);
+        let entry = ContextEntry::new(table, id, self.levels);
+        self.write_table(hardware, context, slot + 1, entry.high);
+        self.write_table(hardware, context, slot, entry.low);
     }
 
     pub fn map(
@@ -252,37 +250,38 @@ impl Iommu {
             let mut frame = table;
             for level in (1..self.levels).rev() {
                 let index = (at >> (12 + 9 * level) & 0x1ff) as usize;
-                let entry = hardware.table(frame)[index];
-                frame = if entry & PRESENT == 0 {
-                    let child = hardware.allocate().ok_or(Error::NoMemory)?;
-                    self.write_table(hardware, frame, index, child | READ_WRITE);
-                    child
+                let entry = PageEntry(hardware.table(frame)[index]);
+                frame = if entry.present() {
+                    entry.frame()
                 } else {
-                    entry & ADDRESS
+                    let child = hardware.allocate().ok_or(Error::NoMemory)?;
+                    let entry = PageEntry::read_write(child);
+                    self.write_table(hardware, frame, index, entry.0);
+                    child
                 };
             }
             let index = (at >> 12 & 0x1ff) as usize;
-            self.write_table(
-                hardware,
-                frame,
-                index,
-                (physical + page * PAGE) | READ_WRITE,
-            );
+            let entry = PageEntry::read_write(physical + page * PAGE);
+            self.write_table(hardware, frame, index, entry.0);
         }
         self.publish(hardware)?;
         Ok(())
     }
 
+    /// Points `source` and its aliases at a fresh, empty table and frees the old one. Only the
+    /// low half of each context entry is rewritten, so the domain ID stays.
     pub fn clear(&mut self, hardware: &mut impl Hardware, source: u16) -> Result<(), Error> {
         let Some(domain) = self.domains.iter().find(|domain| domain.source == source) else {
             return Ok(());
         };
-        let old = domain.table;
+        let (old, id) = (domain.table, domain.id);
         let fresh = hardware.allocate().ok_or(Error::NoMemory)?;
+        let entry = ContextEntry::new(fresh, id, self.levels);
         for requester in core::iter::once(source).chain(domain.aliases.iter().copied()) {
-            let context = hardware.table(self.root)[2 * usize::from(requester >> 8)] & ADDRESS;
+            let root = hardware.table(self.root)[2 * usize::from(requester >> 8)];
+            let context = RootEntry(root).context_table();
             let slot = 2 * usize::from(requester & 0xff);
-            self.write_table(hardware, context, slot, fresh | PRESENT);
+            self.write_table(hardware, context, slot, entry.low);
         }
         if let Some(domain) = self
             .domains
@@ -330,7 +329,7 @@ impl Iommu {
         let (address, details) = (hardware.read(record, true), hardware.read(record + 8, true));
         hardware.write(record + 8, FAULT_PENDING, true);
         hardware.write(FAULT_STATUS, u64::from(FAULT_CLEAR), false);
-        (details & FAULT_PENDING != 0).then_some((details as u16, address & ADDRESS))
+        (details & FAULT_PENDING != 0).then_some((details as u16, address & entry::FRAME))
     }
 
     #[must_use]
@@ -397,25 +396,15 @@ impl Iommu {
     ) -> Result<u16, Error> {
         let remapping = self.remapping.ok_or(Error::Unsupported)?;
         let destination = if remapping.x2apic {
-            u64::from(destination)
+            Destination::X2Apic(destination)
         } else {
-            u64::from(destination & 0xff) << 8
+            Destination::XApic(destination as u8)
         };
-        let trigger = if level { LEVEL_TRIGGERED } else { 0 };
+        let entry = RemapEntry::new(source, vector, destination, level);
         let slot = 2 * usize::from(index);
         self.write_table(hardware, remapping.table, slot, 0);
-        self.write_table(
-            hardware,
-            remapping.table,
-            slot + 1,
-            u64::from(source) | VERIFY_SOURCE,
-        );
-        self.write_table(
-            hardware,
-            remapping.table,
-            slot,
-            PRESENT | trigger | u64::from(vector) << 16 | destination << 32,
-        );
+        self.write_table(hardware, remapping.table, slot + 1, entry.high);
+        self.write_table(hardware, remapping.table, slot, entry.low);
         self.submit(hardware, &[ENTRY_CACHE_DESCRIPTOR])?;
         Ok(u16::from(index))
     }
@@ -522,9 +511,9 @@ fn wait(mut done: impl FnMut() -> bool) -> Result<(), Error> {
 
 fn release(hardware: &mut impl Hardware, frame: u64, level: u32) {
     if level > 0 {
-        let children = *hardware.table(frame);
-        for entry in children.iter().filter(|&&entry| entry & PRESENT != 0) {
-            release(hardware, entry & ADDRESS, level - 1);
+        let children = hardware.table(frame).map(PageEntry);
+        for entry in children.iter().filter(|entry| entry.present()) {
+            release(hardware, entry.frame(), level - 1);
         }
     }
     hardware.free(frame);
