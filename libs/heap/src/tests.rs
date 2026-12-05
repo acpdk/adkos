@@ -18,10 +18,10 @@ struct Pages {
 impl Source for Pages {
     fn pages(&mut self, count: usize) -> Option<NonNull<u8>> {
         let used: usize = self.given.iter().map(|&(_, pages)| pages).sum();
-        if used + count > self.limit {
+        if used.checked_add(count)? > self.limit {
             return None;
         }
-        let layout = Layout::from_size_align(count * PAGE, PAGE).ok()?;
+        let layout = Layout::from_size_align(count.checked_mul(PAGE)?, PAGE).ok()?;
         // SAFETY: the layout is non-zero and freed in `drop`.
         let block = NonNull::new(unsafe { alloc_zeroed(layout) })?;
         self.given.push((block, count));
@@ -45,7 +45,7 @@ impl Drop for Pages {
             unsafe {
                 dealloc(
                     block.as_ptr(),
-                    Layout::from_size_align(pages * PAGE, PAGE).unwrap(),
+                    Layout::from_size_align(pages.checked_mul(PAGE).unwrap(), PAGE).unwrap(),
                 );
             };
         }

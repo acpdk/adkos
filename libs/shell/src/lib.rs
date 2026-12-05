@@ -1,6 +1,5 @@
 #![no_std]
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use core::cmp::Ordering;
 use core::fmt::{self, Write};
@@ -371,7 +370,7 @@ impl<'a> Command<'a> {
         let mut len = 0;
         for line in records.lines().filter(|line| !line.is_empty()) {
             *lines.get_mut(len).ok_or(Error::TooManyRecords)? = line;
-            len += 1;
+            len = len.saturating_add(1);
         }
         match self.verb {
             Verb::Help => return help(lines.first().filter(|_| len > 0).copied(), out),
@@ -394,16 +393,19 @@ impl<'a> Command<'a> {
                     else {
                         return Err(Error::BadFilter);
                     };
-                    let mut kept = 0;
-                    for index in 0..len {
-                        let Some(ordering) =
-                            field(lines[index], name).map(|own| compare(own, value))
+                    let before = lines;
+                    let mut slots = lines.iter_mut();
+                    let mut kept = 0_usize;
+                    for &line in before.iter().take(len) {
+                        let Some(ordering) = field(line, name).map(|own| compare(own, value))
                         else {
                             continue;
                         };
                         if matches(operator, ordering)? {
-                            lines[kept] = lines[index];
-                            kept += 1;
+                            if let Some(slot) = slots.next() {
+                                *slot = line;
+                            }
+                            kept = kept.saturating_add(1);
                         }
                     }
                     len = kept;
@@ -414,7 +416,8 @@ impl<'a> Command<'a> {
                         (Some("desc"), None) => true,
                         _ => return Err(Error::BadFilter),
                     };
-                    lines[..len].sort_unstable_by(|a, b| {
+                    let shown = lines.get_mut(..len).unwrap_or_default();
+                    shown.sort_unstable_by(|a, b| {
                         let ordering = match (field(a, name), field(b, name)) {
                             (Some(a), Some(b)) => compare(a, b),
                             (a, b) => a.is_some().cmp(&b.is_some()).reverse(),
@@ -429,7 +432,9 @@ impl<'a> Command<'a> {
                 (Some("first"), Some(count)) if words.next().is_none() => {
                     len = len.min(count.parse().map_err(|_| Error::BadFilter)?);
                 }
-                (Some("pick"), Some(_)) => pick = Some(stage.trim_start()["pick".len()..].trim()),
+                (Some("pick"), Some(_)) => {
+                    pick = stage.trim_start().strip_prefix("pick").map(str::trim);
+                }
                 (Some("count"), None) if stages.next().is_none() => {
                     writeln!(out, "count={len}")?;
                     return Ok(());
@@ -437,7 +442,7 @@ impl<'a> Command<'a> {
                 _ => return Err(Error::BadFilter),
             }
         }
-        for line in &lines[..len] {
+        for line in lines.iter().take(len) {
             match (self.field, pick) {
                 (Some(name), _) => writeln!(out, "{}", field(line, name).ok_or(Error::NoField)?)?,
                 (None, Some(names)) => {

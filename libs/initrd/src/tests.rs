@@ -38,7 +38,7 @@ fn damaged_archives_are_rejected() {
     corrupt[0] = b'j';
     assert_eq!(collect(&corrupt), Err(Error::BadChecksum));
     let mut foreign = good.clone();
-    foreign[MAGIC] = b'x';
+    foreign[MAGIC.start] = b'x';
     assert_eq!(collect(&foreign), Err(Error::NotUstar));
     assert_eq!(collect(&good[..=BLOCK]), Err(Error::Truncated));
     assert_eq!(collect(&good[..100]).unwrap(), []);
@@ -47,10 +47,8 @@ fn damaged_archives_are_rejected() {
 #[test]
 fn oversized_lengths_do_not_overflow() {
     let mut header = archive(&[("hello", b"hi")]);
-    octal(&mut header[SIZE..SIZE + 12], 0o77_777_777_777);
-    header[CHECKSUM..CHECKSUM + 8].fill(b' ');
-    let sum = checksum(&header[..BLOCK]);
-    octal(&mut header[CHECKSUM..CHECKSUM + 7], sum);
+    octal(&mut header[SIZE], 0o77_777_777_777);
+    reseal(&mut header);
     assert_eq!(collect(&header), Err(Error::Truncated));
 }
 
@@ -58,9 +56,7 @@ fn oversized_lengths_do_not_overflow() {
 fn directories_are_skipped() {
     let mut archive = archive(&[("dir/", b""), ("dir/file", b"x")]);
     archive[KIND] = b'5';
-    archive[CHECKSUM..CHECKSUM + 8].fill(b' ');
-    let sum = checksum(&archive[..BLOCK]);
-    octal(&mut archive[CHECKSUM..CHECKSUM + 7], sum);
+    reseal(&mut archive);
     assert_eq!(
         collect(&archive).unwrap(),
         [File {
@@ -70,16 +66,18 @@ fn directories_are_skipped() {
     );
 }
 
-fn reseal(header: &mut [u8]) {
-    header[CHECKSUM..CHECKSUM + 8].fill(b' ');
-    let sum = checksum(&header[..BLOCK]);
-    octal(&mut header[CHECKSUM..CHECKSUM + 7], sum);
+fn reseal(archive: &mut [u8]) {
+    let header = archive.first_chunk_mut::<BLOCK>().unwrap();
+    let sum = checksum(header);
+    let (space, digits) = header[CHECKSUM].split_last_mut().unwrap();
+    octal(digits, sum);
+    *space = b' ';
 }
 
 #[test]
 fn sizes_are_octal_only() {
     let mut archive = archive(&[("hello", b"hi")]);
-    archive[SIZE..SIZE + 12].copy_from_slice(b"00000000008\0");
+    archive[SIZE].copy_from_slice(b"00000000008\0");
     reseal(&mut archive);
     assert_eq!(collect(&archive), Err(Error::BadNumber));
 }
@@ -89,16 +87,16 @@ fn the_checksum_is_the_byte_sum_with_its_field_as_spaces() {
     let mut header = [0; BLOCK];
     assert_eq!(checksum(&header), 8 * u64::from(b' '));
     header[0] = b'a';
-    header[CHECKSUM] = 0xff;
+    header[CHECKSUM.start] = 0xff;
     assert_eq!(checksum(&header), 8 * u64::from(b' ') + u64::from(b'a'));
 }
 
 #[test]
 fn long_names_are_cut_to_fit_with_a_terminator_and_archives_end_with_two_blocks() {
-    let long = "n".repeat(NAME + 20);
+    let long = "n".repeat(120);
     let built = archive(&[(&long, b"x")]);
-    assert_eq!(built[NAME - 1], 0);
-    assert_eq!(collect(&built).unwrap()[0].name.len(), NAME - 1);
+    assert_eq!(built[99], 0);
+    assert_eq!(collect(&built).unwrap()[0].name.len(), 99);
     assert_eq!(built.len(), 4 * BLOCK);
     assert_eq!(archive(&[]), [0; 2 * BLOCK]);
 }
