@@ -28,7 +28,7 @@ impl Device for &mut Disk {
             if *left == 0 {
                 return false;
             }
-            *left -= 1;
+            *left = left.checked_sub(1).unwrap();
         }
         let broken = self.broken;
         self.blocks
@@ -256,8 +256,12 @@ impl<D: Device> Fs<D> {
 
 fn fill(fs: &mut Fs<&mut Disk>, file: u32, data: &[u8]) {
     for (index, chunk) in data.chunks(CHUNK).enumerate() {
-        fs.write_at(file, u64::try_from(index * CHUNK).unwrap(), chunk)
-            .unwrap();
+        fs.write_at(
+            file,
+            u64::try_from(index.checked_mul(CHUNK).unwrap()).unwrap(),
+            chunk,
+        )
+        .unwrap();
     }
 }
 
@@ -543,8 +547,8 @@ impl<D: Device> Fs<D> {
         let mut chain = self.load(inode).unwrap().chain;
         let mut found = 0;
         while chain != 0 {
-            found += 1;
-            chain = super::long(&self.chain(chain).unwrap(), 0);
+            found = u64::checked_add(found, 1).unwrap();
+            chain = super::long::<0, _>(&self.chain(chain).unwrap());
         }
         found
     }
@@ -560,7 +564,7 @@ struct Paged {
 
 impl Device for Paged {
     fn read(&mut self, block: u64, data: &mut [u8; BLOCK]) -> bool {
-        self.reads += 1;
+        self.reads = self.reads.checked_add(1).unwrap();
         (&mut self.disk).read(block, data)
     }
 
@@ -569,7 +573,7 @@ impl Device for Paged {
     }
 
     fn read_blocks(&mut self, block: u64, data: &mut [[u8; BLOCK]]) -> bool {
-        self.pages += 1;
+        self.pages = self.pages.checked_add(1).unwrap();
         !self.refuse && (&mut self.disk).read_blocks(block, data)
     }
 
@@ -823,9 +827,9 @@ fn uncleared_journal() -> Disk {
     let mut dry = base.clone();
     dry.writes_left = Some(usize::MAX);
     write_f(&mut dry, 8);
-    let total = usize::MAX - dry.writes_left.unwrap();
+    let total = usize::MAX.checked_sub(dry.writes_left.unwrap()).unwrap();
     let mut disk = base;
-    disk.writes_left = Some(total - 1);
+    disk.writes_left = Some(total.checked_sub(1).unwrap());
     write_f(&mut disk, 8);
     disk.writes_left = None;
     disk
@@ -858,7 +862,7 @@ fn a_journal_with_a_second_superblock_is_not_replayed() {
     for (part, block) in descriptor.chunks_exact_mut(BLOCK).zip(&disk.blocks[1..]) {
         part.copy_from_slice(block);
     }
-    let count = super::word(&descriptor, 16) as usize;
+    let count = super::word::<16, _>(&descriptor) as usize;
     let at = super::DESCRIPTOR_HEADER + 8 * count;
     descriptor[at..at + 8].fill(0);
     descriptor[16..20].copy_from_slice(&u32::try_from(count + 1).unwrap().to_le_bytes());
@@ -1020,8 +1024,9 @@ fn a_directory_mapping_a_block_twice_is_corrupt() {
 fn inner(first: u32) -> [u8; BLOCK] {
     let mut node = [0; BLOCK];
     node[0] = super::INNER;
-    for (slot, child) in (first..first + 16).enumerate() {
-        node[4 + 4 * slot..][..4].copy_from_slice(&child.to_le_bytes());
+    let children = node[super::NODE_HEADER..].as_chunks_mut().0;
+    for (slot, child) in children.iter_mut().zip(first..).take(super::FANOUT) {
+        *slot = child.to_le_bytes();
     }
     node
 }
@@ -1048,7 +1053,7 @@ fn a_directory_of_many_extents_lists_in_linear_time() {
         fs.device.blocks[usize::try_from(base).unwrap() + index] = if index < inner_nodes {
             inner(u32::try_from(16 * index + 1).unwrap())
         } else {
-            super::leaf(&[])
+            super::leaf(&[]).unwrap()
         };
     }
     let mut node = fs.load(directory).unwrap();
@@ -1064,7 +1069,8 @@ fn a_directory_of_many_extents_lists_in_linear_time() {
         data[..8].copy_from_slice(&chain.to_le_bytes());
         super::set_count(&mut data, run.len());
         for (slot, &index) in run.iter().enumerate() {
-            extent(index).write(&mut data[super::CHAIN_HEADER + slot * super::EXTENT..]);
+            data[super::CHAIN_HEADER + slot * super::EXTENT..][..super::EXTENT]
+                .copy_from_slice(&extent(index).bytes());
         }
         chain = base + (nodes + at) as u64;
         fs.device.blocks[usize::try_from(chain).unwrap()] = data;
@@ -1100,9 +1106,12 @@ impl Device for &mut Thin {
 fn looping_chain() -> Thin {
     let claimed = scaled(1 << 28, 1 << 20) as u64;
     let journal = super::DESCRIPTORS + super::MIN_TRANSACTION;
-    let inodes = super::JOURNAL_START + journal + claimed.div_ceil(super::BITS);
-    let chain = inodes + 1;
-    let mut disk = disk(usize::try_from(chain).unwrap() + 1);
+    let inodes = super::JOURNAL_START
+        .checked_add(journal)
+        .and_then(|end| end.checked_add(claimed.div_ceil(super::BITS)))
+        .unwrap();
+    let chain = inodes.checked_add(1).unwrap();
+    let mut disk = disk(usize::try_from(chain).unwrap().checked_add(1).unwrap());
     disk.blocks.fill([0; BLOCK]);
     let first = &mut disk.blocks[0];
     first[..8].copy_from_slice(&super::MAGIC);
@@ -1121,7 +1130,7 @@ fn looping_chain() -> Thin {
         start: chain,
         len: 1,
     };
-    extent.write(&mut looped[super::CHAIN_HEADER..]);
+    looped[super::CHAIN_HEADER..][..super::EXTENT].copy_from_slice(&extent.bytes());
     disk.blocks[usize::try_from(chain).unwrap()] = looped;
     Thin(disk, claimed)
 }
