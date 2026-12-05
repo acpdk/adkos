@@ -1016,6 +1016,9 @@ fn run_user(
     Ok(runs)
 }
 
+/// Checks that the heap does not grow when exercised twice and that an
+/// impossible allocation fails without taking frames. Miri stops on an
+/// allocation it cannot make instead of failing it, so it skips that part.
 fn check_heap(platform: &impl Platform) -> Result<usize, HeapCheckError> {
     exercise_heap()?;
     let before = platform.heap_mapped();
@@ -1025,7 +1028,6 @@ fn check_heap(platform: &impl Platform) -> Result<usize, HeapCheckError> {
         return Err(HeapCheckError::Grew { before, after });
     }
     let frames = platform.free_frames();
-    // Miri stops on an allocation it cannot make instead of failing it.
     if !cfg!(miri)
         && Vec::<u8>::new()
             .try_reserve_exact(IMPOSSIBLE_ALLOCATION)

@@ -119,6 +119,8 @@ fn seed() -> [u8; SEED] {
     core::array::from_fn(|index| index as u8)
 }
 
+/// Under Miri, where each hybrid operation takes minutes, only the foreign
+/// signature is checked; the next test signs.
 #[test]
 fn hybrid_keys_and_signatures_interoperate() {
     let expected: &[u8; PUBLIC_KEY] = include_bytes!("vectors/public.bin");
@@ -127,7 +129,6 @@ fn hybrid_keys_and_signatures_interoperate() {
     assert_eq!(public_key(&seed()), *expected);
     assert!(verify(expected, message, foreign));
     if cfg!(miri) {
-        // Each hybrid operation takes minutes under Miri; the next test signs.
         return;
     }
     let own = sign(&seed(), message);
@@ -135,12 +136,13 @@ fn hybrid_keys_and_signatures_interoperate() {
     assert!(!verify(expected, b"adkos boot vectos", &own));
 }
 
+/// Under Miri, which takes minutes per verification, only one byte in each
+/// half is broken.
 #[test]
 fn either_broken_half_rejects_the_signature() {
     let public = public_key(&seed());
     let message = b"kernel and initrd digests";
     let signature = sign(&seed(), message);
-    // Under Miri, which takes minutes per verification, one byte in each half.
     let positions: &[usize] = if cfg!(miri) {
         &[0, SIGNATURE - 1]
     } else {

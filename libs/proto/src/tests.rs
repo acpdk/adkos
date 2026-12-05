@@ -131,7 +131,10 @@ fn fields_added_later_are_left_out_below_their_level() {
     let mut handles = [0; 4];
     let new = round_trip(&entry(2), 2, &mut handles, &mut storage).len();
     assert_eq!(new, old + 4 + 1 + 8);
-    // A newer value sent at an older level loses only what that level lacks.
+}
+
+#[test]
+fn a_newer_value_sent_at_an_older_level_loses_only_what_that_level_lacks() {
     let mut bytes = [0; 64];
     let (len, _) = encode(&entry(2), 1, &mut bytes, &mut []).unwrap();
     assert_eq!(decode(&bytes[..len], &[], 1), Ok(entry(1)));

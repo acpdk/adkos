@@ -151,6 +151,8 @@ impl Wire<'_> for Pair {
     }
 }
 
+/// Indices count up in field order, so swapped ones are refused: a message
+/// has only one encoding.
 #[test]
 fn handles_travel_as_indices_and_each_is_used_exactly_once() {
     let pair = (Handle(70), Handle(80));
@@ -161,8 +163,6 @@ fn handles_travel_as_indices_and_each_is_used_exactly_once() {
         decode::<Pair>(&bytes[..len], &[70, 80], 1).map(|p| p.0),
         Ok(pair)
     );
-    // Indices count up in field order, so swapped ones are refused: a
-    // message has only one encoding.
     assert_eq!(
         decode::<Pair>(&[1, 0, 0, 0, 0, 0, 0, 0], &[70, 80], 1).map(|_| ()),
         Err(Error::Handle)

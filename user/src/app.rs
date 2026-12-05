@@ -86,7 +86,8 @@ pub mod file {
     /// Copies the lent file into shared memory of this program's own and
     /// returns it with the file's size. Writes to the file after the call do
     /// not change the copy. A file over one page takes a second try, and each
-    /// try keeps one of the program's mappings.
+    /// try keeps one of the program's mappings. A request that was never
+    /// sent leaves the lent handle with the program, which closes it.
     pub fn map() -> Result<(Shared, usize), Error> {
         let mut pages = 1;
         loop {
@@ -95,7 +96,6 @@ pub mod file {
             let _ = close(memory);
             let lent = lent?;
             let size = files::map(PARENT, "", lent).map_err(|failure| {
-                // The handle is still ours when the request was never sent.
                 let _ = close(lent);
                 fault(failure)
             })?;

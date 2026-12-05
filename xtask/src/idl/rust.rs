@@ -33,6 +33,10 @@ pub fn camel(name: &str) -> String {
         .collect()
 }
 
+/// Setter checks per generated test, so that no test function grows past
+/// Clippy's limit.
+const SETTERS_PER_TEST: usize = 8;
+
 fn docs(out: &mut String, docs: &[String], prefix: &str) {
     for doc in docs {
         let _ = writeln!(out, "{prefix}{doc}");
@@ -767,8 +771,7 @@ impl Writer<'_> {
                 self.dispatch_test(name, event, &chosen);
             }
         }
-        // In groups, so that no test function grows past Clippy's limit.
-        for (index, group) in self.setters.chunks(8).enumerate() {
+        for (index, group) in self.setters.chunks(SETTERS_PER_TEST).enumerate() {
             let _ = writeln!(
                 self.out,
                 "\n    #[test]\n    fn setters_build_values_{index}() {{\n{}\n    }}",

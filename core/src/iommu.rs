@@ -21,6 +21,8 @@ const RUN: u64 = 1;
 const TO_MEMORY: u64 = 2;
 const MAPPED: u64 = 0x10_0000;
 const STRAY: u64 = 0x20_0000;
+/// QEMU's AMD IOMMU logs page faults with the address left at zero.
+const QEMU_AMD_FAULT_ADDRESS: u64 = 0;
 const PATTERN: u64 = 0x0123_4567_89ab_cdef;
 const PROBE_TICKS: u64 = 200;
 const PROBE_WAITS: u32 = 100_000;
@@ -622,9 +624,8 @@ pub fn probe(
         with_domain(pci, |engine, unit| {
             let fault = engine.fault(unit);
             let expected = match engine {
-                // QEMU's AMD IOMMU logs page faults with the address left at zero.
                 Engine::Amd(_) => fault.is_some_and(|(from, address)| {
-                    from == source(pci) && (address == STRAY || address == 0)
+                    from == source(pci) && (address == STRAY || address == QEMU_AMD_FAULT_ADDRESS)
                 }),
                 Engine::Intel(_) => fault == Some((source(pci), STRAY)),
             };

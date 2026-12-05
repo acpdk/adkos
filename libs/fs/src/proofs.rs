@@ -64,6 +64,6 @@ fn every_crash_point_leaves_all_or_nothing() {
     let old = home[..count].iter().all(|&value| value == 0);
     let new = home[..count].iter().all(|&value| value == 1);
     assert!(old || new);
-    // Once the first flush returns, the commit survives any power loss.
-    assert!(new || crash == 0);
+    let lost_before_the_first_flush = crash == 0;
+    assert!(new || lost_before_the_first_flush);
 }

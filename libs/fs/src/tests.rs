@@ -754,8 +754,8 @@ fn an_older_block_or_tree_node_fails_to_read() {
             read == Err(Error::Corrupt) || read.as_deref() == Ok(&[8; 3000][..]),
             "block {at} put back gave {read:?}"
         );
-        // The file's data and every changed tree node lie on its read path.
-        if at == usize::try_from(block).unwrap() || tree.contains(&at) {
+        let on_read_path = at == usize::try_from(block).unwrap() || tree.contains(&at);
+        if on_read_path {
             assert_eq!(read, Err(Error::Corrupt), "block {at} put back");
         }
     }
@@ -876,16 +876,23 @@ fn a_journal_with_a_second_superblock_is_not_replayed() {
     assert_ne!(disk.blocks[0], [0x77; BLOCK]);
 }
 
+/// Checking a block reads its leaf, which can take the block's cache line;
+/// the cache must still hold the tree nodes the disk holds. Data never
+/// written reads as zeros whatever the disk holds, so only tree nodes are
+/// compared.
 #[test]
 fn checking_a_block_keeps_the_cache_true_to_the_disk() {
     let mut disk = disk(2048);
     let content: Vec<u8> = (0..4000u32).map(|at| (at % 253) as u8).collect();
     let mut fs = Fs::format_sealed(&mut disk, 2048, [1; 16], SEAL).unwrap();
     let file = fs.create("/f", Kind::File).unwrap();
-    // Block 824 shares its cache line with its own leaf; put the file there.
-    fs.cursor = 824;
+    let shares_a_line_with_its_leaf = 824;
+    fs.cursor = shares_a_line_with_its_leaf;
     fs.write(file, &content).unwrap();
-    assert_eq!(fs.load(file).unwrap().extents[0].start, 824);
+    assert_eq!(
+        fs.load(file).unwrap().extents[0].start,
+        shares_a_line_with_its_leaf
+    );
     drop(fs);
     let mut fs = Fs::mount_sealed(&mut disk, SEAL).unwrap();
     for _ in 0..2 {
@@ -893,9 +900,6 @@ fn checking_a_block_keeps_the_cache_true_to_the_disk() {
         fs.read(file, 0, &mut data).unwrap();
         assert_eq!(data, content);
     }
-    // Checking a block reads its leaf, which can take the block's cache
-    // line; the cache must still hold the tree nodes the disk holds (data
-    // never written reads as zeros whatever the disk holds).
     let line = |block: u64| block / 8 % 64;
     let leaves = fs.tree_start();
     let block = (fs.data_start()..2048)

@@ -367,6 +367,9 @@ impl<D: Device> Fs<D> {
         Self::mount_volume(device, Some(seal))
     }
 
+    /// On a sealed volume the name key is taken again from the superblock in
+    /// force after replay, as the one read first may come from a superblock
+    /// that replay replaced.
     fn mount_volume(mut device: D, seal: Option<[u8; seal::KEY]>) -> Result<Self> {
         let mut first = [0; BLOCK];
         if !device.read(0, &mut first) {
@@ -412,8 +415,6 @@ impl<D: Device> Fs<D> {
             if !seal.genuine(&first) || !same {
                 return Err(Error::Corrupt);
             }
-            // The name key read above may come from a superblock that replay
-            // replaced; take it from the authenticated one.
             fs.key = Some([long(&first, KEY), long(&first, KEY + 8)]);
         }
         fs.reap()?;
@@ -476,18 +477,22 @@ impl<D: Device> Fs<D> {
         result
     }
 
+    /// Drops changes that never reached the device, so that reads do not see
+    /// them, and marks the volume failed.
+    fn discard_pending(&mut self) {
+        self.pending.clear();
+        if let Some(seal) = self.seal.as_mut() {
+            seal.dirty.clear();
+        }
+        self.failed = true;
+    }
+
     fn commit(&mut self) -> Result<()> {
         if self.pending.is_empty() {
             return Ok(());
         }
         if let Err(error) = self.seal_pending() {
-            // Nothing reached the device: drop the changes so reads do not
-            // see them.
-            self.pending.clear();
-            if let Some(seal) = self.seal.as_mut() {
-                seal.dirty.clear();
-            }
-            self.failed = true;
+            self.discard_pending();
             return Err(error);
         }
         let pending = core::mem::take(&mut self.pending);
@@ -1367,9 +1372,9 @@ impl<D: Device> Fs<D> {
             return Ok(());
         }
         self.verify(block, data)?;
-        // Checking may have read tree nodes into the same cache line.
         let page = &mut self.cache[line(block)];
-        if cached && page.first == block - block % PAGE_BLOCKS as u64 {
+        let line_still_holds_block = page.first == block - block % PAGE_BLOCKS as u64;
+        if cached && line_still_holds_block {
             page.blocks[within(block)] = *data;
             page.checked[within(block)] = true;
         }

@@ -254,6 +254,8 @@ const STREAM_BYTES: usize = 100_000;
 const MIN_IDLE_PERCENT: u64 = 90;
 const SLEEP_RANGE: Range<Duration> = Duration::from_millis(500)..Duration::from_secs(3);
 
+/// Runs every scenario. With `ADKOS_REQUIRE_TOOLS` set, as CI sets it, a
+/// missing tool fails its scenario instead of skipping it.
 pub fn run_all(profile: Profile) -> Result {
     let esp = build::system(profile)?;
     let next = AtomicUsize::new(0);
@@ -287,7 +289,6 @@ pub fn run_all(profile: Profile) -> Result {
             )
         })
         .collect();
-    // CI sets ADKOS_REQUIRE_TOOLS so that a missing tool fails instead of skipping.
     let strict = env::var_os("ADKOS_REQUIRE_TOOLS").is_some();
     let mut failed = 0;
     for (name, result) in &results {

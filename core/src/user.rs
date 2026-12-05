@@ -452,7 +452,6 @@ fn enter(session: &mut Session<'_>, roots: arch::Roots, entry: u64, stack: u64, 
     if let Some(user) = scheduler::user() {
         // SAFETY: interrupts are disabled, the process root is loaded and the thread's user state outlives user mode.
         unsafe { arch::enter_user(&raw mut (*user).kernel_stack, entry, stack, argument) };
-        // Leaving user mode jumps back here past the system call's frames.
         #[cfg(kasan)]
         crate::kasan::forget_dead_frames();
     }

@@ -21,6 +21,9 @@ const PER_NODE: usize = BLOCK / TAG;
 pub(crate) const ARITY: u64 = PER_NODE as u64;
 pub(crate) const SEALED_MAGIC: [u8; 8] = *b"adkfs\0\0\x06";
 const ROOT_AT: usize = 48;
+/// The superblock bytes that hold the volume's geometry: its block count,
+/// inode count and journal size.
+const GEOMETRY: core::ops::Range<usize> = 8..28;
 const GENERATION_AT: usize = ROOT_AT + TAG;
 const EPOCH_AT: usize = GENERATION_AT + 8;
 const DIGEST_AT: usize = EPOCH_AT + 8;
@@ -377,19 +380,20 @@ impl<D: Device> Fs<D> {
     /// it carries a genuine superblock that follows the one in force, or is
     /// the one in force when its own homes already landed, and the digest
     /// in it matches every other block.
+    ///
+    /// A commit journals its blocks in order, each once, the superblock first;
+    /// anything else did not come from a commit. The geometry in the journaled
+    /// superblock must match the one read at mount, which may come from a
+    /// damaged block 0, before anything is written back.
     pub(crate) fn replayable(&self, blocks: &[(u64, [u8; BLOCK])], current: bool) -> bool {
         let Some(seal) = &self.seal else {
             return true;
         };
-        // A commit journals its blocks in order, each once, the superblock
-        // first; anything else did not come from a commit.
         let ordered = blocks.windows(2).all(|pair| pair[0].0 < pair[1].0);
         let Some((0, first)) = blocks.first().filter(|_| ordered) else {
             return false;
         };
-        // Geometry read from a damaged block 0 must agree before anything
-        // is written back.
-        let same = first[8..28] == seal.first[8..28];
+        let same = first[GEOMETRY] == seal.first[GEOMETRY];
         let sum = digest(
             blocks
                 .iter()
