@@ -14,6 +14,8 @@ pub const PAGE: u64 = 4096;
 /// One large page: 2 MiB, mapped by a page directory entry.
 pub const LARGE: u64 = 1 << 21;
 const USER_END: u64 = 1 << 47;
+/// Set by the CPU in whichever root it walks, so the two roots may differ in it.
+const ACCESSED: u64 = 1 << 5;
 const USER_FLAGS: u64 = 0x202;
 const DEVICE: u64 = 1 << 9;
 const UNCACHED: u64 = 0b11 << 3;
@@ -220,10 +222,12 @@ impl AddressSpace {
     }
 
     /// The top-level entries in use below the kernel half, or `None` if the
-    /// user root differs from the root there.
+    /// user root differs from the root there in anything but the accessed bit.
     pub fn top_entries(&mut self) -> Option<usize> {
         let (root, user) = self.lower_halves();
-        (user.is_empty() || user == root).then(|| root.iter().filter(|&&entry| entry != 0).count())
+        let same = |(full, copy): (&u64, &u64)| full & !ACCESSED == copy & !ACCESSED;
+        (user.is_empty() || root.iter().zip(user.iter()).all(same))
+            .then(|| root.iter().filter(|&&entry| entry != 0).count())
     }
 
     /// The entry at `depth` that maps `address`, creating the tables above it
