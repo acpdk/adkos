@@ -143,7 +143,72 @@ impl Ring {
     }
 }
 
-type Trb = (u64, u32, u32);
+/// A transfer request block (xHCI specification, "Transfer Request Block
+/// (TRB)"): a 64-bit parameter, a 32-bit status and a 32-bit control word.
+/// In the control word bit 0 is the cycle bit and bits 15:10 the TRB type.
+/// An event carries its completion code in bits 31:24 of the status word and
+/// its slot ID in bits 31:24 of the control word; a transfer event also
+/// carries its endpoint ID in bits 20:16.
+#[derive(Clone, Copy)]
+struct Trb {
+    parameter: u64,
+    status: u32,
+    control: u32,
+}
+
+impl Trb {
+    /// A TRB of type `kind` with the control `flags`; the cycle bit is set
+    /// when it is pushed.
+    const fn new(parameter: u64, status: u32, kind: u32, flags: u32) -> Self {
+        Self {
+            parameter,
+            status,
+            control: kind << 10 | flags,
+        }
+    }
+
+    /// A command TRB of type `kind` that acts on `slot`.
+    const fn command(parameter: u64, kind: u32, slot: u32) -> Self {
+        Self::new(parameter, 0, kind, slot << 24)
+    }
+
+    fn bytes(self, cycle: u32) -> [u8; TRB] {
+        let mut trb = [0; TRB];
+        trb[..8].copy_from_slice(&self.parameter.to_le_bytes());
+        trb[8..12].copy_from_slice(&self.status.to_le_bytes());
+        trb[12..].copy_from_slice(&(self.control | cycle).to_le_bytes());
+        trb
+    }
+
+    const fn kind(self) -> u32 {
+        self.control >> 10 & 0x3f
+    }
+
+    const fn slot(self) -> u32 {
+        self.control >> 24
+    }
+
+    const fn endpoint(self) -> u32 {
+        self.control >> 16 & 0x1f
+    }
+
+    /// Whether the event reports success, a short packet included.
+    const fn succeeded(self) -> bool {
+        let code = self.status >> 24;
+        code == SUCCESS || code == SHORT
+    }
+}
+
+/// The control word of the link TRB that closes every ring, toggling the
+/// cycle bit.
+const LINK_CONTROL: u32 = LINK << 10 | TOGGLE;
+
+/// Word 1 of an endpoint context (xHCI specification, "Endpoint Context"):
+/// bits 2:1 the error count (`CErr`, 3 retries), bits 5:3 the endpoint type
+/// and bits 31:16 the maximum packet size.
+const fn endpoint_info(kind: u32, packet: u32) -> u32 {
+    ERRORS | kind << 3 | packet << 16
+}
 
 #[derive(Clone, Copy)]
 struct Place {
@@ -198,21 +263,19 @@ fn put(memory: &mut Dma, at: usize, bytes: &[u8]) -> Result<(), Error> {
 }
 
 fn link(memory: &mut Dma, at: usize) -> Result<(), Error> {
-    let mut trb = [0; TRB];
-    trb[..8].copy_from_slice(&(memory.physical + at as u64).to_le_bytes());
-    trb[12..].copy_from_slice(&(LINK << 10 | TOGGLE).to_le_bytes());
-    put(memory, at + (TRBS - 1) * TRB, &trb)
+    let trb = Trb {
+        parameter: memory.physical + at as u64,
+        status: 0,
+        control: LINK_CONTROL,
+    };
+    put(memory, at + (TRBS - 1) * TRB, &trb.bytes(0))
 }
 
-fn push(memory: &mut Dma, ring: &mut Ring, (parameter, status, control): Trb) -> Result<(), Error> {
-    let mut trb = [0; TRB];
-    trb[..8].copy_from_slice(&parameter.to_le_bytes());
-    trb[8..12].copy_from_slice(&status.to_le_bytes());
-    trb[12..].copy_from_slice(&(control | ring.cycle).to_le_bytes());
-    put(memory, ring.at + ring.index * TRB, &trb)?;
+fn push(memory: &mut Dma, ring: &mut Ring, trb: Trb) -> Result<(), Error> {
+    put(memory, ring.at + ring.index * TRB, &trb.bytes(ring.cycle))?;
     ring.index += 1;
     if ring.index == TRBS - 1 {
-        let control = LINK << 10 | TOGGLE | ring.cycle;
+        let control = LINK_CONTROL | ring.cycle;
         put(
             memory,
             ring.at + (TRBS - 1) * TRB + 12,
@@ -353,7 +416,11 @@ impl Controller {
         }
         let dequeue = self.physical(self.events.at + self.events.index * TRB) | BUSY_EVENTS;
         self.wide(self.runtime + INTERRUPTER + 0x18, dequeue);
-        Ok(Some((u64::from_le_bytes(parameter), status, control)))
+        Ok(Some(Trb {
+            parameter: u64::from_le_bytes(parameter),
+            status,
+            control,
+        }))
     }
 
     fn next_event(&mut self) -> Result<Option<Trb>, Error> {
@@ -380,13 +447,12 @@ impl Controller {
         let limit = clock() + LIMIT;
         loop {
             if let Some(event) = self.event()? {
-                let found = event.2 >> 10 & 0x3f;
+                let found = event.kind();
                 let mine = found == kind
                     && (kind == COMMAND_EVENT
-                        || (event.2 >> 24 == slot && event.2 >> 16 & 0x1f == endpoint));
+                        || (event.slot() == slot && event.endpoint() == endpoint));
                 if mine {
-                    let code = event.1 >> 24;
-                    return if code == SUCCESS || code == SHORT {
+                    return if event.succeeded() {
                         Ok(event)
                     } else {
                         Err(Error::BadAddress)
@@ -404,14 +470,11 @@ impl Controller {
         }
     }
 
-    fn command(&mut self, parameter: u64, control: u32) -> Result<u32, Error> {
-        push(
-            &mut self.memory,
-            &mut self.commands,
-            (parameter, 0, control),
-        )?;
+    /// Runs `command` and returns the slot ID its completion event carries.
+    fn command(&mut self, command: Trb) -> Result<u32, Error> {
+        push(&mut self.memory, &mut self.commands, command)?;
         self.doorbell(0, 0);
-        self.expect(COMMAND_EVENT, 0, 0).map(|event| event.2 >> 24)
+        self.expect(COMMAND_EVENT, 0, 0).map(Trb::slot)
     }
 
     fn reset(&mut self, port: usize) -> Result<Option<u32>, Error> {
@@ -439,6 +502,11 @@ impl Controller {
         Ok(())
     }
 
+    /// The first three words of a slot context (xHCI specification, "Slot
+    /// Context"): the route string in bits 19:0, the speed in 23:20, the hub
+    /// flag in bit 26 (`hub`, already shifted) and the last valid context
+    /// (`entries`) in 31:27; then the root hub port in bits 23:16 of word 1;
+    /// then the transaction translator's hub slot, port and think time.
     fn slot_words(place: Place, entries: u32, hub: u32) -> [(usize, u32); 3] {
         [
             (0, place.route | place.speed << 20 | hub | entries << 27),
@@ -455,7 +523,7 @@ impl Controller {
         for ring in [CONTROL_RING, FIRST_RING, SECOND_RING] {
             link(&mut memory, ring)?;
         }
-        let slot = self.command(0, ENABLE_SLOT << 10)?;
+        let slot = self.command(Trb::command(0, ENABLE_SLOT, 0))?;
         if slot == 0 || slot > MAX_DEVICES {
             return Err(Error::NoMemory);
         }
@@ -476,13 +544,13 @@ impl Controller {
         self.context(
             2,
             &[
-                (1, ERRORS | CONTROL_ENDPOINT << 3 | packet << 16),
+                (1, endpoint_info(CONTROL_ENDPOINT, packet)),
                 (2, low),
                 (3, high),
                 (4, 8),
             ],
         )?;
-        self.command(self.physical(INPUT_AT), ADDRESS_DEVICE << 10 | slot << 24)?;
+        self.command(Trb::command(self.physical(INPUT_AT), ADDRESS_DEVICE, slot))?;
         self.devices.push(Device {
             slot,
             place,
@@ -502,24 +570,20 @@ impl Controller {
         push(
             memory,
             ring,
-            (
-                setup | u64::from(length) << 48,
-                8,
-                SETUP << 10 | IMMEDIATE | stage,
-            ),
+            Trb::new(setup | u64::from(length) << 48, 8, SETUP, IMMEDIATE | stage),
         )?;
         if length > 0 {
             push(
                 memory,
                 ring,
-                (buffer, u32::from(length), DATA << 10 | INWARD),
+                Trb::new(buffer, u32::from(length), DATA, INWARD),
             )?;
         }
         let direction = if length > 0 { 0 } else { INWARD };
         push(
             memory,
             ring,
-            (0, 0, STATUS_STAGE << 10 | COMPLETE | direction),
+            Trb::new(0, 0, STATUS_STAGE, COMPLETE | direction),
         )?;
         let slot = entry.slot;
         self.doorbell(slot, 1);
@@ -567,11 +631,9 @@ impl Controller {
         for (target, words) in endpoints {
             self.context(*target as usize + 1, words)?;
         }
-        self.command(
-            self.physical(INPUT_AT),
-            CONFIGURE_ENDPOINT << 10 | slot << 24,
-        )
-        .map(drop)
+        let input = self.physical(INPUT_AT);
+        self.command(Trb::command(input, CONFIGURE_ENDPOINT, slot))
+            .map(drop)
     }
 
     fn attach(&mut self, place: Place, found: &mut Found) -> Result<(), Error> {
@@ -721,7 +783,7 @@ impl Controller {
                 target,
                 [
                     (0, interval << 16),
-                    (1, ERRORS | INTERRUPT_IN << 3 | packet << 16),
+                    (1, endpoint_info(INTERRUPT_IN, packet)),
                     (2, low),
                     (3, high),
                     (4, packet | packet << 16),
@@ -746,7 +808,7 @@ impl Controller {
             let packet = u32::from(packet);
             [
                 (0, 0),
-                (1, ERRORS | kind << 3 | packet << 16),
+                (1, endpoint_info(kind, packet)),
                 (2, low),
                 (3, high),
                 (4, SECTOR as u32),
@@ -790,7 +852,7 @@ impl Controller {
         push(
             &mut entry.memory,
             ring,
-            (buffer, length as u32, NORMAL << 10 | COMPLETE | short),
+            Trb::new(buffer, length as u32, NORMAL, COMPLETE | short),
         )?;
         let slot = entry.slot;
         self.doorbell(slot, target);
@@ -837,7 +899,7 @@ impl Controller {
         push(
             &mut entry.memory,
             &mut entry.first,
-            (buffer, REPORT as u32, NORMAL << 10 | COMPLETE | SHORT_OK),
+            Trb::new(buffer, REPORT as u32, NORMAL, COMPLETE | SHORT_OK),
         )?;
         let slot = entry.slot;
         self.doorbell(slot, target);
@@ -850,17 +912,15 @@ impl Controller {
         let mut typed = false;
         self.listen(device, target)?;
         loop {
-            let Some((_, status, control)) = self.next_event()? else {
+            let Some(event) = self.next_event()? else {
                 self.idle(adkos_user::FOREVER);
                 continue;
             };
-            let endpoint = control >> 16 & 0x1f;
-            if control >> 10 & 0x3f != TRANSFER_EVENT || control >> 24 != slot || endpoint != target
+            if event.kind() != TRANSFER_EVENT || event.slot() != slot || event.endpoint() != target
             {
                 continue;
             }
-            let code = status >> 24;
-            if code == SUCCESS || code == SHORT {
+            if event.succeeded() {
                 let report = self.devices[device]
                     .memory
                     .read::<REPORT>(REPORT_AT)
