@@ -5,10 +5,21 @@ use crate::speculation::index_within;
 
 pub type Entry<T> = (T, Rights, u64);
 
+/// A process's handles: the slot index is the handle, and each entry holds
+/// the object, its rights and when it expires.
+///
+/// Invariant: `held` is the number of occupied slots; `check_count` asserts
+/// it in debug builds whenever a slot changes. `held` stays within `limit`
+/// except while a failed launch puts back the handles it moved: `place`
+/// does not check `limit`, and the handles lent for the launch come back
+/// later through `repay`.
 #[derive(Debug)]
 pub struct Table<T> {
     slots: Vec<Option<Entry<T>>>,
+    /// The handles the process holds now.
     held: usize,
+    /// The most it may hold: its quota, less what it lent to programs it
+    /// started.
     limit: usize,
 }
 
@@ -59,6 +70,10 @@ impl<T: Copy> Table<T> {
         lent
     }
 
+    fn check_count(&self) {
+        debug_assert_eq!(self.held, self.slots.iter().flatten().count());
+    }
+
     pub const fn repay(&mut self, count: usize) {
         self.limit = self.limit.saturating_add(count);
     }
@@ -85,6 +100,7 @@ impl<T: Copy> Table<T> {
             });
         self.slots[index] = Some(handle);
         self.held += 1;
+        self.check_count();
         Some(index as u64)
     }
 
@@ -98,6 +114,7 @@ impl<T: Copy> Table<T> {
         };
         *slot = Some(handle);
         self.held += 1;
+        self.check_count();
         true
     }
 
@@ -105,6 +122,7 @@ impl<T: Copy> Table<T> {
         let index = index_within(index, self.slots.len())?;
         let taken = self.slots[index].take()?;
         self.held -= 1;
+        self.check_count();
         Some(taken)
     }
 
@@ -127,6 +145,7 @@ impl<T: Copy> Table<T> {
             }
         }
         self.held -= expired.len();
+        self.check_count();
         expired
     }
 

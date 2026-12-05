@@ -2924,6 +2924,7 @@ fn heap_pages_holding_the_system_call_queue_are_not_freed() {
     let process = system.processes.get_mut(&A).unwrap();
     process.heap.insert(QUEUE_AT, QUEUE_AT + 0x2000);
     process.used += 2;
+    process.owned += 2;
     assert_eq!(
         call(&mut system, &mut user, A, call::FREE, [QUEUE_AT, 2, 0, 0]),
         Error::BadAddress.code()

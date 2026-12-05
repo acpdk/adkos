@@ -231,13 +231,27 @@ struct Launched {
     lent: Quota,
 }
 
+/// One process's handles and the quotas charged to it, in pages for memory.
+///
+/// Invariant: `used == lent + owned + overhead` at every point except
+/// between `charge` and the `own` or `refund` that settles it, and
+/// `used <= budget` except after [`System::admit`] reports that it does not
+/// hold. `admit` checks the sum in debug builds.
 #[derive(Debug)]
 struct Process {
     handles: Table<Object>,
+    /// Every page charged: `lent`, `owned` and `overhead`.
     used: u64,
+    /// Pages charged that lie outside the address space: shared memory it
+    /// created or adopted from programs that ended, and quota lent to the
+    /// programs it started.
     lent: u64,
     budget: u64,
+    /// Pages of the address space it asked for: heap and DMA buffers.
     owned: u64,
+    /// Frames held for it that it did not ask for: page tables and roots, its
+    /// image, its stack and its device's IOMMU tables, as last counted by
+    /// `admit`.
     overhead: u64,
     messages: u64,
     programs: u64,
@@ -248,6 +262,18 @@ struct Process {
     heap: BTreeMap<u64, u64>,
     queue: Option<u64>,
     seen: BTreeMap<u64, u64>,
+}
+
+impl Process {
+    fn check_charges(&self) {
+        debug_assert_eq!(
+            Some(self.used),
+            self.lent
+                .checked_add(self.owned)
+                .and_then(|sum| sum.checked_add(self.overhead)),
+            "used must be lent + owned + overhead"
+        );
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1381,6 +1407,7 @@ impl System {
         let overhead = held.saturating_sub(process.owned);
         process.used = (process.used + overhead).saturating_sub(process.overhead);
         process.overhead = overhead;
+        process.check_charges();
         process.used <= process.budget
     }
 
