@@ -177,13 +177,6 @@ pub struct Request<'a> {
     pub text: &'a str,
 }
 
-impl Request<'_> {
-    #[must_use]
-    pub const fn confirm(&self) -> bool {
-        matches!(self.action, Account::Create | Account::Remove)
-    }
-}
-
 /// The actions `do /user/<name> <action>` takes, by the word that names them.
 const ACTIONS: [(&str, Account); 6] = [
     ("create", Account::Create),

@@ -395,8 +395,9 @@ and on a locked one for its password or recovery code
 Under `/user`, `do /user/<name>` with `create`, `unlock`, `lock`, `password`,
 `recover` or `remove` manages an encrypted user; the shell asks for the
 passwords and recovery key afterwards without echoing them, never on the
-command line, and `set` or `set --keep`, `get` and `rm` on
-`/user/<name>/<file>` write (in the "only while unlocked" or "after first
+command line, and for `create` and `remove` the proof `users` wants (the disk
+password or recovery code, or for `remove` also the user's own password),
+and `set` or `set --keep`, `get` and `rm` on `/user/<name>/<file>` write (in the "only while unlocked" or "after first
 unlock" class), read and erase that user's sealed files (see
 [boot.md](boot.md#encrypted-users-and-the-tpm)). `run <program> [number] with
 <path>` is the powerbox: the program can reach that one file and no other

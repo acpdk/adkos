@@ -172,3 +172,53 @@ fn eight_slots_and_a_network_slot_fit_the_header() {
     let network_slot = 1200;
     assert!(2 + 498 + slot_header + network_slot <= MAX_HEADER);
 }
+
+/// A volume with a PIN slot for `pin` and a recovery slot for `code`.
+fn volume(factor: Factor, pin: &[u8], code: &[u8; super::CODE]) -> Vec<u8> {
+    let pin = slot(factor, pin, &TPM, &[1; WRAP_RANDOM], &KEY, CHEAP).unwrap();
+    let code = slot(Factor::Recovery, code, &[], &[2; WRAP_RANDOM], &KEY, CHEAP).unwrap();
+    encode(&KEY, &[pin, code]).unwrap()
+}
+
+#[test]
+fn the_disk_password_proves_the_owner_only_with_its_tpm() {
+    let header = volume(Factor::TpmPin, PIN, &sample_code());
+    assert!(proves_owner(&header, PIN, Some(&TPM), CHEAP));
+    assert!(!proves_owner(&header, PIN, Some(&[4; 32]), CHEAP));
+    assert!(!proves_owner(&header, PIN, None, CHEAP));
+    assert!(!proves_owner(&header, b"pin4adkoz", Some(&TPM), CHEAP));
+    let without_tpm = volume(Factor::Pin, PIN, &sample_code());
+    assert!(proves_owner(&without_tpm, PIN, None, CHEAP));
+}
+
+#[test]
+fn the_recovery_code_proves_the_owner() {
+    let code = sample_code();
+    let header = volume(Factor::TpmPin, PIN, &code);
+    assert!(proves_owner(&header, &code_text(&code), Some(&TPM), CHEAP));
+    assert!(proves_owner(&header, &code_text(&code), None, CHEAP));
+    assert!(!proves_owner(
+        &header,
+        &code_text(&[9; super::CODE]),
+        Some(&TPM),
+        CHEAP
+    ));
+}
+
+#[test]
+fn a_servers_disk_secret_does_not_prove_the_owner() {
+    let secret = code_text(&[0x5a; super::CODE]);
+    let code = sample_code();
+    let header = volume(Factor::Pin, &secret, &code);
+    assert_eq!(open(&header, Factor::Pin, &secret, &[], CHEAP), Some(KEY));
+    assert!(!proves_owner(&header, &secret, None, CHEAP));
+    assert!(!proves_owner(
+        &header,
+        &secret.to_ascii_uppercase(),
+        None,
+        CHEAP
+    ));
+    assert!(proves_owner(&header, &code_text(&code), None, CHEAP));
+    let with_tpm = volume(Factor::TpmPin, &secret, &code);
+    assert!(!proves_owner(&with_tpm, &secret, Some(&TPM), CHEAP));
+}

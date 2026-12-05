@@ -519,8 +519,9 @@ fn talk(id: u16, text: &str, deadline: u64) -> Result<Vec<u8>, socket::Fault> {
 }
 
 /// The call to the users service that `request` asks for, with the secrets
-/// typed at its prompts: `old` is the current password or the recovery key,
-/// `new` the password to set.
+/// typed at its prompts: `old` is the current password, the recovery key or
+/// the proof that allows creating or removing an account, `new` the password
+/// to set.
 fn account_call<'r>(request: &Request<'r>, old: &'r str, new: &'r str) -> accounts::Request<'r> {
     let (old, new) = (Text(old), Text(new));
     let (name, item) = (Text(request.name), Text(request.item));
@@ -528,7 +529,8 @@ fn account_call<'r>(request: &Request<'r>, old: &'r str, new: &'r str) -> accoun
         Account::Create => accounts::Request::Create(
             accounts::CreateRequest::default()
                 .with_name(name)
-                .with_password(new),
+                .with_password(new)
+                .with_proof(old),
         ),
         Account::Unlock => accounts::Request::Unlock(
             accounts::UnlockRequest::default()
@@ -536,9 +538,11 @@ fn account_call<'r>(request: &Request<'r>, old: &'r str, new: &'r str) -> accoun
                 .with_password(old),
         ),
         Account::Lock => accounts::Request::Lock(accounts::LockRequest::default().with_name(name)),
-        Account::Remove => {
-            accounts::Request::Remove(accounts::RemoveRequest::default().with_name(name))
-        }
+        Account::Remove => accounts::Request::Remove(
+            accounts::RemoveRequest::default()
+                .with_name(name)
+                .with_proof(old),
+        ),
         Account::Erase => accounts::Request::Erase(
             accounts::EraseRequest::default()
                 .with_name(name)
@@ -581,18 +585,6 @@ fn user(
     reply: &mut [u8; MAX_MESSAGE],
     console: &mut Console,
 ) -> fmt::Result {
-    if request.confirm() {
-        let verb = if request.action == Account::Create {
-            "create"
-        } else {
-            "remove"
-        };
-        writeln!(console, "confirm: {verb} user {}? type yes", request.name)?;
-        let mut line = [0; LINE];
-        if read_line(&mut line, true).map(|len| &line[..len]) != Some(b"yes") {
-            return writeln!(console, "cancelled");
-        }
-    }
     let name = request.name;
     let (mut old, mut new, mut again) = ([0; LINE], [0; LINE], [0; LINE]);
     let old = match request.action {
@@ -603,6 +595,18 @@ fn user(
         Account::Recover => {
             ask_secret(console, format_args!("recovery key for {name}:"), &mut old)?
         }
+        Account::Create => ask_secret(
+            console,
+            format_args!("to create {name}, the disk password or recovery code:"),
+            &mut old,
+        )?,
+        Account::Remove => ask_secret(
+            console,
+            format_args!(
+                "to remove {name}, their password, or the disk password or recovery code:"
+            ),
+            &mut old,
+        )?,
         _ => "",
     };
     let new = match request.action {

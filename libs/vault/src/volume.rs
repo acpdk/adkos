@@ -217,6 +217,21 @@ pub fn open(
     tags_match(&mac(&key, signed), stored.try_into().ok()?).then_some(key)
 }
 
+/// Whether `typed` opens a slot only the machine's owner holds: the PIN slot
+/// (with the TPM secret `machine` when the volume has one), or the recovery
+/// slot when `typed` has the shape of a code. A server's disk secret, typed at
+/// every boot, has that shape too, so it is only tried against the recovery
+/// slot and proves nothing.
+#[must_use]
+pub fn proves_owner(header: &[u8], typed: &[u8], machine: Option<&[u8]>, cost: Cost) -> bool {
+    let key = match (parse_code(typed), machine) {
+        (Some(code), _) => open(header, Factor::Recovery, &code, &[], cost),
+        (None, None) => open(header, Factor::Pin, typed, &[], cost),
+        (None, Some(machine)) => open(header, Factor::TpmPin, typed, machine, cost),
+    };
+    key.is_some()
+}
+
 /// The check digit of a group's digits (Luhn mod 16), which catches any one
 /// changed digit and any two swapped neighbours but `0` and `f`.
 fn check_digit(digits: &[u8]) -> u8 {

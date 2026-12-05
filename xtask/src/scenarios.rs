@@ -1060,24 +1060,24 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
         session.expect(&says(line))?;
     }
     session.type_serial("run shout with /user/ana/notes\rget /user/ana/notes\rrm /user/ana/notes\rget /user/ana/notes\r")?;
-    session.type_serial(
-        "do /user/ana remove\rno\rdo /user/ana remove\ryes\rdo /user/ana unlock\rswordfish\r",
-    )?;
     session.expect("says shout wrote its file")?;
     for line in [
         "exited code=0",
         "TOP SECRET!",
         "erased notes",
         "error: not found",
-        "confirm: remove user ana? type yes",
-        "cancelled",
-        "confirm: remove user ana? type yes",
-        "removed ana",
-        "error: not found",
     ] {
         session.expect(&says(line))?;
     }
-    for secret in ["hunter2", DISK_PASSWORD, "swordfish", "panic"] {
+    proves_who_creates_and_removes_accounts(&mut session, &code)?;
+    for secret in [
+        "hunter2",
+        DISK_PASSWORD,
+        "swordfish",
+        "bobpass1",
+        "bobpass2",
+        "panic",
+    ] {
         session.reject(secret)?;
     }
     nothing_in_clear(
@@ -1093,6 +1093,44 @@ fn keeps_users_encrypted_with_a_tpm(esp: &Path) -> Result {
     )?;
     drop(session);
     reboots_with_the_same_and_a_new_tpm(esp, &code)
+}
+
+/// Creating an account takes the disk password or the disk recovery code,
+/// and removing one also its own password; anything else is refused and
+/// logged by `users`.
+fn proves_who_creates_and_removes_accounts(session: &mut Session, code: &str) -> Result {
+    let says = |line: &str| format!("adkos: process 9 says {line}");
+    session.type_serial(&format!(
+        "do /user/bob create\rswordfish\rbobpass1\rbobpass1\rdo /user/bob create\r{code}\rbobpass1\rbobpass1\r"
+    ))?;
+    for line in [
+        "to create bob, the disk password or recovery code:",
+        "error: wrong password",
+        "created bob",
+    ] {
+        session.expect(&says(line))?;
+    }
+    session.sees("adkos: process 18 says users create bob refused reason=wrong password")?;
+    session.sees("adkos: process 18 says users create bob proof accepted")?;
+    session.type_serial(&format!(
+        "do /user/bob remove\rbobpass2\rdo /user/bob remove\r{DISK_PASSWORD}\r"
+    ))?;
+    session.type_serial(
+        "do /user/ana remove\rbobpass1\rdo /user/ana remove\rswordfish\rdo /user/ana unlock\rswordfish\r",
+    )?;
+    for line in [
+        "to remove bob, their password, or the disk password or recovery code:",
+        "error: wrong password",
+        "removed bob",
+        "error: wrong password",
+        "removed ana",
+        "error: not found",
+    ] {
+        session.expect(&says(line))?;
+    }
+    session.sees("adkos: process 18 says users remove bob refused reason=wrong password")?;
+    session.sees("adkos: process 18 says users remove ana proof accepted")?;
+    Ok(())
 }
 
 fn nothing_in_clear(disk: &Path, clear_text: &[&[u8]]) -> Result {
@@ -1158,13 +1196,23 @@ fn reboots_with_the_same_and_a_new_tpm(esp: &Path, code: &str) -> Result {
     Ok(())
 }
 
-/// Filling the volume must not stop failed passwords being counted.
+/// On a disk without encryption nobody can create an account; filling the
+/// volume must not stop failed passwords being counted.
 fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
     let mut session = Machine::new(esp.to_path_buf()).boot()?;
     session.sees("adkos: process 18 says users ok tpm=no")?;
     session.sees("adkos: process 9 says shell ready")?;
-    session.type_serial("do /user/ana create\ryes\rhunter2\rhunter2\r")?;
-    session.expect("created ana")?;
+    session.type_serial("do /user/eve create\rhunter2\rhunter2\rhunter2\r")?;
+    session.expect(
+        "adkos: process 9 says error: only the owner, with the disk password or recovery code",
+    )?;
+    if !qemu::has_tpm() {
+        return skip("swtpm or swtpm_setup is not installed", true);
+    }
+    drop(session);
+    let mut session = Machine::new(esp.to_path_buf()).tpm().boot()?;
+    sets_up_the_disk(&mut session)?;
+    session.sees("adkos: process 9 says shell ready")?;
     for index in 0..200 {
         session.type_serial(&format!("new /file/fill{index} dir\r"))?;
     }
@@ -1181,7 +1229,7 @@ fn throttles_passwords_on_a_full_volume(esp: &Path) -> Result {
         session.expect(&format!("adkos: process 9 says {line}"))?;
     }
     thread::sleep(Duration::from_millis(1500));
-    session.type_serial("do /user/ana unlock\rhunter2\r")?;
+    session.type_serial(&format!("do /user/ana unlock\r{DISK_PASSWORD}\r"))?;
     session.expect("adkos: process 9 says unlocked ana")?;
     Ok(())
 }

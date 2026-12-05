@@ -116,6 +116,9 @@ pub enum Failure {
     /// The TPM no longer releases the disk's secret: only the recovery
     /// code opens it.
     TpmChanged,
+    /// Only the machine's owner, with the disk password or the disk
+    /// recovery code, does this; a disk without encryption has no owner.
+    NotOwner,
 }
 
 impl Failure {
@@ -142,6 +145,7 @@ impl Failure {
             Self::Unavailable => 17,
             Self::WeakPassword => 18,
             Self::TpmChanged => 19,
+            Self::NotOwner => 20,
         }
     }
 
@@ -168,6 +172,7 @@ impl Failure {
             17 => Some(Self::Unavailable),
             18 => Some(Self::WeakPassword),
             19 => Some(Self::TpmChanged),
+            20 => Some(Self::NotOwner),
             _ => None,
         }
     }
@@ -189,7 +194,7 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
     fn arbitrary(source: &mut wire::arbitrary::Source<'_>, _level: u32) -> Self {
         match source.pick(&[
             true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-            true, true, true, true, true,
+            true, true, true, true, true, true,
         ]) {
             1 => Self::BadName,
             2 => Self::Exists,
@@ -209,12 +214,15 @@ impl wire::arbitrary::Arbitrary<'_> for Failure {
             16 => Self::Unavailable,
             17 => Self::WeakPassword,
             18 => Self::TpmChanged,
+            19 => Self::NotOwner,
             _ => Self::BadRequest,
         }
     }
 }
 
 /// Creates an account and unlocks it; answers its recovery code, shown once.
+/// `proof` is the disk password or the disk recovery code: only the
+/// machine's owner adds accounts, and never on a disk without encryption.
 ///
 /// Fails with [`Failure`].
 pub const CREATE: u32 = 0;
@@ -225,6 +233,7 @@ pub const CREATE: u32 = 0;
 pub struct CreateRequest<'a> {
     pub name: wire::Text<'a, MAX_NAME>,
     pub password: wire::Text<'a, MAX_SECRET>,
+    pub proof: wire::Text<'a, MAX_SECRET>,
 }
 
 impl<'a> CreateRequest<'a> {
@@ -241,12 +250,20 @@ impl<'a> CreateRequest<'a> {
         self.password = password;
         self
     }
+
+    /// Sets `proof`.
+    #[must_use]
+    pub const fn with_proof(mut self, proof: wire::Text<'a, MAX_SECRET>) -> Self {
+        self.proof = proof;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for CreateRequest<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.name, encoder)?;
         wire::Wire::encode(&self.password, encoder)?;
+        wire::Wire::encode(&self.proof, encoder)?;
         Ok(())
     }
 
@@ -254,6 +271,7 @@ impl<'a> wire::Wire<'a> for CreateRequest<'a> {
         Ok(Self {
             name: wire::Wire::decode(decoder)?,
             password: wire::Wire::decode(decoder)?,
+            proof: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -264,6 +282,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for CreateRequest<'a> {
         Self {
             name: wire::arbitrary::Arbitrary::arbitrary(source, level),
             password: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            proof: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -727,7 +746,9 @@ impl wire::arbitrary::Arbitrary<'_> for PasswordResponse {
     }
 }
 
-/// Removes an account and everything it holds.
+/// Removes an account and everything it holds. `proof` is the account's
+/// own password, or the disk password or the disk recovery code; on a disk
+/// without encryption only the account's own password.
 ///
 /// Fails with [`Failure`].
 pub const REMOVE: u32 = 8;
@@ -737,6 +758,7 @@ pub const REMOVE: u32 = 8;
 #[non_exhaustive]
 pub struct RemoveRequest<'a> {
     pub name: wire::Text<'a, MAX_NAME>,
+    pub proof: wire::Text<'a, MAX_SECRET>,
 }
 
 impl<'a> RemoveRequest<'a> {
@@ -746,17 +768,26 @@ impl<'a> RemoveRequest<'a> {
         self.name = name;
         self
     }
+
+    /// Sets `proof`.
+    #[must_use]
+    pub const fn with_proof(mut self, proof: wire::Text<'a, MAX_SECRET>) -> Self {
+        self.proof = proof;
+        self
+    }
 }
 
 impl<'a> wire::Wire<'a> for RemoveRequest<'a> {
     fn encode(&self, encoder: &mut wire::Encoder<'_>) -> Result<(), wire::Error> {
         wire::Wire::encode(&self.name, encoder)?;
+        wire::Wire::encode(&self.proof, encoder)?;
         Ok(())
     }
 
     fn decode(decoder: &mut wire::Decoder<'a>) -> Result<Self, wire::Error> {
         Ok(Self {
             name: wire::Wire::decode(decoder)?,
+            proof: wire::Wire::decode(decoder)?,
         })
     }
 }
@@ -766,6 +797,7 @@ impl<'a> wire::arbitrary::Arbitrary<'a> for RemoveRequest<'a> {
     fn arbitrary(source: &mut wire::arbitrary::Source<'a>, level: u32) -> Self {
         Self {
             name: wire::arbitrary::Arbitrary::arbitrary(source, level),
+            proof: wire::arbitrary::Arbitrary::arbitrary(source, level),
         }
     }
 }
@@ -1594,6 +1626,7 @@ mod tests {
             round_trip!(Failure::Unavailable, level);
             round_trip!(Failure::WeakPassword, level);
             round_trip!(Failure::TpmChanged, level);
+            round_trip!(Failure::NotOwner, level);
             round_trip!(CreateRequest::default(), level);
             round_trip!(CreateResponse::default(), level);
             round_trip!(UnlockRequest::default(), level);
@@ -1689,7 +1722,8 @@ mod tests {
         assert_eq!(
             CreateRequest::default()
                 .with_name(<wire::Text<'_, MAX_NAME>>::default())
-                .with_password(<wire::Text<'_, MAX_SECRET>>::default()),
+                .with_password(<wire::Text<'_, MAX_SECRET>>::default())
+                .with_proof(<wire::Text<'_, MAX_SECRET>>::default()),
             CreateRequest::default()
         );
         assert_eq!(
@@ -1739,7 +1773,9 @@ mod tests {
             PasswordRequest::default()
         );
         assert_eq!(
-            RemoveRequest::default().with_name(<wire::Text<'_, MAX_NAME>>::default()),
+            RemoveRequest::default()
+                .with_name(<wire::Text<'_, MAX_NAME>>::default())
+                .with_proof(<wire::Text<'_, MAX_SECRET>>::default()),
             RemoveRequest::default()
         );
         assert_eq!(
