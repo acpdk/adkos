@@ -68,7 +68,7 @@ system above the base, the same format on a server, a laptop and a kiosk.
   managed device or a future parental control. Drivers stay with the owner,
   as [below](#drivers-as-capsules).
 - **Policy**: powerbox (open, a fixed list or none), updates (update channel and
-  maintenance window) and what happens when the session root fails.
+  the hour the system may restart; with none set, only the user restarts it) and what happens when the session root fails.
 
 The profile is signed by a **device owner** ([authority](authority.md)), a role
 separate from the adkos release keys, as TUF separates roles. It carries a version that never goes
